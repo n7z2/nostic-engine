@@ -17,7 +17,7 @@ use nos_engine::{
             cpp_game_file, load_cpp_game_library, project_cpp_files, reload_cpp_game, CppAppExt, CppBuild,
             CppGameFailure, CppGameLibraries, CppHotReload, CppHotReloadReport, CppReloadOutcome,
         },
-        ActorData, ActorRegistry, DataAsset, DataAssets, DataRegistry,
+        ActorData, ActorRegistry, DataAsset, DataAssets, DataRegistry, DataText,
     },
     level::{spawn_object, LevelObjectData, ObjectKind, Tags},
     testing::{run, stop, test_app},
@@ -89,6 +89,26 @@ fn the_apartments_data_assets_are_whole() {
         names.push(asset.texts_mut().nth(1).unwrap().clone());
     }
     assert_eq!(names, ["Video Tape"]);
+}
+
+/// Edited as the editor does it, only what's changed is written in the tape's file.
+#[test]
+fn the_apartments_tape_keeps_its_layout_when_its_edited() {
+    open_the_apartment();
+    let text = std::fs::read_to_string(nos_engine::asset_root().join("Items/Video Tape.data.ron")).unwrap();
+    let mut tape = DataText::from_text(text.as_str()).unwrap();
+    let mut other = DataAsset::new("Item");
+    other.set("name", "\"Old Tape\"").unwrap();
+    other.set("weight", "2.5").unwrap();
+    tape.set("name", other.fields.get("name")).unwrap();
+    assert_eq!(tape.text(), text.replace("\"Video Tape\"", "\"Old Tape\""));
+    tape.set("weight", other.fields.get("weight")).unwrap();
+    let lines: Vec<&str> = tape.text().lines().filter(|line| !line.contains("weight")).collect();
+    assert_eq!(lines, text.replace("\"Video Tape\"", "\"Old Tape\"").lines().collect::<Vec<_>>());
+    tape.set("weight", None).unwrap();
+    let was = DataAsset::from_text(&text).unwrap();
+    tape.set("name", was.fields.get("name")).unwrap();
+    assert_eq!(tape.text(), text, "to the letter");
 }
 
 #[test]

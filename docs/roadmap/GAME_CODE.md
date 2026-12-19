@@ -353,7 +353,7 @@ dragging in the Scene list) isn't among them: it's a setting of the level's obje
   - physics on and off (`physics.set_simulating`); attaching ends an object's
     simulation, letting go starts it again; what's attached doesn't push what carries it
   - collision on and off was there already (`physics.set_collision_enabled`)
-- [ ] 2. Data assets: a game's own kinds of data (an item's name, picture, model) as
+- [x] 2. Data assets: a game's own kinds of data (an item's name, picture, model) as
   files in its assets. Unreal: `UPrimaryDataAsset`; Unity: ScriptableObject. In two:
   - [x] 2a. For game code, in Rust and C++ (C API 52):
     - a kind declared as a class is (`GameData`, `NOS_DATA`), with a class's fields but no
@@ -367,19 +367,18 @@ dragging in the Scene list) isn't among them: it's a setting of the level's obje
       kind in Properties, renames and moves followed, the kind's code defaults counted as uses
     - the Apartment's `Item` (name, picture, model) with the tape's file, read by nothing in
       play until part 4
-  - [ ] 2b. In the editor: New > Data Asset in Assets (the kind chosen), opened by a double
-    click with its fields as Properties' rows (search, reset, copy and paste, pickers,
-    tooltips), Save and Save All, undo, the unsaved mark; a file dragged from Assets onto a
-    picker. For it: `FieldList` is what both a class and a kind of data have, so the rows can
-    take either; a save while playing must call `read_data_again`, as Bevy doesn't see a
-    file renamed into place (`write_safely`), only one written over (so a `.gltf`
-    corrected by a rename doesn't reload by itself either). Also:
-    - Play, In a New Window and In Its Own Program with unsaved data edits (they read the
-      files), and the question on closing the editor
-    - a file renamed, deleted or changed outside the editor while it's open, and a Hot
-      Reload changing its kind meanwhile
-    - Save keeping comments and layout, and a value that's only a word (`Red`), which
-      `DataAsset` reads as `()` now
+  - [x] 2b. In the editor, where they're called data files:
+    - New > Data File in Assets, the kind chosen, the name typed next
+    - opened by a double click in a tab of its own, Data File, beside Properties: the rows a
+      class has, from the same code (`FieldList`), its own undo, Save (Ctrl+S in it), Save All,
+      the unsaved mark and the question on closing the editor
+    - only the text of what's edited changes in the file (`DataText`): comments, layout, words
+      like `Red` and what the game doesn't know stay, also without the kind
+    - unsaved edits are seen at the next Play (viewport, new window, own program) and at once
+      while playing; they stay after Stop
+    - a file renamed, moved, deleted, changed or broken outside or in Assets while it's open
+    - an asset dragged onto any asset picker, with why not; a picker's button that opens its
+      data file; arrays of pickers as narrow as the other rows
 - [ ] 3. A 3D object drawn in a widget: a small scene of its own (the object, its light,
   its camera), turned by game code or the mouse, not in the level's light or fog.
   Unreal: a scene capture to a render target in UMG

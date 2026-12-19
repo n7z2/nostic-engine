@@ -22,7 +22,7 @@
 
 use std::{
     any::Any,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     marker::PhantomData,
     path::{Path, PathBuf},
@@ -104,7 +104,7 @@ pub(crate) fn add_kind(world: &mut World, name: String, kind: DataKind) {
 /// A kind of data has no field naming an object of the level: said, and left out.
 pub(crate) fn leave_out_objects(kind: &str, fields: &mut FieldList) {
     for (name, _) in std::mem::take(&mut fields.objects) {
-        warn!("Data {kind}: \"{name}\" names an object of the level, which a data asset can't; left out");
+        warn!("Data {kind}: \"{name}\" names an object of the level, which a data file can't; left out");
         fields.defaults.retain(|(n, _)| *n != name);
         fields.arrays.remove(&name);
         fields.info.remove(&name);
@@ -146,7 +146,8 @@ impl DataAsset {
 
     /// From a file's text. One with anything else in it than a kind and fields is
     /// refused, so that isn't lost on saving. What isn't kept: comments and
-    /// layout, and a value that's only a word (`Red`), which is read as `()`.
+    /// layout, and a value that's only a word (`Red`), which is read as `()`; a
+    /// tool that edits a file keeps them with [`DataText`](super::DataText).
     pub fn from_text(text: &str) -> Result<Self, String> {
         ron::from_str(text).map_err(|e| e.to_string())
     }
@@ -288,6 +289,8 @@ struct Loaded {
 #[derive(Resource, Default)]
 pub struct DataAssets {
     root: Option<PathBuf>,
+    /// Texts read instead of the files at these paths ([`Self::read_instead`]).
+    instead: BTreeMap<String, String>,
     loaded: BTreeMap<String, Loaded>,
     /// Keeps Bevy telling when one of the files changes, where files are watched.
     watched: Vec<Handle<DataFile>>,
@@ -300,6 +303,18 @@ impl DataAssets {
         self.root = Some(folder.into());
     }
 
+    /// From the next play on, reads each data asset of `texts` (by its path in
+    /// `assets/`) from the text given, not from its file: what a tool has changed
+    /// and not saved yet. Empty: all from their files again.
+    pub fn read_instead(&mut self, texts: BTreeMap<String, String>) {
+        self.instead = texts;
+    }
+
+    /// The texts last given to [`Self::read_instead`].
+    pub fn read_instead_of_files(&self) -> &BTreeMap<String, String> {
+        &self.instead
+    }
+
     /// The values of the Rust kind `T` at `path`, for a Bevy system, which has no
     /// [`ActorContext`]; classes ask their [`DataRef`]s.
     pub fn get<T: GameData>(&self, path: &str) -> Option<Arc<T>> {
@@ -309,7 +324,8 @@ impl DataAssets {
         }
     }
 
-    fn folder(&self) -> PathBuf {
+    /// Where they're read from: the game's `assets/`, or what [`Self::read_from`] said.
+    pub fn folder(&self) -> PathBuf {
         self.root.clone().unwrap_or_else(crate::asset_root)
     }
 
@@ -336,7 +352,7 @@ impl DataAssets {
             let Some(value) = values.get(field).or_else(|| fields.default_of(field)) else { continue };
             for path in field_list::value_texts_mut(&mut value.clone()).filter(|path| !path.is_empty()) {
                 match self.loaded.get(path) {
-                    None => wrong.push(format!("{field} names \"{path}\", which isn't a data asset that could be read")),
+                    None => wrong.push(format!("{field} names \"{path}\", which isn't a data file that could be read")),
                     Some(loaded) if loaded.kind != *kind => {
                         wrong.push(format!("{field} names \"{path}\", which is a {}, not a {kind}", loaded.kind));
                     }
@@ -411,16 +427,21 @@ fn read_all(world: &mut World) {
         let folder = assets.folder();
         assets.loaded.clear();
         let mut read = Vec::new();
-        for path in files_under(&folder) {
-            let asset = match DataAsset::load(&folder.join(&path)) {
+        let files: BTreeSet<String> = files_under(&folder).into_iter().chain(assets.instead.keys().cloned()).collect();
+        for path in files {
+            let asset = match assets.instead.get(&path) {
+                Some(text) => DataAsset::from_text(text).map_err(|why| format!("{path}: {why}")),
+                None => DataAsset::load(&folder.join(&path)),
+            };
+            let asset = match asset {
                 Ok(asset) => asset,
                 Err(why) => {
-                    error!("Data asset left out, it can't be read: {why}");
+                    error!("Data file left out, it can't be read: {why}");
                     continue;
                 }
             };
             let Some(kind) = registry.0.get(&asset.kind) else {
-                warn!("Data asset {path}: the game has no kind of data \"{}\"; its file stays as it is", asset.kind);
+                warn!("Data file {path}: the game has no kind of data \"{}\"; its file stays as it is", asset.kind);
                 continue;
             };
             let fields = known_fields(&path, &asset, kind);
@@ -433,7 +454,7 @@ fn read_all(world: &mut World) {
                     assets.loaded.insert(path.clone(), Loaded { kind: asset.kind, data });
                     read.push((path, fields));
                 }
-                Err(why) => error!("Data asset {path} left out: {why}"),
+                Err(why) => error!("Data file {path} left out: {why}"),
             }
         }
         for (path, fields) in &read {
@@ -451,9 +472,9 @@ fn known_fields(path: &str, asset: &DataAsset, kind: &DataKind) -> BTreeMap<Stri
     fields.retain(|name, value| {
         let fits = kind.fields.fits(name, value);
         if !fits && kind.fields.has(name) {
-            warn!("Data asset {path}: \"{name}\" is the wrong kind of value; the default is used, the file stays as it is");
+            warn!("Data file {path}: \"{name}\" is the wrong kind of value; the default is used, the file stays as it is");
         } else if !fits {
-            warn!("Data asset {path}: {} has no \"{name}\"; the file stays as it is", asset.kind);
+            warn!("Data file {path}: {} has no \"{name}\"; the file stays as it is", asset.kind);
         }
         fits
     });
@@ -469,7 +490,7 @@ fn fill_in(assets: &DataAssets, registry: &DataRegistry, path: &str, fields: &BT
         data.fill(&kind.fields, fields, assets);
     }
     for wrong in assets.wrong_names(&kind.fields, fields) {
-        warn!("Data asset {path}: {wrong}");
+        warn!("Data file {path}: {wrong}");
     }
 }
 
@@ -481,8 +502,9 @@ fn let_go(mut assets: ResMut<DataAssets>) {
 
 /// Gives the data asset `path` (in `assets/`), changed while playing, the values
 /// its file's `text` says now; nothing while editing. What it can't be leaves it
-/// as it was, said in the log. For tools that write the files: one saved with
-/// [`DataAsset::save`] is renamed into place, which the file watcher doesn't see.
+/// as it was, said in the log. For tools that change the files: one saved with
+/// [`DataAsset::save`] is renamed into place, which the file watcher doesn't see;
+/// also a text that isn't saved yet.
 pub fn read_data_again(world: &mut World, path: &str, text: &str) {
     world.resource_scope(|world, mut assets: Mut<DataAssets>| {
         let registry = world.resource::<DataRegistry>();
@@ -490,12 +512,12 @@ pub fn read_data_again(world: &mut World, path: &str, text: &str) {
         let asset = match DataAsset::from_text(text) {
             Ok(asset) => asset,
             Err(why) => {
-                error!("Data asset {path} can't be read as it is now, and stays as it was: {why}");
+                error!("Data file {path} can't be read as it is now, and stays as it was: {why}");
                 return;
             }
         };
         let Some(kind) = registry.0.get(&asset.kind).filter(|_| asset.kind == loaded.kind) else {
-            warn!("Data asset {path} is a {} now: it stays the {} it was until play stops", asset.kind, loaded.kind);
+            warn!("Data file {path} is a {} now: it stays the {} it was until play stops", asset.kind, loaded.kind);
             return;
         };
         let fields = known_fields(path, &asset, kind);
@@ -503,13 +525,13 @@ pub fn read_data_again(world: &mut World, path: &str, text: &str) {
             match make(&fields) {
                 Ok(data) => loaded.data = Data::Rust(data),
                 Err(why) => {
-                    error!("Data asset {path} stays as it was: {why}");
+                    error!("Data file {path} stays as it was: {why}");
                     return;
                 }
             }
         }
         fill_in(&assets, registry, path, &fields);
-        info!("Data asset {path} read again");
+        info!("Data file {path} read again");
     });
 }
 
@@ -852,6 +874,32 @@ mod tests {
     }
 
     #[test]
+    fn a_text_not_saved_yet_is_read_instead_of_its_file() {
+        let folder = Folder::new("instead");
+        folder.write("Items/Tape.data.ron", TAPE);
+        folder.write("Items/Key.data.ron", KEY);
+        let mut app = app(&folder);
+        let texts = [("Items/Tape.data.ron", r#"(kind: "Item", fields: {"name": "New"})"#), ("Items/Made.data.ron", KEY), ("Items/Key.data.ron", "(kind: ")];
+        let texts = texts.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        app.world_mut().resource_mut::<DataAssets>().read_instead(BTreeMap::from(texts));
+        run(&mut app, 0.05);
+        let entity = app.world_mut().spawn_empty().id();
+        let names = |app: &mut App| -> Vec<String> {
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity };
+            let all = ctx.data().all::<Item>();
+            all.iter().map(|item| item.get(&ctx).unwrap().name.clone()).collect()
+        };
+        assert_eq!(names(&mut app), ["Key", "New"], "one with no file yet too; one that can't be read is said");
+        stop(&mut app);
+        app.world_mut().resource_mut::<DataAssets>().read_instead(default());
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        app.update();
+        assert_eq!(names(&mut app), ["Key", "Tape"], "from the files again");
+        assert_eq!(std::fs::read_to_string(folder.0.join("Items/Tape.data.ron")).unwrap(), TAPE);
+    }
+
+    #[test]
     fn many_files_are_read_fast() {
         let folder = Folder::new("many");
         for i in 0..500 {
@@ -862,7 +910,7 @@ mod tests {
         app.update();
         let took = start.elapsed();
         assert_eq!(app.world().resource::<DataAssets>().loaded.len(), 500);
-        eprintln!("500 data assets read in {took:?}");
+        eprintln!("500 data files read in {took:?}");
         assert!(took.as_secs_f32() < 5.0, "{took:?}");
     }
 }

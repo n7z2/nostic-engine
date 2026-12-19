@@ -102,6 +102,7 @@ fn a_tool_starts_games_on_a_level_that_isnt_saved() {
             program: program.clone(),
             project: project.clone(),
             level,
+            data: [("Items/Tape.data.ron".into(), "(kind: \"No such kind\")".into())].into(),
             start_at: None,
             user_settings: Some(project.join("PlayedSettings.ron")),
             more_args: ["--screenshot".into(), picture.into(), "--frames".into(), "5".into()].to_vec(),

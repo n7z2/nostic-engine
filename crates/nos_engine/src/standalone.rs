@@ -6,6 +6,7 @@
 //! - **The level** is handed over in a temporary copy, under its own name, in a
 //!   folder of this run's own in the system's temp folder; its file is never
 //!   touched. Everything else (assets, settings, C++) is the project's.
+//!   Data assets changed and not saved go over in such a copy too.
 //! - **The program** is asked which engine it was made from first
 //!   ([`VERSION_FLAG`]): one built before the tool was could read the level
 //!   differently, or refuse the game's C++.
@@ -18,6 +19,7 @@
 //! built and hot reloaded while any number of them run.
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs::File,
     io::{self, Read},
@@ -36,7 +38,7 @@ use crate::{
     actor::{
         cpp::NOS_API_VERSION,
         cpp_game::{made_lately, nobody_writes},
-        start_play_at,
+        start_play_at, DataAssets,
     },
     level::{CurrentLevel, Level, LEVEL_EXTENSION},
     player::PlayerController,
@@ -51,6 +53,10 @@ pub const VERSION_FLAG: &str = "--engine-version";
 /// The command line's flag for where the player is as the first level starts:
 /// `--start-at x,y,z,turn`, in metres and degrees, at their feet.
 pub const START_AT_FLAG: &str = "--start-at";
+
+/// The command line's flag for a file of texts read instead of data assets' files
+/// (`actor::DataAssets::read_instead`): those a tool hasn't saved yet, by path.
+pub const DATA_FLAG: &str = "--data-instead";
 
 /// This engine, as [`VERSION_FLAG`] prints it: its version and that of its C++
 /// functions, so programs that say the same load the same C++. Not proof that they're
@@ -75,6 +81,9 @@ pub struct StandaloneRun {
     pub project: PathBuf,
     /// The level it opens, as it is now; its name is the copy's.
     pub level: Level,
+    /// The texts of data assets changed and not saved yet, by their paths in
+    /// `assets/`, which it reads instead of their files.
+    pub data: BTreeMap<String, String>,
     /// Where the player starts, if not where the level has them.
     pub start_at: Option<Transform>,
     /// The player's settings file it uses, if not the player's own.
@@ -84,10 +93,13 @@ pub struct StandaloneRun {
 }
 
 impl StandaloneRun {
-    /// Its command line, with the level's copy at `level`: a list, so spaces and any
-    /// letters in a path are safe.
+    /// Its command line, with the level's copy at `level` (and [`data`](Self::data)'s
+    /// beside it): a list, so spaces and any letters in a path are safe.
     pub fn args(&self, level: &Path) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![PROJECT_FLAG.into(), self.project.clone().into(), "--level".into(), level.into()];
+        if !self.data.is_empty() {
+            args.extend([DATA_FLAG.into(), level.with_file_name(DATA_FILE).into()]);
+        }
         if let Some(at) = &self.start_at {
             args.extend([START_AT_FLAG.into(), place_text(at).into()]);
         }
@@ -284,6 +296,10 @@ fn launch(run: &StandaloneRun, runs: &Path) -> Result<Running, NotStarted> {
         let name = if run.level.name.trim().is_empty() { "Untitled" } else { &run.level.name };
         let level = folder.join(format!("{}.{LEVEL_EXTENSION}", folder_name(name)));
         run.level.save(&level)?;
+        if !run.data.is_empty() {
+            let text = ron::to_string(&run.data).map_err(|e| e.to_string())?;
+            std::fs::write(folder.join(DATA_FILE), text).map_err(|e| format!("its data files: {e}"))?;
+        }
         let errors = log.try_clone().map_err(|e| format!("its log: {e}"))?;
         let mut command = without_console(&run.program);
         // A log without a terminal's colour codes.
@@ -305,6 +321,9 @@ fn launch(run: &StandaloneRun, runs: &Path) -> Result<Running, NotStarted> {
 
 /// What a game said, in its run's folder.
 const LOG: &str = "game.log";
+
+/// The texts of [`StandaloneRun::data`], in its run's folder.
+const DATA_FILE: &str = "data.ron";
 
 /// How long the log of a game that ended with an error is kept.
 const LOGS_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -368,8 +387,19 @@ fn is_link(entry: &std::fs::DirEntry) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// In the game: where the player starts
+// In the game: its data assets, and where the player starts
 // ---------------------------------------------------------------------------
+
+/// Has `assets` read the texts in the file after [`DATA_FLAG`] on the command line,
+/// if it's there.
+pub(crate) fn read_data_instead(args: &[String], assets: &mut DataAssets) {
+    let Some(file) = args.iter().position(|a| a == DATA_FLAG).and_then(|i| args.get(i + 1)) else { return };
+    let texts = std::fs::read_to_string(file).map_err(|e| e.to_string());
+    match texts.and_then(|text| ron::from_str(&text).map_err(|e| e.to_string())) {
+        Ok(texts) => assets.read_instead(texts),
+        Err(why) => error!("{DATA_FLAG} {file}: {why}; the data files are read as saved"),
+    }
+}
 
 /// Where the player is as the first level starts ([`START_AT_FLAG`]).
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
@@ -436,7 +466,7 @@ mod tests {
         let project = dir.join("My Game");
         std::fs::create_dir_all(project.join("assets/levels")).unwrap();
         std::fs::write(project.join(PROJECT_FILE), "()").unwrap();
-        StandaloneRun { program, project, level: level("Old Hall"), start_at: None, user_settings: None, more_args: Vec::new() }
+        StandaloneRun { program, project, level: level("Old Hall"), data: BTreeMap::new(), start_at: None, user_settings: None, more_args: Vec::new() }
     }
 
     fn folders(runs: &Path) -> Vec<PathBuf> {
@@ -466,6 +496,17 @@ mod tests {
         (run.start_at, run.user_settings, run.more_args) = (Some(at), Some("my settings.ron".into()), vec!["--unattended".into()]);
         let args = run.args(&copy);
         assert_eq!(args[6..], ["--user-settings", "my settings.ron", "--unattended"]);
+        // Data assets not saved yet go beside the level's copy.
+        run.data.insert("Items/Tape é.data.ron".into(), "(kind: \"Item\") // \"new\"\r\n".into());
+        let data = dir.join(DATA_FILE);
+        assert_eq!(run.args(&copy)[4..6], [DATA_FLAG.into(), data.clone().into_os_string()]);
+        std::fs::write(&data, ron::to_string(&run.data).unwrap()).unwrap();
+        let mut assets = DataAssets::default();
+        read_data_instead(&[DATA_FLAG.to_owned(), data.to_str().unwrap().to_owned()], &mut assets);
+        assert_eq!(*assets.read_instead_of_files(), run.data);
+        read_data_instead(&[DATA_FLAG.to_owned(), "nowhere.ron".into()], &mut assets);
+        read_data_instead(&[DATA_FLAG.to_owned()], &mut assets);
+        assert_eq!(*assets.read_instead_of_files(), run.data, "as it was");
         // Read back by the game as it was given.
         let read: Vec<String> = args.iter().map(|a| a.to_str().unwrap().to_owned()).collect();
         let StartAt(start) = StartAt::in_args(&read).unwrap();

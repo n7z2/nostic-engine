@@ -136,6 +136,13 @@ pub struct EditorHistory {
 }
 
 impl EditorHistory {
+    /// A step as one done in the level, for other modules' tests.
+    #[cfg(test)]
+    pub fn add_step(&mut self, label: &str) {
+        self.next_step += 1;
+        self.undo.push(Step { id: self.next_step, label: label.into(), objects: Vec::new(), environment: None, folders: None, bakes: false });
+    }
+
     /// What the next undo / redo would affect, e.g. "Move TV".
     pub fn next_label(&self, request: HistoryRequest) -> Option<&str> {
         let stack = match request {

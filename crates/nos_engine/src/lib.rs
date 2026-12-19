@@ -113,6 +113,9 @@ impl Plugin for NosEnginePlugin {
         // its own: the last one, or the project's editor start level).
         if self.start_mode == EngineMode::Playing {
             app.add_systems(Startup, level::open_start_level);
+            // Now: play starts, and reads them, before any startup system runs.
+            let args: Vec<String> = std::env::args().collect();
+            standalone::read_data_instead(&args, &mut app.world_mut().resource_mut::<actor::DataAssets>());
         }
     }
 }

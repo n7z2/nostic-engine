@@ -12,7 +12,8 @@
 //! [`end_section`] around its rows. What's chosen in a menu is done in the next
 //! frame by the row or section itself, which knows its value and default; for a
 //! paste, `details_tab` reads the clipboard first ([`start_frame`]) and toasts what
-//! couldn't be pasted ([`end_frame`]).
+//! couldn't be pasted ([`end_frame`]). Another panel with such rows (Data Asset) does
+//! the same for its own ([`start_frame_of`]).
 
 use bevy_egui::egui;
 use serde::{de::DeserializeOwned, Serialize};
@@ -43,6 +44,10 @@ struct MenuState {
     open_named: Option<(String, bool)>,
     /// Chosen this frame, done in the next.
     chosen: Option<(egui::Id, Action)>,
+    /// The panel being drawn, and the one `chosen` was chosen in, with when: its own
+    /// next frame does it, no other panel's.
+    panel: &'static str,
+    chosen_in: (&'static str, u64),
     /// To do this frame.
     doing: Option<(egui::Id, Action)>,
     /// The clipboard's text, read this frame for a paste.
@@ -80,8 +85,21 @@ fn with<R>(ctx: &egui::Context, f: impl FnOnce(&mut MenuState) -> R) -> R {
 /// Before Details is drawn: what was chosen last frame is done now; for a paste,
 /// `read_clipboard` gives the system clipboard's text (only called then).
 pub fn start_frame(ctx: &egui::Context, read_clipboard: impl FnOnce() -> Option<String>) {
+    start_frame_of(ctx, "", read_clipboard);
+}
+
+/// [`start_frame`] for another `panel` whose rows have these menus ("" is
+/// Properties), which may be drawn in the same frame.
+pub fn start_frame_of(ctx: &egui::Context, panel: &'static str, read_clipboard: impl FnOnce() -> Option<String>) {
+    let now = ctx.cumulative_pass_nr();
     let doing = with(ctx, |s| {
-        s.doing = s.chosen.take();
+        s.panel = panel;
+        let (of, when) = s.chosen_in;
+        s.doing = if of == panel { s.chosen.take() } else { None };
+        // Its panel went before it could: not done when it's back one day.
+        if of != panel && when + 2 < now {
+            s.chosen = None;
+        }
         s.rows.clear();
         s.doing
     });
@@ -96,9 +114,14 @@ pub fn forget_chosen(ctx: &egui::Context) {
 
 /// After Details is drawn: what couldn't be pasted, if anything.
 pub fn end_frame(ctx: &egui::Context) -> Option<String> {
+    let now = ctx.cumulative_pass_nr();
     with(ctx, |s| {
+        if s.chosen.is_some() && s.chosen_in.0 == s.panel {
+            s.chosen_in.1 = now;
+        }
         s.doing = None;
         s.clipboard = None;
+        s.panel = "";
         s.pasting = None;
         s.failed.take()
     })
@@ -239,9 +262,10 @@ pub fn row_with_id<T: Serialize + DeserializeOwned + Clone + PartialEq>(
     // pass is unseen too but is the row (a Paste All fills it).
     let unseen = !ui.is_visible() && !ui.is_sizing_pass();
     let in_section = in_section && !unseen;
+    let now = ctx.cumulative_pass_nr();
     let (doing, clipboard, line, check) = with(&ctx, |s| {
         if let Some(action) = s.for_this_row.take() {
-            s.chosen = Some((id, action));
+            (s.chosen, s.chosen_in) = (Some((id, action)), (s.panel, now));
         }
         let check = s.paste_check.take();
         if in_section {
@@ -368,16 +392,20 @@ const FAVORITE: egui::Color32 = theme::PINNED;
 /// Before a section's rows: gives its id for [`end_section`], and starts its
 /// Paste All if that was chosen.
 pub fn begin_section(ui: &egui::Ui, title: &str) -> egui::Id {
-    let id = egui::Id::new(("details section", title));
     with(ui.ctx(), |s| {
+        // A kind of data may be called as a section of Properties is.
+        let id = match s.panel {
+            "" => egui::Id::new(("details section", title)),
+            panel => egui::Id::new(("details section", panel, title)),
+        };
         s.rows.clear();
         s.pasted = 0;
         s.pasting = match (s.doing, &s.clipboard) {
             (Some((on, Action::PasteAll)), clipboard) if on == id => Some(section_lines(clipboard.as_deref().unwrap_or(""))),
             _ => None,
         };
-    });
-    id
+        id
+    })
 }
 
 /// After a section's rows, `header` being its title: does Copy All, says if
@@ -472,7 +500,8 @@ fn menu(ui: &egui::Ui, id: egui::Id, name: (&str, bool), at: Option<egui::Pos2>,
     let away = at.is_none() && ctx.input(|i| i.pointer.any_pressed()) && !inside;
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     if let Some(action) = shown.inner {
-        with(&ctx, |s| (s.chosen, s.open) = (Some((id, action)), None));
+        let now = ctx.cumulative_pass_nr();
+        with(&ctx, |s| (s.chosen, s.chosen_in, s.open) = (Some((id, action)), (s.panel, now), None));
         ctx.request_repaint();
     } else if away || escape {
         with(&ctx, |s| s.open = None);
@@ -482,7 +511,7 @@ fn menu(ui: &egui::Ui, id: egui::Id, name: (&str, bool), at: Option<egui::Pos2>,
 /// Chooses `action` in the menu that's open, as a click on it would (tests).
 #[cfg(test)]
 pub(crate) fn choose_in_open_menu(ctx: &egui::Context, action: Action) {
-    with(ctx, |s| s.chosen = s.open.take().map(|(id, _)| (id, action)));
+    with(ctx, |s| (s.chosen, s.chosen_in) = (s.open.take().map(|(id, _)| (id, action)), (s.panel, 0)));
 }
 
 #[cfg(test)]

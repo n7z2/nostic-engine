@@ -55,6 +55,8 @@ pub enum EditorTab {
     /// The person's own settings for the editor (Edit > Preferences; Unreal's
     /// Editor Preferences), in a window of its own as Project Settings.
     Preferences,
+    /// The open data files' settings (Unreal: a data asset's editor).
+    DataAsset,
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
@@ -62,23 +64,25 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
+        Self::DataAsset,
         Self::Timeline,
         Self::Messages,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 9] = [
+    pub const EVERY: [Self; 10] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
+        Self::DataAsset,
         Self::Timeline,
         Self::Messages,
         Self::ProjectSettings,
@@ -96,6 +100,7 @@ impl EditorTab {
             Self::Timeline => "Timeline",
             Self::ProjectSettings => "Project Settings",
             Self::Preferences => "Preferences",
+            Self::DataAsset => "Data File",
             Self::Messages => "Messages",
         }
     }
@@ -110,6 +115,7 @@ impl EditorTab {
             Self::Timeline => icons::FILM_STRIP,
             Self::ProjectSettings => icons::GEAR_SIX,
             Self::Preferences => icons::USER_GEAR,
+            Self::DataAsset => icons::IDENTIFICATION_CARD,
             Self::Messages => icons::LIST_BULLETS,
         }
     }
@@ -205,6 +211,10 @@ pub struct EditorLayout {
     /// The user's drawer settings, kept with the layout.
     #[serde(default)]
     pub drawer_settings: DrawerSettings,
+    /// Just brought to the front: its title is scrolled into sight where its stack's
+    /// titles don't fit.
+    #[serde(skip)]
+    revealing: Option<EditorTab>,
 }
 
 /// How the user likes the Content Drawer (saved in their layout file).
@@ -243,6 +253,7 @@ impl Default for EditorLayout {
             away_since: None,
             browser_hidden: false,
             drawer_settings: DrawerSettings::default(),
+            revealing: None,
         };
         layout.remember_homes();
         layout
@@ -257,6 +268,8 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
     match tab {
         EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages]), under_viewport],
         EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages]), under_viewport],
+        // Settings, as Properties': beside it.
+        EditorTab::DataAsset => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline]), under_viewport],
         _ => Vec::new(),
@@ -464,6 +477,15 @@ impl EditorLayout {
     fn bring_to_front(&mut self, surface: SurfaceIndex, node: NodeIndex, index: TabIndex) {
         self.dock.set_active_tab((surface, node, index));
         self.dock.set_focused_node_and_surface((surface, node));
+        self.revealing = self.dock[surface][node].tabs().and_then(|tabs| tabs.get(index.0)).copied();
+    }
+
+    /// Scrolls the titles of `tab`'s stack so that its own, drawn at `at`, is in sight.
+    fn scroll_to_title(&mut self, tab: EditorTab, at: egui::Rect) {
+        let Some((surface, node, _)) = self.dock.find_tab(&tab) else { return };
+        if let Node::Leaf { rect, scroll, .. } = &mut self.dock[surface][node] {
+            *scroll += (rect.left() - at.left()).max(0.0) - (at.right() - rect.right()).max(0.0);
+        }
     }
 
     fn put_with(&mut self, tab: EditorTab, with: &[EditorTab]) -> bool {
@@ -634,7 +656,8 @@ fn draw_layout(ctx: &egui::Context, world: &mut World, layout: &mut Mut<EditorLa
             .resizable(false)
             .show(ctx, |_| {});
     }
-    let mut tabs = Tabs { world, shown: Vec::new() };
+    let revealing = layout.bypass_change_detection().revealing.take();
+    let mut tabs = Tabs { world, shown: Vec::new(), revealing, revealed_at: None };
     DockArea::new(&mut layout.bypass_change_detection().dock)
         .id(egui::Id::new("editor_dock"))
         .style(dock_style(&ctx.style()))
@@ -645,7 +668,10 @@ fn draw_layout(ctx: &egui::Context, world: &mut World, layout: &mut Mut<EditorLa
         .show_leaf_collapse_buttons(false)
         .show(ctx, &mut tabs);
     plain_pointer_over_tabs(ctx, &layout.dock);
-    let mut shown = tabs.shown;
+    let (mut shown, revealed_at) = (tabs.shown, tabs.revealed_at);
+    if let Some((tab, at)) = revealing.zip(revealed_at) {
+        layout.bypass_change_detection().scroll_to_title(tab, at);
+    }
     if content_drawer(ctx, world, layout, area, tray) {
         shown.push(EditorTab::Assets);
     }
@@ -688,6 +714,12 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::Assets) {
         world.resource_mut::<EditorState>().content.lose_keys();
     }
+    // Opened this frame (a double click in Assets, a picker's button), its tab shows from
+    // the next one on, and has the keys already.
+    let mut state = world.resource_mut::<EditorState>();
+    if !shown.contains(&EditorTab::DataAsset) && state.open_tab != Some(EditorTab::DataAsset) {
+        state.data.not_drawn();
+    }
     if !shown.contains(&EditorTab::Viewport) {
         if let Some(mut cursor) = world.get_resource_mut::<nos_engine::widget::PictureCursor>() {
             cursor.set_if_neq(nos_engine::widget::PictureCursor::At(None));
@@ -700,6 +732,9 @@ struct Tabs<'w> {
     world: &'w mut World,
     /// The tabs drawn this frame.
     shown: Vec<EditorTab>,
+    /// The tab whose title is to be in sight, and where that was drawn.
+    revealing: Option<EditorTab>,
+    revealed_at: Option<egui::Rect>,
 }
 
 /// Runs a panel's system (`fn(InMut<egui::Ui>, ...)`) with the tab's `Ui`.
@@ -715,7 +750,8 @@ impl TabViewer for Tabs<'_> {
     type Tab = EditorTab;
 
     fn title(&mut self, tab: &mut EditorTab) -> egui::WidgetText {
-        format!("{}  {}", tab.icon(), tab.title()).into()
+        let unsaved = *tab == EditorTab::DataAsset && self.world.resource::<EditorState>().data.has_unsaved();
+        format!("{}  {}{}", tab.icon(), tab.title(), if unsaved { "*" } else { "" }).into()
     }
 
     fn id(&mut self, tab: &mut EditorTab) -> egui::Id {
@@ -732,11 +768,21 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Scene => run_panel!(self.world, ui, crate::outliner::ui_outliner),
             EditorTab::Properties => crate::details::details_tab(ui, self.world),
             EditorTab::LevelSettings => crate::details::world_settings_tab(ui, self.world),
+            EditorTab::DataAsset => crate::data_assets::data_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
             EditorTab::Timeline => run_panel!(self.world, ui, crate::ui::ui_sequencer),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
             EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),
+        }
+        if *tab != EditorTab::DataAsset {
+            crate::data_assets::lose_keys_to(ui, &mut self.world.resource_mut::<EditorState>().data);
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut EditorTab, response: &egui::Response) {
+        if self.revealing == Some(*tab) {
+            self.revealed_at = Some(response.rect);
         }
     }
 
@@ -932,6 +978,7 @@ fn content_drawer(ctx: &egui::Context, world: &mut World, layout: &mut EditorLay
             });
             inner.separator();
             run_panel!(world, &mut inner, crate::ui::ui_content_browser);
+            crate::data_assets::lose_keys_to(&inner, &mut world.resource_mut::<EditorState>().data);
 
             // Its top and right edges resize it.
             for (top, edge, cursor) in [
@@ -1672,10 +1719,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Timeline", "Messages"]);
-        assert_eq!(EditorTab::EVERY[..7], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[7].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[8].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Timeline", "Messages"]);
+        assert_eq!(EditorTab::EVERY[..8], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[8].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[9].title(), "Preferences");
     }
 
     #[test]

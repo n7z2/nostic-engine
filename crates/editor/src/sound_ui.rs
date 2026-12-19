@@ -51,7 +51,7 @@ pub fn sound_picker(
     library: &Library,
     commands: &mut Commands,
 ) -> bool {
-    let choice = Choice { kind: ContentKind::Sound, none: "None", files: sounds, required: false };
+    let choice = Choice { kind: ContentKind::Sound, none: "None", files: sounds, required: false, data_kind: "" };
     asset_picker_text(ui, &format!("sound {id}"), sound, choice, library, commands)
 }
 

@@ -55,7 +55,8 @@
 //!   `--asset-menu "Meshes/sofa.glb"` shows the right-click menu of a file or
 //!   folder and `--delete-asset "Meshes/sofa.glb"` its Delete from Assets
 //!   window, with what uses it (nothing is deleted unless a button is
-//!   clicked); `--asset-tray` opens the Asset Tray (so do those three when
+//!   clicked); `--open-asset "Items/Tape.data.ron"` opens that data asset in the
+//!   Data File tab; `--asset-tray` opens the Asset Tray (so do those three when
 //!   Assets isn't docked, until a click elsewhere); `--tray-size 900x320` gives
 //!   it that size and `--tray-auto-hide` ticks its Auto-hide (for this run).
 //!   C++ Classes is `--folder "C++ Classes"`, a class in it `--asset-menu
@@ -76,7 +77,7 @@
 //!   search box, `--preferences-row "Startup Level"` opens that row's
 //!   dropdown; `--interface-size 150` draws the editor at that size for the
 //!   run (screenshot runs otherwise use the default preferences), `--shortcut
-//!   "Save Level=Ctrl+Shift+S"` gives a command those keys for the run;
+//!   "Save Level=Ctrl+Shift+K"` gives a command those keys for the run;
 //!   `--preferences shortcuts --preferences-listen "Save Level"` has that
 //!   command's first key box wait for keys, `--preferences-press "Ctrl+D"`
 //!   then gives it those keys as if pressed (another command's: the warning).
@@ -278,6 +279,7 @@ struct AutoScreenshot {
     open: Option<String>,
     asset_menu: Option<String>,
     delete_asset: Option<String>,
+    open_asset: Option<String>,
     float_tab: Option<String>,
     close_tab: Option<String>,
     open_tab: Option<String>,
@@ -343,6 +345,7 @@ impl AutoScreenshot {
             open: value_after("--open"),
             asset_menu: value_after("--asset-menu"),
             delete_asset: value_after("--delete-asset"),
+            open_asset: value_after("--open-asset"),
             float_tab: value_after("--float-tab"),
             close_tab: value_after("--close-tab"),
             open_tab: value_after("--open-tab"),
@@ -809,6 +812,9 @@ fn auto_screenshot(
         if let Some(path) = auto.delete_asset.clone() {
             state.content.show(crate::content::parent(&path));
             commands.queue(move |world: &mut World| crate::content::ask_delete(world, path));
+        }
+        if let Some(path) = auto.open_asset.clone() {
+            commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
         }
         if auto.bake_lighting {
             commands.queue(|world: &mut World| crate::menu::run(world, crate::menu::MenuCommand::BakeLighting));

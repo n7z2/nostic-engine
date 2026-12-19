@@ -126,6 +126,7 @@ fn run_of(world: &mut World, start_at: Option<Transform>) -> StandaloneRun {
     StandaloneRun {
         program: standalone::game_program(),
         level: collect_level(world, &name),
+        data: world.get_resource::<EditorState>().map(|state| state.data.unsaved_texts()).unwrap_or_default(),
         start_at,
         user_settings: Some(project.join(".editor").join("PlayedSettings.ron")),
         project,

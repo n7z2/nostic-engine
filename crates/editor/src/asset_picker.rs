@@ -4,7 +4,11 @@
 //! the assets of the right kind, each with its thumbnail), and two buttons under
 //! it: **Use Selected Asset from Content Browser** (an arrow) and **Browse to
 //! Asset in Content Browser** (a magnifying glass). A sound's thumbnail plays it
-//! when clicked, as Unreal's play button on a sound's thumbnail.
+//! when clicked, as Unreal's play button on a sound's thumbnail. A data file has a
+//! third button, which opens it (`data_assets`).
+//!
+//! An asset dragged from Assets onto a picker is chosen; one that can't be says why
+//! by the mouse.
 //!
 //! The picker fits the width of its row: a long name is cut short with `…`.
 
@@ -15,7 +19,7 @@ use bevy_egui::egui;
 use nos_engine::{level::BUILTIN_CHECKER, sound::is_sound_file};
 
 use crate::{
-    content::{self, ContentKind},
+    content::{self, ContentKind, DraggedAsset},
     property_menu,
     sound_ui::listen_to_file,
     theme::{self, icons},
@@ -85,9 +89,28 @@ pub struct Choice<'a> {
     pub files: &'a [String],
     /// It always has an asset (a model's file): no Clear, nothing pasted as none.
     pub required: bool,
+    /// For a data asset: the kind of data it must be ("" where the game doesn't say,
+    /// and for other assets).
+    pub data_kind: &'a str,
 }
 
 impl Choice<'_> {
+    /// Why `dragged` can't be chosen here; none if it can.
+    fn refuses(&self, dragged: &DraggedAsset) -> Option<String> {
+        let DraggedAsset { path, what } = dragged;
+        let wanted = match (self.kind, self.data_kind) {
+            _ if self.has(path) => return None,
+            (ContentKind::Data, "") => return Some("The game doesn't say which kind of data goes here".into()),
+            (ContentKind::Data, kind) => kind,
+            (kind, _) => kind.label(),
+        };
+        Some(if what == wanted {
+            "Not one of those it can be".to_owned()
+        } else {
+            format!("{}, not {}", sentence(&with_article(what)), with_article(wanted))
+        })
+    }
+
     fn has(&self, path: &str) -> bool {
         self.files.iter().any(|f| f == path)
     }
@@ -104,6 +127,18 @@ impl Choice<'_> {
             name.to_owned()
         }
     }
+}
+
+/// "an Item", "a Key".
+fn with_article(what: &str) -> String {
+    let an = what.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']);
+    format!("{} {what}", if an { "an" } else { "a" })
+}
+
+/// `text` with a capital first.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// Whether `path` is found by what's typed in a picker's search box: every word
@@ -165,7 +200,7 @@ fn picker(
     let with_thumbnail = visible >= THUMBNAIL + 4.0 + NAME_WITH_THUMBNAIL;
     let beside = if with_thumbnail { THUMBNAIL + 4.0 } else { 0.0 };
     let room = wanted.min(visible).max(beside + MIN_NAME);
-    ui.horizontal(|ui| {
+    let place = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if with_thumbnail {
             thumbnail(ui, id, chosen.as_deref(), choice, library, commands);
@@ -188,13 +223,38 @@ fn picker(
                 let browse = small_button(ui, icons::MAGNIFYING_GLASS, shown.is_some())
                     .on_hover_text("Show in Assets")
                     .on_disabled_hover_text(format!("Show in Assets: no {kind} chosen"));
-                if let (true, Some(path)) = (browse.clicked(), shown) {
+                if let (true, Some(path)) = (browse.clicked(), shown.clone()) {
                     commands.queue(move |world: &mut World| world.resource_mut::<EditorState>().content.reveal(&path));
+                }
+                if choice.kind == ContentKind::Data {
+                    let open = small_button(ui, icons::ARROW_SQUARE_OUT, shown.is_some())
+                        .on_hover_text("Open it, to change its settings")
+                        .on_disabled_hover_text(format!("Open it: no {kind} chosen"));
+                    if let (true, Some(path)) = (open.clicked(), shown) {
+                        commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+                    }
                 }
             });
         });
     });
+    if ui.is_enabled() {
+        take_dropped(ui, &place.response, chosen, &choice);
+    }
     *chosen != before
+}
+
+/// An asset dragged from Assets over the picker drawn at `place`: let go there, it's
+/// chosen; one it can't be says why.
+fn take_dropped(ui: &egui::Ui, place: &egui::Response, chosen: &mut Option<String>, choice: &Choice) {
+    let Some(dragged) = place.dnd_hover_payload::<DraggedAsset>() else { return };
+    if let Some(why) = choice.refuses(&dragged) {
+        theme::drag_refused(ui, place.rect, &why);
+        return;
+    }
+    theme::drop_mark(ui, place.rect);
+    if place.dnd_release_payload::<DraggedAsset>().is_some() {
+        *chosen = Some(dragged.path.clone());
+    }
 }
 
 /// While its row pastes (its own Paste, the right-click menu's or a section's
@@ -536,7 +596,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (Vec<(String, egui::Rect)>, World) {
         let files: Vec<String> = FILES.map(str::to_owned).to_vec();
-        let choice = Choice { kind: ContentKind::Image, none: "None", files: &files, required: false };
+        let choice = Choice { kind: ContentKind::Image, none: "None", files: &files, required: false, data_kind: "" };
         let library = Library { in_browser: in_browser.map(str::to_owned), pictures: None };
         let mut world = World::new();
         world.init_resource::<EditorState>();
@@ -578,7 +638,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let files: Vec<String> = FILES.map(str::to_owned).to_vec();
-        let choice = Choice { kind: ContentKind::Image, none: "None", files: &files, required: false };
+        let choice = Choice { kind: ContentKind::Image, none: "None", files: &files, required: false, data_kind: "" };
         let library = Library { in_browser: Some(FILES[2].to_owned()), pictures: None };
         let mut chosen = [None, None];
         let mut arrows = Vec::new();
@@ -685,5 +745,50 @@ mod tests {
         let clear = find(&texts, "Clear").center();
         click(&ctx, &mut chosen, None, clear);
         assert_eq!(chosen, None);
+    }
+    /// A data asset dragged from Assets over a picker of the kind Item, and let go of.
+    #[test]
+    fn an_asset_dropped_on_it_is_chosen_if_its_of_the_right_kind() {
+        let files = ["Items/Tape.data.ron".to_owned()];
+        let choice = |data_kind| Choice { kind: ContentKind::Data, none: "None", files: &files, required: false, data_kind };
+        let dropped = |path: &str, what: &str, enabled: bool| {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(theme::fonts());
+            let mut chosen = None;
+            let mut told = Vec::new();
+            let at = egui::pos2(60.0, 20.0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: default() };
+            for events in [vec![], vec![egui::Event::PointerMoved(at), button(true)], vec![], vec![button(false)]] {
+                let world = World::new();
+                let mut queue = CommandQueue::default();
+                let mut commands = Commands::new(&mut queue, &world);
+                let input = egui::RawInput { events, ..default() };
+                let output = ctx.run(input, |ctx| {
+                    if ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                        egui::DragAndDrop::set_payload(ctx, DraggedAsset { path: path.into(), what: what.into() });
+                    }
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_enabled_ui(enabled, |ui| asset_picker(ui, "item", &mut chosen, choice("Item"), &Library::default(), &mut commands));
+                    });
+                });
+                told.extend(output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                }));
+            }
+            (chosen, told)
+        };
+        assert_eq!(dropped("Items/Tape.data.ron", "Item", true).0.as_deref(), Some("Items/Tape.data.ron"));
+        assert_eq!(dropped("Items/Tape.data.ron", "Item", false).0, None, "nothing can be changed now");
+        let (chosen, told) = dropped("Items/Key.data.ron", "Key", true);
+        assert!(chosen.is_none() && told.iter().any(|t| t.contains("A Key, not an Item")), "{told:?}");
+
+        let refuses = |data_kind, path: &str, what: &str| choice(data_kind).refuses(&DraggedAsset { path: path.into(), what: what.into() });
+        assert_eq!(refuses("Item", "Meshes", "Folder").as_deref(), Some("A Folder, not an Item"));
+        assert_eq!(refuses("Item", "Items/Old.data.ron", "Item").as_deref(), Some("Not one of those it can be"));
+        assert!(refuses("", "Items/Old.data.ron", "Item").unwrap().contains("doesn't say"));
+        let picture = Choice { kind: ContentKind::Image, data_kind: "", ..choice("") };
+        let model = DraggedAsset { path: "Meshes/sofa.glb".into(), what: ContentKind::Model.label().into() };
+        assert_eq!(picture.refuses(&model), Some(format!("A {}, not {}", ContentKind::Model.label(), with_article(ContentKind::Image.label()))));
     }
 }

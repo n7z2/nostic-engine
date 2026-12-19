@@ -39,6 +39,11 @@ impl Outliner {
         self.open.insert(Node::Folder(folder.to_owned()));
     }
 
+    #[cfg(test)]
+    pub fn is_renaming(&self) -> bool {
+        self.renaming.is_some()
+    }
+
     /// Turns an object's row into a text field with its name (Rename, F2).
     pub fn start_renaming(&mut self, entity: Entity, name: String) {
         self.renaming = Some((Node::Object(entity), name));
@@ -762,8 +767,9 @@ pub fn ui_outliner(
     };
 
     let state = &mut *state;
-    // F2 is the Content Browser's while it has the keys.
-    let keys = !state.content.has_keys();
+    // F2 is the Content Browser's while it has the keys, and nothing's while the Data
+    // File tab has them.
+    let keys = !state.content.has_keys() && !state.data.has_keys();
     let action =
         panel(ui, &mut state.outliner, &items, &folders, &parts, &mut state.selected, &mut state.object_pick, editing, keys);
     if let Some(action) = action {
@@ -818,7 +824,9 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
     }
     // The first one last, as the main one.
     added.reverse();
-    world.resource_mut::<EditorState>().selected.set(added);
+    let state = &mut *world.resource_mut::<EditorState>();
+    state.selected.set(added);
+    state.data.lose_keys();
 }
 
 /// Copies next to the originals, which end up selected.

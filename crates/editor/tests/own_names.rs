@@ -12,7 +12,7 @@
 use std::path::Path;
 
 /// Unreal's names and wording, and what ours are.
-const UNREAL: [(&str, &str); 89] = [
+const UNREAL: [(&str, &str); 90] = [
     ("Outliner", "Scene"),
     ("Details", "Properties"),
     ("World Settings", "Level Settings"),
@@ -40,6 +40,7 @@ const UNREAL: [(&str, &str); 89] = [
     ("Actor", "Object (code keeps its Actor classes)"),
     ("Sound Class", "Sound Group"),
     ("Sound Mix", "Sound Volumes"),
+    ("Data Asset", "Data File"),
     // Unreal's wording of menu lines, windows, tooltips and toasts (rule 15).
     ("Save Current Level", "Save Level"),
     ("Build Lighting", "Bake Lighting"),

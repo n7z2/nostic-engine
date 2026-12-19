@@ -185,6 +185,8 @@ pub fn editor_shortcuts(
 /// - In a window of the game's own (`new_window`) those keys work in either window,
 ///   Shift+F1 and the click in the game's. While the editor's window has the focus,
 ///   Keep Changes' key is the editor's, and no key or click is the game's.
+/// - The Data File tab's Save, Undo and Redo keys are its own once it's clicked
+///   (`data_assets`), until a click elsewhere.
 /// - Tab is the game's, and doesn't move the focus into the editor's panels
 ///   ([`keep_tab_from_panels`]).
 pub fn play_in_editor_keys(app: &mut App) {
@@ -247,13 +249,17 @@ fn editor_keys_in_play(world: &mut World) {
     let (typing, menu_open) = (state.typing && panels, state.menu_open && panels);
     let over_game = games.unwrap_or(state.viewport_hovered);
     let selected = state.selected.all().len();
+    let data = state.data.now();
     let keymap = world.get_resource::<Preferences>().map(|p| p.shortcuts.clone()).unwrap_or_default();
     let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else { return };
     let free_mouse = keymap.chords(Command::FreeMouse).into_iter().find(|c| c.pressed(keys));
     let detached = is_view_detached(world);
-    let now = MenuContext { playing: true, held: is_held(world), detached, menu_open, selected, keymap, ..default() };
+    // The Data File tab's, once it's clicked while playing: the mouse is free then.
+    let data = if panels && !detached && !is_mouse_captured(world) { data } else { default() };
+    let now = MenuContext { playing: true, held: is_held(world), detached, menu_open, selected, keymap, undo: data.undo.clone(), redo: data.redo.clone(), data, ..default() };
     let command = menu::shortcut_command(keys, &now).filter(|_| !typing);
-    let chord = command.and_then(|command| now.keymap.chords(Command::Menu(command)).into_iter().find(|c| c.pressed(keys)));
+    let chord = command.and_then(|command| command.chords_now(&now).into_iter().find(|c| c.pressed(keys)));
+    let data_keys = |command| now.data.keys && matches!(command, MenuCommand::SaveData | MenuCommand::SaveAll | MenuCommand::Undo | MenuCommand::Redo);
     // While the editor holds the game the keys are the editor's; else Keep Changes'
     // is the game's, and while detached `menu::menu_shortcuts` runs it.
     let keeps = command == Some(MenuCommand::KeepChanges) && (now.held || games == Some(false)) && !detached;
@@ -268,7 +274,7 @@ fn editor_keys_in_play(world: &mut World) {
             menu::run(world, MenuCommand::Stop);
             return;
         }
-        Some(command) if keeps || matches!(command, MenuCommand::Pause | MenuCommand::Step | MenuCommand::Detach) => {
+        Some(command) if keeps || data_keys(command) || matches!(command, MenuCommand::Pause | MenuCommand::Step | MenuCommand::Detach) => {
             let repeats = |key| world.get_resource::<HeldKeys>().is_some_and(|held| held.has(key));
             // Once a press, not at its repeat; the game never sees the key.
             if let Some(chord) = chord.filter(|c| !repeats(c.key)) {

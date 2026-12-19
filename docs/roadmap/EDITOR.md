@@ -1746,12 +1746,17 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
+- [ ] To check by hand: clicking Create > Lights, not only hovering it, may place a light at
+      once, as the submenu seems to open over its own line at the window's right edge (seen
+      in a test of item 35 part 2b)
 - [ ] The Apartment's options menu has no sounds: once it has clicks, play them in the
       group "Interface" with its Plays While Paused on (item 34 part 8 has no use in the
       test level until then, rule 4)
-- [ ] An array of pickers (assets, objects, data assets) in a class's fields makes the rows
-      wider than Properties at its usual width: the reset arrows of the single pickers beside
-      it are cut off at the edge (seen in item 35 part 2a)
+- [ ] Autosave keeps the level only, not unsaved changes of open data files (item 35 part 2b)
+- [ ] The data files that were open aren't opened again after a restart
+- [ ] An asset dropped on an array's header as a new item (now only on a picker of it)
+- [ ] New by a right click on the empty space of Assets (now its button and a folder's menu)
+- [ ] A button that takes one line of a data file's Not Used out of its file
 - [ ] In a New Window's kept place: a few pixels of slack in "can all of it be seen" (a
       window snapped to a full-height half on a scaled screen without a taskbar may open
       smaller), and a taskbar at the top on Windows 10 (from a review, not tried)

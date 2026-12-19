@@ -93,6 +93,13 @@ impl FieldList {
         display_name(name, matches!(self.default_of(name), Some(Value::Bool(_))))
     }
 
+    /// Whether the field `name` can be edited where the fields have these `values`
+    /// (the others their defaults): its edit condition
+    /// ([`FieldInfo::edit_condition`]) is met, or it has none.
+    pub fn editable(&self, name: &str, values: &BTreeMap<String, Value>) -> bool {
+        field_info::condition_met(self.info(name), values, &self.defaults)
+    }
+
     /// Whether `value` can be the field `name`: it has that field, and the value
     /// is of its kind.
     pub fn fits(&self, name: &str, value: &Value) -> bool {

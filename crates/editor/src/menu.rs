@@ -16,12 +16,13 @@ use bevy_egui::{egui, EguiContexts};
 use nos_engine::{actor::cpp::CppHotReload, detached_view::{view_detached, ViewDetached}, prelude::*, sound::SoundVolumes};
 
 use crate::{
+    data_assets::{self, DataNow},
     history::{EditorHistory, HistoryRequest},
     layout::{window_menu, EditorLayout, EditorTab},
     own_program::{self, PlayIn},
     preferences::Preferences,
     selection,
-    shortcuts::{Command, Keymap},
+    shortcuts::{Chord, Command, Keymap},
     sound_ui::volume_menu,
     theme::{self, icons},
     ui::{level_files, open_save_as, save_level, EditorState, Leave, Leaving},
@@ -78,6 +79,11 @@ pub enum MenuCommand {
     NewLevel(Template),
     SaveLevel,
     SaveLevelAs,
+    /// The data file shown in its tab (`data_assets`); while the tab has the keys,
+    /// Save Level's run it.
+    SaveData,
+    /// The level and every open data file with unsaved changes (Unreal: Save All).
+    SaveAll,
     Exit,
     Undo,
     Redo,
@@ -136,11 +142,13 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every command, for the shortcuts.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::NewLevel(Template::Empty),
         Self::NewLevel(Template::Demo),
         Self::SaveLevel,
         Self::SaveLevelAs,
+        Self::SaveData,
+        Self::SaveAll,
         Self::Exit,
         Self::Undo,
         Self::Redo,
@@ -178,6 +186,8 @@ impl MenuCommand {
             Self::NewLevel(Template::Demo) => "Demo Level",
             Self::SaveLevel => "Save Level",
             Self::SaveLevelAs => "Save Level As...",
+            Self::SaveData => "Save Data File",
+            Self::SaveAll => "Save All",
             Self::Exit => "Exit",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
@@ -213,7 +223,8 @@ impl MenuCommand {
         match self {
             Self::NewLevel(_) => icons::FILE_PLUS,
             Self::SaveLevel => icons::FLOPPY_DISK,
-            Self::SaveLevelAs => "",
+            Self::SaveLevelAs | Self::SaveData => "",
+            Self::SaveAll => icons::FLOPPY_DISK_BACK,
             Self::Exit => icons::SIGN_OUT,
             Self::Undo => icons::ARROW_U_UP_LEFT,
             Self::Redo => icons::ARROW_U_UP_RIGHT,
@@ -275,10 +286,29 @@ impl MenuCommand {
         keymap.text(Command::Menu(self))
     }
 
+    /// The keys that run it as things are now, as [`shortcut_command`] reads them.
+    pub fn chords_now(self, now: &MenuContext) -> Vec<Chord> {
+        let mut chords = now.keymap.chords(Command::Menu(self));
+        if self == Self::SaveData && now.data.keys {
+            chords.extend(now.keymap.chords(Command::Menu(Self::SaveLevel)));
+        }
+        chords
+    }
+
+    /// Its shortcut as things are now: Save Level's is Save Data File's while its
+    /// tab has the keys.
+    pub fn keys_now(self, now: &MenuContext) -> String {
+        match self {
+            Self::SaveLevel if now.data.keys => String::new(),
+            Self::SaveData if now.data.keys => Self::SaveLevel.shortcut_text(&now.keymap),
+            _ => self.shortcut_text(&now.keymap),
+        }
+    }
+
     /// A toolbar button's tooltip, as Unreal's: its name and shortcut, e.g.
     /// "Save Level (Ctrl+S)"; if it can't run now, why.
     pub fn tooltip(self, now: &MenuContext) -> String {
-        let keys = self.shortcut_text(&now.keymap);
+        let keys = self.keys_now(now);
         let (label, _) = self.shown(now);
         let name = if keys.is_empty() { label.to_owned() } else { format!("{label} ({keys})") };
         match self.why_not(now) {
@@ -306,6 +336,14 @@ impl MenuCommand {
             NewLevel(_) | Exit | Play | Simulate | Stop | Pause | Step | Detach | ProjectSettings | Preferences | HotReload | BuildCpp | CancelBuild | NewCppClass
             | OpenCppProject => None,
             KeepChanges => (now.selected == 0).then_some("Nothing is selected"),
+            // Data files are the game's, not the level's: they can be edited and saved
+            // while playing.
+            SaveData if now.data.shown.is_none() => Some("No data file is open"),
+            SaveData => (!now.data.can_save).then_some("It has no unsaved changes"),
+            SaveAll if !now.data.unsaved.is_empty() => None,
+            SaveAll if !now.level_unsaved => Some("Nothing unsaved"),
+            Undo if now.data.keys => now.undo.is_none().then_some("Nothing to undo"),
+            Redo if now.data.keys => now.redo.is_none().then_some("Nothing to redo"),
             // Looking at the game from outside it, what's playing can be selected.
             SelectAll | InvertSelection if now.detached => None,
             DeselectAll if now.detached && now.selected > 0 => None,
@@ -339,6 +377,11 @@ pub struct MenuContext {
     pub redo: Option<String>,
     /// The Content Browser has the keys: Delete, Ctrl+D, F2... are its own.
     pub content_keys: bool,
+    /// The open data files; while their tab has the keys, `undo` and `redo` above are
+    /// the shown one's.
+    pub data: DataNow,
+    /// The level has unsaved changes.
+    pub level_unsaved: bool,
     /// A menu or popup was open last frame: Esc and the keys were its.
     pub menu_open: bool,
     /// An object picker's eyedropper was on last frame, or the colour picker
@@ -367,6 +410,11 @@ pub struct MenuContext {
 
 impl MenuContext {
     pub fn new(playing: bool, state: &EditorState, history: &EditorHistory, keymap: &Keymap) -> Self {
+        let data = state.data.now();
+        let (undo, redo) = match data.keys {
+            true => (data.undo.clone(), data.redo.clone()),
+            false => (history.next_label(HistoryRequest::Undo).map(str::to_owned), history.next_label(HistoryRequest::Redo).map(str::to_owned)),
+        };
         Self {
             keymap: keymap.clone(),
             playing,
@@ -374,8 +422,10 @@ impl MenuContext {
             detached: false,
             simulating: false,
             selected: state.selected.all().len(),
-            undo: history.next_label(HistoryRequest::Undo).map(str::to_owned),
-            redo: history.next_label(HistoryRequest::Redo).map(str::to_owned),
+            undo,
+            redo,
+            data,
+            level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
             picking: state.eyedropper_on || state.colour_picker.escape,
@@ -426,6 +476,10 @@ pub fn entries(menu: Menu) -> Vec<Entry> {
             Submenu(icons::FOLDER_OPEN, "Open Level", vec![LevelList]),
             Command(C::SaveLevel),
             Command(C::SaveLevelAs),
+            Separator,
+            Heading("SAVE"),
+            Command(C::SaveData),
+            Command(C::SaveAll),
             Separator,
             Command(C::Exit),
         ],
@@ -509,7 +563,9 @@ pub fn commands_in(entries: &[Entry]) -> Vec<MenuCommand> {
 /// commands on the selection wait while the Content Browser has the keys (its
 /// Delete, Ctrl+D, F2 are for its files), but Undo, Save... work wherever. Two
 /// commands share a key only if they never run at the same time (Esc: Unselect
-/// All while editing, Stop while playing).
+/// All while editing, Stop while playing). Save Level's are the shown data file's
+/// while its tab has the keys, also with nothing to save (then that's said, rather than
+/// the level saved or the game told); the level's selection then waits as for Assets.
 pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Option<MenuCommand> {
     if now.menu_open || now.flying {
         return None;
@@ -518,12 +574,15 @@ pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Optio
     if now.picking && keys.just_pressed(KeyCode::Escape) {
         return None;
     }
+    if now.data.keys && now.keymap.pressed(Command::Menu(MenuCommand::SaveLevel), keys) {
+        return Some(MenuCommand::SaveData);
+    }
     MenuCommand::ALL
         .into_iter()
         .filter(|c| c.why_not(now).is_none())
         // Esc is Stop's while playing, also where Deselect All can run (detached).
         .filter(|c| !(now.playing && *c == MenuCommand::DeselectAll))
-        .filter(|c| !(now.content_keys && c.acts_on_selection()))
+        .filter(|c| !((now.content_keys || now.data.keys) && c.acts_on_selection()))
         .find(|c| now.keymap.pressed(Command::Menu(*c), keys))
 }
 
@@ -578,7 +637,7 @@ pub fn command_line(ui: &mut egui::Ui, command: MenuCommand, now: &MenuContext) 
         None => words.to_owned(),
     };
     let why_not = command.why_not(now);
-    let keys = command.shortcut_text(&now.keymap);
+    let keys = command.keys_now(now);
     theme::menu_line(ui, icon, &label, &keys, why_not.is_none(), why_not.unwrap_or("")).clicked()
 }
 
@@ -658,12 +717,18 @@ pub fn run(world: &mut World, command: MenuCommand) {
     use MenuCommand::*;
     // The colour picker open: Undo takes back its colour first, a save keeps
     // it first; the command runs once it has ended (`end_colour_picker`).
-    if let Some(end) = crate::colour_picker::ends_before(command) {
+    let data_keys = world.resource::<EditorState>().data.now().keys;
+    if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !(data_keys && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
         if state.colour_picker.open {
             state.colour_picker.then = Some((end, command));
             return;
         }
+    }
+    // Run from a menu while the Data File tab has the keys: the level's from here on, so
+    // the next Undo takes this back, not the data file's last change.
+    if command.acts_on_selection() {
+        world.resource_mut::<EditorState>().data.lose_keys();
     }
     let selected = world.resource::<EditorState>().selected.all().to_vec();
     let leave = |world: &mut World, to: Leave| world.resource_mut::<EditorState>().leaving = Some(Leaving::new(to));
@@ -682,7 +747,16 @@ pub fn run(world: &mut World, command: MenuCommand) {
             let current = world.resource::<CurrentLevel>().clone();
             open_save_as(&mut world.resource_mut::<EditorState>(), &current);
         }
+        SaveData => data_assets::save_shown(world),
+        SaveAll => {
+            let level = world.resource::<EditorHistory>().unsaved() && !crate::details::is_playing(world);
+            if level {
+                run(world, SaveLevel);
+            }
+            data_assets::save_all(world);
+        }
         Exit => leave(world, Leave::Exit),
+        Undo | Redo if data_keys => data_assets::undo_or_redo(world, command == Redo),
         Undo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo),
         Redo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Redo),
         Duplicate => crate::outliner::duplicate(world, &selected),
@@ -789,7 +863,7 @@ pub fn menu_shortcuts(
     let Some(command) = shortcut_command(&keys, &now) else { return };
     // Undo waits while something is being dragged, so a whole drag is one step.
     // (With the colour picker open, it ends the pick first: `run`.)
-    if matches!(command, MenuCommand::Undo | MenuCommand::Redo) && history.busy() {
+    if matches!(command, MenuCommand::Undo | MenuCommand::Redo) && history.busy() && !now.data.keys {
         return;
     }
     commands.queue(move |world: &mut World| run(world, command));
@@ -845,7 +919,7 @@ mod tests {
     fn each_menu_has_its_lines_in_unreals_order() {
         use MenuCommand as C;
         let lines = |menu| commands_in(&entries(menu));
-        assert_eq!(lines(Menu::File), [C::NewLevel(Template::Empty), C::NewLevel(Template::Demo), C::SaveLevel, C::SaveLevelAs, C::Exit]);
+        assert_eq!(lines(Menu::File), [C::NewLevel(Template::Empty), C::NewLevel(Template::Demo), C::SaveLevel, C::SaveLevelAs, C::SaveData, C::SaveAll, C::Exit]);
         assert_eq!(lines(Menu::Edit), [C::Undo, C::Redo, C::Duplicate, C::Delete, C::Play, C::ResetGameWindow, C::Simulate, C::Pause, C::Step, C::Detach, C::KeepChanges, C::Stop, C::Preferences, C::ProjectSettings]);
         assert_eq!(lines(Menu::Build), [C::BakeLighting, C::BuildCpp, C::CancelBuild, C::HotReload]);
         assert_eq!(lines(Menu::Select), [C::SelectAll, C::DeselectAll, C::InvertSelection]);
@@ -875,6 +949,7 @@ mod tests {
         assert_eq!(text(C::NewLevel(Template::Empty)), "Ctrl+N");
         assert_eq!(text(C::SaveLevel), "Ctrl+S");
         assert_eq!(text(C::SaveLevelAs), "Ctrl+Alt+S");
+        assert_eq!((text(C::SaveAll), text(C::SaveData)), ("Ctrl+Shift+S".into(), String::new()), "its tab's are Save Level's");
         assert_eq!(text(C::Undo), "Ctrl+Z");
         assert_eq!(text(C::Redo), "Ctrl+Y");
         assert_eq!(text(C::Duplicate), "Ctrl+D");
@@ -912,7 +987,7 @@ mod tests {
 
     #[test]
     fn each_shortcut_runs_the_command_its_menu_line_shows() {
-        let now = MenuContext { selected: 1, undo: Some("Move".into()), redo: Some("Move".into()), can_build: true, ..default() };
+        let now = MenuContext { selected: 1, undo: Some("Move".into()), redo: Some("Move".into()), can_build: true, level_unsaved: true, ..default() };
         let playing = MenuContext { playing: true, ..now.clone() };
         for command in MenuCommand::ALL {
             let now = if matches!(command, MenuCommand::Stop | MenuCommand::Pause | MenuCommand::Detach | MenuCommand::KeepChanges) { &playing } else { &now };
@@ -969,7 +1044,7 @@ mod tests {
 
     #[test]
     fn while_flying_the_keys_are_the_cameras() {
-        use crate::shortcuts::{Chord, Fly};
+        use crate::shortcuts::Fly;
         // Delete on Q (no warning: flying keys only clash with flying keys).
         let mut keymap = Keymap::default();
         keymap.set(Command::Menu(MenuCommand::Delete), vec![Chord::key(KeyCode::KeyQ)]);

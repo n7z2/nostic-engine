@@ -27,7 +27,7 @@
 //! a widget with an id of its own (a colour swatch, an array) takes it through
 //! [`scoped`], so the two copies of a row don't share one.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use bevy::prelude::*;
@@ -143,6 +143,11 @@ pub fn class_group(class: &str) -> String {
     format!("Game Class > {class}")
 }
 
+/// The section key of a data asset's fields: pinned for every one of its kind.
+pub fn data_group(kind: &str) -> String {
+    format!("Data > {kind}")
+}
+
 /// Kept in egui's memory between frames.
 #[derive(Clone, Default)]
 struct Filter {
@@ -162,6 +167,9 @@ struct Filter {
     /// The rows shown this frame and the last, as (section, name).
     shown: HashSet<(String, String)>,
     shown_before: HashSet<(String, String)>,
+    /// The panel being drawn, and what each other showed when it was drawn last.
+    panel: &'static str,
+    shown_in: HashMap<&'static str, HashSet<(String, String)>>,
 }
 
 const STATE: &str = "properties view filter";
@@ -172,13 +180,22 @@ fn with<R>(ctx: &egui::Context, f: impl FnOnce(&mut Filter) -> R) -> R {
 
 /// Before Details' sections are drawn: whether only rows that differ from
 /// their default show, and which rows are favourites.
+#[cfg(test)]
 pub fn begin(ctx: &egui::Context, options: &DetailsViewOptions) {
+    begin_in(ctx, "", options);
+}
+
+/// [`begin`] for another `panel` with such sections ("" is Properties), which may
+/// be drawn in the same frame.
+pub fn begin_in(ctx: &egui::Context, panel: &'static str, options: &DetailsViewOptions) {
     with(ctx, |f| {
+        f.panel = panel;
         f.active = true;
         f.on = options.only_modified;
         f.favourites.clone_from(&options.favourites);
         f.favourites_pass = false;
-        f.shown_before = std::mem::take(&mut f.shown);
+        f.shown.clear();
+        f.shown_before = f.shown_in.remove(panel).unwrap_or_default();
         f.section.clear();
         f.counting = None;
     });
@@ -192,6 +209,8 @@ pub fn end(ctx: &egui::Context, options: &mut DetailsViewOptions) {
         f.on = false;
         f.favourites_pass = false;
         f.counting = None;
+        let shown = std::mem::take(&mut f.shown);
+        f.shown_in.insert(f.panel, shown);
         options.favourites.clone_from(&f.favourites);
     });
 }

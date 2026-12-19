@@ -163,6 +163,7 @@ fn recover(world: &mut World) {
     world.resource_mut::<EditorHistory>().opens_unsaved = true;
     let mut state = world.resource_mut::<EditorState>();
     state.selected.clear();
+    state.data.lose_keys();
     state.toasts.success(recovered);
 }
 

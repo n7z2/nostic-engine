@@ -5,10 +5,12 @@
 //! and the differences to the others that are selected. So a new setting needs a
 //! line in [`LevelObjectData`], a widget here and a line in [`copy_changes_to`].
 
+use std::collections::BTreeMap;
+
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{display_name, set_part_transform, FieldKind, StopSet},
+    actor::{display_name, set_part_transform, FieldKind, FieldList, StopSet},
     anim::SkeletonBakeJob,
     level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, TransformData},
     look::{SwayProblem, TextureLayersProblem},
@@ -35,7 +37,7 @@ use crate::{
     asset_picker::{asset_picker, asset_picker_text, Choice, Library},
     colour_picker,
     object_picker::{object_picker, Candidate, ObjectChoice, PickerScene},
-    content::ContentKind,
+    content::{Content, ContentKind},
     details_view,
     history::rebuild_object,
     live_move,
@@ -53,7 +55,7 @@ use crate::{
 
 /// Files to choose from.
 #[derive(Default)]
-struct Files<'w> {
+pub(crate) struct Files<'w> {
     sounds: Vec<String>,
     textures: Vec<String>,
     videos: Vec<String>,
@@ -74,7 +76,7 @@ struct Files<'w> {
     /// fields that name an object.
     objects: Vec<(Candidate, String)>,
     /// The Content Browser's selection and thumbnails, for asset pickers.
-    library: Library<'w>,
+    pub library: Library<'w>,
     /// The level's selection and the eyedropper, for object pickers.
     scene: PickerScene,
     /// The trigger filters a collision volume's Triggered By can choose: the
@@ -100,6 +102,20 @@ fn trigger_filters(project: Option<&ProjectSettings>) -> Vec<TriggerFilter> {
 }
 
 impl Files<'_> {
+    /// The assets there are, for a class's or a data asset's pickers.
+    pub fn assets(content: &mut Content) -> Self {
+        Self {
+            sounds: content.sounds(),
+            textures: content.files_of(ContentKind::Image),
+            videos: content.files_of(ContentKind::Video),
+            models: content.files_of(ContentKind::Model),
+            shaders: content.files_of(ContentKind::Shader),
+            prefabs: content.files_of(ContentKind::Prefab),
+            data: content.data_assets(),
+            ..default()
+        }
+    }
+
     /// The files of `kind` to choose from.
     fn of_kind(&self, kind: ContentKind) -> &[String] {
         match kind {
@@ -117,7 +133,7 @@ impl Files<'_> {
         let files = self.of_kind(kind);
         // A model always has a file.
         let required = kind == ContentKind::Model;
-        asset_picker(ui, id, chosen, Choice { kind, none, files, required }, &self.library, commands);
+        asset_picker(ui, id, chosen, Choice { kind, none, files, required, data_kind: "" }, &self.library, commands);
     }
 
     fn sound_picker(&self, ui: &mut egui::Ui, id: &str, sound: &mut String, commands: &mut Commands) -> bool {
@@ -136,7 +152,7 @@ impl Files<'_> {
             AssetKind::Shader => ContentKind::Shader,
             AssetKind::Prefab => ContentKind::Prefab,
         };
-        let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false };
+        let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
     }
 
@@ -145,7 +161,7 @@ impl Files<'_> {
     /// `kind` of "" (one the game doesn't list). Gives true if it changed.
     fn class_data_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, kind: &str, commands: &mut Commands) -> bool {
         let files: Vec<String> = self.data.iter().filter(|(_, of)| !kind.is_empty() && of == kind).map(|(path, _)| path.clone()).collect();
-        let choice = Choice { kind: ContentKind::Data, none: "None", files: &files, required: false };
+        let choice = Choice { kind: ContentKind::Data, none: "None", files: &files, required: false, data_kind: kind };
         asset_picker_text(ui, &format!("data {id}"), path, choice, &self.library, commands)
     }
 
@@ -230,16 +246,7 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     let mut state = world.resource_mut::<EditorState>();
     let mut find = std::mem::take(&mut state.details_search);
     let content = &mut state.content;
-    let mut files = Files {
-        sounds: content.sounds(),
-        textures: content.files_of(ContentKind::Image),
-        videos: content.files_of(ContentKind::Video),
-        models: content.files_of(ContentKind::Model),
-        shaders: content.files_of(ContentKind::Shader),
-        prefabs: content.files_of(ContentKind::Prefab),
-        data: content.data_assets(),
-        ..default()
-    };
+    let mut files = Files::assets(content);
     let in_browser = content.selected().map(str::to_owned);
     // What the eyedropper picked is given to its picker now (it's ended
     // elsewhere: `object_picker::end_eyedropper`).
@@ -303,34 +310,9 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
         if playing {
             crate::keep::note(ui, world, entity);
         }
-        // As Unreal's: the search box, and at its right the settings button.
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                details_view::settings_button(ui, &mut options.only_modified);
-                theme::search_field(ui, &mut find, "Search settings", f32::INFINITY);
-            });
-        });
-        ui.add_space(2.0);
-        details_view::begin(ui.ctx(), &options);
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let find = find.trim().to_lowercase();
-            let classes = world.resource::<ActorRegistry>();
-            let mut all = |panel: &mut Panel| all_sections(panel, object, entity, world, classes, &mut commands);
-            // Unreal's Favorites, at the top: the favourite rows, still in their
-            // own sections too.
-            if details_view::has_favourites(ui.ctx()) {
-                in_proportion |= favourites(ui, &find, &files, &mut all);
-            }
-            let mut panel = Panel { ui, find: find.clone(), files: &files, shown: 0, pass: Pass::Sections };
-            in_proportion |= all(&mut panel);
-            match (panel.shown, find.is_empty(), options.only_modified) {
-                (0, false, false) => drop(ui.weak("No setting with that name")),
-                (0, false, true) => drop(ui.weak("No changed setting with that name (Only Changed Settings is on)")),
-                (0, true, _) => drop(ui.weak("No setting differs from its default")),
-                _ => {}
-            }
-        });
-        details_view::end(ui.ctx(), &mut options);
+        let classes = world.resource::<ActorRegistry>();
+        let mut all = |panel: &mut Panel| all_sections(panel, object, entity, world, classes, &mut commands);
+        in_proportion = settings(ui, "", &mut find, &mut options, &files, &mut all);
     };
     draw(ui);
     drop(files);
@@ -618,7 +600,7 @@ fn slider<'a>(ui: &egui::Ui, value: &'a mut f32, range: std::ops::RangeInclusive
 /// shader's picker (its weight and settings are rows under it,
 /// [`effect_settings`]). Another shader starts at its own defaults.
 fn effect_row(ui: &mut egui::Ui, id: egui::Id, effect: &mut ScreenEffect, files: &Files, commands: &mut Commands) {
-    let choice = Choice { kind: ContentKind::Shader, none: "None", files: &files.shaders, required: false };
+    let choice = Choice { kind: ContentKind::Shader, none: "None", files: &files.shaders, required: false, data_kind: "" };
     let before = effect.shader.clone();
     asset_picker_text(ui, &format!("shader {}", id.short_debug_format()), &mut effect.shader, choice, &files.library, commands);
     // The element's row pastes a whole element, not only a shader.
@@ -960,6 +942,47 @@ fn class_objects(world: &mut World) -> Vec<(Candidate, String)> {
     found
 }
 
+/// The search box and the view options over the sections `all` draws, scrolled, with
+/// the pinned rows at their top: Properties', and those of another `panel` with such
+/// sections (Data Asset). Gives whether `all` did.
+pub(crate) fn settings(
+    ui: &mut egui::Ui,
+    panel: &'static str,
+    find: &mut String,
+    options: &mut details_view::DetailsViewOptions,
+    files: &Files,
+    all: &mut impl FnMut(&mut Panel) -> bool,
+) -> bool {
+    let mut any = false;
+    // As Unreal's: the search box, and at its right the settings button.
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            details_view::settings_button(ui, &mut options.only_modified);
+            theme::search_field(ui, find, "Search settings", f32::INFINITY);
+        });
+    });
+    ui.add_space(2.0);
+    details_view::begin_in(ui.ctx(), panel, options);
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let find = find.trim().to_lowercase();
+        // Unreal's Favorites, at the top: the favourite rows, still in their
+        // own sections too.
+        if details_view::has_favourites(ui.ctx()) {
+            any |= favourites(ui, &find, files, all);
+        }
+        let mut panel = Panel { ui, find: find.clone(), files, shown: 0, pass: Pass::Sections };
+        any |= all(&mut panel);
+        match (panel.shown, find.is_empty(), options.only_modified) {
+            (0, false, false) => drop(ui.weak("No setting with that name")),
+            (0, false, true) => drop(ui.weak("No changed setting with that name (Only Changed Settings is on)")),
+            (0, true, _) => drop(ui.weak("No setting differs from its default")),
+            _ => {}
+        }
+    });
+    details_view::end(ui.ctx(), options);
+    any
+}
+
 /// Ready-made settings for [`PhysicsProp`]: friction, bounciness, kilograms per
 /// cubic metre.
 const STUFF: [(&str, f32, f32, f32); 6] = [
@@ -971,7 +994,7 @@ const STUFF: [(&str, f32, f32, f32); 6] = [
     ("Ice", 0.03, 0.05, 900.0),
 ];
 
-struct Panel<'a, 'w> {
+pub(crate) struct Panel<'a, 'w> {
     ui: &'a mut egui::Ui,
     /// Only sections with this in their name or words, lowercase.
     find: String,
@@ -983,7 +1006,7 @@ struct Panel<'a, 'w> {
 
 /// What [`Panel`]'s sections are drawn for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Pass {
+pub(crate) enum Pass {
     /// Each with its title and rows.
     Sections,
     /// In Details' Favorites section: only their favourite rows, without
@@ -1050,7 +1073,7 @@ impl Panel<'_, '_> {
     /// Properties on, or for the Favorites section, `add` is first run unseen
     /// to find whether a row of it shows (`details_view::section_shows`), so it
     /// may run several times in a frame.
-    fn section(&mut self, title: &str, words: &str, mut add: impl FnMut(&mut egui::Ui, &Files<'_>)) {
+    pub(crate) fn section(&mut self, title: &str, words: &str, mut add: impl FnMut(&mut egui::Ui, &Files<'_>)) {
         if !self.find.is_empty() && !title.to_lowercase().contains(&self.find) && !words.contains(&self.find) {
             return;
         }
@@ -2113,6 +2136,20 @@ impl Panel<'_, '_> {
         });
     }
 
+    /// A data asset's values, in a section called as their `kind` of data: the rows a
+    /// class's settings have. The search finds a row by its name; by the kind's, all.
+    pub(crate) fn data(&mut self, (kind, fields): (&str, &FieldList), values: &mut BTreeMap<String, Value>, of: egui::Id, commands: &mut Commands) {
+        let find = if kind.to_lowercase().contains(&self.find) { String::new() } else { self.find.clone() };
+        let words: Vec<String> = fields.defaults.iter().map(|(name, _)| search_words(fields, name)).collect();
+        self.section(kind, &words.join("\n"), |ui, files| {
+            details_view::set_group(ui.ctx(), &details_view::data_group(kind));
+            field_rows(ui, fields, values, of, &find, files, commands);
+            if fields.defaults.is_empty() && details_view::shows_extras(ui) {
+                note(ui, "This kind of data has no settings.");
+            }
+        });
+    }
+
     fn animation(&mut self, object: &mut LevelObjectData, world: &World, entity: Entity, commands: &mut Commands) {
         let Some(library) = world.get::<AnimationLibrary>(entity) else { return };
         let ObjectKind::Model { autoplay, .. } = &mut object.kind else { return };
@@ -2553,19 +2590,42 @@ fn actor_settings(
         );
         return;
     };
+    field_rows(ui, &class.fields, &mut actor.fields, of, "", files, commands);
+}
+
+/// What a field's row is found by: its name as shown and as in the code, lowercase.
+fn search_words(class: &FieldList, name: &str) -> String {
+    format!("{}\n{}", class.display_name(name), name).to_lowercase()
+}
+
+/// The rows of `class`'s fields, a class's or a kind of data's, over their `values`
+/// (only those that differ from the defaults are kept there); only the rows `find`
+/// (lowercase) finds, all with "".
+fn field_rows(
+    ui: &mut egui::Ui,
+    class: &FieldList,
+    values: &mut BTreeMap<String, Value>,
+    of: egui::Id,
+    find: &str,
+    files: &Files,
+    commands: &mut Commands,
+) {
     // One grid, so the names line up: name, value, reset arrow. An array's rows
     // fill the first two columns, its boxes as wide as a text field's, so the
     // reset arrows of the other fields stay on the panel.
     egui::Grid::new("actor_fields").num_columns(3).show(ui, |ui| {
         for (name, default) in &class.defaults {
+            if !find.is_empty() && !search_words(class, name).contains(find) {
+                continue;
+            }
             let info = class.info(name);
             // Unreal's EditCondition: greyed out, or with EditConditionHides
             // not shown, while the field it names isn't on.
-            let enabled = class.can_edit(name, actor);
+            let enabled = class.editable(name, values);
             if !enabled && info.edit_condition_hides {
                 continue;
             }
-            let mut value = actor.fields.get(name).unwrap_or(default).clone();
+            let mut value = values.get(name).unwrap_or(default).clone();
             // As Unreal shows a property's name (`signed_by` is "Signed By"), or
             // as the class says (`DisplayName`).
             let shown_name = class.display_name(name);
@@ -2578,14 +2638,14 @@ fn actor_settings(
                 let field = ClassArray { label, kind: *kind, object_class };
                 match class_array(ui, field, &value, default, files, commands) {
                     // Only what differs from the default is stored.
-                    Some(value) if value == *default => drop(actor.fields.remove(name)),
-                    Some(value) => drop(actor.fields.insert(name.clone(), value)),
+                    Some(value) if value == *default => drop(values.remove(name)),
+                    Some(value) => drop(values.insert(name.clone(), value)),
                     None => {}
                 }
                 continue;
             }
             if let Some(object_class) = class.objects.get(name) {
-                class_object(ui, ClassObject { label, class: object_class }, actor, default, files, commands);
+                class_object(ui, ClassObject { label, class: object_class }, values, default, files, commands);
                 continue;
             }
             let label = label.show(ui);
@@ -2599,7 +2659,14 @@ fn actor_settings(
                     }
                     Value::String(text) => match info.asset {
                         Some(kind) => ui.push_id(of.with(name), |ui| files.class_asset_picker(ui, name, text, kind, commands)).inner,
-                        None => ui.add(egui::TextEdit::singleline(text).desired_width(CLASS_TEXT_WIDTH)).changed(),
+                        None => {
+                            // As wide also where all the other boxes of the column are narrower.
+                            let sized = |ui: &mut egui::Ui| {
+                                ui.set_width(CLASS_TEXT_WIDTH);
+                                ui.add(egui::TextEdit::singleline(text).desired_width(CLASS_TEXT_WIDTH)).changed()
+                            };
+                            ui.scope(sized).inner
+                        }
                     },
                     Value::Number(number) => {
                         // Keep whole numbers whole: the field may be an integer.
@@ -2627,17 +2694,17 @@ fn actor_settings(
                 })
             });
             if changed {
-                actor.fields.insert(name.clone(), value);
+                values.insert(name.clone(), value);
             }
-            if enabled && actor.fields.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
-                actor.fields.remove(name);
+            if enabled && values.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+                values.remove(name);
             }
             ui.end_row();
-            let current = actor.fields.get(name).unwrap_or(default).clone();
+            let current = values.get(name).unwrap_or(default).clone();
             match class_field_menu(ui, &shown_name, row_rect(ui, label.rect), &current, default, enabled, info) {
                 // Only what differs from the default is stored.
-                Some(value) if value == *default => drop(actor.fields.remove(name)),
-                Some(value) => drop(actor.fields.insert(name.clone(), value)),
+                Some(value) if value == *default => drop(values.remove(name)),
+                Some(value) => drop(values.insert(name.clone(), value)),
                 None => {}
             }
         }
@@ -2822,36 +2889,36 @@ struct ClassObject<'a> {
 /// a `nos::Entity` in C++; Unreal's `TObjectPtr<AActor>`): an object picker over
 /// the level's objects of its class, its reset arrow and its right-click menu,
 /// whose value is the object's name or none as TV > Camera's. The name is kept
-/// in `actor` only where it differs from the default.
-fn class_object(ui: &mut egui::Ui, field: ClassObject, actor: &mut ActorData, default: &Value, files: &Files, commands: &mut Commands) {
+/// in `values` only where it differs from the default.
+fn class_object(ui: &mut egui::Ui, field: ClassObject, values: &mut BTreeMap<String, Value>, default: &Value, files: &Files, commands: &mut Commands) {
     let ClassLabel { of, name, text, enabled, .. } = field.label;
     // As TV > Camera's: the name, or none for "".
     let chosen_in = |value: &Value| Option::<String>::from_value(value).flatten();
     let default_chosen = chosen_in(default);
-    let store = |actor: &mut ActorData, chosen: Option<String>| {
+    let store = |values: &mut BTreeMap<String, Value>, chosen: Option<String>| {
         if chosen == default_chosen {
-            actor.fields.remove(name);
+            values.remove(name);
         } else {
-            actor.fields.insert(name.to_owned(), chosen.value());
+            values.insert(name.to_owned(), chosen.value());
         }
     };
     let label = field.label.show(ui);
-    let mut chosen = chosen_in(actor.fields.get(name).unwrap_or(default));
+    let mut chosen = chosen_in(values.get(name).unwrap_or(default));
     // Its id is the object's and the field's.
     let id = class_array_id(name);
     let changed = greyed_unless(ui, enabled, |ui| ui.push_id(of.with(name), |ui| files.class_object_picker(ui, &id, &mut chosen, field.class, commands)).inner);
     if changed {
-        store(actor, chosen);
+        store(values, chosen);
     }
-    if enabled && actor.fields.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
-        actor.fields.remove(name);
+    if enabled && values.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+        values.remove(name);
     }
     ui.end_row();
     // Copied and pasted as TV > Camera's: `Some("…")` or `None`.
-    let current = chosen_in(actor.fields.get(name).unwrap_or(default));
+    let current = chosen_in(values.get(name).unwrap_or(default));
     let rect = row_rect(ui, label.rect);
     if let Some(pasted) = property_menu::row(ui, text, rect, &current, Some(&default_chosen.clone()), enabled) {
-        store(actor, pasted);
+        store(values, pasted);
     }
 }
 
@@ -2905,7 +2972,7 @@ fn class_array(ui: &mut egui::Ui, field: ClassArray, value: &Value, default: &Va
         FieldKind::Bool => typed_array(ui, row(&id, field.label, false), value, default, |ui, _, on: &mut bool| drop(ui.checkbox(on, ""))),
         FieldKind::Text => match info.asset {
             Some(kind) => typed_array(ui, row(&id, field.label, String::new()), value, default, |ui, id, path: &mut String| {
-                files.class_asset_picker(ui, &format!("{name} {id:?}"), path, kind, commands);
+                beside_resets(ui, |ui| files.class_asset_picker(ui, &format!("{name} {id:?}"), path, kind, commands));
             }),
             None => typed_array(ui, row(&id, field.label, String::new()), value, default, |ui, id, text: &mut String| {
                 // As wide as a class's text field: the grid's third column (the
@@ -2914,14 +2981,25 @@ fn class_array(ui: &mut egui::Ui, field: ClassArray, value: &Value, default: &Va
             }),
         },
         FieldKind::Data => typed_array(ui, row(&id, field.label, String::new()), value, default, |ui, id, path: &mut String| {
-            files.class_data_picker(ui, &format!("{name} {id:?}"), path, field.object_class, commands);
+            beside_resets(ui, |ui| files.class_data_picker(ui, &format!("{name} {id:?}"), path, field.object_class, commands));
         }),
         // Unreal's TArray<TObjectPtr<AActor>>: an object picker per element,
         // each its own (its eyedropper picks for that element).
         FieldKind::Object => typed_array(ui, row(&id, field.label, None), value, default, |ui, id, chosen: &mut Option<String>| {
-            files.class_object_picker(ui, &format!("{} {id:?}", class_array_id(name)), chosen, field.object_class, commands);
+            beside_resets(ui, |ui| files.class_object_picker(ui, &format!("{} {id:?}", class_array_id(name)), chosen, field.object_class, commands));
         }),
     }
+}
+
+/// Draws a picker in an array's row, which has no reset arrow of its own, as narrow as
+/// the other fields' are: theirs stay on the panel beside it (a picker fills what it
+/// sees of its row).
+fn beside_resets(ui: &mut egui::Ui, picker: impl FnOnce(&mut egui::Ui) -> bool) {
+    let clip = ui.clip_rect();
+    let resets = RESET_ROOM + ui.spacing().item_spacing.x + theme::PANEL_MARGIN as f32;
+    ui.set_clip_rect(clip.with_max_x((clip.right() - resets).max(ui.cursor().min.x)));
+    picker(ui);
+    ui.set_clip_rect(clip);
 }
 
 /// [`class_array`] for one kind of element, `T` (what `value` and `default`

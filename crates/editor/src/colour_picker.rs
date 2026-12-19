@@ -1010,7 +1010,7 @@ pub fn ends_before(command: MenuCommand) -> Option<End> {
     use MenuCommand::*;
     match command {
         Undo | Redo => Some(End::Cancel),
-        SaveLevel | SaveLevelAs | KeepChanges => Some(End::Ok),
+        SaveLevel | SaveLevelAs | SaveAll | KeepChanges => Some(End::Ok),
         _ => None,
     }
 }

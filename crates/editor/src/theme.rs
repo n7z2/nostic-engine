@@ -570,6 +570,20 @@ pub fn drag_label(ui: &egui::Ui, icon: &str, text: &str) {
         });
 }
 
+/// Why what's dragged can't go on `row`, where the mouse is: below it and the
+/// [`drag_label`], so both can be read. Solid at once, not faded in.
+pub fn drag_refused(ui: &egui::Ui, row: egui::Rect, why: &str) {
+    let Some(at) = ui.ctx().pointer_latest_pos() else { return };
+    egui::Area::new("drag_refused".into())
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fade_in(false)
+        .fixed_pos(egui::pos2(row.left(), row.bottom().max(at.y + 44.0) + 4.0))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| ui.colored_label(WARNING, format!("{}  {why}", icons::PROHIBIT)));
+        });
+}
+
 /// Where a menu line's label starts: the icons are in a column before it.
 const ICON_COLUMN: f32 = 28.0;
 

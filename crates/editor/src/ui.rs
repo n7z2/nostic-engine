@@ -10,6 +10,7 @@ use bevy::{
 };
 use bevy_egui::{egui, EguiContexts};
 use nos_engine::{
+    actor::DataRegistry,
     detached_view::{view_detached, ViewDetached},
     game_window::OwnWindow,
     pause::GamePause,
@@ -68,6 +69,8 @@ pub struct EditorState {
     /// brought to the front).
     pub open_tab: Option<EditorTab>,
     pub content: Content,
+    /// The data assets open in their tab.
+    pub data: crate::data_assets::OpenDataAssets,
     /// Notifications in the bottom right corner, as Unreal's toasts (`toast`).
     pub toasts: Toasts,
     /// The toast of Bake Lighting, until the bake reports.
@@ -160,7 +163,8 @@ pub fn leave_level(
         state.leaving = Some(Leaving::new(Leave::Exit));
     }
     let naming = state.show_save_as;
-    let Some(leaving) = &mut state.leaving else { return };
+    let EditorState { leaving, data, .. } = &mut *state;
+    let Some(leaving) = leaving else { return };
     if *mode.get() == EngineMode::Playing {
         // Saving now would save where things were pushed to.
         next_mode.set(EngineMode::Editing);
@@ -175,7 +179,7 @@ pub fn leave_level(
     if leaving.age < 3 {
         return;
     }
-    if history.unsaved() {
+    if !unsaved_in_the_way(&leaving.to, &history, data).is_empty() {
         // Saving failed, or no name was chosen: ask again.
         leaving.saving = false;
         return;
@@ -193,6 +197,23 @@ pub fn leave_level(
     }
     state.leaving = None;
     state.selected.clear();
+    state.data.lose_keys(); // the other level's
+}
+
+/// What going `to` there would lose, by name: the level's changes (""), and the open data
+/// assets' as the editor closes (they stay open when only the level changes).
+fn unsaved_in_the_way(to: &Leave, history: &EditorHistory, data: &crate::data_assets::OpenDataAssets) -> Vec<String> {
+    let data = if matches!(to, Leave::Exit) { data.now().unsaved } else { Vec::new() };
+    history.unsaved().then(String::new).into_iter().chain(data).collect()
+}
+
+/// "Hall, Tape and Key".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// "Save the changes?"
@@ -205,14 +226,17 @@ pub fn ui_unsaved(
 ) {
     let Some(ctx) = contexts.try_ctx_mut() else { return };
     let asking = |l: &Leaving| l.age >= 3 && !l.saving;
-    if !state.leaving.as_ref().is_some_and(asking) || !history.unsaved() {
+    let Some(leaving) = state.leaving.as_ref().filter(|l| asking(l)) else { return };
+    let unsaved = unsaved_in_the_way(&leaving.to, &history, &state.data);
+    if unsaved.is_empty() {
         return;
     }
     let mut answer = None;
     let modal = egui::Modal::new("unsaved".into()).show(ctx, |ui| {
         ui.set_width(340.0);
-        let name = if current.name.is_empty() { "Untitled" } else { &current.name };
-        ui.label(egui::RichText::new(format!("Save the changes to {name}?")).font(theme::bold(15.0)));
+        let level = if current.name.is_empty() { "Untitled" } else { &current.name };
+        let names: Vec<String> = unsaved.iter().map(|name| if name.is_empty() { level.to_owned() } else { name.clone() }).collect();
+        ui.label(egui::RichText::new(format!("Save the changes to {}?", listed(&names))).font(theme::bold(15.0)));
         ui.add_space(4.0);
         ui.label("They're lost if you don't.");
         if let Some(message) = current.message.as_ref().filter(|m| m.starts_with("Save failed")) {
@@ -236,12 +260,24 @@ pub fn ui_unsaved(
     }
     match answer {
         Some(Answer::Save) => {
-            levels.write_batch(save_level(&mut state, &current));
+            if history.unsaved() {
+                levels.write_batch(save_level(&mut state, &current));
+            }
+            if unsaved.iter().any(|name| !name.is_empty()) {
+                for why in state.data.save_all(&assets_root()).1 {
+                    state.toasts.fail(why);
+                }
+            }
             if let Some(leaving) = &mut state.leaving {
                 (leaving.age, leaving.saving) = (0, true);
             }
         }
-        Some(Answer::Discard) => history.forget_changes(),
+        Some(Answer::Discard) => {
+            history.forget_changes();
+            if unsaved.iter().any(|name| !name.is_empty()) {
+                state.data.forget_changes();
+            }
+        }
         Some(Answer::Cancel) => state.leaving = None,
         None => {}
     }
@@ -253,11 +289,13 @@ enum Answer {
     Cancel,
 }
 
-/// Spawns a level object next frame and selects it.
+/// Spawns a level object next frame and selects it; the keys are the level's then.
 pub fn place_object(commands: &mut Commands, data: LevelObjectData) {
     commands.queue(move |world: &mut World| {
         let id = spawn_object(world, &data);
-        world.resource_mut::<EditorState>().selected.set([id]);
+        let state = &mut *world.resource_mut::<EditorState>();
+        state.selected.set([id]);
+        state.data.lose_keys();
     });
 }
 
@@ -482,9 +520,11 @@ pub fn ui_content_browser(
     mut active: ResMut<ActiveSequence>,
     mode: Res<State<EngineMode>>,
     libraries: Option<Res<nos_engine::actor::cpp::CppGameLibraries>>,
+    data: Option<Res<DataRegistry>>,
 ) {
     let editing = *mode.get() == EngineMode::Editing;
     let classes = crate::cpp_classes::library_classes(libraries.as_deref());
+    state.content.data_kinds = data.map(|data| data.0.keys().cloned().collect()).unwrap_or_default();
     content_browser(ui, &mut state, &mut commands, &mut active, (&mut thumbs, &images), editing, classes);
 }
 
@@ -685,7 +725,7 @@ fn take_drop(ui: &egui::Ui, image_rect: egui::Rect) -> Option<(String, egui::Pos
     if !ui.input(|i| i.pointer.any_released()) {
         return None;
     }
-    egui::DragAndDrop::take_payload::<DraggedAsset>(ui.ctx()).map(|asset| (asset.0.clone(), pos))
+    egui::DragAndDrop::take_payload::<DraggedAsset>(ui.ctx()).map(|asset| (asset.path.clone(), pos))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -820,7 +860,7 @@ pub fn ui_viewport(
                 if let Some(pos) = drop_point(ui, image_rect) {
                     theme::drop_mark(ui, image_rect);
                     if let Some(asset) = egui::DragAndDrop::payload::<DraggedAsset>(ui.ctx()) {
-                        let (path, pixel) = (asset.0.clone(), Some(on_target(pos)));
+                        let (path, pixel) = (asset.path.clone(), Some(on_target(pos)));
                         state.dragged_in = Some(Placing { path, pixel, animated: false });
                     }
                 }
@@ -969,7 +1009,7 @@ mod tests {
             let (mut placed, mut moved) = (None, None);
             let _ = ctx.run(input, |ctx| {
                 if drag {
-                    egui::DragAndDrop::set_payload(ctx, DraggedAsset("Meshes/sofa.glb".into()));
+                    egui::DragAndDrop::set_payload(ctx, DraggedAsset { path: "Meshes/sofa.glb".into(), what: "Model".into() });
                 }
                 egui::CentralPanel::default().show(ctx, |ui| placed = take_drop(ui, ui.max_rect()));
                 egui::Area::new("drawer".into())
@@ -978,7 +1018,7 @@ mod tests {
                     .show(ctx, |ui| {
                         ui.set_min_size(drawer.size());
                         let tile = ui.allocate_rect(drawer, egui::Sense::hover());
-                        moved = tile.dnd_release_payload::<DraggedAsset>().map(|a| a.0.clone());
+                        moved = tile.dnd_release_payload::<DraggedAsset>().map(|a| a.path.clone());
                     });
             });
             (placed, moved)

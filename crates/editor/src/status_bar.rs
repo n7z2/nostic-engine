@@ -1,6 +1,6 @@
 //! The status bar along the bottom, as Unreal 5.8's level editor's: on the left
 //! the Asset Tray button (Ctrl+Space); on the right the unsaved count ("1 to
-//! save", Unreal's "1 Unsaved"), which saves the level. Only what this editor can do is on it
+//! save", Unreal's "1 Unsaved"), which saves the level and the open data assets. Only what this editor can do is on it
 //! (what Unreal has and we don't yet, such as the Output Log and the Cmd line:
 //! [EDITOR.md](../../../docs/roadmap/EDITOR.md) 1). What it used to say in
 //! passing (saved, baked, errors) is now said by toasts (`toast`).
@@ -33,16 +33,24 @@ pub struct StatusBar<'a> {
     pub unsaved: bool,
 }
 
-/// Unreal's unsaved count: how many, and its tooltip.
-pub fn unsaved_item(level: &str, unsaved: bool, now: &MenuContext) -> (usize, String) {
-    let count = usize::from(unsaved);
-    let save = MenuCommand::SaveLevel;
-    let tooltip = match (unsaved, save.why_not(now)) {
-        (false, _) => "Nothing unsaved".to_owned(),
-        (true, Some(why)) => format!("{} (level)\n{why}", shown_level(level)),
-        (true, None) => format!("{} (level)\nClick to save it: {}", shown_level(level), save.tooltip(now)),
+/// Unreal's unsaved count: how many (the level and open data assets), its tooltip, and
+/// what saves them.
+pub fn unsaved_item(level: &str, unsaved: bool, now: &MenuContext) -> (usize, String, MenuCommand) {
+    let level = unsaved.then(|| format!("{} (level)", shown_level(level)));
+    let data = now.data.unsaved.iter().map(|name| format!("{name} (data file)"));
+    let names: Vec<String> = level.into_iter().chain(data).collect();
+    let (save, them) = match now.data.unsaved.len() {
+        0 => (MenuCommand::SaveLevel, "it"),
+        1 if !unsaved => (MenuCommand::SaveAll, "it"),
+        _ => (MenuCommand::SaveAll, "them"),
     };
-    (count, tooltip)
+    let tooltip = match save.why_not(now) {
+        _ if names.is_empty() => "Nothing unsaved".to_owned(),
+        Some(why) => format!("{}\n{why}", names.join("\n")),
+        None if now.playing && unsaved => format!("{}\nClick to save the data files (the level not while playing): {}", names.join("\n"), save.tooltip(now)),
+        None => format!("{}\nClick to save {them}: {}", names.join("\n"), save.tooltip(now)),
+    };
+    (names.len(), tooltip, save)
 }
 
 fn shown_level(level: &str) -> &str {
@@ -75,15 +83,15 @@ pub fn draw(ctx: &egui::Context, layout: &mut EditorLayout, now: &MenuContext, b
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Unreal's unsaved count, at the right end.
-                    let (count, tooltip) = unsaved_item(bar.level, bar.unsaved, now);
+                    let (count, tooltip, save) = unsaved_item(bar.level, bar.unsaved, now);
                     let color = if count > 0 { theme::kind::LEVEL } else { theme::TEXT_DIM };
                     let text = egui::RichText::new(format!("{}  {count} to save", icons::FLOPPY_DISK)).size(12.0).color(color);
-                    let enabled = count > 0 && MenuCommand::SaveLevel.why_not(now).is_none();
+                    let enabled = count > 0 && save.why_not(now).is_none();
                     let button = egui::Button::new(text).fill(egui::Color32::TRANSPARENT);
                     let response = ui.add_enabled(enabled, button);
                     let response = if enabled { response.on_hover_text(tooltip) } else { response.on_disabled_hover_text(tooltip) };
                     if response.clicked() {
-                        clicked = Some(MenuCommand::SaveLevel);
+                        clicked = Some(save);
                     }
                 });
             });
@@ -113,13 +121,22 @@ mod tests {
     #[test]
     fn the_unsaved_count_says_what_is_unsaved_and_saves_it() {
         let editing = MenuContext::default();
-        assert_eq!(unsaved_item("Apartment", false, &editing), (0, "Nothing unsaved".into()));
+        assert_eq!(unsaved_item("Apartment", false, &editing), (0, "Nothing unsaved".into(), MenuCommand::SaveLevel));
         assert_eq!(
             unsaved_item("Apartment", true, &editing),
-            (1, "Apartment (level)\nClick to save it: Save Level (Ctrl+S)".into())
+            (1, "Apartment (level)\nClick to save it: Save Level (Ctrl+S)".into(), MenuCommand::SaveLevel)
         );
         let playing = MenuContext { playing: true, ..default() };
-        assert_eq!(unsaved_item("", true, &playing), (1, "Untitled (level)\nNot while playing".into()));
+        assert_eq!(unsaved_item("", true, &playing), (1, "Untitled (level)\nNot while playing".into(), MenuCommand::SaveLevel));
+        // Data assets too, all with Save All.
+        let data = |unsaved: &[&str]| crate::data_assets::DataNow { unsaved: unsaved.iter().map(|name| name.to_string()).collect(), ..default() };
+        let now = MenuContext { data: data(&["Tape"]), ..default() };
+        let one = "Tape (data file)\nClick to save it: Save All (Ctrl+Shift+S)";
+        assert_eq!(unsaved_item("Hall", false, &now), (1, one.into(), MenuCommand::SaveAll));
+        let now = MenuContext { data: data(&["Tape", "Key"]), level_unsaved: true, ..default() };
+        let all = "Hall (level)\nTape (data file)\nKey (data file)\nClick to save them: Save All (Ctrl+Shift+S)";
+        assert_eq!(unsaved_item("Hall", true, &now), (3, all.into(), MenuCommand::SaveAll));
+        assert!(unsaved_item("Hall", true, &MenuContext { playing: true, ..now }).1.contains("the level not while playing"));
     }
 
     #[test]

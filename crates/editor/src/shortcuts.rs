@@ -271,7 +271,7 @@ impl Command {
     pub fn all() -> Vec<Self> {
         use MenuCommand as M;
         let menu = |commands: &[M]| commands.iter().map(|c| Self::Menu(*c)).collect::<Vec<_>>();
-        let mut all = menu(&[M::NewLevel(Template::Empty), M::NewLevel(Template::Demo), M::SaveLevel, M::SaveLevelAs, M::Exit]);
+        let mut all = menu(&[M::NewLevel(Template::Empty), M::NewLevel(Template::Demo), M::SaveLevel, M::SaveLevelAs, M::SaveData, M::SaveAll, M::Exit]);
         all.extend(menu(&[
             M::Undo,
             M::Redo,
@@ -365,7 +365,7 @@ impl Command {
     pub fn group(self) -> Group {
         use MenuCommand as M;
         match self {
-            Self::Menu(M::NewLevel(_) | M::SaveLevel | M::SaveLevelAs | M::Exit) => Group::Level,
+            Self::Menu(M::NewLevel(_) | M::SaveLevel | M::SaveLevelAs | M::SaveData | M::SaveAll | M::Exit) => Group::Level,
             Self::Menu(M::ProjectSettings | M::Preferences) | Self::AssetTray => Group::Windows,
             Self::Menu(M::BakeLighting | M::BuildCpp | M::CancelBuild | M::HotReload | M::NewCppClass | M::OpenCppProject) => Group::Build,
             Self::Menu(M::Play | M::Simulate | M::Pause | M::Step | M::Detach | M::KeepChanges | M::Stop | M::ResetGameWindow) | Self::FreeMouse => Group::Play,
@@ -393,7 +393,9 @@ impl Command {
                 | MenuCommand::BuildCpp
                 | MenuCommand::CancelBuild
                 | MenuCommand::NewCppClass
-                | MenuCommand::OpenCppProject,
+                | MenuCommand::OpenCppProject
+                | MenuCommand::SaveData
+                | MenuCommand::SaveAll,
             ) => {
                 When::Always
             }
@@ -410,6 +412,9 @@ impl Command {
             Self::Menu(M::NewLevel(Template::Empty)) => vec![Chord::ctrl(KeyN)],
             Self::Menu(M::SaveLevel) => vec![Chord::ctrl(KeyS)],
             Self::Menu(M::SaveLevelAs) => vec![Chord::ctrl(KeyS).alt()],
+            // (Save Level's, while its tab has the keys.)
+            Self::Menu(M::SaveData) => vec![],
+            Self::Menu(M::SaveAll) => vec![Chord::ctrl(KeyS).shift()],
             Self::Menu(M::Undo) => vec![Chord::ctrl(KeyZ)],
             Self::Menu(M::Redo) => vec![Chord::ctrl(KeyY), Chord::ctrl(KeyZ).shift()],
             Self::Menu(M::Duplicate) => vec![Chord::ctrl(KeyD)],
@@ -480,6 +485,8 @@ impl Command {
             Self::Menu(M::NewLevel(Template::Demo)) => "NewLevel(Demo)",
             Self::Menu(M::SaveLevel) => "SaveLevel",
             Self::Menu(M::SaveLevelAs) => "SaveLevelAs",
+            Self::Menu(M::SaveData) => "SaveData",
+            Self::Menu(M::SaveAll) => "SaveAll",
             Self::Menu(M::Exit) => "Exit",
             Self::Menu(M::Undo) => "Undo",
             Self::Menu(M::Redo) => "Redo",
@@ -1346,19 +1353,19 @@ mod tests {
         let found = draw(&mut keymap, None, None, "ctrl+d");
         assert!(found.contains("Duplicate") && !found.contains("Save Level"), "{found}");
         assert!(draw(&mut keymap, None, None, "teleport").contains("No shortcut matches"));
-        // The first box of Save Level waits, then takes Ctrl+Shift+S.
+        // The first box of Save Level waits, then takes Ctrl+Shift+X.
         let save = Command::Menu(MenuCommand::SaveLevel);
         let at = KeyBox { context: Command::all().iter().position(|c| *c == save).unwrap(), binding: 0 };
         let waiting = draw(&mut keymap, Some(at), None, "save");
         assert!(waiting.contains("Press keys..."), "{waiting}");
-        draw(&mut keymap, Some(at), Some(Heard::Key("Ctrl+Shift+S".into())), "save");
-        assert_eq!(keymap.text(save), "Ctrl+Shift+S");
+        draw(&mut keymap, Some(at), Some(Heard::Key("Ctrl+Shift+X".into())), "save");
+        assert_eq!(keymap.text(save), "Ctrl+Shift+X");
         // Esc keeps them.
         draw(&mut keymap, Some(at), Some(Heard::Cancel), "save");
-        assert_eq!(keymap.text(save), "Ctrl+Shift+S");
+        assert_eq!(keymap.text(save), "Ctrl+Shift+X");
         // Another's keys: the warning, nothing changed until the person chooses.
         let warned = draw(&mut keymap, Some(at), Some(Heard::Key("Ctrl+D".into())), "save");
         assert!(warned.contains("Ctrl+D is already Duplicate's (Edit).") && warned.contains("Use Here"), "{warned}");
-        assert_eq!(keymap.text(save), "Ctrl+Shift+S");
+        assert_eq!(keymap.text(save), "Ctrl+Shift+X");
     }
 }

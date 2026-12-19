@@ -18,7 +18,7 @@ use std::{
 use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{DataAsset, DATA_EXTENSION},
+    actor::{DataAsset, DataText, DATA_EXTENSION},
     level::{apply_object, object_data, write_safely},
     prelude::*,
     sound::is_sound_file,
@@ -102,7 +102,7 @@ impl ContentKind {
             Self::Video => "Video",
             Self::Sequence => "Sequence",
             Self::Shader => "Shader",
-            Self::Data => "Data Asset",
+            Self::Data => "Data File",
             Self::CppClass => "C++ Class",
             Self::Other => "File",
         }
@@ -155,6 +155,12 @@ pub struct Content {
     pub classes: CppClassList,
     /// C++ Classes is shown: the game has C++ or classes of it.
     show_classes: bool,
+    /// The kinds of data the game has, for New > Data File.
+    pub data_kinds: Vec<String>,
+    /// What's typed in that menu's search box.
+    kind_search: String,
+    /// The data assets with unsaved changes (`data_assets`): marked with a `*`.
+    unsaved: Vec<String>,
 }
 
 /// The Delete from Assets window: what's to go and what uses it.
@@ -188,6 +194,9 @@ impl Default for Content {
             menu_open: None,
             classes: CppClassList::default(),
             show_classes: false,
+            data_kinds: Vec::new(),
+            kind_search: String::new(),
+            unsaved: Vec::new(),
         }
     }
 }
@@ -223,6 +232,10 @@ enum Action {
     ShowOnDisk(PathBuf),
     /// Put this text in the clipboard.
     CopyText(String),
+    /// Make a data asset of this kind in this folder, its name typed next.
+    NewData { folder: String, kind: String },
+    /// Open a data asset (`data_assets`).
+    OpenData(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -313,6 +326,11 @@ impl Content {
         self.naming.is_some() || self.deleting.is_some()
     }
 
+    /// Its files are looked for again when it's drawn next.
+    pub fn look_again(&mut self) {
+        self.scanned = false;
+    }
+
     /// Something asked to be shown (a file just made): the editor shows the
     /// Content Browser (the drawer, or its tab), as Unreal syncs it to a new asset.
     pub fn take_show_request(&mut self) -> bool {
@@ -360,6 +378,19 @@ impl Content {
         data.map(|f| (f.path.clone(), f.data_kind.clone())).collect()
     }
 
+    /// What the file or folder at `path` is, in words ([`DraggedAsset::what`]).
+    fn what_is(&self, path: &str, kind: Option<ContentKind>) -> String {
+        let data_kind = || self.files.iter().find(|f| f.path == path).map_or("", |f| f.data_kind.as_str());
+        match kind {
+            None => "Folder".into(),
+            Some(ContentKind::Data) => match data_kind() {
+                "" => "Data File that can't be read".into(),
+                kind => kind.into(),
+            },
+            Some(kind) => kind.label().into(),
+        }
+    }
+
     /// Sound files, and folders with some in them, for choosing one.
     pub fn sounds(&mut self) -> Vec<String> {
         if !self.scanned {
@@ -374,7 +405,7 @@ impl Content {
         sounds
     }
 
-    fn scan(&mut self, root: &Path) {
+    pub(crate) fn scan(&mut self, root: &Path) {
         fn walk(dir: &Path, at: &str, content: &mut Content) {
             let Ok(entries) = std::fs::read_dir(dir) else { return };
             for entry in entries.flatten() {
@@ -558,15 +589,33 @@ fn copy_name(path: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// Copies a file beside it (Unreal's Duplicate). What it names stays the same:
-/// a copy of a level uses the same models. Gives the copy's path.
-fn duplicate_on_disk(root: &Path, path: &str) -> Result<String, String> {
+/// a copy of a level uses the same models. `unsaved`: what it says with the changes not
+/// saved yet, for the copy to have too. Gives the copy's path.
+fn duplicate_on_disk(root: &Path, path: &str, unsaved: Option<&String>) -> Result<String, String> {
     let source = root.join(path);
     if !source.is_file() {
         return Err(format!("Only files can be duplicated, {path} isn't one"));
     }
     let copy = copy_name(path, |copy| root.join(copy).exists());
-    std::fs::copy(&source, root.join(&copy)).map_err(|e| format!("Can't copy {path}: {e}"))?;
+    match unsaved {
+        Some(text) => write_safely(&root.join(&copy), text)?,
+        None => std::fs::copy(&source, root.join(&copy)).map(drop).map_err(|e| format!("Can't copy {path}: {e}"))?,
+    }
     Ok(copy)
+}
+
+/// Makes a data asset of `kind` in `folder`, all at its defaults, under a name that's
+/// free. Gives its path.
+fn new_data_asset(root: &Path, folder: &str, kind: &str) -> Result<String, String> {
+    if is_fixed(folder) {
+        return Err("Levels, sequences and C++ classes have folders of their own".into());
+    }
+    let first = join(folder, &format!("New {kind}.{DATA_EXTENSION}"));
+    check_name(file_name(&first))?;
+    let taken = |path: &str| root.join(path).exists();
+    let path = if taken(&first) { copy_name(&first, taken) } else { first };
+    DataText::new(kind).save(&root.join(&path)).map_err(|why| format!("Can't create {path}: {why}"))?;
+    Ok(path)
 }
 
 /// The whole path of something in `assets/` on the disk, as Windows writes it.
@@ -614,7 +663,7 @@ fn show_on_disk(full: &Path) -> Result<(), String> {
 
 /// Moves or renames a file or folder of `root`, and corrects what names it: the
 /// files, the open level and the undo steps.
-fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &str) {
+pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &str) {
     let result = move_asset(root, from, to, &NotPaths::of(world));
     if result.is_ok() {
         follow_move(world, from, to);
@@ -650,8 +699,11 @@ fn still_naming(files: &[String], from: &str) -> String {
     format!("Couldn't be written, so still naming {from}: {list}")
 }
 
-/// Corrects the open level and the undo steps after [`move_asset`].
+/// Corrects the open level, the open data assets and the undo steps after [`move_asset`].
 pub fn follow_move(world: &mut World, from: &str, to: &str) {
+    if world.contains_resource::<EditorState>() {
+        crate::data_assets::follow_move(world, from, to);
+    }
     let correct = |path: &mut String| {
         if let Some(new) = after_move(path, from, to) {
             *path = new;
@@ -730,6 +782,12 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
         }
         None => format!("Deleted {path}"),
     });
+    if result.is_ok() {
+        if let Some(to) = replace_with {
+            crate::data_assets::retarget(world, path, to);
+        }
+        crate::data_assets::close_deleted(world, path);
+    }
     let mut state = world.resource_mut::<EditorState>();
     if result.is_ok() && state.content.selected.as_deref().is_some_and(|s| is_in(s, path)) {
         state.content.selected = None;
@@ -742,9 +800,13 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
 // Panel
 // ---------------------------------------------------------------------------
 
-/// Dragged out of the Content Browser: the path of a file or folder.
+/// Dragged out of the Content Browser: the path of a file or folder, and what it is
+/// ("Model", "Folder"; a data asset's kind of data).
 #[derive(Clone)]
-pub struct DraggedAsset(pub String);
+pub struct DraggedAsset {
+    pub path: String,
+    pub what: String,
+}
 
 /// An asset on its way into the level. See [`place_assets`].
 pub struct Placing {
@@ -756,7 +818,7 @@ pub struct Placing {
 
 type Pictures<'a> = &'a mut dyn FnMut(&str, ContentKind) -> Picture;
 
-fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
+pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
     let name = file_name(path);
     if let Some(class) = class_in(path) {
         return class.to_owned();
@@ -796,7 +858,9 @@ fn handle(
     let folder = kind.is_none();
     let movable = !path.is_empty() && !is_fixed(path);
     if movable || kind.is_some_and(ContentKind::can_place) {
-        response.dnd_set_drag_payload(DraggedAsset(path.to_owned()));
+        if response.drag_started() {
+            response.dnd_set_drag_payload(DraggedAsset { path: path.to_owned(), what: content.what_is(path, kind) });
+        }
         if response.dragged() {
             let icon = kind.map_or(icons::FOLDER, ContentKind::icon);
             theme::drag_label(ui, icon, &shown_name(path, kind));
@@ -804,11 +868,11 @@ fn handle(
     }
     // Assets go into folders; a C++ class only into the level.
     if folder && path != CLASSES_FOLDER {
-        if response.dnd_hover_payload::<DraggedAsset>().is_some_and(|dragged| class_in(&dragged.0).is_none()) {
+        if response.dnd_hover_payload::<DraggedAsset>().is_some_and(|dragged| class_in(&dragged.path).is_none()) {
             theme::drop_mark(ui, response.rect);
         }
         if let Some(dragged) = response.dnd_release_payload::<DraggedAsset>() {
-            action = into_folder(&dragged.0, path);
+            action = into_folder(&dragged.path, path);
         }
     }
     response.context_menu(|ui| {
@@ -884,6 +948,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
+            ContentKind::Data => Some((kind.icon(), "Open", Action::OpenData(own()))),
             _ => None,
         };
         if let Some((icon, label, then)) = edit {
@@ -917,6 +982,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         if entry(ui, icons::FOLDER_PLUS, "New Folder", "", !fixed) {
             action = Some(Action::AskFolder(own()));
         }
+        if !fixed {
+            action = new_data_menu(ui, content, path, "New Data File").or(action);
+        }
         entry(ui, icons::DOWNLOAD_SIMPLE, "Import here...", "", false);
         if removable {
             if entry(ui, icons::PENCIL_SIMPLE, "Rename", &rename_keys, movable) {
@@ -931,6 +999,44 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         if entry(ui, icons::FOLDER_OPEN, "Show in Folder", "", true) {
             action = Some(Action::ShowInExplorer(own()));
         }
+    }
+    action
+}
+
+/// The submenu that makes a data asset in `folder`: the kinds of data the game has, with
+/// a search box for many; with none, how a game declares one.
+fn new_data_menu(ui: &mut egui::Ui, content: &mut Content, folder: &str, label: &str) -> Option<Action> {
+    const MANY: usize = 12;
+    let mut action = None;
+    let shown = theme::submenu(ui, ContentKind::Data.icon(), label, |ui| {
+        if content.data_kinds.is_empty() {
+            ui.set_max_width(330.0);
+            ui.label("The game has no kinds of data yet.");
+            let how = "In C++: a struct of nos::GameData with its fields, listed in NOS_GAME_CLASSES with NOS_DATA(MyData). \
+                       In Rust: a struct with GameData, and add_data::<MyData>().";
+            ui.add(egui::Label::new(egui::RichText::new(how).color(theme::TEXT_DIM)).wrap());
+            return;
+        }
+        ui.set_min_width(200.0);
+        let mut find = String::new();
+        if content.data_kinds.len() > MANY {
+            theme::search_field(ui, &mut content.kind_search, "Search", f32::INFINITY);
+            find = content.kind_search.trim().to_lowercase();
+        }
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            let found: Vec<&String> = content.data_kinds.iter().filter(|kind| kind.to_lowercase().contains(&find)).collect();
+            for kind in &found {
+                if theme::menu_row(ui, ContentKind::Data.icon(), kind, "", true).clicked() {
+                    action = Some(Action::NewData { folder: folder.to_owned(), kind: (*kind).clone() });
+                }
+            }
+            if found.is_empty() {
+                ui.weak("No kind of data with that name");
+            }
+        });
+    });
+    if action.is_some() || shown.inner.is_none() {
+        content.kind_search.clear();
     }
     action
 }
@@ -1016,6 +1122,7 @@ fn about_data(path: &str, data_kind: &str) -> String {
 
 /// A card with a picture and a name.
 /// `about`: the line under its name in its tooltip, if not its kind and path.
+/// `unsaved`: marked with a `*`.
 fn tile(
     ui: &mut egui::Ui,
     path: &str,
@@ -1023,12 +1130,12 @@ fn tile(
     size: f32,
     selected: bool,
     pictures: Pictures,
-    about: Option<&str>,
+    (about, unsaved): (Option<&str>, bool),
 ) -> egui::Response {
     let (_, rect) = ui.allocate_space(egui::vec2(size, size + 40.0));
     let id = egui::Id::new(("content_tile", path));
     let response = ui.interact(rect, id, egui::Sense::click_and_drag());
-    let name = shown_name(path, kind);
+    let name = shown_name(path, kind) + if unsaved { "*" } else { "" };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -1069,7 +1176,7 @@ fn tile(
             ui.label(egui::RichText::new(&name).strong());
             ui.weak(about.map_or_else(|| format!("{} · {path}", kind.label()), str::to_owned));
             match kind {
-                ContentKind::Level | ContentKind::Sequence => ui.weak("Double-click to open"),
+                ContentKind::Level | ContentKind::Sequence | ContentKind::Data => ui.weak("Double-click to open"),
                 ContentKind::CppClass => ui.weak("Drag into the level; double-click to open its code"),
                 _ if kind.can_place() => ui.weak("Drag into the level, or double-click"),
                 _ => ui.weak("Choose it in the settings of an object"),
@@ -1094,7 +1201,17 @@ fn naming_window(ctx: &egui::Context, content: &mut Content) -> Option<Action> {
             ui.label(format!("In {}", join("Assets", place).trim_end_matches('/')));
             let edit = ui.text_edit_singleline(&mut name);
             done = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // The name typed takes the old one's place, its ending stays.
+            // (It has gained the focus in the frame that asks for it, not in the next.)
             edit.request_focus();
+            if edit.gained_focus() {
+                let stem = split_ending(&name).0.chars().count();
+                if let Some(mut typing) = egui::TextEdit::load_state(ctx, edit.id) {
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(stem));
+                    typing.cursor.set_char_range(Some(all));
+                    typing.store(ctx, edit.id);
+                }
+            }
             done |= ui.button("OK").clicked();
         });
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || !open {
@@ -1249,11 +1366,11 @@ fn breadcrumbs(ui: &mut egui::Ui, content: &mut Content) -> Option<Action> {
         if step == CLASSES_FOLDER {
             continue;
         }
-        if response.dnd_hover_payload::<DraggedAsset>().is_some_and(|dragged| class_in(&dragged.0).is_none()) {
+        if response.dnd_hover_payload::<DraggedAsset>().is_some_and(|dragged| class_in(&dragged.path).is_none()) {
             theme::drop_mark(ui, response.rect);
         }
         if let Some(dragged) = response.dnd_release_payload::<DraggedAsset>() {
-            action = into_folder(&dragged.0, step);
+            action = into_folder(&dragged.path, step);
         }
     }
     action
@@ -1303,7 +1420,7 @@ fn class_tiles(ui: &mut egui::Ui, content: &mut Content, pictures: Pictures) -> 
             let path = class_path(&entry.name);
             let selected = content.selected.as_deref() == Some(path.as_str());
             let about = entry.about();
-            let response = tile(ui, &path, Some(ContentKind::CppClass), content.tile, selected, pictures, Some(&about));
+            let response = tile(ui, &path, Some(ContentKind::CppClass), content.tile, selected, pictures, (Some(&about), false));
             if response.clicked() || response.secondary_clicked() {
                 content.selected = Some(path.clone());
             }
@@ -1327,10 +1444,19 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
     let mut action = naming_window(ui.ctx(), content).or(delete_window(ui.ctx(), content));
     ui.horizontal(|ui| {
         let allowed = editing && !is_fixed(&content.folder);
-        let button = egui::Button::new(format!("{}  New folder", icons::FOLDER_PLUS));
-        if ui.add_enabled(allowed, button).on_hover_text("Inside the folder that's open").clicked() {
-            content.naming = Some((None, String::new()));
-        }
+        let why_not = if editing { "Levels, sequences and C++ classes are made elsewhere" } else { "Not while playing" };
+        ui.add_enabled_ui(allowed, |ui| {
+            let new = ui.menu_button(format!("{}  New", icons::PLUS), |ui| {
+                theme::menu_style(ui.style_mut());
+                ui.set_min_width(200.0);
+                if theme::menu_row(ui, icons::FOLDER_PLUS, "Folder", "", true).clicked() {
+                    content.naming = Some((None, String::new()));
+                }
+                let folder = content.folder.clone();
+                action = new_data_menu(ui, content, &folder, ContentKind::Data.label()).or(action.take());
+            });
+            new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
+        });
         if theme::icon_button(ui, icons::ARROWS_CLOCKWISE, "Look for new files").clicked() {
             content.scanned = false;
         }
@@ -1424,7 +1550,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                 {
                     let selected = content.selected.as_ref() == Some(path);
                     let about = (kind == Some(ContentKind::Data)).then(|| about_data(path, data_kind));
-                    let response = tile(ui, path, kind, content.tile, selected, pictures, about.as_deref());
+                    let response = tile(ui, path, kind, content.tile, selected, pictures, (about.as_deref(), content.unsaved.contains(path)));
                     if response.clicked() || response.secondary_clicked() {
                         content.selected = Some(path.clone());
                     }
@@ -1439,6 +1565,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
                             Some(ContentKind::Sound) => Some(Action::Listen(path.clone())),
+                            Some(ContentKind::Data) => Some(Action::OpenData(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
                         };
@@ -1503,6 +1630,7 @@ pub fn content_browser(
     classes: Vec<String>,
 ) {
     let root = assets_root();
+    state.content.unsaved = state.data.unsaved_paths();
     let again = !state.content.scanned;
     if again {
         state.content.scan(&root);
@@ -1521,6 +1649,7 @@ pub fn content_browser(
         | Action::Move { .. }
         | Action::Place(_)
         | Action::PlaceAnimated(_)
+        | Action::NewData { .. }
             if !editing =>
         {
             Err("Stop playing first".to_owned())
@@ -1546,7 +1675,16 @@ pub fn content_browser(
             commands.queue(move |world: &mut World| delete_asset(world, &path, replace_with.as_deref()));
             return;
         }
-        Action::Duplicate(path) => duplicate_on_disk(&root, &path).map(|copy| {
+        Action::NewData { folder, kind } => new_data_asset(&root, &folder, &kind).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}")
+        }),
+        Action::OpenData(path) => {
+            commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+            return;
+        }
+        Action::Duplicate(path) => duplicate_on_disk(&root, &path, state.data.unsaved_texts().get(&path)).map(|copy| {
             state.content.reveal(&copy);
             // Named straight away, as in Unreal.
             if !is_fixed(&copy) {
@@ -1758,6 +1896,7 @@ fn drop_texture(world: &mut World, on: Option<Entity>, path: String, is_preview:
         return;
     }
     state.selected.set([on]);
+    state.data.lose_keys();
     apply_object(world, on, &data);
 }
 
@@ -1981,12 +2120,12 @@ mod tests {
         assert_eq!(copy_name("a.png", |p| ["a2.png", "a3.png"].contains(&p)), "a4.png");
 
         let root = assets("duplicate");
-        assert_eq!(duplicate_on_disk(&root, "models/sofa.glb"), Ok("models/sofa3.glb".to_owned()));
+        assert_eq!(duplicate_on_disk(&root, "models/sofa.glb", None), Ok("models/sofa3.glb".to_owned()));
         assert_eq!(std::fs::read_to_string(root.join("models/sofa3.glb")).unwrap(), "x");
-        assert_eq!(duplicate_on_disk(&root, "levels/A.level.ron"), Ok("levels/A2.level.ron".to_owned()));
+        assert_eq!(duplicate_on_disk(&root, "levels/A.level.ron", None), Ok("levels/A2.level.ron".to_owned()));
         assert_eq!(std::fs::read_to_string(root.join("levels/A2.level.ron")).unwrap(), level(&root));
-        assert!(duplicate_on_disk(&root, "models").is_err(), "not a folder");
-        assert!(duplicate_on_disk(&root, "models/missing.glb").is_err());
+        assert!(duplicate_on_disk(&root, "models", None).is_err(), "not a folder");
+        assert!(duplicate_on_disk(&root, "models/missing.glb", None).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2101,7 +2240,7 @@ mod tests {
         assert_eq!(listed, [("Items/Broken.data.ron", ""), ("Items/Shelf.data.ron", "Shelf"), ("Items/Tape.data.ron", "Item")]);
         assert_eq!(kind_of("Tape.data.ron"), ContentKind::Data, "not a sequence");
         assert_eq!(shown_name("Items/Tape.data.ron", Some(ContentKind::Data)), "Tape");
-        assert_eq!(about_data("a.data.ron", "Item"), "Data Asset (Item) · a.data.ron");
+        assert_eq!(about_data("a.data.ron", "Item"), "Data File (Item) · a.data.ron");
 
         // The model it names moved, then it was renamed itself: the paths follow,
         // and what the game no longer knows stays in the file.
@@ -2176,6 +2315,68 @@ mod tests {
         let (action, _) = frame(&ctx, &mut content, vec![button(kitchen, false)]);
         let expected = Action::Move { from: "models/sofa.glb".into(), to: "Kitchen/sofa.glb".into() };
         assert_eq!(action, Some(expected));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn new_makes_a_data_asset_of_a_chosen_kind_and_its_name_is_typed_next() {
+        let root = assets("new data");
+        let path = new_data_asset(&root, "models", "Item").unwrap();
+        assert_eq!(path, "models/New Item.data.ron");
+        assert_eq!(new_data_asset(&root, "models", "Item").unwrap(), "models/New Item2.data.ron", "a name that's free");
+        assert_eq!(DataAsset::load(&root.join(&path)), Ok(DataAsset::new("Item")));
+        assert!(new_data_asset(&root, "levels", "Item").is_err());
+        // A copy has the changes not saved yet.
+        let edited = "(kind: \"Item\", fields: {\"name\": \"Key\"})".to_owned();
+        let copy = duplicate_on_disk(&root, &path, Some(&edited)).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join(&copy)).unwrap(), edited);
+        std::fs::remove_file(root.join(&copy)).unwrap();
+
+        let mut content = Content::default();
+        content.scan(&root);
+        content.folder = "models".into();
+        content.unsaved = [path.clone()].into();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let find = |texts: &[(String, egui::Pos2)], text: &str| {
+            texts.iter().rev().find(|(t, _)| t.contains(text)).unwrap_or_else(|| panic!("{text} in {texts:?}")).1
+        };
+        let press = |content: &mut Content, at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: default() };
+            frame(&ctx, content, vec![egui::Event::PointerMoved(at)]);
+            frame(&ctx, content, vec![]); // a tooltip's first frame is over the button
+            frame(&ctx, content, vec![button(true)]);
+            let (action, _) = frame(&ctx, content, vec![button(false)]);
+            (action, (0..3).map(|_| frame(&ctx, content, vec![]).1).last().unwrap())
+        };
+        let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
+        find(&texts, "New Item*");
+        let new = find(&texts, &format!("{}  New", icons::PLUS));
+
+        // A game without kinds is told how to have one.
+        let (_, texts) = press(&mut content, new);
+        let (_, texts) = press(&mut content, find(&texts, "Data File"));
+        find(&texts, "no kinds of data yet");
+        find(&texts, "NOS_DATA(MyData)");
+        press(&mut content, egui::pos2(1100.0, 390.0));
+        // Chosen out of the game's.
+        content.data_kinds = vec!["Item".into(), "Key".into()];
+        let (_, texts) = press(&mut content, new);
+        let (_, texts) = press(&mut content, find(&texts, "Data File"));
+        let (action, _) = press(&mut content, find(&texts, "Key"));
+        assert_eq!(action, Some(Action::NewData { folder: "models".into(), kind: "Key".into() }));
+
+        // Typing takes the name's place, not its ending's.
+        content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+        frame(&ctx, &mut content, vec![]);
+        frame(&ctx, &mut content, vec![]);
+        frame(&ctx, &mut content, vec![egui::Event::Text("Cellar Key".into())]);
+        let (action, _) = frame(&ctx, &mut content, vec![key(egui::Key::Enter, default())]);
+        assert_eq!(action, Some(Action::Move { from: path.clone(), to: "models/Cellar Key.data.ron".into() }));
+
+        // What's dragged says which kind of data it is.
+        assert_eq!(content.what_is(&path, Some(ContentKind::Data)), "Item");
+        assert_eq!(content.what_is("models", None), "Folder");
         std::fs::remove_dir_all(root).unwrap();
     }
 

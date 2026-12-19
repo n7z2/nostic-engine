@@ -318,7 +318,7 @@ fn start_levels(ui: &mut egui::Ui, levels: &mut ProjectLevels, files: &[String],
                 &mut levels.start_level,
                 &default.start_level,
                 |ui, path| {
-                    let choice = Choice { kind: ContentKind::Level, none: "None", files, required: false };
+                    let choice = Choice { kind: ContentKind::Level, none: "None", files, required: false, data_kind: "" };
                     asset_picker_text(ui, "project start level", path, choice, library, commands);
                 },
             );
@@ -329,7 +329,7 @@ fn start_levels(ui: &mut egui::Ui, levels: &mut ProjectLevels, files: &[String],
                 &mut levels.editor_start_level,
                 &default.editor_start_level,
                 |ui, path| {
-                    let choice = Choice { kind: ContentKind::Level, none: "Same as Start Level", files, required: false };
+                    let choice = Choice { kind: ContentKind::Level, none: "Same as Start Level", files, required: false, data_kind: "" };
                     asset_picker_text(ui, "project editor start level", path, choice, library, commands);
                 },
             );

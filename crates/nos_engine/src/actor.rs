@@ -26,6 +26,7 @@ pub mod class_fields;
 pub mod cpp;
 pub(crate) mod cpp_game;
 pub mod data;
+mod data_text;
 mod hot_reload;
 mod field_info;
 mod field_list;
@@ -46,6 +47,7 @@ pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 /// derive share the name, as serde's `Serialize`).
 pub use nos_derive::ClassFields;
 pub use data::{read_data_again, DataAppExt, DataAsset, DataAssets, DataKind, DataPlugin, DataRef, DataRegistry, GameData, DATA_EXTENSION};
+pub use data_text::DataText;
 pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use looking::{Bounds, Hit};
@@ -335,7 +337,7 @@ impl ActorClass {
     /// its edit condition ([`FieldInfo::edit_condition`]) is met, or it has
     /// none. Unreal: `UObject::CanEditChange`, from the `EditCondition`.
     pub fn can_edit(&self, name: &str, data: &ActorData) -> bool {
-        field_info::condition_met(self.info(name), &data.fields, &self.defaults)
+        self.fields.editable(name, &data.fields)
     }
 
     /// Drops the fields of `data` this class doesn't have, or that hold another

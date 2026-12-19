@@ -432,9 +432,20 @@ pub fn uses_in_open_level(world: &mut World, path: &str) -> usize {
 /// where it differs from its file, and class defaults.
 pub fn referencers(world: &mut World, root: &Path, path: &str) -> Vec<Referencer> {
     let not = NotPaths::of(world);
-    let on_disk = referencers_on_disk(root, path, &not);
+    let mut on_disk = referencers_on_disk(root, path, &not);
     let open = open_level_file(world, root);
     let in_memory = uses_in_open_level(world, path);
+    // Open data assets with unsaved changes, as they are now.
+    if let Some(state) = world.get_resource::<crate::ui::EditorState>() {
+        for (file, text) in state.data.unsaved_texts().into_iter().filter(|(file, _)| !is_in(file, path)) {
+            let uses = uses_in(&file, &text, path, &not);
+            match on_disk.iter_mut().find(|(found, _)| *found == file) {
+                Some((_, saved)) => *saved = uses.max(*saved),
+                None if uses > 0 => on_disk.push((file, uses)),
+                None => {}
+            }
+        }
+    }
     let saved = on_disk.iter().find(|(file, _)| Some(file) == open.as_ref()).map_or(0, |(_, uses)| *uses);
     let mut found: Vec<Referencer> =
         on_disk.into_iter().map(|(path, uses)| Referencer::File { path, uses }).collect();

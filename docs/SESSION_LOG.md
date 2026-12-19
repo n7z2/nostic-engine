@@ -5,6 +5,71 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-19: Session 148, making and editing data assets in the editor (item 35 part 2b of 4)
+
+Part 2 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").
+
+**Done**
+- Assets has a New button (Folder; Data File > the game's kinds, with a search box for more than 12), also in a folder's
+  right-click menu. The file gets a free name, and its name is selected to type over. Without kinds it says how to
+  declare one
+- A double click, Open in its menu or a picker's third button opens it in a tab of its own, Data File, beside
+  Properties; several open ones in a strip. Its rows are a class's, from the same code, which now takes a `FieldList`
+- What the file says and the game doesn't read is shown under Not Used and stays. Only the text of an edited setting
+  changes in the file (`DataText` in the engine): comments, layout and words like `Red` stay, also without the kind
+- Save Data File (Save Level's keys while the tab was clicked last), Save All (Ctrl+Shift+S), undo and redo of its own,
+  a `*`, the unsaved count, the question on closing the editor. Another level opens without asking about them: they stay open
+- Unsaved edits are seen at the next Play (viewport, new window, own program) and while playing once each is done; they
+  stay after Stop. Closed without saving, the game has the file's values again
+- Open while its file changes: follows a rename or move, closes when deleted in Assets, shows a change from outside (or
+  asks which to keep), is never written over one that can't be read; deleted outside, Save makes it again
+- Assets can be dragged onto any asset picker, in Properties too, only if it's one it can be; else it says why ("A Key, not
+  an Item")
+- An array of pickers no longer pushes the reset arrows off the panel. A text's box in a class or data file is as wide
+  beside narrow numbers as elsewhere
+- The name, decided for the user (theirs to change): the editor and the Console say Data File, as "Data Asset" is Unreal's
+  own word (`own_names.rs` checks it); code keeps `DataAsset` and `data_assets`
+
+**Fixed after its review**
+- Ctrl+S in the tab did nothing while playing and the game saw the S; Edit > Undo undid the level, as pressing the top bar
+  took the tab's keys; opened from Assets or a picker, it didn't get them, so Delete went to the level's object
+- What changes the level or its selection gives the level the keys again, also from the top bar: Create, Duplicate, Delete,
+  Select All..., another level, a recovered copy, what's placed from Assets. Undo, Redo, the saves and Bake Lighting (no step
+  of Undo) leave them
+- A new setting or list item after a `//` comment broke the line ends of a file with Windows' (`\r\n`)
+- An editor test read the Apartment's tape; it's the Apartment's test now
+- Ctrl+S with nothing to save says so if the level has changes; F2 waits in Scene while the tab has the keys; a click in the
+  Asset Tray or a panel in a window of its own takes them; a tab brought to the front has its title scrolled into
+  sight; the drag's reason is solid and under the row; the reset arrows keep the panel's margin. A file with a byte order mark is
+  refused, by the game as by the editor, and left alone (tests)
+
+**Tests** (Windows `cargo.exe`, full run on the final code): `cargo build` clean;
+`cargo test --workspace --lib --bins --tests --no-fail-fast`: 1098 passed, 0 failed, 1 ignored (engine
+484, editor 414, Apartment's classes 82). `editor_speed.rs` alone 3 times more, the computer awake: passed each time (in
+standby it stalls on single frames of 450 to 500 ms, as before)
+New ones: edits, undo and gestures, the saved text to the letter (also with `\r\n`, and the Apartment's tape), the rows, a kind
+gone and back, changes from outside, moves, deletes, what unsaved edits name, play with unsaved edits, the question on
+closing, Save All, dropping on a picker, the New menu, the texts given to a game's own program. Through the editor's own
+systems, drawn with real presses: the keys while playing (save, undo, redo; the game sees none), Edit and File in the top
+bar, Create then Ctrl+Z, a double click in Assets then Delete, F2 in Scene
+
+**Checked by eye** (hidden, in `target/s128/i35p2b`, on a copy of last session's small project)
+- The New menu with the kinds, an open one, one with changes, the File menu, one that can't be read, a drag over a picker
+  of the right and of another kind and let go of, the question on closing; the Apartment's tape opened, nothing saved
+- By their logs: an unsaved name was read by Play, In a New Window and In Its Own Program, the file unchanged. Ctrl+S
+  wrote only the number that was dragged
+- Found this way or by a test, and fixed: the new name wasn't selected, the Name box cut off "Video Tape"
+- After the review, again: the tab with changes (title and `*` whole), the New menu, the drag of another kind
+
+**Unverified**
+- By hand: typing a new one's name, double click, and the tab's keys while playing with a real mouse and keyboard (tests send
+  them), a real Hot Reload with one open (a test takes the kind away and gives it back)
+- What Unreal 5.8 does is from memory
+
+**Next**: item 35 part 3, a 3D object drawn in a widget
+
+---
+
 ## 2026-12-19: Session 147, data assets for game code (item 35 part 2a of 4)
 
 Part 2 is done in two ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts"): this is game code's half.
