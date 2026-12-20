@@ -5,7 +5,8 @@
 //! - A change counts at once, once it's let go of: the settings file beside the asset is
 //!   written and all that uses the asset has it. There's nothing to save.
 //! - Each asset has undo steps of its own here, which Undo and Redo take while the tab
-//!   has the keys (clicked last), as the Data File tab's.
+//!   has the keys (clicked last), as the Data File tab's. A model's are the same in the
+//!   Model tab (`model_tab`), which has these rows too.
 //! - A settings file that can't be read is said and never written over by itself.
 
 use std::{collections::BTreeMap, path::Path};
@@ -14,7 +15,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     import::{
-        reimport::Reimports, settings_file, ImportSettings, Mipmaps, ModelCollision, ModelImport, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
+        reimport::{points_changed, Reimports}, settings_file, ImportSettings, Mipmaps, ModelCollision, ModelImport, ModelImports, ModelPoint, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
         TextureImport, UpAxis, LARGEST_CHOICES, SCALES,
     },
     project::{ProjectRendering, ProjectSettings},
@@ -56,16 +57,92 @@ struct Steps {
     redo: Vec<Step>,
 }
 
-/// The asset shown.
-struct Shown {
-    path: String,
+/// An asset's settings as a tab shows them.
+pub(crate) struct Shown {
+    pub path: String,
     /// As its rows show them.
-    now: ImportSettings,
+    pub now: ImportSettings,
     /// As its file says.
-    saved: ImportSettings,
+    pub saved: ImportSettings,
     /// Its settings file can't be read, and why.
-    unreadable: Option<String>,
+    pub unreadable: Option<String>,
     looked: f64,
+    /// While something is dragged: as they were before that.
+    held: Option<ImportSettings>,
+}
+
+impl Shown {
+    /// Those of the asset `path`, read at `time`; none for one without such settings.
+    pub fn read(root: &Path, path: &str, time: f64) -> Option<Self> {
+        let usual = ImportSettings::usual(path)?;
+        let (settings, unreadable) = match ImportSettings::load(&root.join(path)) {
+            Ok(settings) => (settings, None),
+            Err(why) => (usual, Some(why)),
+        };
+        Some(Self { path: path.to_owned(), now: settings.clone(), saved: settings, unreadable, looked: time, held: None })
+    }
+
+    /// Nothing is being changed, so its file can be looked at again, and wasn't a while.
+    fn is_due(&self, time: f64) -> bool {
+        time - self.looked >= LOOK_EVERY && self.now == self.saved
+    }
+
+    #[cfg(test)]
+    pub fn look_soon(&mut self) {
+        self.looked = -10.0;
+    }
+
+    /// After a tab drew them, `before` as they were then: whether something is dragged.
+    pub fn hold(&mut self, before: ImportSettings, dragged: bool) {
+        if !dragged {
+            self.held = None;
+        } else if self.held.is_none() {
+            self.held = Some(before);
+        }
+    }
+
+    /// What was changed and isn't written yet: what that's called, and the settings then,
+    /// for [`change`]. A point left without a name has the one it had.
+    pub fn changed(&mut self) -> Option<(String, ImportSettings)> {
+        if self.now == self.saved {
+            return None;
+        }
+        if self.unreadable.is_some() {
+            self.now = self.saved.clone();
+            return None;
+        }
+        if let ImportSettings::Model(model) = &mut self.now {
+            let saved = if let ImportSettings::Model(saved) = &self.saved { saved.points.as_slice() } else { &[] };
+            for (nth, point) in model.points.iter_mut().enumerate() {
+                point.name = match point.name.trim() {
+                    "" => saved.get(nth).map_or("Point".into(), |saved| saved.name.clone()),
+                    name => name.to_owned(),
+                };
+            }
+        }
+        (self.now != self.saved).then(|| (what_changed(&self.saved, &self.now), self.now.clone()))
+    }
+
+    /// As [`Shown::changed`], once their tab isn't drawn any more: what's still dragged is
+    /// dropped.
+    pub fn let_go(&mut self) -> Option<(String, ImportSettings)> {
+        if let Some(before) = self.held.take() {
+            self.now = before;
+        }
+        self.changed()
+    }
+
+    /// A model's, as its rows show them.
+    pub fn model(&self) -> ModelImport {
+        if let ImportSettings::Model(model) = &self.now { model.clone() } else { default() }
+    }
+
+    /// The model's as its file was last read with them: not what's still being changed,
+    /// nor what waits for Stop.
+    pub fn as_read(&self, world: &World) -> ModelImport {
+        let saved = || if let ImportSettings::Model(model) = &self.saved { model.clone() } else { default() };
+        world.get_resource::<ModelImports>().map_or_else(saved, |read| read.of(&self.path))
+    }
 }
 
 /// The tab's state.
@@ -82,24 +159,25 @@ pub struct ImportSettingsTab {
 }
 
 impl ImportSettingsTab {
-    pub fn has_keys(&self) -> bool {
-        self.focused && self.shown.is_some()
+    #[cfg(test)]
+    pub fn look_soon(&mut self) {
+        self.shown.iter_mut().for_each(Shown::look_soon);
+    }
+
+    /// The asset the keys are for, while the tab has them.
+    pub fn with_keys(&self) -> Option<&str> {
+        self.shown.as_ref().filter(|_| self.focused).map(|shown| shown.path.as_str())
     }
 
     pub fn lose_keys(&mut self) {
         self.focused = false;
     }
 
-    /// What Undo and Redo would do while it has the keys.
-    pub fn steps_now(&self) -> (Option<String>, Option<String>) {
-        let steps = self.shown.as_ref().and_then(|shown| self.steps.get(&shown.path));
+    /// What Undo and Redo would do to the settings of the asset `path`.
+    pub fn steps_of(&self, path: &str) -> (Option<String>, Option<String>) {
+        let steps = self.steps.get(path);
         let label = |steps: &[Step]| steps.last().map(|step| step.label.clone());
         steps.map_or((None, None), |steps| (label(&steps.undo), label(&steps.redo)))
-    }
-
-    /// The tab isn't drawn: a change not let go of yet is dropped with it.
-    pub fn not_drawn(&mut self) {
-        (self.focused, self.busy, self.shown) = (false, false, None);
     }
 
     /// Shows the asset chosen in Assets, if it has import settings; else goes on with the
@@ -112,23 +190,42 @@ impl ImportSettingsTab {
         let path = match (&self.shown, chosen) {
             (Some(shown), Some(path)) if shown.path != path => path.to_owned(),
             (None, Some(path)) => path.to_owned(),
-            (Some(shown), _) if time - shown.looked >= LOOK_EVERY && shown.now == shown.saved => shown.path.clone(),
+            (Some(shown), _) if shown.is_due(time) => shown.path.clone(),
             _ => return,
         };
         if !root.join(&path).is_file() {
             self.shown = None; // deleted
             return;
         }
-        let Some(usual) = ImportSettings::usual(&path) else { return };
-        let (settings, unreadable) = match ImportSettings::load(&root.join(&path)) {
-            Ok(settings) => (settings, None),
-            Err(why) => (usual, Some(why)),
-        };
-        // Changed by another program: a step of its own, so Undo can take it back.
-        if let Some(before) = self.shown.take().filter(|shown| shown.path == path && shown.unreadable.is_none() && unreadable.is_none() && shown.saved != settings) {
-            self.add_step(&path, "Change of the File".into(), before.saved);
+        let Some(new) = Shown::read(root, &path, time) else { return };
+        if let Some(before) = self.shown.take().filter(|shown| shown.path == path) {
+            self.changed_outside(&before, &new);
         }
-        self.shown = Some(Shown { path, now: settings.clone(), saved: settings, unreadable, looked: time });
+        self.shown = Some(new);
+    }
+
+    /// Looks now and then whether the file of `shown`, in another tab, was changed.
+    pub(crate) fn look_again(&mut self, root: &Path, shown: &mut Shown, time: f64) {
+        if !shown.is_due(time) {
+            return;
+        }
+        if let Some(new) = Shown::read(root, &shown.path, time) {
+            self.changed_outside(shown, &new);
+            *shown = new;
+        }
+    }
+
+    /// Changed by another program: a step of its own, so Undo can take it back. One only,
+    /// if two tabs show the asset.
+    fn changed_outside(&mut self, before: &Shown, new: &Shown) {
+        const LABEL: &str = "Change of the File";
+        if before.unreadable.is_some() || new.unreadable.is_some() || before.saved == new.saved {
+            return;
+        }
+        let last = self.steps.get(&new.path).and_then(|steps| steps.undo.last());
+        if !last.is_some_and(|step| step.label == LABEL && step.settings == before.saved) {
+            self.add_step(&new.path, LABEL.into(), before.saved.clone());
+        }
     }
 
     fn add_step(&mut self, path: &str, label: String, before: ImportSettings) {
@@ -139,6 +236,20 @@ impl ImportSettingsTab {
             steps.undo.remove(0);
         }
     }
+}
+
+/// The tab isn't drawn: what was typed counts, what's still dragged is dropped.
+pub fn not_drawn(world: &mut World) {
+    not_drawn_in(world, &assets_root());
+}
+
+fn not_drawn_in(world: &mut World, root: &Path) {
+    let shown = world.resource_mut::<EditorState>().into_inner().import_settings.shown.as_mut();
+    if let Some((path, (label, settings))) = shown.and_then(|shown| Some((shown.path.clone(), shown.let_go()?))) {
+        change(world, root, &path, label, &settings);
+    }
+    let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
+    (tab.focused, tab.busy, tab.shown) = (false, false, None);
 }
 
 /// Shows the import settings of the asset `path` in `assets/`.
@@ -160,15 +271,19 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
     }
 }
 
-/// Undo or Redo while the tab has the keys.
+/// Undo or Redo of the asset's settings whose tab has the keys.
 pub fn undo_or_redo(world: &mut World, redo: bool) {
     undo_or_redo_in(world, &assets_root(), redo);
 }
 
-fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
-    let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
-    let Some(shown) = tab.shown.as_ref().filter(|shown| shown.now == shown.saved && shown.unreadable.is_none()) else { return };
-    let (path, before) = (shown.path.clone(), shown.saved.clone());
+pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
+    let state = &mut *world.resource_mut::<EditorState>();
+    let Some(path) = state.settings_with_keys().map(str::to_owned) else { return };
+    if shown_of(state, &path).any(|shown| shown.now != shown.saved || shown.unreadable.is_some()) {
+        return; // something is being changed
+    }
+    let Some(before) = shown_of(state, &path).next().map(|shown| shown.saved.clone()) else { return };
+    let tab = &mut state.import_settings;
     let Some(steps) = tab.steps.get_mut(&path) else { return };
     let (from, to) = if redo { (&mut steps.redo, &mut steps.undo) } else { (&mut steps.undo, &mut steps.redo) };
     let Some(step) = from.pop() else { return };
@@ -184,21 +299,52 @@ fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
     }
 }
 
-/// Writes `settings` beside the asset and has what uses it read it again. Gives whether
-/// they could be written; if not, says why, and they're as they were.
+/// The settings of the asset `path` in every tab that shows them.
+fn shown_of<'a>(state: &'a mut EditorState, path: &'a str) -> impl Iterator<Item = &'a mut Shown> {
+    let here = state.import_settings.shown.as_mut().filter(move |shown| shown.path == path);
+    here.into_iter().chain(state.models.settings_of(path))
+}
+
+/// Changes the settings of the asset `path`, as a step called `label` for Undo. Nothing
+/// if it's gone.
+pub(crate) fn change(world: &mut World, root: &Path, path: &str, label: String, settings: &ImportSettings) {
+    if !root.join(path).is_file() {
+        return;
+    }
+    let before = shown_of(world.resource_mut::<EditorState>().into_inner(), path).next().map(|shown| shown.saved.clone());
+    if let (Some(before), true) = (before, apply(world, root, path, settings)) {
+        world.resource_mut::<EditorState>().import_settings.add_step(path, label, before);
+    }
+}
+
+/// Settings that can't be read are deleted: all as usual.
+pub(crate) fn start_over(world: &mut World, root: &Path, path: &str) {
+    if let Some(usual) = ImportSettings::usual(path) {
+        apply(world, root, path, &usual);
+    }
+}
+
+/// Writes `settings` beside the asset and has what uses it read it again, if that's
+/// needed. Gives whether they could be written; if not, says why, and they're as they
+/// were.
 fn apply(world: &mut World, root: &Path, path: &str, settings: &ImportSettings) -> bool {
     let written = settings.save(&root.join(path));
     let state = &mut *world.resource_mut::<EditorState>();
-    let shown = state.import_settings.shown.as_mut().filter(|shown| shown.path == path);
     if let Err(why) = written {
-        if let Some(shown) = shown {
-            shown.now = shown.saved.clone();
-        }
+        shown_of(state, path).for_each(|shown| shown.now = shown.saved.clone());
         state.toasts.push(ToastKind::Fail, format!("Couldn't keep the import settings of {path}"), why);
         return false;
     }
-    if let Some(shown) = shown {
+    let mut points = None;
+    for shown in shown_of(state, path) {
+        if let (ImportSettings::Model(before), ImportSettings::Model(after), None) = (&shown.saved, settings, &shown.unreadable) {
+            points = before.only_points_differ(after).then(|| after.points.clone());
+        }
         (shown.now, shown.saved, shown.unreadable) = (settings.clone(), settings.clone(), None);
+    }
+    if let Some(points) = points {
+        points_changed(world, path, &points);
+        return true;
     }
     state.importing.for_settings.insert(path.to_owned());
     if !read_again(world, path) {
@@ -224,7 +370,7 @@ pub fn import_settings_tab(ui: &mut egui::Ui, world: &mut World) {
     tab_in(ui, world, &assets_root());
 }
 
-fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
+pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
     property_menu::start_frame_of(ui.ctx(), PANEL, || world.get_resource_mut::<bevy_egui::EguiClipboard>()?.get_text());
     let mut state = world.resource_mut::<EditorState>();
     let chosen = state.content.selected().map(str::to_owned);
@@ -233,29 +379,23 @@ fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
     let time = ui.input(|i| i.time);
     tab.follow(root, chosen.as_deref(), time);
     let mut act = None;
-    let mut change = None;
+    let mut changed = None;
     if tab.shown.is_some() {
         act = header(ui, &tab, world);
-        change = rows(ui, &mut tab, world);
+        changed = rows(ui, &mut tab, world);
     } else {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| ui.weak("Choose a model, a texture or a sound in Assets\nto see how its file is read."));
     }
     let path = tab.shown.as_ref().map(|shown| shown.path.clone()).unwrap_or_default();
     world.resource_mut::<EditorState>().import_settings = tab;
-    if let Some((label, before, settings)) = change {
-        if apply(world, root, &path, &settings) {
-            world.resource_mut::<EditorState>().import_settings.add_step(&path, label, before);
-        }
+    if let Some((label, settings)) = changed {
+        change(world, root, &path, label, &settings);
     }
     match act {
         Some(Act::Reimport) => reimport_asset(world, &path),
         Some(Act::Reveal) => world.resource_mut::<EditorState>().content.reveal(&path),
-        Some(Act::StartOver) => {
-            if let Some(usual) = ImportSettings::usual(&path) {
-                apply(world, root, &path, &usual);
-            }
-        }
+        Some(Act::StartOver) => start_over(world, root, &path),
         None => {}
     }
     if let Some(failed) = property_menu::end_frame(ui.ctx()) {
@@ -286,28 +426,34 @@ fn header(ui: &mut egui::Ui, tab: &ImportSettingsTab, world: &World) -> Option<A
     if let Some(from) = world.get_resource::<ImportedFrom>().and_then(|all| all.of(&shown.path)) {
         dim(ui, format!("Imported from {}", from.display()));
     }
-    let warn = |ui: &mut egui::Ui, text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
-    if world.get_resource::<Reimports>().is_some_and(|all| all.after_stop().any(|path| path == shown.path)) {
-        warn(ui, "It's in the level that plays: what's changed here is seen after Stop.".into());
-    }
-    if let Some(why) = &shown.unreadable {
-        let file = settings_file(Path::new(file_name(&shown.path)));
-        warn(ui, format!("{} can't be read, so it's read as usual: {why}", file.display()));
-        if ui.button("Start Over").on_hover_text("Deletes that file: everything as usual").clicked() {
-            act = Some(Act::StartOver);
-        }
+    if notices(ui, world, shown) {
+        act = Some(Act::StartOver);
     }
     ui.add_space(2.0);
     act
 }
 
+/// What's wrong with an asset's settings, or makes them wait. Gives true if Start Over
+/// was clicked ([`start_over`]).
+pub(crate) fn notices(ui: &mut egui::Ui, world: &World, shown: &Shown) -> bool {
+    let warn = |ui: &mut egui::Ui, text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
+    if world.get_resource::<Reimports>().is_some_and(|all| all.after_stop().any(|path| path == shown.path)) {
+        warn(ui, "It's in the level that plays: what's changed here is seen after Stop.".into());
+    }
+    let Some(why) = &shown.unreadable else { return false };
+    let file = settings_file(Path::new(file_name(&shown.path)));
+    warn(ui, format!("{} can't be read, so it's read as usual: {why}", file.display()));
+    ui.button("Start Over").on_hover_text("Deletes that file: everything as usual").clicked()
+}
+
 /// The rows. Gives what's changed once it's let go of: what it's called, and the settings
-/// before and after.
-fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Option<(String, ImportSettings, ImportSettings)> {
+/// then.
+fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Option<(String, ImportSettings)> {
     let shown = tab.shown.as_mut()?;
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let project = world.get_resource::<ProjectSettings>().map(|project| project.rendering.clone()).unwrap_or_default();
     let (readable, path) = (shown.unreadable.is_none(), shown.path.clone());
+    let before = shown.now.clone();
     let now = &mut shown.now;
     ui.add_enabled_ui(readable, |ui| ui.push_id(&path, |ui| {
         details::settings(ui, PANEL, &mut tab.search, &mut options, &Files::default(), &mut |panel: &mut Panel| {
@@ -320,21 +466,35 @@ fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Op
         });
     }));
     world.get_resource_or_init::<DetailsViewOptions>().set_if_neq(options);
-    let ctx = ui.ctx();
-    tab.busy = ctx.dragged_id().is_some() || ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_down());
-    if tab.busy || !readable || shown.now == shown.saved {
-        return None;
-    }
-    Some((changed(&shown.saved, &shown.now), shown.saved.clone(), shown.now.clone()))
+    let dragged = is_dragging_in(ui);
+    shown.hold(before, dragged);
+    tab.busy = dragged || is_typing_in(ui) || ui.input(|i| i.pointer.any_down());
+    if tab.busy { None } else { shown.changed() }
+}
+
+/// Whether something in the tab drawn in `ui` is typed into: not in another panel.
+pub(crate) fn is_typing_in(ui: &egui::Ui) -> bool {
+    ui.memory(|m| m.focused()).is_some_and(|typed| is_in(ui, typed))
+}
+
+/// Whether something in the tab drawn in `ui` is being dragged.
+pub(crate) fn is_dragging_in(ui: &egui::Ui) -> bool {
+    ui.ctx().dragged_id().is_some_and(|dragged| is_in(ui, dragged))
+}
+
+fn is_in(ui: &egui::Ui, widget: egui::Id) -> bool {
+    let at = ui.ctx().read_response(widget);
+    at.is_none_or(|at| at.layer_id == ui.layer_id() && ui.max_rect().intersects(at.rect))
 }
 
 /// What a change is called in Undo: the one setting it's of.
-fn changed(before: &ImportSettings, after: &ImportSettings) -> String {
+pub(crate) fn what_changed(before: &ImportSettings, after: &ImportSettings) -> String {
     let quality = |a: (TextureFilter, Mipmaps, u32), b: (TextureFilter, Mipmaps, u32)| [("Up Close", a.0 != b.0), ("Mipmaps", a.1 != b.1), ("Largest Side", a.2 != b.2)];
     let all: Vec<(&str, bool)> = match (before, after) {
+        (ImportSettings::Model(a), ImportSettings::Model(b)) if a.only_points_differ(b) => return points_changed_how(&a.points, &b.points),
         (ImportSettings::Model(a), ImportSettings::Model(b)) => {
             let (of_a, of_b) = (&a.textures, &b.textures);
-            let mut all = vec![("Scale", a.scale != b.scale), ("Up Axis", a.up_axis != b.up_axis), ("Solid As", a.collision != b.collision)];
+            let mut all = vec![("Scale", a.scale != b.scale), ("Up Axis", a.up_axis != b.up_axis), ("Solid As", a.collision != b.collision), ("Points", a.points != b.points)];
             all.extend(quality((of_a.filter, of_a.mipmaps, of_a.largest), (of_b.filter, of_b.mipmaps, of_b.largest)));
             all
         }
@@ -352,7 +512,22 @@ fn changed(before: &ImportSettings, after: &ImportSettings) -> String {
     }
 }
 
-fn model_rows(panel: &mut Panel, model: &mut ModelImport, project: &ProjectRendering) {
+/// What a change of a model's points is called in Undo.
+fn points_changed_how(before: &[ModelPoint], after: &[ModelPoint]) -> String {
+    let missing = |of: &[ModelPoint], from: &[ModelPoint]| of.iter().find(|one| !from.iter().any(|other| other.name == one.name)).map(|one| one.name.clone());
+    let (made, gone) = (missing(after, before), missing(before, after));
+    match (made, gone) {
+        (Some(made), None) => format!("Add Point {made}"),
+        (None, Some(gone)) => format!("Delete Point {gone}"),
+        (Some(made), Some(gone)) => format!("Rename Point {gone} to {made}"),
+        (None, None) => {
+            let moved = before.iter().zip(after).find(|(a, b)| a != b).map(|(_, point)| point.name.as_str());
+            moved.map_or("Edit Points".into(), |name| format!("Edit Point {name}"))
+        }
+    }
+}
+
+pub(crate) fn model_rows(panel: &mut Panel, model: &mut ModelImport, project: &ProjectRendering) {
     let usual = ModelImport::default();
     panel.section("Model", "scale size up axis solid collision", |ui, _| {
         grid(ui, "import model", |ui| {

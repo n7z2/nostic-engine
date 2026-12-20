@@ -1190,8 +1190,9 @@ Assets come finished from Blender and other tools (see "Left to Blender").
       part 1; merging parts is under "Later", whether a sound repeats is each object's)
 - [x] Reimport by itself when a file changes on disk; models, textures and sounds
       update in the open level (item 36 part 1)
-- [ ] Model window (Unreal's Static Mesh Editor): turn around the model, see its
-      collision, triangles, materials of each part, sockets to attach things to
+- [x] Model window (Unreal's Static Mesh Editor): turn around the model, see its
+      collision, triangles, materials of each part, sockets to attach things to (the
+      Model tab: item 36 part 2a)
 - [ ] Texture window: the picture at full size, its settings, how much memory it takes
 - [ ] Sound window: play, loop points, volume, its group
 - [ ] Animation window: the clips in a model, play them, events on frames (footsteps)
@@ -1216,11 +1217,27 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
       in `.editor/`). Changed files are read again by themselves, however another
       program writes them: textures and sounds also while playing, a model in the level
       after Stop; a broken or deleted file leaves the one from before
-- [ ] **Part 2: the model window and the animation window.** The model turned around on
-      its own, its parts with their materials and triangles, its collision drawn; points
-      to attach things to, the file's and ones added here (GAME_CODE.md 2's "Points of the
-      object's own"), kept in the same settings file. The clips played there, events on
-      their frames (footsteps) for game code
+- [x] **Part 2a: the model window and points.** The **Model** tab beside the Viewport,
+      several models open at once: turned, moved and zoomed with the mouse, lit as a level
+      lights it, with the floor, what's solid, bounds, triangles, bones and points shown or
+      hidden; the import settings with the same undo as their own tab; parts, materials,
+      textures, sizes and clips listed, a part chosen in the list or the picture. Points to
+      attach things to, added there on a part or a bone, named, placed by the gizmo or
+      numbers, with a model tried on them, kept in `<file>.import.ron` and used by
+      `attach_to`, `attach_points` and `attach_point` as the file's own (an added one wins
+      where names meet). Changed points count at once, also while playing; one whose bone is
+      gone is kept and said
+- [ ] **Part 2b: the animation window.** In the Model tab: the clips played, stopped,
+      stepped and scrubbed on a timeline, with speed and loop; events on their frames (a
+      name on a time, kept in the same settings file), told to the object's class once each
+      while the clip plays in the game, also in a long frame, as it loops, at another speed,
+      backwards, blended or stopped (Unreal's Anim Notifies), through `on_event` or the
+      smallest addition to it, Rust and C++. One whose clip was renamed is kept and said.
+      Then whether footsteps should use them. Also a use of an added point in the Apartment
+      itself (rule 4): so far only its C++ tests attach to one
+      From 2a's last review: the tab's keys while the game has the mouse; a name half typed
+      as the editor closes; the Viewport's draw mode and view keys behind the tab; the
+      points' places measured with 200 parts and 500 bones
 - [ ] **Part 3: the texture window and the sound window.** The picture at full size and
       pixel by pixel, its smaller copies and its memory; the sound played from any place in
       it, its wave, loop points, memory. Both with the same settings rows as part 1's tab
@@ -1773,10 +1790,6 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
-- [ ] Reimport pressed again while the same asset is still being copied makes a second one
-      (`sofa2.glb`), as `settle` in `import.rs` finds its path taken; and one renamed while
-      its copy runs comes back under its old name. Leave out what's being reimported, with a
-      word and a test (item 36 part 1; small, done with part 2)
 - [ ] The editor closed or crashed in the middle of a Replace leaves the old file beside
       its place as `.replaced-<number>-<name>`; nothing puts it back at the next start
 - [ ] Import settings (item 36 part 1): a model's parts merged into one (its parts have
@@ -1788,6 +1801,9 @@ a game needs them:
 - [ ] Import: whole folders; a choice for each taken name, not one for all; Reimport From
       another file; the original watched too, not only the one in Assets
 - [ ] Textures painted over each other on one surface are all filtered as its first one
+- [ ] The Model tab (item 36 part 2a): a point put where you click on the model; the solid
+      shape filled in, not only its edges; the models that were open opened again after a
+      restart; a light turned around the model; parts hidden one by one; UVs drawn
 - [ ] Titles of tabs in one stack made narrower when they don't all fit: now they scroll, so
       one at the edge can be cut off
 - [ ] To check by hand: clicking Create > Lights, not only hovering it, may place a light at

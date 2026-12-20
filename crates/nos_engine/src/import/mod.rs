@@ -24,7 +24,10 @@ mod tests;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, RwLock,
+    },
 };
 
 use bevy::{
@@ -68,12 +71,105 @@ pub struct ModelImport {
     /// settings file of its own.
     #[serde(skip_serializing_if = "is_usual")]
     pub textures: TextureQuality,
+    /// Points to attach things to, besides those the file has.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub points: Vec<ModelPoint>,
 }
 
 impl Default for ModelImport {
     fn default() -> Self {
-        Self { scale: 1.0, up_axis: default(), collision: default(), textures: default() }
+        Self { scale: 1.0, up_axis: default(), collision: default(), textures: default(), points: default() }
     }
+}
+
+impl ModelImport {
+    /// The way its up axis turns what's in the file: a quarter turn back about X for Z.
+    pub fn turn(&self) -> Quat {
+        match self.up_axis {
+            UpAxis::Y => Quat::IDENTITY,
+            UpAxis::Z => Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        }
+    }
+
+    /// Whether `other` differs only in its points, which nothing is read again for.
+    pub fn only_points_differ(&self, other: &Self) -> bool {
+        self.points != other.points && Self { points: default(), ..self.clone() } == Self { points: default(), ..other.clone() }
+    }
+}
+
+/// A point to attach things to that's kept with a model rather than in its file: used
+/// as the file's own bones and empties are (`transform.attach_to`, `attach_points`,
+/// `attach_point`). Where both have one of a name, this one is meant: it was put there
+/// for it, and can be moved or renamed without opening the model in Blender. Unreal: a
+/// socket of a mesh or skeleton.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelPoint {
+    pub name: String,
+    /// The bone, empty or object of the file it's on and moves with, by its name; "" for
+    /// the model itself.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub on: String,
+    /// Where it is from there, in that part's own directions. In the file's metres, so
+    /// before [`ModelImport::scale`]: it stays where it is on the model when that changes.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub at: [f32; 3],
+    /// The way it's turned there: degrees about X, Y and Z, as an object's Rotation.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub turn: [f32; 3],
+}
+
+impl ModelPoint {
+    /// Its place from the part it's on, in a model of this `scale`.
+    pub fn place(&self, scale: f32) -> Transform {
+        let [x, y, z] = self.turn.map(f32::to_radians);
+        Transform::from_translation(Vec3::from(self.at) * scale).with_rotation(Quat::from_euler(EulerRot::YXZ, y, x, z))
+    }
+
+    /// Puts it at `place` from the part it's on, in a model of this `scale`.
+    pub fn put(&mut self, place: Transform, scale: f32) {
+        self.at = (place.translation / scale).to_array();
+        let (y, x, z) = place.rotation.to_euler(EulerRot::YXZ);
+        self.turn = [x, y, z].map(f32::to_degrees);
+    }
+}
+
+/// What's the matter with one of a model's points.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PointTrouble {
+    /// Another of them before it has its name: that one is meant.
+    Twice,
+    /// The file has no such part (any more): it's kept, but can't be used.
+    PartGone,
+    /// The file has a part of its name: this one is meant.
+    OverFiles,
+}
+
+impl PointTrouble {
+    /// For the `point` it's of, in words.
+    pub fn said(&self, point: &ModelPoint) -> String {
+        let ModelPoint { name, on, .. } = point;
+        match self {
+            Self::Twice => format!("there are two points named \"{name}\": the first one counts"),
+            Self::PartGone => format!("the point \"{name}\" is on \"{on}\", which the file hasn't got (any more): it's kept, but nothing can be attached to it"),
+            Self::OverFiles => format!("the point \"{name}\" has the name of a part of the file: things are attached to the point"),
+        }
+    }
+}
+
+/// What's the matter with each of `points` in a file whose named parts are `parts`.
+pub fn trouble_with(points: &[ModelPoint], parts: &[String]) -> Vec<Option<PointTrouble>> {
+    let has = |name: &str| parts.iter().any(|part| part == name);
+    let trouble = |(nth, point): (usize, &ModelPoint)| {
+        if points[..nth].iter().any(|before| before.name == point.name) {
+            return Some(PointTrouble::Twice);
+        }
+        if !point.on.is_empty() && !has(&point.on) {
+            return Some(PointTrouble::PartGone);
+        }
+        has(&point.name).then_some(PointTrouble::OverFiles)
+    };
+    points.iter().enumerate().map(trouble).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +327,12 @@ impl ImportSettings {
                 if !SCALES.contains(&model.scale) {
                     return Err(format!("scale: {} isn't between {} and {}", model.scale, SCALES.start(), SCALES.end()));
                 }
+                if model.points.iter().any(|point| point.name.trim().is_empty()) {
+                    return Err("points: one has no name".into());
+                }
+                if let Some(point) = model.points.iter().find(|point| !point.at.iter().chain(&point.turn).all(|number| number.is_finite())) {
+                    return Err(format!("points: \"{}\" is nowhere", point.name));
+                }
                 Self::Model(model)
             }
             Self::Texture(_) => Self::Texture(ron::from_str(text).map_err(said)?),
@@ -379,9 +481,9 @@ pub(crate) fn of_file(server: &AssetServer, asset: &AssetPath<'static>) -> Optio
 }
 
 /// The settings of the model files read so far, by their path: what's needed of them
-/// after the file is read (its collision, how its textures are shown).
+/// after the file is read (its collision, how its textures are shown, its points).
 #[derive(Resource, Clone, Default)]
-pub struct ModelImports(Arc<RwLock<HashMap<String, ModelImport>>>);
+pub struct ModelImports(Arc<RwLock<HashMap<String, ModelImport>>>, Arc<AtomicU32>);
 
 impl ModelImports {
     /// Those `path` (in `assets/`) was read with; the usual ones if it has none.
@@ -403,6 +505,18 @@ impl ModelImports {
             true => all.remove(&key(path)),
             false => all.insert(key(path), model.clone()),
         };
+        self.1.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `path` (in `assets/`) has these points now, read again or not.
+    fn set_points(&self, path: &str, points: &[ModelPoint]) {
+        let model = ModelImport { points: points.to_vec(), ..self.of(path) };
+        self.remember(&AssetPath::from(path.to_owned()), &model);
+    }
+
+    /// Another number once anything in them changed.
+    pub(crate) fn version(&self) -> u32 {
+        self.1.load(Ordering::Relaxed)
     }
 }
 

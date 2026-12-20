@@ -322,6 +322,10 @@ impl MenuCommand {
         use MenuCommand::*;
         let editing = "Not while playing";
         match self {
+            // The Model tab has the keys: never for what's selected in the level behind it.
+            Duplicate | Delete | Rename if now.point.is_some() => None,
+            Duplicate | Delete | Rename | HideSelected | DropToFloor if now.model_keys => Some("Choose a point in the Model tab, or click in the level first"),
+            KeepChanges if now.playing && now.model_keys => Some("Click in the level first"),
             Play | Simulate if now.playing => Some("Already playing"),
             Stop | Pause | Step | Detach | KeepChanges if !now.playing => Some("Not playing"),
             Step if !now.held => Some("Pause first: it then goes on a frame at a time"),
@@ -383,6 +387,10 @@ pub struct MenuContext {
     /// The Import Settings tab has the keys: `undo` and `redo` above are its own. (It has
     /// nothing to save: Save Level's keys stay the level's.)
     pub import_keys: bool,
+    /// ...or the Model tab has them.
+    pub model_keys: bool,
+    /// The point chosen in it then: Delete, Duplicate and Rename are for that.
+    pub point: Option<String>,
     /// The level has unsaved changes.
     pub level_unsaved: bool,
     /// A menu or popup was open last frame: Esc and the keys were its.
@@ -414,10 +422,10 @@ pub struct MenuContext {
 impl MenuContext {
     pub fn new(playing: bool, state: &EditorState, history: &EditorHistory, keymap: &Keymap) -> Self {
         let data = state.data.now();
-        let import_keys = state.import_settings.has_keys();
+        let import_keys = state.settings_with_keys().is_some();
         let (undo, redo) = match data.keys {
             true => (data.undo.clone(), data.redo.clone()),
-            false if import_keys => state.import_settings.steps_now(),
+            false if import_keys => state.settings_steps(),
             false => (history.next_label(HistoryRequest::Undo).map(str::to_owned), history.next_label(HistoryRequest::Redo).map(str::to_owned)),
         };
         Self {
@@ -431,6 +439,8 @@ impl MenuContext {
             redo,
             data,
             import_keys,
+            model_keys: state.models.with_keys().is_some(),
+            point: state.models.point_with_keys(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
@@ -635,6 +645,7 @@ pub fn command_line(ui: &mut egui::Ui, command: MenuCommand, now: &MenuContext) 
     let step = match command {
         MenuCommand::Undo => now.undo.as_deref(),
         MenuCommand::Redo => now.redo.as_deref(),
+        MenuCommand::Duplicate | MenuCommand::Delete | MenuCommand::Rename => now.point.as_deref(),
         _ => None,
     };
     let (words, icon) = command.shown(now);
@@ -724,13 +735,16 @@ pub fn run(world: &mut World, command: MenuCommand) {
     // The colour picker open: Undo takes back its colour first, a save keeps
     // it first; the command runs once it has ended (`end_colour_picker`).
     let state = world.resource::<EditorState>();
-    let (data_keys, import_keys) = (state.data.has_keys(), state.import_settings.has_keys());
+    let (data_keys, import_keys) = (state.data.has_keys(), state.settings_with_keys().is_some());
     if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !((data_keys || import_keys) && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
         if state.colour_picker.open {
             state.colour_picker.then = Some((end, command));
             return;
         }
+    }
+    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && world.resource::<EditorState>().models.with_keys().is_some() {
+        return crate::model_tab::act_on_point(world, command);
     }
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.
@@ -1202,6 +1216,7 @@ mod tests {
         assert_eq!(C::Pause.tooltip(&held), "Resume (Pause)");
         // Keep Changes while playing, of what's selected.
         assert_eq!((C::KeepChanges.why_not(&playing), C::KeepChanges.why_not(&nothing)), (None, Some("Not playing")));
+        assert_eq!(C::KeepChanges.why_not(&MenuContext { model_keys: true, ..playing.clone() }), Some("Click in the level first"));
         assert_eq!(C::KeepChanges.why_not(&MenuContext { selected: 0, ..playing.clone() }), Some("Nothing is selected"));
         // A window somebody resized: its next one can be as the first was.
         assert!(C::ResetGameWindow.why_not(&nothing).is_some());

@@ -113,6 +113,66 @@ pub struct Dragged {
     pub over: bool,
 }
 
+/// Draws `gizmo` for things at `places` in `viewport`, seen through a camera's view and
+/// lens (`clip_from_view`), and gives where a drag puts them.
+pub(crate) fn gizmo_at(
+    ui: &egui::Ui,
+    gizmo: &mut Gizmo,
+    settings: &GizmoSettings,
+    snapping: &Snapping,
+    viewport: egui::Rect,
+    (view, lens): (Mat4, Mat4),
+    places: &[Transform],
+) -> Option<Vec<Transform>> {
+    let (view, lens) = (to_dmat4(view), to_dmat4(lens));
+    let moving = settings.kind == GizmoModeKind::Translate;
+    gizmo.update_config(GizmoConfig {
+        view_matrix: view.into(),
+        projection_matrix: lens.into(),
+        viewport: transform_gizmo_egui::math::Rect::from_min_max(
+            transform_gizmo_egui::math::Pos2::new(viewport.min.x, viewport.min.y),
+            transform_gizmo_egui::math::Pos2::new(viewport.max.x, viewport.max.y),
+        ),
+        modes: GizmoMode::all_from_kind(settings.kind),
+        orientation: settings.orientation,
+        snapping: snapping.on_for(settings.kind),
+        snap_angle: snapping.rotate_step.to_radians(),
+        snap_distance: snapping.move_step,
+        snap_scale: snapping.scale_step,
+        // The move gizmo's "move freely" handle stays grabbable but isn't drawn
+        // as the library's big ring: a small dot is drawn instead (below).
+        visuals: GizmoVisuals {
+            // (the library's own colour type: see-through clears it.)
+            s_color: GizmoVisuals::default().s_color.linear_multiply(if moving { 0.0 } else { 1.0 }),
+            ..gizmo.config().visuals
+        },
+        ..*gizmo.config()
+    });
+    let current: Vec<GizmoTransform> = places
+        .iter()
+        .map(|place| {
+            // (The library has a `glam` of its own.)
+            let wide = |v: Vec3| DVec3::from_array(v.to_array().map(f64::from));
+            let turn = DQuat::from_array(place.rotation.to_array().map(f64::from));
+            GizmoTransform::from_scale_rotation_translation(wide(place.scale), turn, wide(place.translation))
+        })
+        .collect();
+    if moving {
+        let middle = places.iter().map(|place| place.translation).sum::<Vec3>() / places.len() as f32;
+        let middle = DVec3::from_array(middle.to_array().map(f64::from));
+        if let Some(at) = on_screen(lens * view, viewport, middle) {
+            free_move_dot(ui, viewport, at);
+        }
+    }
+    let (_, moved) = gizmo.interact(ui, &current)?;
+    let place = |new: GizmoTransform| Transform {
+        translation: Vec3::from_array(DVec3::from(new.translation).to_array().map(|n| n as f32)),
+        rotation: Quat::from_array(DQuat::from(new.rotation).to_array().map(|n| n as f32)).normalize(),
+        scale: Vec3::from_array(DVec3::from(new.scale).to_array().map(|n| n as f32)),
+    };
+    Some(moved.into_iter().map(place).collect())
+}
+
 /// Draws the gizmo for `objects` inside `viewport`, and says where a drag puts them.
 #[allow(clippy::too_many_arguments)]
 pub fn viewport_gizmo(
@@ -138,61 +198,12 @@ pub fn viewport_gizmo(
     if objects.is_empty() {
         return dragged;
     }
-    let gizmo = &mut tool.gizmo;
     let (cam, cam_global) = camera;
-    let moving = settings.kind == GizmoModeKind::Translate;
-
-    gizmo.update_config(GizmoConfig {
-        view_matrix: to_dmat4(cam_global.compute_matrix().inverse()).into(),
-        projection_matrix: to_dmat4(cam.clip_from_view()).into(),
-        viewport: transform_gizmo_egui::math::Rect::from_min_max(
-            transform_gizmo_egui::math::Pos2::new(viewport.min.x, viewport.min.y),
-            transform_gizmo_egui::math::Pos2::new(viewport.max.x, viewport.max.y),
-        ),
-        modes: GizmoMode::all_from_kind(settings.kind),
-        orientation: settings.orientation,
-        snapping: snapping.on_for(settings.kind),
-        snap_angle: snapping.rotate_step.to_radians(),
-        snap_distance: snapping.move_step,
-        snap_scale: snapping.scale_step,
-        // The move gizmo's "move freely" handle stays grabbable but isn't drawn
-        // as the library's big ring: a small dot is drawn instead (below).
-        visuals: GizmoVisuals {
-            // (the library's own colour type: see-through clears it.)
-            s_color: GizmoVisuals::default().s_color.linear_multiply(if moving { 0.0 } else { 1.0 }),
-            ..gizmo.config().visuals
-        },
-        ..*gizmo.config()
-    });
-
-    let current = |(_, global): &(Entity, &GlobalTransform)| {
-        let (s, r, t) = global.to_scale_rotation_translation();
-        GizmoTransform::from_scale_rotation_translation(
-            DVec3::new(s.x as f64, s.y as f64, s.z as f64),
-            DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64),
-            DVec3::new(t.x as f64, t.y as f64, t.z as f64),
-        )
-    };
-    let current: Vec<GizmoTransform> = objects.iter().map(current).collect();
-    if moving {
-        let middle = current.iter().map(|t| DVec3::from(t.translation)).sum::<DVec3>() / current.len() as f64;
-        let view_projection = to_dmat4(cam.clip_from_view()) * to_dmat4(cam_global.compute_matrix().inverse());
-        if let Some(at) = on_screen(view_projection, viewport, middle) {
-            free_move_dot(ui, viewport, at);
-        }
-    }
-
-    if let Some((_, moved)) = gizmo.interact(ui, &current) {
+    let seen = (cam_global.compute_matrix().inverse(), cam.clip_from_view());
+    let current: Vec<Transform> = objects.iter().map(|(_, global)| global.compute_transform()).collect();
+    if let Some(moved) = gizmo_at(ui, &mut tool.gizmo, settings, snapping, viewport, seen, &current) {
         tool.dragged = objects.iter().map(|(e, _)| *e).collect();
-        for ((entity, _), new) in objects.iter().zip(moved) {
-            let t = DVec3::from(new.translation);
-            let r = DQuat::from(new.rotation);
-            let s = DVec3::from(new.scale);
-            let world = Transform {
-                translation: Vec3::new(t.x as f32, t.y as f32, t.z as f32),
-                rotation: Quat::from_xyzw(r.x as f32, r.y as f32, r.z as f32, r.w as f32).normalize(),
-                scale: Vec3::new(s.x as f32, s.y as f32, s.z as f32),
-            };
+        for ((entity, _), world) in objects.iter().zip(moved) {
             // Gizmo works in world space; convert back to the parent's space.
             let local = match parents.get(*entity).ok().and_then(|p| globals.get(p.parent()).ok()) {
                 Some(parent) => GlobalTransform::from(world).reparented_to(parent),
@@ -614,8 +625,9 @@ pub fn gizmo_hotkeys(
     use crate::shortcuts::Command;
     if mouse.pressed(MouseButton::Right)
         || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c))
+        || state.models.with_keys().is_some()
     {
-        return;
+        return; // (The Model tab reads its own.)
     }
     let pressed = |command| preferences.shortcuts.pressed(command, &keys);
     if pressed(Command::WorldOrLocal) {

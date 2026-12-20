@@ -6,7 +6,7 @@
 //! What's shown, how it's turned and how it's lit is the element's [`ModelView`],
 //! changed by game code (`widgets.set_model`, `set_model_turn`...) and, where it's
 //! allowed, by the mouse. The scene ([`Stage`]) is made from it, and goes with the
-//! element.
+//! element. A tool can look at a model the same way, with a camera of its own ([`look`]).
 //!
 //! Nothing passes between it and the level: it's on a render layer no other camera
 //! draws, its materials are copies with a light of their own ([`OwnLight`]), its
@@ -17,6 +17,8 @@
 //! shown once it's complete: a model still loading, or one whose shaders are being
 //! compiled, isn't there yet, and one shown larger or smaller has its old picture
 //! until the new one is ready.
+
+pub mod look;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,10 +34,11 @@ use bevy::{
     gltf::{Gltf, GltfAssetLabel},
     log::warn_once,
     math::{Affine3A, Vec3A},
-    pbr::{wireframe::NoWireframe, ClusterConfig, NotShadowCaster, NotShadowReceiver},
+    pbr::{check_entities_needing_specialization, wireframe::NoWireframe, ClusterConfig, NotShadowCaster, NotShadowReceiver},
     prelude::*,
     render::{
         camera::RenderTarget,
+        mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
         primitives::Aabb,
         render_resource::{AsBindGroup, BlendState, PipelineCache, RenderPipelineDescriptor, ShaderRef},
         view::{NoFrustumCulling, RenderLayers},
@@ -62,10 +65,12 @@ use crate::{
 pub(super) fn build(app: &mut App) {
     app.init_resource::<PipelinesWaiting>().add_systems(
         PostUpdate,
-        (move_on, build_stages, change_clips, dress_stages, draw_stages)
+        (move_on, build_stages, change_clips, dress_stages, look::look_at_models.run_if(look::looks_to_do), draw_stages)
             .chain()
             .run_if(any_with_component::<ModelView>)
             .after(UiSystem::Layout)
+            // A part that's seen in the frame it gets its material is known to have one.
+            .before(check_entities_needing_specialization::<NosMaterial>)
             .before(TransformSystem::TransformPropagate),
     );
 }
@@ -298,6 +303,8 @@ pub(crate) struct Stage {
     holder: Entity,
     file: UntypedHandle,
     camera: Entity,
+    /// Another model a tool shows with it, and its root ([`look`]): not in its ball.
+    tried: Option<(String, Entity)>,
     /// Its own copies of the file's materials.
     materials: HashMap<AssetId<StandardMaterial>, Handle<NosMaterial>>,
     /// The ball its parts at rest fit in, once all of it is there.
@@ -307,7 +314,7 @@ pub(crate) struct Stage {
     /// Its parts came anew: the next picture is the first of them.
     anew: bool,
     /// What its last picture shows, and how many more frames it's drawn for.
-    drawn: Option<(ModelView, UVec2)>,
+    drawn: Option<(ModelView, Option<look::ModelLook>, UVec2)>,
     frames_left: u32,
     /// Frames shaders have been waited for.
     waited: u32,
@@ -443,6 +450,7 @@ fn build_stages(
             holder,
             file,
             camera,
+            tried: None,
             materials: HashMap::new(),
             ball: None,
             failed: false,
@@ -516,7 +524,10 @@ fn dress_stages(
             // Its file changed in the editor: the parts come anew, and its materials.
             stage.materials.clear();
         }
-        for part in children.iter_descendants(stage.holder) {
+        let tried = stage.tried.as_ref().map(|(_, holder)| *holder);
+        let own = children.iter_descendants(stage.holder).map(|part| (part, true));
+        let with_it = tried.into_iter().flat_map(|tried| children.iter_descendants(tried)).map(|part| (part, false));
+        for (part, its_own) in own.chain(with_it) {
             let Ok((rest, material, mesh)) = fresh.get(part) else { continue };
             let mut entity = commands.entity(part);
             entity.insert(RenderLayers::layer(stage.layer)).remove::<(Camera, PointLight, SpotLight, DirectionalLight)>();
@@ -525,7 +536,8 @@ fn dress_stages(
                 continue;
             };
             entity.insert((Effect, NoWireframe, NotShadowCaster, NotShadowReceiver, NoFrustumCulling));
-            stage.ball = None;
+            // (Another one shown with it changes the picture, not the model.)
+            if its_own { stage.ball = None } else { stage.drawn = None }
             // Not there yet: looked at again in the next frame.
             let Some(standard) = material else { continue };
             let Some(standard_look) = standards.as_ref().and_then(|s| s.get(&standard.0)) else { continue };
@@ -549,7 +561,8 @@ enum Parts {
     Empty,
 }
 
-type PartOf<'a> = (&'a Transform, Option<&'a OnStage>, Has<Mesh3d>, Option<&'a Aabb>, Option<&'a MeshMaterial3d<NosMaterial>>);
+type PartOf<'a> =
+    (&'a Transform, Option<&'a OnStage>, Has<Mesh3d>, Option<&'a Aabb>, Option<&'a MeshMaterial3d<NosMaterial>>, Option<&'a SkinnedMesh>);
 
 /// Whether all of the model under `holder` is there, and the ball it fits in, from
 /// where its parts are in it at rest (not where they were last drawn: they're new).
@@ -558,15 +571,26 @@ fn parts_of(
     children: &Query<&Children>,
     parts: &Query<PartOf, Without<Stage>>,
     materials: &Assets<NosMaterial>,
+    skins: Option<&Assets<SkinnedMeshInverseBindposes>>,
     server: &AssetServer,
 ) -> Parts {
     let Ok(roots) = children.get(holder) else { return Parts::Waiting };
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut add = |at: Affine3A, aabb: &Aabb| {
+        for corner in 0..8 {
+            let side = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
+            let point = at.transform_point3a(aabb.center + aabb.half_extents * Vec3A::new(side(1), side(2), side(4)));
+            (low, high) = (low.min(point.into()), high.max(point.into()));
+        }
+    };
+    let mut places: HashMap<Entity, Affine3A> = HashMap::new();
+    let mut skinned: Vec<(&SkinnedMesh, &Aabb)> = Vec::new();
     let mut stack: Vec<(Entity, Affine3A)> = roots.iter().map(|e| (e, Affine3A::IDENTITY)).collect();
     while let Some((part, holds)) = stack.pop() {
-        let Ok((at, rest, has_mesh, aabb, material)) = parts.get(part) else { continue };
+        let Ok((at, rest, has_mesh, aabb, material, skin)) = parts.get(part) else { continue };
         let at = holds * rest.map_or(at, |rest| &rest.0).compute_affine();
         stack.extend(children.get(part).into_iter().flatten().map(|e| (*e, at)));
+        places.insert(part, at);
         if !has_mesh {
             continue;
         }
@@ -574,10 +598,19 @@ fn parts_of(
         if textures(material).any(|t| matches!(server.get_load_state(t), Some(LoadState::NotLoaded | LoadState::Loading))) {
             return Parts::Waiting;
         }
-        for corner in 0..8 {
-            let side = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
-            let point = at.transform_point3a(aabb.center + aabb.half_extents * Vec3A::new(side(1), side(2), side(4)));
-            (low, high) = (low.min(point.into()), high.max(point.into()));
+        match skin {
+            Some(skin) => skinned.push((skin, aabb)),
+            None => add(at, aabb),
+        }
+    }
+    // One with bones is where they put it, not where its object is: each of its corners
+    // between where its bones would.
+    for (skin, aabb) in skinned {
+        let Some(back) = skins.and_then(|skins| skins.get(&skin.inverse_bindposes)) else { return Parts::Waiting };
+        for (joint, back) in skin.joints.iter().zip(back.iter()) {
+            if let Some(place) = places.get(joint) {
+                add(*place * Affine3A::from_mat4(*back), aabb);
+            }
         }
     }
     if !low.is_finite() || !high.is_finite() {
@@ -604,8 +637,8 @@ fn draw_stages(
     mut projections: Query<&mut Projection>,
     mut moved: ParamSet<(Query<&mut Transform>, Query<PartOf, Without<Stage>>)>,
     children: Query<&Children>,
-    libraries: Query<&AnimationLibrary>,
-    server: Res<AssetServer>,
+    (libraries, mut looks): (Query<&AnimationLibrary>, Query<(&look::ModelLook, &mut look::LookedAt)>),
+    (server, skins): (Res<AssetServer>, Option<Res<Assets<SkinnedMeshInverseBindposes>>>),
     target: Option<Res<NosRenderTarget>>,
     (waiting, mut failures): (Res<PipelinesWaiting>, EventReader<UntypedAssetLoadFailedEvent>),
     (mut changed_materials, mut changed_images): (EventReader<AssetEvent<NosMaterial>>, EventReader<AssetEvent<Image>>),
@@ -632,14 +665,20 @@ fn draw_stages(
     for (mut stage, of) in &mut stages {
         let stage = &mut *stage;
         let Ok(view) = views.get(of.0) else { continue };
+        let mut looked = looks.get_mut(of.0).ok();
 
         // Its model: there, still coming, or not until its file is put right.
         if stage.ball.is_none() {
             let unreadable = failed.contains(&stage.model) || matches!(server.get_load_state(&stage.file), Some(LoadState::Failed(_)));
-            let why = match parts_of(stage.holder, &children, &moved.p1(), &materials, &server) {
+            let why = match parts_of(stage.holder, &children, &moved.p1(), &materials, skins.as_deref(), &server) {
                 Parts::Ready(middle, radius) => {
                     (stage.ball, stage.drawn) = (Some((middle, radius)), None);
                     (stage.failed, stage.anew) = (false, true);
+                    None
+                }
+                // A tool shows also one with only bones.
+                Parts::Empty if looked.is_some() => {
+                    (stage.ball, stage.drawn, stage.anew) = (Some((Vec3::ZERO, 1.0)), None, true);
                     None
                 }
                 _ if unreadable => Some("can't be read, so nothing is shown"),
@@ -647,7 +686,10 @@ fn draw_stages(
                 Parts::Waiting => None,
             };
             if let Some(why) = why.filter(|_| !stage.failed) {
-                warn!("widgets.set_model: \"{}\" {why}", stage.model);
+                // (A tool says so itself.)
+                if looked.is_none() {
+                    warn!("widgets.set_model: \"{}\" {why}", stage.model);
+                }
                 stage.failed = true;
             }
         }
@@ -663,7 +705,8 @@ fn draw_stages(
 
         // The node that shows it, and how large.
         let node = nodes.iter().find(|(_, part, ..)| part.element == Some(of.0));
-        let seen = node.and_then(|(entity, _, node, laid_out, at, clip, _)| {
+        let of_look = looked.as_ref().map(|(look, _)| look.size).filter(|size| size.min_element() > 0);
+        let seen = of_look.or_else(|| node.and_then(|(entity, _, node, laid_out, at, clip, _)| {
             let (on, is_screen) = cameras.get(node.camera).map(|(c, screen)| (c.is_active, screen)).ok()?;
             let area = Rect::from_center_size(at.translation().truncate(), laid_out.size());
             let in_view = clip.is_none_or(|clip| !clip.clip.intersect(area).is_empty());
@@ -671,7 +714,7 @@ fn draw_stages(
             let scale = target.as_ref().filter(|_| is_screen).map_or(1.0, |t| t.scale);
             let size = (laid_out.size() * scale).round().clamp(Vec2::ZERO, Vec2::splat(MOST_PIXELS)).as_uvec2();
             (on && in_view && is_shown(entity) && node.opacity > 0.0 && size.min_element() > 0).then_some(size)
-        });
+        }));
 
         let compiling = waiting.0.load(Ordering::Relaxed);
         stage.waited = if compiling { stage.waited.saturating_add(1) } else { 0 };
@@ -704,16 +747,22 @@ fn draw_stages(
                 stage.next = None;
             }
             let size = stage.next.as_ref().or(stage.shown.as_ref()).map_or(size, |p| p.size);
-            let now = (view.clone(), size);
+            let now = (view.clone(), looked.as_ref().map(|(look, _)| (*look).clone()), size);
             let touched = stage.materials.values().any(|m| {
                 changed_materials.contains(&m.id()) || (!changed_images.is_empty() && materials.get(m).is_some_and(|m| textures(m).any(|t| changed_images.contains(&t))))
             });
             if stage.drawn.as_ref() != Some(&now) {
                 let turn = view.model_turn();
-                let (at, lens) = view.camera(radius, size.x as f32 / size.y as f32);
+                let (at, lens, model_at) = match &looked {
+                    Some((look, _)) => (look.camera(), look.lens(), Transform::IDENTITY),
+                    None => {
+                        let (at, lens) = view.camera(radius, size.x as f32 / size.y as f32);
+                        (at, lens, Transform::from_translation(turn * -middle).with_rotation(turn))
+                    }
+                };
                 let mut transforms = moved.p0();
                 if let Ok(mut model) = transforms.get_mut(stage.holder) {
-                    *model = Transform::from_translation(turn * -middle).with_rotation(turn);
+                    *model = model_at;
                 }
                 if let Ok(mut camera) = transforms.get_mut(stage.camera) {
                     *camera = at;
@@ -746,9 +795,19 @@ fn draw_stages(
                         camera.target = RenderTarget::Image(picture.image.clone().into());
                     }
                 }
+                if let Some((look, _)) = &looked {
+                    camera.clear_color = ClearColorConfig::Custom(look.background);
+                }
             }
             if camera.is_active != draws {
                 camera.is_active = draws;
+            }
+        }
+
+        if let Some((_, at)) = &mut looked {
+            let (picture, failed) = (stage.shown.as_ref().map(|shown| shown.image.clone()), stage.failed);
+            if at.picture != picture || at.failed != failed {
+                (at.picture, at.failed) = (picture, failed);
             }
         }
 

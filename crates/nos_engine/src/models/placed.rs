@@ -28,6 +28,14 @@ pub(super) fn placed(file: Vec<u8>, model: &ModelImport) -> Vec<u8> {
     if glb.is_some() { glb_of(text, data) } else { text }
 }
 
+/// The names of a model's file's parts: its bones, empties and objects.
+pub(super) fn names_of_parts(file: &[u8]) -> Vec<String> {
+    let text = parts_of_glb(file).map_or(file, |(text, _)| text);
+    let gltf = serde_json::from_slice::<Value>(text).unwrap_or_default();
+    let names = gltf["nodes"].as_array().into_iter().flatten().filter_map(|node| node["name"].as_str());
+    names.filter(|name| !name.is_empty()).map(str::to_owned).collect()
+}
+
 fn put_over(gltf: &mut Value, model: &ModelImport) {
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let rotation = match model.up_axis {

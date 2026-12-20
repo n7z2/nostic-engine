@@ -55,8 +55,11 @@
 //!   `--asset-menu "Meshes/sofa.glb"` shows the right-click menu of a file or
 //!   folder and `--delete-asset "Meshes/sofa.glb"` its Delete from Assets
 //!   window, with what uses it (nothing is deleted unless a button is
-//!   clicked); `--open-asset "Items/Tape.data.ron"` opens that data asset in the
-//!   Data File tab; `--import-settings "Meshes/sofa.glb"` shows that asset's import
+//!   clicked); `--open-asset "Items/Tape.data.ron"` opens that data file or model
+//!   in its tab (several with commas: the last is shown); for a model, `--model-show
+//!   "solid,bones"` shows those of its Show menu and no others (floor, solid, bounds,
+//!   triangles, bones, points), `--model-choose "Head"` chooses the point, part or bone of
+//!   that name and `--model-try "Meshes/hat.glb"` tries that model on it; `--import-settings "Meshes/sofa.glb"` shows that asset's import
 //!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
 //!   files into the folder that's open (with a question where a name is taken; run it on
 //!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
@@ -284,6 +287,8 @@ struct AutoScreenshot {
     asset_menu: Option<String>,
     delete_asset: Option<String>,
     open_asset: Option<String>,
+    /// `--model-show`, `--model-choose` and `--model-try`.
+    model: [Option<String>; 3],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -353,6 +358,7 @@ impl AutoScreenshot {
             asset_menu: value_after("--asset-menu"),
             delete_asset: value_after("--delete-asset"),
             open_asset: value_after("--open-asset"),
+            model: ["--model-show", "--model-choose", "--model-try"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -681,6 +687,11 @@ fn auto_screenshot(
         let (name, parent) = (name.trim().to_owned(), parent.unwrap_or_default());
         commands.queue(move |world: &mut World| crate::cpp_classes::create_class(world, &name, parent));
     }
+    if auto.elapsed == 150 && auto.model.iter().any(Option::is_some) {
+        // (It has been read by now.)
+        let [show, choose, tried] = auto.model.clone();
+        commands.queue(move |world: &mut World| crate::model_tab::set_up(world, show.as_deref(), choose.as_deref(), tried.as_deref()));
+    }
     if auto.elapsed == 60 {
         if let Some(ctx) = contexts.try_ctx_mut().filter(|_| auto.scale_lock) {
             let id = bevy_egui::egui::Id::new(crate::details::PRESERVE_SCALE_RATIO);
@@ -824,7 +835,7 @@ fn auto_screenshot(
             commands.queue(move |world: &mut World| crate::content::ask_delete(world, path));
         }
         if let Some(path) = auto.open_asset.clone() {
-            commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+            commands.queue(move |world: &mut World| path.split(',').for_each(|one| crate::content::open_asset(world, one.trim())));
         }
         if let Some(path) = auto.import_settings.clone() {
             commands.queue(move |world: &mut World| crate::import_settings::open(world, &path));

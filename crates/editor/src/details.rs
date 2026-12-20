@@ -136,6 +136,12 @@ impl Files<'_> {
         asset_picker(ui, id, chosen, Choice { kind, none, files, required, data_kind: "" }, &self.library, commands);
     }
 
+    /// A picker of a model that needn't be there.
+    pub(crate) fn try_on_picker(&self, ui: &mut egui::Ui, chosen: &mut Option<String>, commands: &mut Commands) {
+        let choice = Choice { kind: ContentKind::Model, none: "Nothing", files: &self.models, required: false, data_kind: "" };
+        asset_picker(ui, "try on", chosen, choice, &self.library, commands);
+    }
+
     fn sound_picker(&self, ui: &mut egui::Ui, id: &str, sound: &mut String, commands: &mut Commands) -> bool {
         sound_picker(ui, id, sound, &self.sounds, &self.library, commands)
     }

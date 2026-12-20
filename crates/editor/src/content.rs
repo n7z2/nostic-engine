@@ -242,8 +242,8 @@ enum Action {
     CopyText(String),
     /// Make a data asset of this kind in this folder, its name typed next.
     NewData { folder: String, kind: String },
-    /// Open a data asset (`data_assets`).
-    OpenData(String),
+    /// Open a data file or a model in its tab ([`open_asset`]).
+    Open(String),
     /// Choose files to copy into this folder (`import`).
     Import(String),
     /// Read an asset's file again, from where it was imported if it's still there.
@@ -722,6 +722,14 @@ fn show_on_disk(full: &Path) -> Result<(), String> {
     command.spawn().map(drop).map_err(|e| format!("Can't open the folder: {e}"))
 }
 
+/// Opens the data file or the model at `path` in its tab.
+pub fn open_asset(world: &mut World, path: &str) {
+    match kind_of(path) {
+        ContentKind::Model => crate::model_tab::open(world, path),
+        _ => crate::data_assets::open(world, path),
+    }
+}
+
 /// Moves or renames a file or folder of `root`, and corrects what names it: the
 /// files, the open level and the undo steps.
 pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &str) {
@@ -731,6 +739,7 @@ pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &st
         follow_move(world, from, to);
         crate::import::follow_move(world, from, to, &files);
         crate::import_settings::follow_move(world, from, to);
+        crate::model_tab::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -851,6 +860,7 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
             crate::data_assets::retarget(world, path, to);
         }
         crate::data_assets::close_deleted(world, path);
+        crate::model_tab::close_deleted(world, path);
         let files = world.resource::<EditorState>().content.files_in(path);
         crate::import::follow_delete(world, path, &files);
     }
@@ -1014,11 +1024,12 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
-            ContentKind::Data => Some((kind.icon(), "Open", Action::OpenData(own()))),
-            _ if ImportSettings::usual(path).is_some() => Some((icons::SLIDERS, "Import Settings", Action::ImportSettings(own()))),
+            ContentKind::Data => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Model if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
-        if let Some((icon, label, then)) = edit {
+        let settings = ImportSettings::usual(path).map(|_| (icons::SLIDERS, "Import Settings", Action::ImportSettings(own())));
+        for (icon, label, then) in edit.into_iter().chain(settings) {
             if entry(ui, icon, label, "", true) {
                 action = Some(then);
             }
@@ -1249,6 +1260,7 @@ fn tile(
             ui.weak(about.map_or_else(|| format!("{} · {path}", kind.label()), str::to_owned));
             match kind {
                 ContentKind::Level | ContentKind::Sequence | ContentKind::Data => ui.weak("Double-click to open"),
+                ContentKind::Model => ui.weak("Drag into the level; double-click to open"),
                 ContentKind::CppClass => ui.weak("Drag into the level; double-click to open its code"),
                 _ if kind.can_place() => ui.weak("Drag into the level, or double-click"),
                 _ => ui.weak("Choose it in the settings of an object"),
@@ -1642,7 +1654,8 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
                             Some(ContentKind::Sound) => Some(Action::Listen(path.clone())),
-                            Some(ContentKind::Data) => Some(Action::OpenData(path.clone())),
+                            Some(ContentKind::Data) => Some(Action::Open(path.clone())),
+                            Some(ContentKind::Model) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
                         };
@@ -1758,8 +1771,8 @@ pub fn content_browser(
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")
         }),
-        Action::OpenData(path) => {
-            commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+        Action::Open(path) => {
+            commands.queue(move |world: &mut World| open_asset(world, &path));
             return;
         }
         Action::Import(folder) => {

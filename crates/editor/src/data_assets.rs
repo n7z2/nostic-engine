@@ -377,7 +377,7 @@ pub fn open(world: &mut World, path: &str) {
     }
     state.data.shown = state.data.open.iter().position(|one| one.path == path).unwrap_or(0);
     // Shown, it has the keys.
-    state.import_settings.lose_keys();
+    state.level_has_keys();
     state.data.focused = true;
     state.content.lose_keys();
     state.open_tab = Some(EditorTab::DataAsset);
@@ -594,7 +594,7 @@ pub(crate) fn take_focus(ui: &egui::Ui, focused: &mut bool) {
 /// After another panel is drawn in `ui`: a click in it takes the keys, also where it
 /// floats (a window of its own, the Asset Tray), which [`take_focus`] can't tell from a
 /// menu of the tab's. `keeps`: the tab drawn there, whose own keys stay. (Import
-/// Settings' too.)
+/// Settings' and Model's too.)
 pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
     let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) else { return };
     if ui.max_rect().contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) {
@@ -603,6 +603,9 @@ pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
         }
         if keeps != EditorTab::ImportSettings {
             state.import_settings.lose_keys();
+        }
+        if keeps != EditorTab::Model {
+            state.models.lose_keys();
         }
     }
 }

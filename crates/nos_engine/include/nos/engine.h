@@ -537,8 +537,8 @@ struct NosApi {
        or play stops. */
     void (*transform_attach)(void*, NosEntity child, NosEntity parent, NosTransform offset);
     void (*transform_detach)(void*, NosEntity child);
-    /* The same at `point` of `parent`, a bone or empty of its model by its name
-       ("" for the object itself), `offset` from it in metres, or keeping its
+    /* The same at `point` of `parent`, a bone or empty of its model or a point added
+       to it in the editor by its name ("" for the object itself), `offset` from it in metres, or keeping its
        place, turn or size as `rules` say. False if it wasn't attached. Unreal:
        AttachToActor with a SocketName and FAttachmentTransformRules. */
     bool (*transform_attach_to)(void*, NosEntity child, NosEntity parent, const char* point,

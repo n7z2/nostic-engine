@@ -12,7 +12,7 @@ use bevy::{
         camera::RenderTarget,
         pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages, WgpuLimits},
-        settings::WgpuSettings,
+        settings::{WgpuFeatures, WgpuSettings},
         view::screenshot::{Screenshot, ScreenshotCaptured},
         RenderApp, RenderPlugin,
     },
@@ -36,6 +36,7 @@ pub struct Drawing {
     pub app: App,
     #[allow(dead_code)] // not every test file's
     pub camera: Entity,
+    #[allow(dead_code)] // not every test file's
     picture: Handle<Image>,
 }
 
@@ -66,7 +67,8 @@ impl Drawing {
     }
 
     fn made(environment: NosEnvironment, constrained_limits: Option<WgpuLimits>, meshes_sent_whole: bool, more: impl FnOnce(&mut App)) -> Self {
-        let render_creation = WgpuSettings { constrained_limits, ..default() }.into();
+        // With what `default_plugins` asks for.
+        let render_creation = WgpuSettings { constrained_limits, features: WgpuFeatures::POLYGON_MODE_LINE, ..default() }.into();
         let mut app = App::new();
         let plugins = default_plugins("test")
             .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, close_when_requested: false })
@@ -123,6 +125,7 @@ impl Drawing {
     }
 
     /// The picture once what changed is drawn.
+    #[allow(dead_code)] // not every test file's
     pub fn draw(&mut self) -> Image {
         for _ in 0..4 {
             self.app.update();
@@ -131,6 +134,7 @@ impl Drawing {
     }
 
     /// The very next frame, whatever isn't ready in it.
+    #[allow(dead_code)] // not every test file's
     pub fn next_frame(&mut self) -> Image {
         self.next_frame_of(self.picture.clone())
     }

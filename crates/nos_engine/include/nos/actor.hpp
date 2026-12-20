@@ -1443,8 +1443,9 @@ public:
         api().transform_attach(ctx(), child.bits(), parent.bits(), detail::c(offset));
     }
     /// Attaches `child` to `point` of `parent`: a bone or an empty of its model by
-    /// its name in Blender (attach_points), or "" for the object itself. From then
-    /// on it moves and turns with it, the same frame its animation moves it, until
+    /// its name in Blender, or a point added to the model in the editor's Model tab
+    /// (attach_points; of two with one name the added one), or "" for the object
+    /// itself. From then on it moves and turns with it, the same frame its animation moves it, until
     /// detach or play stops.
     ///
     /// `rules` say what becomes of its location, rotation and size: from the point,
@@ -1475,8 +1476,10 @@ public:
         return api().transform_attach_to(ctx(), child.bits(), parent.bits(), point.c_str(), detail::c(offset), how);
     }
     /// The names of what things can be attached to on `of`'s model, parents first:
-    /// its bones, its empties and its objects, as named in Blender. None for what
-    /// isn't a model, or one that's still loading. Unreal: GetAllSocketNames.
+    /// its bones, its empties and its objects, as named in Blender; then the points
+    /// added in the editor's Model tab, but for those on a part it hasn't got any
+    /// more. None for what isn't a model, or one that's still loading. Unreal:
+    /// GetAllSocketNames.
     std::vector<std::string> attach_points(Entity of) const {
         std::vector<std::string> names;
         for (uint32_t i = 0, n = api().transform_attach_point_count(ctx(), of.bits()); i < n; ++i) {

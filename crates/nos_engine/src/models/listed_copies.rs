@@ -50,6 +50,21 @@ fn file_name(uri: &str) -> String {
     String::from_utf8(name).unwrap_or_else(|_| uri.to_owned())
 }
 
+/// The text of the model file `file` on disk, without reading a `.glb`'s data.
+pub(crate) fn text_of_model(file: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut opened = std::fs::File::open(file).ok()?;
+    let mut text = Vec::new();
+    // A .glb: 12 bytes of header, then its text's length, 4 bytes, the text.
+    let mut head = [0; 20];
+    if opened.read_exact(&mut head).is_ok() && head.starts_with(b"glTF") {
+        let length = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
+        opened.take(length.into()).read_to_end(&mut text).ok()?;
+        return Some(text);
+    }
+    std::fs::read(file).ok()
+}
+
 /// A `.glb`'s text and its data.
 pub(super) fn parts_of_glb(file: &[u8]) -> Option<(&[u8], &[u8])> {
     let rest = file.strip_prefix(b"glTF")?.get(8..)?;

@@ -4,6 +4,7 @@
 mod listed_copies;
 mod placed;
 
+pub(crate) use listed_copies::text_of_model;
 
 use bevy::{
     asset::{
@@ -86,6 +87,17 @@ impl AssetLoader for ModelLoader {
             Some(ImportSettings::Model(model)) => model,
             _ => default(),
         };
+        if !model.points.is_empty() {
+            let file = context.path().to_string_lossy().replace('\\', "/");
+            let trouble = import::trouble_with(&model.points, &placed::names_of_parts(&bytes));
+            for (point, trouble) in model.points.iter().zip(trouble).filter_map(|(point, trouble)| Some((point, trouble?))) {
+                let said = trouble.said(point);
+                match trouble {
+                    import::PointTrouble::OverFiles => info!("{file}: {said}"),
+                    _ => warn!("{file}: {said}"),
+                }
+            }
+        }
         let bytes = placed::placed(bytes, &model);
         // Before its textures and meshes are there to ask for them.
         self.1.remember(context.asset_path(), &model);

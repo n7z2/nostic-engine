@@ -918,6 +918,13 @@ pub(crate) fn has_shape(mesh: &Mesh) -> bool {
     mesh.indices().is_some() && matches!(mesh.attribute(Mesh::ATTRIBUTE_POSITION), Some(VertexAttributeValues::Float32x3(_)))
 }
 
+/// The corners, three by three, of that shape where it's solid as it's drawn, in the
+/// mesh's own place, for tools.
+pub(crate) fn triangles_of(mesh: &Mesh) -> Option<Vec<Vec3>> {
+    let (indices, corners) = (mesh.indices().filter(|_| has_shape(mesh))?, corners_of(mesh)?);
+    Some(indices.iter().filter_map(|i| corners.get(i).map(|corner| Vec3::from(*corner))).collect())
+}
+
 /// Adds the corners, three by three, of the triangles of that shape that are in or
 /// near the box, where they are in the world: for tools to ask about while editing,
 /// when there are no colliders. Not those with no area: nothing can be told about

@@ -226,12 +226,13 @@ fn picker(
                 if let (true, Some(path)) = (browse.clicked(), shown.clone()) {
                     commands.queue(move |world: &mut World| world.resource_mut::<EditorState>().content.reveal(&path));
                 }
-                if choice.kind == ContentKind::Data {
+                if let ContentKind::Data | ContentKind::Model = choice.kind {
+                    let what = if choice.kind == ContentKind::Data { "Open it, to change its settings" } else { "Open it, to see all it has" };
                     let open = small_button(ui, icons::ARROW_SQUARE_OUT, shown.is_some())
-                        .on_hover_text("Open it, to change its settings")
+                        .on_hover_text(what)
                         .on_disabled_hover_text(format!("Open it: no {kind} chosen"));
                     if let (true, Some(path)) = (open.clicked(), shown) {
-                        commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+                        commands.queue(move |world: &mut World| crate::content::open_asset(world, &path));
                     }
                 }
             });

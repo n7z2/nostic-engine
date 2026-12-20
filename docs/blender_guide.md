@@ -57,6 +57,26 @@ guide says is right without them.
 An object's own setting counts before the file's: Solid off in its Physics, and its
 Scale is times the file's. A file's counts before Project Settings > Rendering.
 
+Double-click a model in Assets to see it on its own (the **Model** tab): its size in
+metres, what's solid, triangles, materials, bones, and the same settings beside it.
+
+### Points to attach things to (engine)
+Something held, worn or hung (a torch, a hat, a lamp) is attached to a point of a model
+by its name. These are points:
+- **Every bone**, with its Blender name (`Hand.R`). It moves with the clip.
+- **Every empty** and every object in the file. An empty (Shift+A → Empty → Arrows) is
+  best: put it where the thing goes, parent it to the bone or object it moves with
+  (Ctrl+P → Bone for a bone), and name it for what goes there (`Torch`, `Hat`). Export it
+  with the rest.
+- **Points added in the engine**, in the Model tab → Points → Add Point: for a model you
+  can't or don't want to change. They're kept beside the file, so exporting it again keeps
+  them. Each is on a bone or object by name: rename that in Blender and the point stays,
+  shown as missing, until it's put on another.
+
+A point's arrows are how the thing is turned: in the engine Y is up and minus Z is ahead,
+so in Blender Z is up and plus Y is ahead. Where the file and the engine have a point of one name, the
+engine's counts.
+
 ## Shape and detail (PS2 look)
 | What | Triangles |
 |---|---|

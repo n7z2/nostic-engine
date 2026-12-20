@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-20: Session 152, the Model tab and points to attach things to (item 36 part 2a)
+
+Part 2 was too big for one review, so it's two: 2a, the model window with points, is done; 2b, the animation window with
+events on a clip's frames, is next ([Editor](roadmap/EDITOR.md) 7).
+
+**Done**
+- A double click on a model in Assets, its menu's Open or the button on a model's row in Properties opens it in the **Model**
+  tab, several at once. Dragging it into the level places it as before; a double click no longer does
+- Its picture: turned (left or right drag), moved (middle), zoomed (wheel), F for all of it, lit by the engine's own materials
+  in both lighting methods. Show: floor, what's solid for each Solid As, bounds, triangles, bones, points. The drawing is
+  shared with the widgets' Model element (`widget::look`)
+- Changed for game code too: the widgets' Model element now frames a model with bones from where its bones put it, not from
+  where its mesh lies in the file, so one made in centimetres, say, has another size in its picture than before
+- Beside it: points, the import settings (one undo with their own tab), parts with materials and textures, bones, clips with
+  their length, size, triangles, vertices, file size. A part chosen in the list or the picture shows in both
+- Points added on a part or a bone: name, place and turn by the gizmo or numbers, duplicate, delete, undo, a model tried on.
+  Kept in `<file>.import.ron`; `attach_to`, `attach_points` and `attach_point` know them as the file's own, Rust and C++, C API
+  still 55. An added one wins over the file's of the same name; one whose part is gone is kept and said
+- Changed points count at once, also while playing, without reading the model again
+- The tab is in the Viewport's stack, so Properties' titles have no less room; Play and placing bring the Viewport forward
+- The tab's own keys (F, W, E, Ctrl+`, Delete, Ctrl+D, F2) are read in one place, not by the level behind it nor, while
+  playing, by the game; Delete, Duplicate and Rename in the menus are for the chosen point while the tab was clicked last
+- From part 1: Reimport pressed twice makes no second file, and one renamed or moved meanwhile goes where it is now
+
+**Fixed after its review** (a test for each, seen to fail before, but for Keep Changes, the typing in
+another panel and the last line)
+- A name or number typed was lost when the click that ended the typing hid the tab, in Import Settings too: it counts now,
+  what's still dragged is dropped, and a point never ends up without a name. Typing in another panel delays it no more
+- After Undo, Redo or a change from outside the chosen point could be another one, and Delete took that away: it's found
+  again, or none is chosen
+- Edit > Delete and Duplicate acted on the level's object behind the tab, and Keep Changes while playing; G switched the
+  level's shapes; W and E did nothing while playing, and F reached the game
+- `attach_points` listed a name `attach_to` refused, where the first of two points so named is on a bone that's gone
+- What's Solid showed a mesh physics can't use, and a slant physics drops. Trying a model on read the file again
+- The model's parts are gone through once for all points, not once for each; names are on a dark plate, the chosen one's beside
+  its gizmo, which stands alone
+
+**Tests**: the full run on the final code passes twice (1200), `editor_speed` too. That one alone also passed 3 of 3 rounds
+with the computer awake (507 at 06:39:30), before the review's fixes and after, the first time since item 35 part 4; in a
+full run in standby before that, 0 of 2 (single frames of 471 ms). New ones cover points (kept, found first, missing, changed while playing, from C++), the
+model's picture and facts on the graphics card, also read again out of sight, the tab's points, undo, choosing, moves
+and deletes, the Viewport coming forward, and both Reimport fixes
+
+**Checked by eye** (hidden, in `target/s128/i36p2`, on a copy of the Apartment)
+- The sofa with what's solid, in both lighting methods; a character with bones, points and bounds; the tape tried on its hand;
+  a point whose bone is gone; two models open; the tab floating, beside the others, while playing; the menu and Show
+- A point dragged by the gizmo and Ctrl+Z, both seen in its file; Delete; a part clicked in the picture; closing one of two;
+  Play bringing the Viewport forward
+- After the review: the character with its points and the chosen one, Edit with Duplicate and Delete for that point, and a
+  name half typed, then the Viewport's title clicked: seen in its file
+- Frame times, before the review's fixes, medians of three rounds each, of about 14 ms: the same with a model open behind
+  the Viewport as with none (13.6 to 14.0 against 13.8 to 14.3), 0.1 to 0.3 ms more with it seen and still. Before a fix it cost 0.6 ms of PostUpdate
+  also while hidden
+
+**Unverified**
+- With hands: how turning, moving and the gizmo feel; Ctrl+D, W, E and Ctrl+` in the tab were only tested, not seen,
+  nor was any of its keys while playing
+- The Apartment has no use for an added point yet: only its C++ tests use one
+- Found in the last review by reading, for part 2b: while playing, the tab still acts on its keys after the game has
+  taken the mouse back (`keys()` in `model_tab.rs`); closing the editor with a name half typed there or in Import
+  Settings probably loses it; the Viewport's draw mode and view keys may act on the level behind the tab. The points'
+  places weren't measured with 200 parts and 500 bones
+
+**Next**: item 36 part 2b, the animation window, with whether footsteps should use its events
+
+---
+
 ## 2026-12-20: Session 151, import settings, Import and Reimport (item 36 part 1 of 3)
 
 Item 36 is planned in three parts ([Editor](roadmap/EDITOR.md) 7); part 1 is done.

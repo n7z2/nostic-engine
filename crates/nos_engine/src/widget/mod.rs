@@ -27,7 +27,7 @@ use bevy::prelude::*;
 
 pub use anim::{Change, Ease, ElementAnimations, Track, WidgetAnimation};
 pub use element::{CameraRoot, CheckFunction, ClickFunction, CommitFunction, TextFunction, ValueFunction, ElementChildren, ElementOf, PanelRoot, ScreenRoot, WidgetElement, WidgetType};
-pub use model::ModelView;
+pub use model::{look, ModelView};
 pub use build::{build_widget, Outline, ShownWidget, WidgetPart, WidgetRoot};
 pub use world::{PlacedWidget, WidgetFace, WidgetPanel, WorldPointer};
 pub use input::{

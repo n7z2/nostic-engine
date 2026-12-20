@@ -368,6 +368,16 @@ pub fn follow_move(world: &mut World, from: &str, to: &str, files: &[String]) {
         });
     }
     are_gone(world, files);
+    note_for_copies(world, from, Some(to));
+}
+
+/// What's being copied goes where its asset was taken meanwhile, or nowhere if that was
+/// deleted ([`finish_copies`]).
+fn note_for_copies(world: &mut World, from: &str, to: Option<&str>) {
+    let Some(mut state) = world.get_resource_mut::<EditorState>() else { return };
+    for copy in &mut state.importing.copies {
+        copy.moved.push((from.to_owned(), to.map(str::to_owned)));
+    }
 }
 
 /// After `path` was deleted in Assets, with these asset files.
@@ -376,6 +386,7 @@ pub fn follow_delete(world: &mut World, path: &str, files: &[String]) {
         origins.change(|all| all.retain(|one, _| !is_in(one, path)));
     }
     are_gone(world, files);
+    note_for_copies(world, path, None);
 }
 
 /// After `copy` was made of `path` in Assets.
@@ -437,6 +448,52 @@ struct Copying {
     root: PathBuf,
     toast: ToastId,
     reimport: bool,
+    /// What was moved (to where) or deleted in Assets since it began.
+    moved: Vec<(String, Option<String>)>,
+}
+
+/// A copy that's done.
+struct Copied {
+    items: Vec<(Item, Result<Option<String>, String>)>,
+    root: PathBuf,
+    toast: ToastId,
+    reimport: bool,
+    moved: Vec<(String, Option<String>)>,
+}
+
+/// Where the asset `path` is after all that was `moved`; nothing if it was deleted.
+fn where_now(path: &str, moved: &[(String, Option<String>)]) -> Option<String> {
+    moved.iter().try_fold(path.to_owned(), |path, (from, to)| match to {
+        Some(to) => Some(after_move(&path, from, to).unwrap_or(path)),
+        None => (!is_in(&path, from)).then_some(path),
+    })
+}
+
+/// Takes what was copied to where `item` was along to its asset's place now, or away if
+/// that was deleted.
+fn bring_along(root: &Path, item: &Item, moved: &[(String, Option<String>)]) -> Result<(), String> {
+    let landed = item.files(root).into_iter().map(|(_, at)| root.join(at));
+    // Its folder, if that was moved or deleted itself, was made again for it.
+    let folder = parent(&item.to);
+    let tidy = || if where_now(folder, moved).as_deref() != Some(folder) {
+        let _ = std::fs::remove_dir(root.join(folder)); // (leaves one that isn't empty)
+    };
+    let Some(to) = where_now(&item.to, moved) else {
+        landed.for_each(|file| drop(std::fs::remove_file(file)));
+        tidy();
+        return Ok(());
+    };
+    // (It landed before it was moved: it went along already.)
+    let places = Item { to, ..item.clone() }.files(root).into_iter().map(|(_, at)| root.join(at));
+    let files: Vec<(PathBuf, PathBuf)> = landed.zip(places).filter(|(from, to)| from != to && from.exists()).collect();
+    for (_, to) in &files {
+        std::fs::create_dir_all(to.parent().unwrap_or(root)).map_err(|error| format!("{}: {error}", to.display()))?;
+    }
+    if !files.is_empty() {
+        put_in_place(&files)?;
+        tidy();
+    }
+    Ok(())
 }
 
 /// Reimport: whether an asset and the file it was imported from have changed, looked at
@@ -510,7 +567,12 @@ fn begin(world: &mut World, root: &Path, mut items: Vec<Item>, taken: Taken, rei
         }
     }
     let state = &mut *world.resource_mut::<EditorState>();
-    let items = settle(root, items, taken, state.importing.used());
+    let used = state.importing.used();
+    if reimport {
+        // It's being copied in already: not a second one beside it.
+        items.retain(|item| !used.contains(&item.to.to_lowercase()));
+    }
+    let items = settle(root, items, taken, used);
     let Some(first) = items.first() else { return };
     let doing = if reimport { "Reimporting" } else { "Importing" };
     let toast = state.toasts.pending(match items.len() {
@@ -526,7 +588,7 @@ fn begin(world: &mut World, root: &Path, mut items: Vec<Item>, taken: Taken, rei
         };
         copies.into_iter().map(copy).collect()
     });
-    state.importing.copies.push(Copying { task, items, root, toast, reimport });
+    state.importing.copies.push(Copying { task, items, root, toast, reimport, moved: Vec::new() });
 }
 
 /// What was copied is remembered, read again where it's used, and shown in Assets.
@@ -534,15 +596,25 @@ fn finish_copies(world: &mut World) {
     let Some(mut state) = world.get_resource_mut::<EditorState>().filter(|state| !state.importing.copies.is_empty()) else { return };
     let mut done = Vec::new();
     state.importing.copies.retain_mut(|copy| match block_on(poll_once(&mut copy.task)) {
-        Some(copied) => {
-            done.push((copied, std::mem::take(&mut copy.root), copy.toast, copy.reimport));
+        Some(items) => {
+            let (root, moved) = (std::mem::take(&mut copy.root), std::mem::take(&mut copy.moved));
+            done.push(Copied { items, root, toast: copy.toast, reimport: copy.reimport, moved });
             false
         }
         None => true,
     });
-    for (copied, root, toast, again) in done {
+    for Copied { items, root, toast, reimport: again, moved } in done {
         let (mut there, mut failed) = (Vec::new(), Vec::new());
-        for (item, result) in copied {
+        for (mut item, mut result) in items {
+            let now = where_now(&item.to, &moved);
+            if now.as_ref() != Some(&item.to) {
+                result = result.and_then(|print| bring_along(&root, &item, &moved).map(|()| print));
+                let Some(now) = now else {
+                    failed.push(format!("{} was deleted meanwhile", item.to));
+                    continue;
+                };
+                item.to = now;
+            }
             match result {
                 Ok(print) => {
                     if let (Some(print), Some(mut origins)) = (print, world.get_resource_mut::<ImportedFrom>()) {
@@ -603,8 +675,8 @@ fn reimport_in(world: &mut World, root: &Path, path: &str) {
         return;
     };
     let importing = &mut world.resource_mut::<EditorState>().importing;
-    if importing.checks.iter().any(|check| check.path == path) {
-        return; // it's being looked at
+    if importing.checks.iter().any(|check| check.path == path) || importing.used().contains(&path.to_lowercase()) {
+        return; // it's being looked at, or copied
     }
     let from = origin.from.clone();
     let task = IoTaskPool::get().spawn(async move { [print_of(&asset), print_of(&from)] });

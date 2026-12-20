@@ -31,6 +31,7 @@ fn only_what_differs_is_written_and_nothing_means_no_file() {
     model.textures.largest = 256;
     model.collision = ModelCollision::Hull;
     model.up_axis = UpAxis::Z;
+    model.points = vec![ModelPoint { name: "Muzzle".into(), on: "Hand.R".into(), at: [0.0, 0.25, 0.0], turn: [0.0, 0.0, 90.0] }];
     save(ImportSettings::Model(model.clone()));
     assert_eq!(ImportSettings::load(&sofa), Ok(ImportSettings::Model(model)), "read as written");
     assert!(sofa.with_file_name("Sofa.GLB.import.ron").is_file());
@@ -48,6 +49,12 @@ fn what_cant_be_read_is_said() {
     for scale in ["0.0", "-1.0", "NaN", "inf"] {
         assert!(read("a.glb", &format!("(scale: {scale})")).is_err(), "{scale}");
     }
+    for points in ["(name: \"\")", "(on: \"Hand\")", "(name: \"a\", at: (NaN, 0, 0))", "(name: \"a\", where: 1)"] {
+        assert!(read("a.glb", &format!("(points: [{points}])")).is_err(), "{points}");
+    }
+    // As written before there were points.
+    let before = ModelImport { scale: 0.01, collision: ModelCollision::Hull, ..default() };
+    assert_eq!(read("a.glb", "(\n    scale: 0.01,\n    collision: Hull,\n)"), Ok(ImportSettings::Model(before)));
     assert!(read("a.level.ron", "()").is_err());
     let kinds = ["a.png", "B.JPG", "c.gltf", "d.ogg", "e.wgsl", "f.data.ron", "g"].map(|name| ImportSettings::usual(name).is_some());
     assert_eq!(kinds, [true, true, true, true, false, false, false]);
@@ -362,6 +369,52 @@ fn a_model_in_a_level_that_plays_waits_for_stop() {
     app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Editing);
     until_high(&mut app, 2.0, "not read after Stop");
     drop(later);
+}
+
+#[test]
+fn what_is_the_matter_with_points_is_said() {
+    let point = |name: &str, on: &str| ModelPoint { name: name.into(), on: on.into(), ..default() };
+    let points = [point("Muzzle", "Hand"), point("Seat", ""), point("Muzzle", ""), point("Hat", "Head"), point("Hand", "")];
+    let parts = ["Armature", "Hand"].map(str::to_owned);
+    let trouble = trouble_with(&points, &parts);
+    assert_eq!(trouble, [None, None, Some(PointTrouble::Twice), Some(PointTrouble::PartGone), Some(PointTrouble::OverFiles)]);
+    assert!(trouble[3].as_ref().unwrap().said(&points[3]).contains("is on \"Head\""));
+}
+
+/// Points come with the file, stay when it's read again, and count at once when a tool
+/// changes them, which nothing is read again for.
+#[test]
+fn points_are_kept_with_a_model_and_count_at_once() {
+    let folder = Folder::new("points");
+    folder.model("post.gltf", 1.0);
+    folder.settings("post.gltf", "(scale: 2.0, points: [(name: \"Top\", at: (0, 1, 0)), (name: \"Grip\", on: \"Grip\")])");
+    let mut app = folder.app();
+    let post = place(&mut app, "post.gltf");
+    until_high(&mut app, 2.0, "not loaded");
+    let points = |app: &mut App| ActorContext { ecs: app.world_mut(), entity: post }.transform().attach_points(post);
+    let top = |app: &mut App| ActorContext { ecs: app.world_mut(), entity: post }.transform().attach_point(post, "Top").map(|at| at.translation);
+    assert_eq!(points(&mut app), ["Grip", "Top"]);
+    assert_eq!(top(&mut app), Some(Vec3::Y * 2.0));
+    look_around(&mut app);
+    folder.model("post.gltf", 1.5);
+    until_high(&mut app, 3.0, "the new file wasn't read");
+    assert_eq!(points(&mut app), ["Grip", "Top"], "kept");
+    look_around(&mut app);
+    said(&mut app);
+
+    let ImportSettings::Model(before) = ImportSettings::load(&folder.0.join("post.gltf")).unwrap() else { panic!() };
+    let now = ModelImport { points: vec![ModelPoint { name: "Top".into(), at: [0.0, 3.0, 0.0], ..default() }], ..before.clone() };
+    assert!(before.only_points_differ(&now) && !before.only_points_differ(&before));
+    assert!(!before.only_points_differ(&ModelImport { scale: 1.0, ..now.clone() }));
+    ImportSettings::Model(now.clone()).save(&folder.0.join("post.gltf")).unwrap();
+    points_changed(app.world_mut(), "post.gltf", &now.points);
+    assert_eq!(top(&mut app), Some(Vec3::Y * 6.0), "its scale is still known");
+    look_around(&mut app);
+    assert_eq!(said(&mut app), [], "nothing was read again");
+    // Another change is.
+    folder.settings("post.gltf", "(points: [(name: \"Foot\")])");
+    until_high(&mut app, 1.5, "not read again");
+    assert_eq!(points(&mut app), ["Grip", "Foot"]);
 }
 
 #[test]

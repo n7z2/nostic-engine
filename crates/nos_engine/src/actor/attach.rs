@@ -1,5 +1,5 @@
-//! Attaching objects to others, to a bone or an empty of their model, and to the
-//! player's view, like Unreal's `AttachToActor` with a socket and the player
+//! Attaching objects to others, to a bone or an empty of their model or a point added to
+//! it in the editor ([`ModelPoint`]), and to the player's view, like Unreal's `AttachToActor` with a socket and the player
 //! camera: a thing being carried, a torch in a moving hand, a lamp on a moving
 //! platform (rule 13). Guide: `docs/manual/ActorContext.md`, "transform" and
 //! "camera".
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     character::{Character, Pawn},
+    import::{ModelImport, ModelImports, ModelPoint},
     level::{LevelObject, ObjectKind},
     physics::{has_parts, let_go, move_props, own_parts, take_along},
     player::{PlayerCamera, PlayerController, PlayerViewArm},
@@ -115,11 +116,13 @@ pub(crate) struct AttachedInPlay {
     point: Option<AtPoint>,
 }
 
-/// The bone or empty of a model something is attached to.
+/// The point of a model something is attached to.
 struct AtPoint {
     name: String,
     /// It, found by its name again when the model was built anew.
-    part: Option<Entity>,
+    part: Option<Point>,
+    /// What the models' added points were as it was found ([`ModelImports::version`]).
+    version: u32,
     /// Where it was last, from the object: its location and rotation.
     pose: Transform,
     /// The model isn't loaded yet: what the offset is worked out from once it is.
@@ -182,9 +185,65 @@ impl CameraGroup<'_, '_> {
     }
 }
 
+/// A point of an object's model: a named part of it, or a place from one that was added
+/// to it ([`ModelPoint`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Point {
+    /// The object itself for one added to the model rather than to a part of it.
+    part: Entity,
+    /// From the part; nothing for the part itself.
+    place: Option<Transform>,
+}
+
+impl Point {
+    /// Where it is from `object` now; nothing if its part is gone.
+    fn pose(&self, world: &World, object: Entity) -> Option<Transform> {
+        let part = if self.part == object { Transform::IDENTITY } else { pose_of(world, object, self.part)? };
+        Some(self.place.map_or(part, |place| part.mul_transform(place)))
+    }
+}
+
+/// The points added to `of`'s model, and its file's settings.
+fn added_to(world: &World, of: Entity) -> Option<ModelImport> {
+    let ObjectKind::Model { path, .. } = &world.get::<LevelObject>(of)?.0 else { return None };
+    Some(world.get_resource::<ModelImports>()?.of(path)).filter(|model| !model.points.is_empty())
+}
+
+/// Where the point `added` is, among the `parts` of a model with these settings.
+fn find_added(of: Entity, parts: &[(Entity, &str)], added: &ModelPoint, model: &ModelImport) -> Option<Point> {
+    let mut place = added.place(model.scale);
+    let part = if added.on.is_empty() {
+        // In the file's own directions, so it stays on it when that's stood up.
+        place = Transform::from_rotation(model.turn()).mul_transform(place);
+        of
+    } else {
+        parts.iter().find(|(_, name)| *name == added.on)?.0
+    };
+    Some(Point { part, place: Some(place) })
+}
+
+/// Where `point` is from `model`'s root, as one of it with these `settings`: for tools,
+/// which show and move points of a model that's in no level. Nothing if the part it's
+/// on isn't there.
+pub fn place_of_point(world: &World, model: Entity, point: &ModelPoint, settings: &ModelImport) -> Option<Transform> {
+    places_of_points(world, model, std::slice::from_ref(point), settings).pop()?
+}
+
+/// [`place_of_point`] for several at once: the model is gone through only once.
+pub fn places_of_points(world: &World, model: Entity, points: &[ModelPoint], settings: &ModelImport) -> Vec<Option<Transform>> {
+    let parts = parts_of_model(world, model);
+    points.iter().map(|point| find_added(model, &parts, point, settings)?.pose(world, model)).collect()
+}
+
+/// Where the part named `part` of the model under `model` is from its root, "" for the
+/// root itself in the file's own directions: what a point on it is placed from.
+pub fn place_of_part(world: &World, model: Entity, part: &str, settings: &ModelImport) -> Option<Transform> {
+    place_of_point(world, model, &ModelPoint { on: part.to_owned(), ..default() }, settings)
+}
+
 /// The named parts of an object's model things can be attached to, nearest to its root
 /// first: bones, empties and the nodes its meshes are on, not the meshes themselves.
-fn points(world: &World, of: Entity) -> Vec<(Entity, &str)> {
+pub(crate) fn parts_of_model(world: &World, of: Entity) -> Vec<(Entity, &str)> {
     if !is_there(world, of) {
         return Vec::new();
     }
@@ -194,8 +253,40 @@ fn points(world: &World, of: Entity) -> Vec<(Entity, &str)> {
     named.filter(|(_, name)| !name.is_empty()).collect()
 }
 
-fn find_point(world: &World, of: Entity, name: &str) -> Option<Entity> {
-    points(world, of).into_iter().find(|(_, n)| *n == name).map(|(part, _)| part)
+/// The point `name` of `of`: one added to its model before one of its file.
+fn find_point(world: &World, of: Entity, name: &str) -> Option<Point> {
+    let parts = parts_of_model(world, of);
+    let added = added_to(world, of).and_then(|model| {
+        // Not if its model isn't there yet: it's where that is.
+        let one = model.points.iter().find(|point| point.name == name && !parts.is_empty())?;
+        find_added(of, &parts, one, &model)
+    });
+    added.or_else(|| parts.iter().find(|(_, n)| *n == name).map(|(part, _)| Point { part: *part, place: None }))
+}
+
+/// The names of `of`'s points, the file's first. Of two added with one name the first is
+/// meant ([`find_point`]), so with that one on a part that's gone neither can be used.
+fn names_of_points(world: &World, of: Entity) -> Vec<String> {
+    let parts = parts_of_model(world, of);
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |name: &str| if !names.iter().any(|n| n == name) { names.push(name.to_owned()) };
+    parts.iter().for_each(|(_, name)| add(name));
+    if let Some(model) = added_to(world, of).filter(|_| !parts.is_empty()) {
+        let first = |nth: usize, name: &str| !model.points[..nth].iter().any(|before| before.name == name);
+        let usable = model.points.iter().enumerate().filter(|(nth, point)| first(*nth, &point.name) && find_added(of, &parts, point, &model).is_some());
+        usable.for_each(|(_, point)| add(&point.name));
+    }
+    names
+}
+
+/// Why nothing can be attached to `of` at `point`, which it hasn't got.
+fn why_no_point(world: &World, of: Entity, point: &str) -> String {
+    if let Some(added) = added_to(world, of).and_then(|model| model.points.into_iter().find(|added| added.name == point)) {
+        return format!("the point \"{point}\" of {} is on \"{}\", which its model hasn't got any more", name_of(world, of), added.on);
+    }
+    let has = names_of_points(world, of);
+    let has = if has.is_empty() { "none".to_owned() } else { has.join(", ") };
+    format!("{} has no attach point \"{point}\" (it has: {has})", name_of(world, of))
 }
 
 /// Where `part` of `object` is from it: its location and rotation. Not its size:
@@ -209,6 +300,10 @@ fn pose_of(world: &World, object: Entity, part: Entity) -> Option<Transform> {
         at = world.get::<ChildOf>(at)?.parent();
     }
     Some(pose.with_scale(Vec3::ONE))
+}
+
+fn version(world: &World) -> u32 {
+    world.get_resource::<ModelImports>().map_or(0, ModelImports::version)
 }
 
 /// Whether `object` is a model whose parts aren't there (yet).
@@ -259,13 +354,11 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
     if !point.is_empty() {
         let part = find_point(world, parent, point);
         if part.is_none() && !is_loading(world, parent) {
-            let has: Vec<&str> = points(world, parent).into_iter().map(|(_, name)| name).collect();
-            let has = if has.is_empty() { "none".to_owned() } else { has.join(", ") };
-            return Err(Some(format!("{} has no attach point \"{point}\" (it has: {has})", name_of(world, parent))));
+            return Err(Some(why_no_point(world, parent, point)));
         }
-        let pose = part.and_then(|part| pose_of(world, parent, part)).unwrap_or_default();
+        let pose = part.and_then(|part| part.pose(world, parent)).unwrap_or_default();
         let waiting = part.is_none().then_some((rules, offset));
-        at_point = Some(AtPoint { name: point.to_owned(), part, pose, waiting, placed: default(), missed: false });
+        at_point = Some(AtPoint { name: point.to_owned(), part, version: version(world), pose, waiting, placed: default(), missed: false });
     }
     let now = world_transform(world, child);
     take_along(world, child);
@@ -348,8 +441,9 @@ impl TransformGroup<'_, '_> {
     }
 
     /// Attaches `child` to `point` of `parent`: a bone or an empty of its model by
-    /// its name in Blender ([`TransformGroup::attach_points`]), or "" for the
-    /// object itself. From then on it moves and turns with it, the same frame its
+    /// its name in Blender, or a point added to the model in the editor's Model tab
+    /// ([`TransformGroup::attach_points`]; of two with one name the added one), or ""
+    /// for the object itself. From then on it moves and turns with it, the same frame its
     /// animation moves it, until [`TransformGroup::detach`] or play stops.
     ///
     /// `rules` say what becomes of its location, rotation and size: from the point,
@@ -387,17 +481,12 @@ impl TransformGroup<'_, '_> {
     }
 
     /// The names of what things can be attached to on `of`'s model, parents first:
-    /// its bones, its empties and its objects, as named in Blender. None for what
-    /// isn't a model, or one that's still loading. Unreal:
+    /// its bones, its empties and its objects, as named in Blender; then the points
+    /// added in the editor's Model tab, but for those on a part it hasn't got any more.
+    /// None for what isn't a model, or one that's still loading. Unreal:
     /// `USceneComponent::GetAllSocketNames`.
     pub fn attach_points(self, of: Entity) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        for (_, name) in points(self.ctx.ecs, of) {
-            if !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
-            }
-        }
-        names
+        names_of_points(self.ctx.ecs, of)
     }
 
     /// Where `point` of `of`'s model is in the world, and the way it's turned: the
@@ -406,7 +495,7 @@ impl TransformGroup<'_, '_> {
     /// Nothing if it has no such point. Unreal: `USceneComponent::GetSocketTransform`.
     pub fn attach_point(self, of: Entity, point: &str) -> Option<Transform> {
         let world = &*self.ctx.ecs;
-        let pose = pose_of(world, of, find_point(world, of, point)?)?;
+        let pose = find_point(world, of, point)?.pose(world, of)?;
         Some(world_transform(world, of).mul_transform(pose))
     }
 
@@ -556,8 +645,11 @@ fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf
 /// whether game code moved it from there.
 fn follow_point(world: &mut World, child: Entity, parent: Entity) {
     let Some(point) = world.get::<AttachedInPlay>(child).and_then(|a| a.point.as_ref()) else { return };
-    let seen = |part: Entity| Some((part, pose_of(world, parent, part)?));
-    let found = point.part.and_then(seen).or_else(|| find_point(world, parent, &point.name).and_then(seen));
+    let seen = |part: Point| Some((part, part.pose(world, parent)?));
+    // (Its points may have been changed in the editor since it was found.)
+    let version = version(world);
+    let known = point.part.filter(|_| point.version == version).and_then(seen);
+    let found = known.or_else(|| find_point(world, parent, &point.name).and_then(seen));
     let waits = found.is_none() && is_loading(world, parent);
     let now = world.get::<Transform>(child).copied().unwrap_or_default();
     let parent_place = world_transform(world, parent);
@@ -567,6 +659,7 @@ fn follow_point(world: &mut World, child: Entity, parent: Entity) {
         attached.moved(now);
     }
     let Some(point) = &mut attached.point else { return };
+    point.version = version;
     if let Some((part, pose)) = found {
         (point.part, point.pose, point.missed) = (Some(part), pose, false);
         if let Some((rules, given)) = point.waiting.take() {
@@ -649,6 +742,98 @@ mod tests {
         app
     }
 
+    /// The points of the robot's model, as its settings file has them.
+    fn give_points(app: &mut App, model: ModelImport) {
+        app.world_mut().get_resource_or_init::<ModelImports>().remember(&"Robot.glb".into(), &model);
+    }
+
+    fn added(name: &str, on: &str, at: [f32; 3], turn: [f32; 3]) -> ModelPoint {
+        ModelPoint { name: name.into(), on: on.into(), at, turn }
+    }
+
+    #[test]
+    fn points_added_to_a_model_are_used_as_its_own() {
+        let mut app = robot_app();
+        let turned = Quat::from_rotation_y(0.5);
+        let robot = robot(&mut app, Transform::from_xyz(2.0, 0.0, 0.0).with_rotation(turned));
+        let thing = spawn_object(app.world_mut(), &cube(0.2, Vec3::new(-5.0, 0.5, 0.0)));
+        let points = vec![
+            added("Barrel", "Hand", [0.2, 0.0, 0.0], [0.0, 90.0, 0.0]),
+            added("Head", "", [0.0, 1.8, 0.0], [0.0; 3]),
+            added("Arm", "", [0.0, 3.0, 0.0], [0.0; 3]),
+            added("Tail", "Tail Bone", [0.0; 3], [0.0; 3]),
+            added("Head", "Hand", [0.0; 3], [0.0; 3]),
+            added("Crown", "Tail Bone", [0.0; 3], [0.0; 3]),
+            added("Crown", "Hand", [0.0; 3], [0.0; 3]),
+        ];
+        give_points(&mut app, ModelImport { points: points.clone(), ..default() });
+        run(&mut app, 0.1);
+        assert!(ctx(&mut app, thing).transform().attach_points(robot).is_empty(), "not loaded");
+        assert_eq!(ctx(&mut app, thing).transform().attach_point(robot, "Head"), None, "nor is its own");
+        let arm = rig(&mut app, robot);
+        let mut ctx_of_thing = ctx(&mut app, thing);
+        let transform = ctx_of_thing.transform();
+        assert_eq!(transform.attach_points(robot), ["Armature", "Arm", "Hand", "Grip", "Barrel", "Head"], "not those on a part it hasn't got");
+        assert_eq!(ctx(&mut app, thing).transform().attach_point(robot, "Crown"), None, "the first of two is meant, so it isn't listed either");
+        let local = |app: &mut App, point: &str| {
+            let at = ctx(app, thing).transform().attach_point(robot, point).unwrap();
+            turned.inverse() * (at.translation - Vec3::X * 2.0)
+        };
+        assert!(near(local(&mut app, "Head"), Vec3::Y * 1.8), "the first of two");
+        assert!(near(local(&mut app, "Arm"), Vec3::Y * 3.0), "it, not the file's own of that name");
+        let hand = local(&mut app, "Hand");
+        assert!(near(local(&mut app, "Barrel"), hand + Vec3::X * 0.2), "in metres, whatever the skeleton's size: {hand}");
+        assert!(!ctx(&mut app, thing).transform().attach_to(thing, robot, "Tail", Transform::IDENTITY, AttachRules::SNAP));
+        assert!(why_no_point(app.world(), robot, "Tail").contains("\"Tail Bone\""));
+
+        // With the bone's pose of that frame, turned as the point is.
+        app.world_mut().entity_mut(arm).insert(Swinging);
+        let offset = Transform::from_xyz(0.0, 0.0, -0.1);
+        assert!(ctx(&mut app, thing).transform().attach_to(thing, robot, "Barrel", offset, AttachRules::SNAP_KEEP_SIZE));
+        let follows = |app: &mut App, at: Vec3, turn: f32| {
+            let part = find_point(app.world(), robot, "Hand").unwrap().part;
+            for _ in 0..5 {
+                app.update();
+                let (hand, held) = (drawn(app, part), drawn(app, thing));
+                let facing = hand.rotation * Quat::from_rotation_y(turn);
+                assert!(near(held.translation, hand.translation + hand.rotation * at + facing * offset.translation), "{held:?} {hand:?}");
+                assert!(held.rotation.angle_between(facing) < 1e-3 && near(held.scale, Vec3::ONE));
+            }
+        };
+        follows(&mut app, Vec3::X * 0.2, std::f32::consts::FRAC_PI_2);
+        // Moved in the editor meanwhile, it goes there.
+        let mut moved = points.clone();
+        (moved[0].at, moved[0].turn) = ([0.0, 0.4, 0.0], [0.0; 3]);
+        give_points(&mut app, ModelImport { points: moved, ..default() });
+        follows(&mut app, Vec3::Y * 0.4, 0.0);
+        // Taken away, it stays where the point was.
+        let last = *app.world().get::<Transform>(thing).unwrap();
+        give_points(&mut app, default());
+        app.update();
+        assert!(near(app.world().get::<Transform>(thing).unwrap().translation, last.translation));
+        give_points(&mut app, ModelImport { points, ..default() });
+        follows(&mut app, Vec3::X * 0.2, std::f32::consts::FRAC_PI_2);
+    }
+
+    /// A model made twice as big, or stood up, by its import settings keeps its points
+    /// where they are on it.
+    #[test]
+    fn an_added_point_stays_where_it_is_on_a_model_of_another_size_or_stood_up() {
+        let point = added("Top", "", [1.0, 2.0, 3.0], [0.0; 3]);
+        for (model, at, up) in [
+            (ModelImport::default(), Vec3::new(1.0, 2.0, 3.0), Vec3::Y),
+            (ModelImport { scale: 2.0, ..default() }, Vec3::new(2.0, 4.0, 6.0), Vec3::Y),
+            (ModelImport { up_axis: crate::import::UpAxis::Z, ..default() }, Vec3::new(1.0, 3.0, -2.0), Vec3::NEG_Z),
+        ] {
+            let place = place_of_point(&World::new(), Entity::PLACEHOLDER, &point, &model).unwrap();
+            assert!(near(place.translation, at) && near(place.rotation * Vec3::Y, up), "{model:?}: {place:?}");
+            let mut back = ModelPoint { turn: [10.0, 20.0, 30.0], ..point.clone() };
+            let from_part = back.place(model.scale);
+            back.put(from_part, model.scale);
+            assert!(near(back.at.into(), point.at.into()) && Vec3::from(back.turn).abs_diff_eq(Vec3::new(10.0, 20.0, 30.0), 1e-3), "{back:?}");
+        }
+    }
+
     #[test]
     fn what_a_bone_holds_is_drawn_with_the_pose_of_that_frame() {
         let mut app = robot_app();
@@ -669,7 +854,7 @@ mod tests {
         assert_eq!(ctx(&mut app, thing).transform().attached_to(robot), [thing]);
         for _ in 0..20 {
             app.update();
-            let grip = find_point(app.world(), robot, "Grip").unwrap();
+            let grip = find_point(app.world(), robot, "Grip").unwrap().part;
             let (grip, held) = (drawn(&app, grip), drawn(&app, thing));
             assert!(near(held.translation, grip.translation + grip.rotation * offset.translation), "{held:?} {grip:?}");
             assert!(held.rotation.angle_between(grip.rotation) < 1e-3 && near(held.scale, Vec3::ONE));
@@ -680,7 +865,7 @@ mod tests {
         ctx(&mut app, thing).transform().set_of(thing, before.with_translation(before.translation + Vec3::Y * 0.5));
         for _ in 0..5 {
             app.update();
-            let grip = drawn(&app, find_point(app.world(), robot, "Grip").unwrap());
+            let grip = drawn(&app, find_point(app.world(), robot, "Grip").unwrap().part);
             let held = drawn(&app, thing).translation;
             assert!(near(held, grip.translation + grip.rotation * offset.translation + Vec3::Y * 0.5), "{held} {grip:?}");
         }

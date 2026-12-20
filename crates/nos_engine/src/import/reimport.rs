@@ -32,7 +32,7 @@ use bevy::{
     tasks::{block_on, poll_once, IoTaskPool, Task},
 };
 
-use super::{asset_of_settings, settings_file, ImportSettings, MODEL_EXTENSIONS};
+use super::{asset_of_settings, settings_file, ImportSettings, ModelImports, ModelPoint, MODEL_EXTENSIONS};
 use crate::{
     bake::{BakeCountdown, StaticGeometry},
     level::{LevelObject, ObjectKind},
@@ -156,6 +156,11 @@ impl Reimports {
         self.seen.insert(path.to_owned(), Stamp::default());
     }
 
+    /// Where the files are: the project's `assets/`.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// The models that wait for Stop.
     pub fn after_stop(&self) -> impl Iterator<Item = &str> {
         self.after_stop.iter().map(String::as_str)
@@ -189,6 +194,20 @@ pub fn reimport(world: &mut World, path: &str) -> bool {
         true
     };
     world.run_system_cached_with(run, path.to_owned()).unwrap_or(false)
+}
+
+/// A tool changed only the points in the settings of the model `path` (in `assets/`),
+/// and wrote them: all that's attached to them has the new ones at once, also while
+/// playing, and the file isn't read again for it.
+pub fn points_changed(world: &mut World, path: &str, points: &[ModelPoint]) {
+    world.get_resource_or_init::<ModelImports>().set_points(path, points);
+    let Some(mut reimports) = world.get_resource_mut::<Reimports>() else { return };
+    let now = look(&reimports.folder, HashSet::from([path.to_owned()])).remove(path).unwrap_or_default();
+    reimports.look = None; // it may have seen them change
+    let reimports = &mut *reimports;
+    for seen in [&mut reimports.seen, &mut reimports.changing].into_iter().filter_map(|all| all.get_mut(path)) {
+        seen.settings = now.settings;
+    }
 }
 
 /// The files something uses.

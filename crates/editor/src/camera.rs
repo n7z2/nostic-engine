@@ -134,8 +134,8 @@ pub fn editor_shortcuts(
     if mouse.pressed(MouseButton::Right) {
         return; // flying: the keys are the camera's (Preferences > Shortcuts > Flying)
     }
-    if state.leaving.is_some() || state.content.has_keys() {
-        return; // the question about saving is open, or the keys are the Content Browser's
+    if state.leaving.is_some() || state.content.has_keys() || state.models.with_keys().is_some() {
+        return; // the question about saving is open, or the keys are Assets' or the Model tab's
     }
     let selected = state.selected.all().to_vec();
     if selected.is_empty() {
@@ -187,6 +187,7 @@ pub fn editor_shortcuts(
 ///   Keep Changes' key is the editor's, and no key or click is the game's.
 /// - The Data File tab's Save, Undo and Redo keys are its own once it's clicked
 ///   (`data_assets`), until a click elsewhere.
+/// - So are the Model tab's, with F, W, E and those for a chosen point (`model_tab`).
 /// - Tab is the game's, and doesn't move the focus into the editor's panels
 ///   ([`keep_tab_from_panels`]).
 pub fn play_in_editor_keys(app: &mut App) {
@@ -218,6 +219,9 @@ pub fn play_in_editor_keys(app: &mut App) {
 /// editor had it (Unreal's PIE gives its viewport the focus): Space would press
 /// that button. Also as the view goes back to the player.
 pub fn leave_the_panels(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<EditorState>() {
+        state.models.lose_keys(); // W and E are the player's
+    }
     let mut contexts = world.query::<&mut EguiContext>();
     for mut context in contexts.iter_mut(world) {
         context.get_mut().memory_mut(|m| m.stop_text_input());
@@ -250,13 +254,19 @@ fn editor_keys_in_play(world: &mut World) {
     let over_game = games.unwrap_or(state.viewport_hovered);
     let selected = state.selected.all().len();
     let data = state.data.now();
-    let import = (state.import_settings.has_keys(), state.import_settings.steps_now());
+    let import = (state.settings_with_keys().is_some(), state.settings_steps());
+    let model = state.models.with_keys().is_some() && !typing && !menu_open;
     let keymap = world.get_resource::<Preferences>().map(|p| p.shortcuts.clone()).unwrap_or_default();
     let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else { return };
     let free_mouse = keymap.chords(Command::FreeMouse).into_iter().find(|c| c.pressed(keys));
     let detached = is_view_detached(world);
     // The Data File tab's (and Import Settings'), once it's clicked while playing: the mouse is free then.
     let clicked = panels && !detached && !is_mouse_captured(world);
+    // The Model tab's own keys, which it reads from egui (`model_tab`).
+    let keys_of_model: Vec<KeyCode> = match model && clicked {
+        true => crate::model_tab::KEYS.into_iter().flat_map(|command| keymap.chords(command)).filter(|chord| chord.pressed(keys)).map(|chord| chord.key).collect(),
+        false => Vec::new(),
+    };
     let data = if clicked { data } else { default() };
     let (import_keys, import_steps) = if clicked { import } else { default() };
     let (undo, redo) = if import_keys { import_steps } else { (data.undo.clone(), data.redo.clone()) };
@@ -289,6 +299,9 @@ fn editor_keys_in_play(world: &mut World) {
             }
         }
         _ => {}
+    }
+    for key in keys_of_model {
+        release_held_key(world, key);
     }
     if is_input_away(world) {
         return; // the keys and the mouse are the editor's already

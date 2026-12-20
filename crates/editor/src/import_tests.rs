@@ -111,6 +111,18 @@ impl Desk {
         output.shapes.iter().filter_map(text).collect()
     }
 
+    /// The mouse goes to `at`, and its left button down or up there.
+    pub fn press(&mut self, at: egui::Pos2, down: bool, draw: impl FnMut(&egui::Context, &mut World, &Path)) {
+        let button = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: default() };
+        self.draw(vec![egui::Event::PointerMoved(at), button], draw);
+    }
+
+    /// Where the words `what` are drawn.
+    pub fn place_of(&mut self, what: &str, draw: impl FnMut(&egui::Context, &mut World, &Path)) -> egui::Pos2 {
+        let drawn = self.draw(vec![], draw);
+        drawn.iter().find(|(text, _)| text == what).unwrap_or_else(|| panic!("no {what}: {drawn:?}")).1.center()
+    }
+
     /// Clicks on the words `what`.
     pub fn click(&mut self, what: &str, mut draw: impl FnMut(&egui::Context, &mut World, &Path)) {
         self.draw(vec![], &mut draw);
@@ -293,6 +305,88 @@ fn reimport_reads_the_original_again_and_asks_before_losing_changes() {
     follow_delete(desk.app.world_mut(), "Meshes", &[]);
     assert!(desk.app.world().resource::<ImportedFrom>().of("Meshes/stool.glb").is_none());
     assert!(desk.app.world().resource::<ImportedFrom>().of("seat.glb").is_some());
+}
+
+/// Reimport pressed again while the asset is being copied in is the same one, not a
+/// second asset beside it.
+#[test]
+fn reimport_pressed_twice_makes_no_second_one() {
+    let mut desk = Desk::new("twice");
+    let chair = desk.file("chair.glb", "one");
+    desk.import(&[&chair], "Meshes");
+    desk.copied();
+    desk.file("chair.glb", "two");
+    let root = desk.root.clone();
+    let press = |desk: &mut Desk| reimport_in(desk.app.world_mut(), &root, "Meshes/chair.glb");
+    press(&mut desk);
+    until_copying(&mut desk);
+    press(&mut desk);
+    assert!(desk.state().importing.checks.is_empty());
+    // Asked about before the copy began, and answered during it.
+    let item = Item { from: chair.clone(), to: "Meshes/Chair.glb".into(), with: vec![] };
+    desk.app.world_mut().resource_mut::<ImportedFrom>().origins.insert(item.to.clone(), Origin { from: chair, print: String::new() });
+    begin(desk.app.world_mut(), &root, vec![item], Taken::Replace, true);
+    assert_eq!(desk.state().importing.copies.len(), 1);
+    desk.copied();
+    assert_eq!(desk.files(), said(&[("Meshes/chair.glb", "two")]));
+}
+
+fn until_copying(desk: &mut Desk) {
+    for _ in 0..2000 {
+        if !desk.state().importing.copies.is_empty() {
+            return;
+        }
+        desk.app.world_mut().run_system_cached(finish_checks).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("not copying");
+}
+
+/// Renamed, moved with its folder or deleted while its new file is being copied in: that
+/// goes where the asset is now, and nothing comes back where it was.
+#[test]
+fn a_reimport_goes_where_its_asset_went_meanwhile() {
+    const ASSET: &str = "Meshes/chair.glb";
+    // What's renamed and to what, and where the asset is then.
+    let renamed = (ASSET, Some("Meshes/stool.glb"), Some("Meshes/stool.glb"));
+    let folder = ("Meshes", Some("Seats"), Some("Seats/chair.glb"));
+    for (nth, (from, to, now)) in [renamed, folder, (ASSET, None, None)].into_iter().enumerate() {
+        for lands_after in [true, false] {
+            let mut desk = Desk::new(&format!("meanwhile{nth}{lands_after}"));
+            let chair = desk.file("chair.glb", "old");
+            desk.import(&[&chair], "Meshes");
+            desk.copied();
+            desk.file("chair.glb", "new");
+            let root = desk.root.clone();
+            reimport_in(desk.app.world_mut(), &root, ASSET);
+            until_copying(&mut desk);
+            let landed = || std::fs::read_to_string(root.join(ASSET)).is_ok_and(|there| there == "new");
+            (0..2000).any(|_| landed() || (std::thread::sleep(std::time::Duration::from_millis(1)), false).1);
+            assert!(landed());
+            match to {
+                Some(to) => std::fs::rename(root.join(from), root.join(to)).unwrap(),
+                None => std::fs::remove_file(root.join(from)).unwrap(),
+            }
+            if lands_after {
+                // As if it had landed only now.
+                now.into_iter().for_each(|now| std::fs::write(root.join(now), "old").unwrap());
+                std::fs::create_dir_all(root.join("Meshes")).unwrap();
+                std::fs::write(root.join(ASSET), "new").unwrap();
+            }
+            match to {
+                Some(to) => follow_move(desk.app.world_mut(), from, to, &[]),
+                None => follow_delete(desk.app.world_mut(), from, &[]),
+            }
+            desk.copied();
+            let there: Vec<_> = now.into_iter().map(|now| (now, "new")).collect();
+            assert_eq!(desk.files(), said(&there), "{from} {lands_after}");
+            assert_eq!(root.join("Meshes").exists(), from != "Meshes", "only a folder made again for it goes");
+            let origins = desk.app.world().resource::<ImportedFrom>();
+            assert_eq!(origins.origins.keys().map(String::as_str).collect::<Vec<_>>(), now.into_iter().collect::<Vec<_>>());
+            let words = now.map_or(format!("{ASSET} was deleted meanwhile"), |now| format!("Reimported {now}"));
+            assert!(desk.said(&words), "{:?}", desk.toasts());
+        }
+    }
 }
 
 #[test]

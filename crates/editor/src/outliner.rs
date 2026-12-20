@@ -767,9 +767,9 @@ pub fn ui_outliner(
     };
 
     let state = &mut *state;
-    // F2 is the Content Browser's while it has the keys, and nothing's while the Data
-    // File tab has them.
-    let keys = !state.content.has_keys() && !state.data.has_keys();
+    // F2 is the Content Browser's while it has the keys, the Model tab's for a point, and
+    // nothing's while the Data File or Import Settings tab has them.
+    let keys = !state.content.has_keys() && !state.data.has_keys() && state.settings_with_keys().is_none();
     let action =
         panel(ui, &mut state.outliner, &items, &folders, &parts, &mut state.selected, &mut state.object_pick, editing, keys);
     if let Some(action) = action {

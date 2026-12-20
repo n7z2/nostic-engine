@@ -33,6 +33,7 @@ mod gizmo;
 mod history;
 mod import;
 mod import_settings;
+mod model_tab;
 mod keep;
 mod layout;
 mod live_move;
@@ -233,7 +234,7 @@ pub fn run<M>(game: impl Plugins<M>) {
         )
         .add_systems(Update, (gizmo::drop_to_floor, content::place_assets).run_if(in_state(EngineMode::Editing)))
         .add_plugins((camera::play_in_editor_keys, play_pause::build, detach::build, details::build, keep::build, live_move::build, start_here::build, own_program::build, new_window::build, data_assets::build, import::build))
-        .add_systems(OnEnter(EngineMode::Playing), (camera::save_editor_camera, viewport::game_projection, ui::close_save_as))
+        .add_systems(OnEnter(EngineMode::Playing), (camera::save_editor_camera, viewport::game_projection, ui::close_save_as, layout::viewport_to_front))
         .add_systems(OnExit(EngineMode::Playing), (camera::restore_editor_camera, viewport::after_play))
         .run();
 }

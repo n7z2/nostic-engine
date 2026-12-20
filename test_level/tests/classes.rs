@@ -3,6 +3,7 @@
 use bevy::{input::ButtonState, prelude::*};
 use apartment_tests::{asset_root, level_path, project_file, test_app_with, GamePlugin};
 use nos_engine::{
+    import::{reimport::points_changed, ModelPoint},
     level::{collect_level, replace_level},
     prelude::*,
     project::ProjectSettings,
@@ -1173,6 +1174,9 @@ fn cpp_attaches_hides_and_switches_physics() {
     let arm = part("Arm", robot, 1.0);
     let hand = part("Hand", arm, 0.5);
     part(&"x".repeat(80), hand, 0.1);
+    // A point kept with the model, as one made in the Model tab.
+    let hook = ModelPoint { name: "Hook".into(), on: "Hand".into(), at: [0.0, 0.2, 0.0], ..default() };
+    points_changed(app.world_mut(), "Robot.glb", &[hook]);
     spawn_object(app.world_mut(), &LevelObjectData { physics: Some(default()), ..ball("Ball", 9.0) });
     let lamp = LevelObjectData { name: "Lamp".into(), ..solid(Shape::Cuboid { size: [0.2; 3] }, Transform::from_xyz(1.0, 3.0, 2.0)) };
     spawn_object(app.world_mut(), &lamp);
@@ -1189,7 +1193,7 @@ fn cpp_attaches_hides_and_switches_physics() {
     assert!(world_position(&mut app, "Lamp").abs_diff_eq(Vec3::new(1.0, 3.0, 2.0), 0.001));
     run(&mut app, 0.8);
     let tags = app.world().get::<nos_engine::level::Tags>(carrier).map(|t| t.0.clone()).unwrap_or_default();
-    assert_eq!(tags, ["Points", "HandAt", "NoFoot", "Attached", "HiddenAlone", "ShownAll", "SimulatedAgain", "Switched"]);
+    assert_eq!(tags, ["Points", "HandAt", "HookAt", "NoFoot", "Attached", "HiddenAlone", "ShownAll", "SimulatedAgain", "Switched"]);
     // Let go of for 0.2 s, then still; the lamp falls from where it stood.
     let (ball, lamp) = (world_position(&mut app, "Ball"), world_position(&mut app, "Lamp"));
     assert!(ball.y < 0.45 && lamp.y < 2.95, "{ball} {lamp}");

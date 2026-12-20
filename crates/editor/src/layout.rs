@@ -60,6 +60,8 @@ pub enum EditorTab {
     /// How the file of the asset chosen in Assets is read (Unreal: the import settings in
     /// an asset's editor).
     ImportSettings,
+    /// The open models, with their settings and points (Unreal: the Static Mesh Editor).
+    Model,
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
@@ -67,7 +69,7 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -75,12 +77,13 @@ impl EditorTab {
         Self::LevelSettings,
         Self::DataAsset,
         Self::ImportSettings,
+        Self::Model,
         Self::Timeline,
         Self::Messages,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 11] = [
+    pub const EVERY: [Self; 12] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -88,6 +91,7 @@ impl EditorTab {
         Self::LevelSettings,
         Self::DataAsset,
         Self::ImportSettings,
+        Self::Model,
         Self::Timeline,
         Self::Messages,
         Self::ProjectSettings,
@@ -107,6 +111,7 @@ impl EditorTab {
             Self::Preferences => "Preferences",
             Self::DataAsset => "Data File",
             Self::ImportSettings => "Import Settings",
+            Self::Model => "Model",
             Self::Messages => "Messages",
         }
     }
@@ -123,6 +128,7 @@ impl EditorTab {
             Self::Preferences => icons::USER_GEAR,
             Self::DataAsset => icons::IDENTIFICATION_CARD,
             Self::ImportSettings => icons::SLIDERS,
+            Self::Model => icons::CUBE,
             Self::Messages => icons::LIST_BULLETS,
         }
     }
@@ -133,6 +139,7 @@ impl EditorTab {
         match self {
             Self::ProjectSettings => egui::vec2(760.0, 540.0),
             Self::Preferences => egui::vec2(720.0, 480.0),
+            Self::Model => egui::vec2(900.0, 560.0),
             _ => FLOAT_SIZE,
         }
     }
@@ -277,6 +284,8 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages]), under_viewport],
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
+        // A picture with its settings beside it needs the room.
+        EditorTab::Model => vec![Home::With(vec![EditorTab::Viewport])],
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline]), under_viewport],
         _ => Vec::new(),
@@ -318,6 +327,12 @@ impl EditorLayout {
 
     pub fn to_ron(&self) -> String {
         ron::ser::to_string(self).unwrap_or_default()
+    }
+
+    /// Whether `tab` is in the layout, behind another one of its stack.
+    pub fn is_hidden(&self, tab: EditorTab) -> bool {
+        let Some((surface, node, at)) = self.dock.find_tab(&tab) else { return false };
+        matches!(&self.dock[surface][node], Node::Leaf { active, .. } if *active != at)
     }
 
     #[cfg(test)]
@@ -714,6 +729,14 @@ fn set_tab_menu_words(dock: &mut DockState<EditorTab>) {
     }
 }
 
+/// Play starts, or something is put in the level: the Viewport comes before a tab in its
+/// stack that hides it (Model). One that was closed stays so.
+pub fn viewport_to_front(mut state: ResMut<EditorState>, layout: Res<EditorLayout>) {
+    if layout.is_hidden(EditorTab::Viewport) {
+        state.open_tab = Some(EditorTab::Viewport);
+    }
+}
+
 /// What a panel that wasn't drawn this frame mustn't keep: the Content
 /// Browser's keys, and the viewport's mouse position (else a click in another
 /// panel would press the game widget last under the mouse in the viewport).
@@ -727,8 +750,12 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::DataAsset) && state.open_tab != Some(EditorTab::DataAsset) {
         state.data.not_drawn();
     }
-    if !shown.contains(&EditorTab::ImportSettings) && state.open_tab != Some(EditorTab::ImportSettings) {
-        state.import_settings.not_drawn();
+    let opened = state.open_tab;
+    if !shown.contains(&EditorTab::ImportSettings) && opened != Some(EditorTab::ImportSettings) {
+        crate::import_settings::not_drawn(world);
+    }
+    if !shown.contains(&EditorTab::Model) && opened != Some(EditorTab::Model) {
+        crate::model_tab::not_drawn(world);
     }
     if !shown.contains(&EditorTab::Viewport) {
         if let Some(mut cursor) = world.get_resource_mut::<nos_engine::widget::PictureCursor>() {
@@ -780,6 +807,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::LevelSettings => crate::details::world_settings_tab(ui, self.world),
             EditorTab::DataAsset => crate::data_assets::data_tab(ui, self.world),
             EditorTab::ImportSettings => crate::import_settings::import_settings_tab(ui, self.world),
+            EditorTab::Model => crate::model_tab::model_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
             EditorTab::Timeline => run_panel!(self.world, ui, crate::ui::ui_sequencer),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
@@ -1731,10 +1759,30 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Timeline", "Messages"]);
-        assert_eq!(EditorTab::EVERY[..9], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[9].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[10].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Timeline", "Messages"]);
+        assert_eq!(EditorTab::EVERY[..10], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[10].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[11].title(), "Preferences");
+    }
+
+    /// The Model tab opens beside the Viewport, which Play brings to the front again.
+    #[test]
+    fn play_shows_the_viewport_a_model_hid() {
+        let mut world = World::new();
+        world.init_resource::<EditorState>();
+        world.insert_resource(EditorLayout::default());
+        let play = |world: &mut World| {
+            world.run_system_cached(viewport_to_front).unwrap();
+            world.resource_mut::<EditorState>().open_tab.take()
+        };
+        assert_eq!(play(&mut world), None, "it's seen already");
+        world.resource_mut::<EditorLayout>().open(EditorTab::Model);
+        assert!(world.resource::<EditorLayout>().is_hidden(EditorTab::Viewport));
+        assert_eq!(play(&mut world), Some(EditorTab::Viewport));
+        world.resource_mut::<EditorLayout>().open(EditorTab::Viewport);
+        assert!(world.resource::<EditorLayout>().is_hidden(EditorTab::Model));
+        world.resource_mut::<EditorLayout>().close(EditorTab::Viewport);
+        assert_eq!(play(&mut world), None, "closed by the person");
     }
 
     #[test]

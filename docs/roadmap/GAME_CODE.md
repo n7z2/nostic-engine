@@ -415,8 +415,8 @@ Later, found in part 1:
 - [ ] A box physics moves, set exactly on a solid one just as big (their sides flush), is
       pushed off sideways as play starts; on a bigger one, or smaller itself, it rests. Was
       so before this part (avian's contacts between a box and a mesh)
-- [ ] Points of the object's own besides the model's (Unreal's sockets, placed in the
-      model window: item 36)
+- [x] Points of the object's own besides the model's (Unreal's sockets), placed in the
+      editor's Model tab and kept with the model (item 36 part 2a)
 
 Later, found in part 2:
 - [ ] Choices (an enum) and colours as fields: neither a class nor a kind of data has them
