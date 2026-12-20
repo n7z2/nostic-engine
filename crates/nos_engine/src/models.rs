@@ -2,6 +2,8 @@
 //! leaves out, and models whose file changes while the editor runs.
 
 mod listed_copies;
+mod placed;
+
 
 use bevy::{
     asset::{
@@ -19,7 +21,9 @@ use bevy::{
 };
 
 use crate::{
+    anim::{AnimatedModel, AnimationLibrary},
     bake::{BakeCountdown, StaticGeometry},
+    import::{self, ImportSettings, ModelImports},
     render::texture_layers::SECOND_COLORS,
 };
 
@@ -40,6 +44,7 @@ impl Plugin for ModelLoaderPlugin {
             .init_asset::<GltfPrimitive>()
             .init_asset::<GltfMesh>()
             .init_asset::<GltfSkin>()
+            .init_resource::<ModelImports>()
             .preregister_asset_loader::<ModelLoader>(&["gltf", "glb"]);
     }
 
@@ -51,7 +56,8 @@ impl Plugin for ModelLoaderPlugin {
         // The glTF crate gives its name without the `_`; with it too, in case it stops.
         let names = [SECOND_COLORS_NAME, &SECOND_COLORS_NAME[1..]];
         let custom_vertex_attributes = names.map(|name| (name.into(), SECOND_COLORS)).into_iter().collect();
-        app.register_asset_loader(ModelLoader(GltfLoader { supported_compressed_formats, custom_vertex_attributes }));
+        let imports = app.world_mut().get_resource_or_init::<ModelImports>().clone();
+        app.register_asset_loader(ModelLoader(GltfLoader { supported_compressed_formats, custom_vertex_attributes }, imports));
     }
 }
 
@@ -61,8 +67,10 @@ const SECOND_COLORS_NAME: &str = "_COLOR1";
 
 /// Bevy's glTF loader, also reading a model's second Colour Attribute
 /// ([`SECOND_COLORS`]), where Blender's exporter puts the painted one unless the
-/// material's nodes use it, and copies written as a list ([`listed_copies`]).
-struct ModelLoader(GltfLoader);
+/// material's nodes use it, and copies written as a list ([`listed_copies`]); with
+/// the file's import settings ([`crate::import`]): its size and which way is up here,
+/// the others where they're needed, from [`ModelImports`].
+struct ModelLoader(GltfLoader, ModelImports);
 
 impl AssetLoader for ModelLoader {
     type Asset = Gltf;
@@ -74,6 +82,13 @@ impl AssetLoader for ModelLoader {
         reader.read_to_end(&mut bytes).await?;
         name_second_colors(&mut bytes);
         let bytes = listed_copies::written_out(bytes, context).await;
+        let model = match import::while_loading(context).await {
+            Some(ImportSettings::Model(model)) => model,
+            _ => default(),
+        };
+        let bytes = placed::placed(bytes, &model);
+        // Before its textures and meshes are there to ask for them.
+        self.1.remember(context.asset_path(), &model);
         self.0.load(&mut SliceReader::new(&bytes), settings, context).await
     }
 
@@ -117,11 +132,15 @@ impl Plugin for ModelsPlugin {
 /// A model's file changed (exported again from Blender, in the editor): what's
 /// placed of it is built anew, as a whole, and its light is baked again.
 /// Bevy only changes its meshes where they are, so copies (baked ones) would
-/// stay old and new parts wouldn't come. Not in a game: there files don't
+/// stay old and new parts wouldn't come. An animated one goes on with the clip it
+/// plays, where it is in it. Not in a game: there files don't
 /// change, but one that's asked for in two ways is read twice.
+#[allow(clippy::type_complexity)]
 fn build_changed_models(
+    mut commands: Commands,
     mut events: EventReader<AssetEvent<Scene>>,
-    mut models: Query<(&mut SceneRoot, Has<StaticGeometry>)>,
+    mut models: Query<(Entity, &mut SceneRoot, Has<StaticGeometry>, Has<AnimatedModel>, Option<&AnimationLibrary>)>,
+    players: Query<&AnimationPlayer>,
     bake: Option<ResMut<BakeCountdown>>,
     server: Res<AssetServer>,
 ) {
@@ -135,11 +154,20 @@ fn build_changed_models(
         return;
     }
     let mut any_static = false;
-    for (mut model, is_static) in &mut models {
+    for (entity, mut model, is_static, animated, library) in &mut models {
         if changed.contains(&model.0.id()) {
-            // Bevy builds a scene again when its component changes.
-            model.set_changed();
             any_static |= is_static;
+            if let Some(library) = library.filter(|_| animated) {
+                // Its clips are found anew too, among what the file has now, and it's
+                // built as they are (`anim::instantiate_animated_models`).
+                if let Some(going_on) = library.playing(&players) {
+                    commands.entity(entity).insert(going_on);
+                }
+                commands.entity(entity).remove::<AnimationLibrary>();
+            } else {
+                // Bevy builds a scene again when its component changes.
+                model.set_changed();
+            }
         }
     }
     if let Some(mut bake) = bake.filter(|_| any_static) {

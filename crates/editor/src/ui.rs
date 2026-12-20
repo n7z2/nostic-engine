@@ -71,6 +71,10 @@ pub struct EditorState {
     pub content: Content,
     /// The data assets open in their tab.
     pub data: crate::data_assets::OpenDataAssets,
+    /// The Import Settings tab.
+    pub import_settings: crate::import_settings::ImportSettingsTab,
+    /// Files being imported into `assets/`.
+    pub importing: crate::import::Importing,
     /// Notifications in the bottom right corner, as Unreal's toasts (`toast`).
     pub toasts: Toasts,
     /// The toast of Bake Lighting, until the bake reports.
@@ -117,6 +121,15 @@ pub struct EditorState {
     pub cpp_build: crate::build_cpp::CppBuilds,
     /// Tools > New C++ Class's window, while it's open.
     pub new_cpp_class: Option<crate::cpp_classes::NewClassWindow>,
+}
+
+impl EditorState {
+    /// The level was changed or clicked: Undo, Delete and the like are its own again, not
+    /// those of a tab with steps of its own.
+    pub fn level_has_keys(&mut self) {
+        self.data.lose_keys();
+        self.import_settings.lose_keys();
+    }
 }
 
 /// What happens to the open level next.
@@ -197,7 +210,7 @@ pub fn leave_level(
     }
     state.leaving = None;
     state.selected.clear();
-    state.data.lose_keys(); // the other level's
+    state.level_has_keys(); // the other level's
 }
 
 /// What going `to` there would lose, by name: the level's changes (""), and the open data
@@ -295,7 +308,7 @@ pub fn place_object(commands: &mut Commands, data: LevelObjectData) {
         let id = spawn_object(world, &data);
         let state = &mut *world.resource_mut::<EditorState>();
         state.selected.set([id]);
-        state.data.lose_keys();
+        state.level_has_keys();
     });
 }
 

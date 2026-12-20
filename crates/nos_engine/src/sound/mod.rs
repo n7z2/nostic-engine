@@ -14,7 +14,7 @@ pub mod zone;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, io::Cursor, sync::Arc};
 
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::{
@@ -23,7 +23,7 @@ use bevy::{
     prelude::*,
     transform::TransformSystem,
 };
-use kira::sound::static_sound::StaticSoundData;
+use kira::sound::{static_sound::StaticSoundData, streaming::StreamingSoundData, FromFileError};
 use serde::{Deserialize, Serialize};
 
 use self::zone::{update_acoustics, Acoustics};
@@ -32,6 +32,7 @@ use crate::{
     asset_root,
     character::{Character, CharacterMotion},
     detached_view::DetachedView,
+    import::{self, ImportSettings, SoundDecoding},
     pause::{not_paused, FrameClock},
     physics::ColliderOwner,
     player::PlayerCamera,
@@ -64,7 +65,7 @@ impl Plugin for SoundPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (update_acoustics, update_voices).chain().after(TransformSystem::TransformPropagate),
+                (update_acoustics, hear_changed_files, update_voices).chain().after(TransformSystem::TransformPropagate),
             )
             .add_systems(OnEnter(EngineMode::Playing), (stop_everything, forget_folders))
             .add_systems(
@@ -81,18 +82,55 @@ impl Plugin for SoundPlugin {
 // Files
 // ---------------------------------------------------------------------------
 
-/// A loaded sound file.
+/// A loaded sound file, unpacked as its import settings say ([`crate::import::SoundImport`]).
 #[derive(Asset, TypePath, Clone)]
-pub struct SoundFile(pub StaticSoundData);
+pub enum SoundFile {
+    /// All of it, ready to be heard.
+    Decoded(StaticSoundData),
+    /// As it is in its file, unpacked a little at a time as it plays. (Kept in memory
+    /// and not read from the disk meanwhile, so its file can be replaced; packed it's
+    /// small.)
+    Packed { bytes: Arc<[u8]>, seconds: f32 },
+}
+
+/// A sound unpacked as it plays.
+pub(crate) type Streamed = StreamingSoundData<FromFileError>;
 
 impl SoundFile {
     pub fn seconds(&self) -> f32 {
-        self.0.duration().as_secs_f32()
+        match self {
+            Self::Decoded(sound) => sound.duration().as_secs_f32(),
+            Self::Packed { seconds, .. } => *seconds,
+        }
     }
 
-    /// The loudest sample in each of `count` equal parts, 0 to 1, for a picture.
+    /// A file's bytes as `decoding` says. What can't be streamed (its length isn't
+    /// known from its start, [`says_how_long`]) is unpacked whole.
+    fn read(bytes: Vec<u8>, decoding: SoundDecoding) -> Result<Self, FromFileError> {
+        if decoding == SoundDecoding::WhilePlaying && says_how_long(&bytes) {
+            let bytes: Arc<[u8]> = bytes.into();
+            return match streamed(&bytes) {
+                Ok(sound) => Ok(Self::Packed { seconds: sound.duration().as_secs_f32(), bytes }),
+                Err(_) => StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded),
+            };
+        }
+        StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded)
+    }
+
+    /// The loudest sample in each of `count` equal parts, 0 to 1, for a picture. It
+    /// unpacks all of a packed one: not for every frame.
     pub fn peaks(&self, count: usize) -> Vec<f32> {
-        let frames = &self.0.frames;
+        let unpacked;
+        let frames = match self {
+            Self::Decoded(sound) => &sound.frames,
+            Self::Packed { bytes, .. } => match StaticSoundData::from_cursor(Cursor::new(bytes.clone())) {
+                Ok(sound) => {
+                    unpacked = sound.frames;
+                    &unpacked
+                }
+                Err(_) => return vec![0.0; count],
+            },
+        };
         (0..count)
             .map(|i| {
                 let part = i * frames.len() / count..(i + 1) * frames.len() / count;
@@ -100,6 +138,31 @@ impl SoundFile {
             })
             .collect()
     }
+}
+
+/// Whether a sound's file says how long it is. An .mp3 only does in a first frame some
+/// programs write (its Xing, Info or VBRI tag); else its length is a guess, from which
+/// one with quiet parts is far off, and a loop would wait for an end that never comes.
+fn says_how_long(bytes: &[u8]) -> bool {
+    // After its title and such, if it has any: ten bytes, four of them its length in
+    // sevens of bits.
+    let title = match bytes {
+        [b'I', b'D', b'3', _, _, _, a, b, c, d, ..] => [a, b, c, d].iter().fold(0, |size, part| size << 7 | (**part & 0x7f) as usize) + 10,
+        _ => 0,
+    };
+    let sound = bytes.get(title..).unwrap_or_default();
+    if [b"RIFF", b"OggS", b"fLaC"].iter().any(|kind| sound.starts_with(*kind)) {
+        return true;
+    }
+    let start = &sound[..sound.len().min(4096)];
+    let at = |tag: &[u8]| start.windows(tag.len()).position(|part| part == tag);
+    // (Its first flag: the number of frames is there.)
+    let counted = |tag: &[u8]| at(tag).and_then(|at| start.get(at + 7)).is_some_and(|flags| flags & 1 == 1);
+    counted(b"Xing") || counted(b"Info") || at(b"VBRI").is_some()
+}
+
+fn streamed(bytes: &Arc<[u8]>) -> Result<Streamed, FromFileError> {
+    StreamingSoundData::from_cursor(Cursor::new(bytes.clone()))
 }
 
 struct SoundLoader;
@@ -113,13 +176,20 @@ impl AssetLoader for SoundLoader {
         &self,
         reader: &mut dyn Reader,
         _: &(),
-        _: &mut LoadContext<'_>,
+        context: &mut LoadContext<'_>,
     ) -> Result<SoundFile, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        StaticSoundData::from_cursor(std::io::Cursor::new(bytes))
-            .map(SoundFile)
-            .map_err(std::io::Error::other)
+        let decoding = match import::while_loading(context).await {
+            Some(ImportSettings::Sound(sound)) => sound.decoding,
+            _ => default(),
+        };
+        let sound = SoundFile::read(bytes, decoding).map_err(std::io::Error::other)?;
+        if decoding == SoundDecoding::WhilePlaying && matches!(sound, SoundFile::Decoded(_)) {
+            let file = context.asset_path();
+            warn!("{file} can't be unpacked while it plays, as it doesn't say how long it is: it's unpacked as it's loaded");
+        }
+        Ok(sound)
     }
 
     fn extensions(&self) -> &[&str] {
@@ -648,6 +718,17 @@ impl Listeners<'_, '_> {
     }
 }
 
+/// A sound's file was read again (changed while the editor runs): what plays of it goes
+/// on from where it is, in the new one.
+fn hear_changed_files(mut events: EventReader<AssetEvent<SoundFile>>, mut voices: Query<&mut Voice>) {
+    for event in events.read() {
+        let AssetEvent::Modified { id } = event else { continue };
+        for mut voice in voices.iter_mut().filter(|voice| voice.file.id() == *id) {
+            voice.round += 1; // the mixer starts it again
+        }
+    }
+}
+
 /// Moves towards a value, never past it.
 fn approach(value: f32, target: f32, step: f32) -> f32 {
     value + (target - value).clamp(-step, step)
@@ -710,7 +791,7 @@ fn update_voices(
             voice.heard.gain = 0.0;
             continue;
         }
-        let Some(SoundFile(data)) = files.get(&voice.file) else {
+        let Some(file) = files.get(&voice.file) else {
             if server.get_load_state(&voice.file).is_some_and(|s| s.is_failed()) {
                 commands.entity(entity).despawn();
             }
@@ -720,7 +801,7 @@ fn update_voices(
             voice.fade = approach(voice.fade, 1.0, dt / voice.sound.fade.max(1e-3));
         }
         voice.age += dt * voice.speed();
-        let length = data.duration().as_secs_f32().max(0.01);
+        let length = file.seconds().max(0.01);
         if voice.age >= length {
             if voice.sound.seamless() {
                 voice.age %= length;

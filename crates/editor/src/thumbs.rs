@@ -15,6 +15,7 @@ use bevy::{
         primitives::Aabb,
         render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
     },
+    tasks::{block_on, poll_once, AsyncComputeTaskPool, Task},
 };
 use bevy_egui::{egui, EguiContexts};
 use nos_engine::{
@@ -63,6 +64,8 @@ enum Thumb {
     /// Ready, and width divided by height once that's known.
     Image(Handle<Image>, egui::TextureId),
     Sound(Handle<SoundFile>),
+    /// Its wave being made.
+    Listening(Task<(Vec<f32>, f32)>),
     Wave(Vec<f32>, f32),
     Icon(&'static str, egui::Color32),
 }
@@ -101,6 +104,26 @@ impl Thumbnails {
                 let thumb = if photo { Thumb::Waiting } else { Thumb::Icon(kind.icon(), kind.color()) };
                 self.made.insert(path.to_owned(), thumb);
                 Picture::Icon(kind.icon(), kind.color())
+            }
+        }
+    }
+}
+
+impl Thumbnails {
+    /// The file of the asset `path` is another now, or gone: its picture is made again when
+    /// it's next looked at, and those of prefabs, which may have it in them.
+    pub fn forget(world: &mut World, path: &str) {
+        let Some(mut thumbs) = world.get_resource_mut::<Self>() else { return };
+        let stale = |one: &String| one == path || kind_of(one) == ContentKind::Prefab;
+        let gone: Vec<Thumb> = thumbs.made.extract_if(|one, _| stale(one)).map(|(_, thumb)| thumb).collect();
+        if let Some(shoot) = thumbs.shooting.take_if(|shoot| stale(&shoot.path)) {
+            world.despawn(shoot.root);
+            world.despawn(shoot.camera);
+        }
+        let Some(mut textures) = world.get_resource_mut::<bevy_egui::EguiUserTextures>() else { return };
+        for thumb in gone {
+            if let Thumb::Image(image, _) = thumb {
+                textures.remove_image(&image);
             }
         }
     }
@@ -166,7 +189,14 @@ fn start(world: &mut World) {
         for thumb in thumbs.made.values_mut() {
             if let Thumb::Sound(handle) = thumb {
                 if let Some(sound) = world.resource::<Assets<SoundFile>>().get(&*handle) {
-                    *thumb = Thumb::Wave(sound.peaks(40), sound.seconds());
+                    let sound = sound.clone();
+                    // (Unpacking a long one takes a moment.)
+                    *thumb = Thumb::Listening(AsyncComputeTaskPool::get().spawn(async move { (sound.peaks(40), sound.seconds()) }));
+                }
+            }
+            if let Thumb::Listening(task) = thumb {
+                if let Some((peaks, seconds)) = block_on(poll_once(task)) {
+                    *thumb = Thumb::Wave(peaks, seconds);
                 }
             }
         }

@@ -377,6 +377,7 @@ pub fn open(world: &mut World, path: &str) {
     }
     state.data.shown = state.data.open.iter().position(|one| one.path == path).unwrap_or(0);
     // Shown, it has the keys.
+    state.import_settings.lose_keys();
     state.data.focused = true;
     state.content.lose_keys();
     state.open_tab = Some(EditorTab::DataAsset);
@@ -549,7 +550,7 @@ enum Act {
 pub fn data_tab(ui: &mut egui::Ui, world: &mut World) {
     property_menu::start_frame_of(ui.ctx(), PANEL, || world.get_resource_mut::<bevy_egui::EguiClipboard>()?.get_text());
     let mut data = std::mem::take(&mut world.resource_mut::<EditorState>().data);
-    take_focus(ui, &mut data);
+    take_focus(ui, &mut data.focused);
     let (mut queue, mut act) = (CommandQueue::default(), None);
     if data.open.is_empty() {
         ui.add_space(24.0);
@@ -573,7 +574,7 @@ pub fn data_tab(ui: &mut egui::Ui, world: &mut World) {
 /// A click in the tab, or on its title above, gives it the keys; one on another panel
 /// takes them, as Assets' (`content::focus_and_keys`). The top bar, its menus and the
 /// status bar leave them: Edit > Undo and File > Save Data File are for it then.
-fn take_focus(ui: &egui::Ui, data: &mut OpenDataAssets) {
+pub(crate) fn take_focus(ui: &egui::Ui, focused: &mut bool) {
     const TITLE: f32 = 32.0;
     let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) else { return };
     // Its own menus float above it and don't count; in a window of its own the tab does.
@@ -583,20 +584,26 @@ fn take_focus(ui: &egui::Ui, data: &mut OpenDataAssets) {
     }
     let area = ui.max_rect();
     if area.with_min_y(area.top() - TITLE).contains(at) {
-        data.focused = true;
+        *focused = true;
     } else if ui.ctx().available_rect().contains(at) {
         // What the bars leave: the panels.
-        data.focused = false;
+        *focused = false;
     }
 }
 
 /// After another panel is drawn in `ui`: a click in it takes the keys, also where it
 /// floats (a window of its own, the Asset Tray), which [`take_focus`] can't tell from a
-/// menu of the tab's.
-pub fn lose_keys_to(ui: &egui::Ui, data: &mut OpenDataAssets) {
+/// menu of the tab's. `keeps`: the tab drawn there, whose own keys stay. (Import
+/// Settings' too.)
+pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
     let Some(at) = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) else { return };
     if ui.max_rect().contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) {
-        data.lose_keys();
+        if keeps != EditorTab::DataAsset {
+            state.data.lose_keys();
+        }
+        if keeps != EditorTab::ImportSettings {
+            state.import_settings.lose_keys();
+        }
     }
 }
 

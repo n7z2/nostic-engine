@@ -45,7 +45,7 @@ fn add_file(app: &mut App, path: &str, seconds: f32, hertz: f32) {
         slice: None,
     };
     let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load(path.to_owned());
-    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, SoundFile(data));
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, SoundFile::Decoded(data));
     // Keep it, or the asset is dropped again.
     app.world_mut().spawn(KeepLoaded(handle));
 }
@@ -541,4 +541,122 @@ fn stop_in_a_pause_and_the_switch_changed_in_one() {
     stop(&mut app);
     assert!(record(&mut app, 20).0 < 1e-4, "not a last bit of it");
     assert!(voices(&mut app).is_empty());
+}
+
+/// A tone as a .wav file's bytes.
+fn wav(seconds: f32, hertz: f32, loud: f32) -> Vec<u8> {
+    let samples: Vec<u8> = (0..(seconds * RATE as f32) as usize)
+        .flat_map(|i| (((i as f32 / RATE as f32 * hertz * std::f32::consts::TAU).sin() * loud * 32767.0) as i16).to_le_bytes())
+        .collect();
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + samples.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(RATE.to_le_bytes());
+    file.extend((RATE * 2).to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    file
+}
+
+/// Unpacked as it plays, a sound is the same to hear and to see, and loops as well.
+#[test]
+fn a_sound_unpacked_while_it_plays_sounds_the_same() {
+    let read = |decoding| SoundFile::read(wav(1.0, 440.0, 0.5), decoding).unwrap();
+    let (whole, packed) = (read(SoundDecoding::WhenLoaded), read(SoundDecoding::WhilePlaying));
+    assert!(matches!(whole, SoundFile::Decoded(_)) && matches!(packed, SoundFile::Packed { .. }));
+    assert!((packed.seconds() - 1.0).abs() < 0.01 && (whole.seconds() - packed.seconds()).abs() < 0.01);
+    let (a, b) = (whole.peaks(8), packed.peaks(8));
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.01 && *a > 0.4), "{a:?} {b:?}");
+    assert!(SoundFile::read(b"not a sound".to_vec(), SoundDecoding::WhilePlaying).is_err());
+
+    let loudness = |file: SoundFile| {
+        let mut app = listening();
+        with_speakers(&mut app);
+        let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("music.wav");
+        app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, file);
+        app.world_mut().spawn(KeepLoaded(handle));
+        place(&mut app, SoundSource::ambient("music.wav"), Vec3::ZERO);
+        // (Another thread unpacks it: given time to, as at the speed it's heard.)
+        for _ in 0..20 {
+            record(&mut app, 1);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        let mut heard = Vec::new();
+        for _ in 0..80 {
+            heard.push(record(&mut app, 1).0);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        heard
+    };
+    let (whole, packed) = (loudness(whole), loudness(packed));
+    let mean = |heard: &[f32]| heard.iter().sum::<f32>() / heard.len() as f32;
+    assert!((mean(&whole) - mean(&packed)).abs() < 0.1 * mean(&whole) && mean(&whole) > 0.01, "{} {}", mean(&whole), mean(&packed));
+    assert!(mean(&packed[60..]) > 0.5 * mean(&whole), "past its end: again from its start");
+}
+
+/// Its file is read again while it plays: the new one is heard, from the same place.
+#[test]
+fn a_sound_whose_file_changes_goes_on_in_the_new_one() {
+    let mut app = listening();
+    with_speakers(&mut app);
+    add_file(&mut app, "long.wav", 9.0, 440.0);
+    place(&mut app, SoundSource::ambient("long.wav"), Vec3::ZERO);
+    run(&mut app, 3.0); // faded in
+    let before = record(&mut app, 10).0;
+    let age = |app: &mut App| app.world_mut().query::<&Voice>().iter(app.world()).next().unwrap().age;
+    let was = age(&mut app);
+    let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("long.wav");
+    let quiet = SoundFile::read(wav(9.0, 440.0, 0.05), SoundDecoding::WhenLoaded).unwrap();
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, quiet);
+    record(&mut app, 5);
+    assert!(age(&mut app) > was, "not from its start");
+    let after = record(&mut app, 10).0;
+    assert!(after > 0.0 && after < before * 0.3, "{after} {before}");
+    assert_eq!(voices(&mut app).len(), 1);
+}
+
+/// Silent frames of an .mp3 at these kilobits a second, with how many there are in its
+/// first if `counted`.
+fn mp3(kilobits: &[(u32, usize)], counted: bool) -> Vec<u8> {
+    let frame = |rate: u32| {
+        let rates = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+        let nth = rates.iter().position(|one| *one == rate).unwrap() as u8 + 1;
+        let mut frame = vec![0; (144_000 * rate / 44_100) as usize];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, nth << 4, 0x00]);
+        frame
+    };
+    let frames: usize = kilobits.iter().map(|(_, count)| count).sum();
+    let mut file = Vec::new();
+    if counted {
+        let mut first = frame(128);
+        first[36..40].copy_from_slice(b"Xing");
+        first[40..44].copy_from_slice(&1u32.to_be_bytes());
+        first[44..48].copy_from_slice(&(frames as u32).to_be_bytes());
+        file.extend(first);
+    }
+    kilobits.iter().for_each(|(rate, count)| file.extend(frame(*rate).repeat(*count)));
+    file
+}
+
+/// An .mp3 that doesn't say how long it is would be guessed wrong, and a loop never get
+/// to its end: that one is unpacked as it's loaded.
+#[test]
+fn an_mp3_is_as_long_as_it_is() {
+    let quiet_then_loud = [(32, 200), (320, 200)];
+    let long = 400.0 * 1152.0 / 44_100.0;
+    for (counted, packed) in [(false, false), (true, true)] {
+        let mut file = mp3(&quiet_then_loud, counted);
+        for tagged in [false, true] {
+            if tagged {
+                // A title before it, as most have.
+                let title = b"ID3\x03\0\0\0\0\x02\0".iter().copied().chain([0; 256]);
+                file = title.chain(file).collect();
+            }
+            let sound = SoundFile::read(file.clone(), SoundDecoding::WhilePlaying).unwrap();
+            let is_packed = matches!(sound, SoundFile::Packed { .. });
+            assert!((sound.seconds() - long).abs() < 0.2, "{} s, not {long}: counted {counted}, title {tagged}", sound.seconds());
+            assert_eq!(is_packed, packed, "counted {counted}, title {tagged}");
+        }
+    }
 }

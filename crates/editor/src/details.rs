@@ -770,7 +770,7 @@ fn note(ui: &mut egui::Ui, text: &str) {
     }
 }
 
-fn grid(ui: &mut egui::Ui, name: &str, rows: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn grid(ui: &mut egui::Ui, name: &str, rows: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(name).num_columns(2).min_col_width(NAME_COLUMN).spacing([COLUMN_GAP, 5.0]).show(ui, rows);
 }
 

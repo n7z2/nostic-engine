@@ -36,6 +36,7 @@ pub mod demo;
 pub mod detached_view;
 pub mod frame_timing;
 pub mod game_window;
+pub mod import;
 pub mod input_actions;
 pub mod level;
 pub mod look;
@@ -106,7 +107,7 @@ impl Plugin for NosEnginePlugin {
             player::PlayerPlugin,
             input_actions::InputActionsPlugin,
             object_light::ObjectLightPlugin,
-            (level::LevelPlugin, look::LookPlugin, models::ModelsPlugin, copies::CopiesPlugin, particles::ParticlesPlugin, cctv::CctvPlugin, volume::VolumePlugin),
+            (level::LevelPlugin, look::LookPlugin, import::ImportPlugin, models::ModelsPlugin, copies::CopiesPlugin, particles::ParticlesPlugin, cctv::CctvPlugin, volume::VolumePlugin),
         ))
         .add_plugins((sound::SoundPlugin::default(), widget::WidgetPlugin));
         // A game started on its own opens its start level (the editor opens

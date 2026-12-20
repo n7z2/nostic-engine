@@ -1169,9 +1169,9 @@ files showing up when the window comes back, New folder.
       and prefabs using it are updated
 - [x] Right-click menu as Unreal's: Edit, Rename, Duplicate, Delete, Show in
       Explorer, Copy path, Reference Viewer, Size Map; on folders: New folder,
-      Import here, Delete, Show in Explorer (Import here, Reference Viewer and
-      Size Map are greyed out until their own items below)
-- [ ] Import: the Import button, dropping files on the window, Reimport
+      Import here, Delete, Show in Explorer (Reference Viewer and Size Map are greyed
+      out until their own items below)
+- [x] Import: the Import button, dropping files on the window, Reimport (item 36 part 1)
 - [ ] Undo for all of the above, where files allow it
 - [ ] Filters as Unreal's (by kind, recently opened, unused), favourites, collections
 - [ ] View options: tiles, list, columns (size, triangles, picture size, length)
@@ -1184,12 +1184,12 @@ files showing up when the window comes back, New folder.
 
 ## 7. Assets from Blender and asset editors
 Assets come finished from Blender and other tools (see "Left to Blender").
-- [ ] Import settings per file, saved next to it (`.import.ron`): models (scale,
-      up axis, collision made how, merge parts), textures (blocky or smooth, mip
-      levels, largest size, colours), sounds (loop, stream from disk)
-- [ ] Reimport by itself when a file changes on disk; models and textures update in
-      the open level (the editor watches the files since item 20 part 4, and
-      screen-effect shaders are drawn again; models and textures not yet checked)
+- [x] Import settings per file, saved next to it (`.import.ron`): models (scale,
+      up axis, collision made how), textures (blocky or smooth, mip levels, largest
+      size, colours or data), sounds (unpacked as they load or as they play) (item 36
+      part 1; merging parts is under "Later", whether a sound repeats is each object's)
+- [x] Reimport by itself when a file changes on disk; models, textures and sounds
+      update in the open level (item 36 part 1)
 - [ ] Model window (Unreal's Static Mesh Editor): turn around the model, see its
       collision, triangles, materials of each part, sockets to attach things to
 - [ ] Texture window: the picture at full size, its settings, how much memory it takes
@@ -1197,6 +1197,33 @@ Assets come finished from Blender and other tools (see "Left to Blender").
 - [ ] Animation window: the clips in a model, play them, events on frames (footsteps)
 - [ ] Materials as their own files ([Object settings](OBJECTS.md) 3), opened in a
       Material window with a preview ball
+
+### Roadmap item 36 in parts (planned 2026-12-20)
+Unreal: import settings, Reimport and Auto Reimport, the Static Mesh, Texture, Sound and
+Animation editors. Here the file itself is the asset (no `.uasset` made of it), so its
+settings are in a small file beside it. "Materials as their own files" isn't part of this
+item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
+- [x] **Part 1: import settings, Import and Reimport.** The engine reads
+      `<file>.import.ron` (only what differs; no file: as before) wherever it reads the
+      file, so levels, game code, widgets, TVs, pictures and the bake agree
+      (`crates/nos_engine/src/import`). Models: scale, up axis, what they're solid as,
+      how the textures inside look; textures: blocky or smooth, mipmaps, largest side,
+      colours or data; sounds: unpacked as they load or as they play. What wins: the
+      object's own setting, then the file's, then the project's. The **Import Settings**
+      tab beside Properties, changes counting at once, with its own undo. **Import** in
+      Assets and files dropped on the window, with a question where a name is taken;
+      **Reimport**, from where a file was imported if it's still there (kept per person
+      in `.editor/`). Changed files are read again by themselves, however another
+      program writes them: textures and sounds also while playing, a model in the level
+      after Stop; a broken or deleted file leaves the one from before
+- [ ] **Part 2: the model window and the animation window.** The model turned around on
+      its own, its parts with their materials and triangles, its collision drawn; points
+      to attach things to, the file's and ones added here (GAME_CODE.md 2's "Points of the
+      object's own"), kept in the same settings file. The clips played there, events on
+      their frames (footsteps) for game code
+- [ ] **Part 3: the texture window and the sound window.** The picture at full size and
+      pixel by pixel, its smaller copies and its memory; the sound played from any place in
+      it, its wave, loop points, memory. Both with the same settings rows as part 1's tab
 
 ## 8. Prefabs
 Unreal's Blueprints are code and objects together; here code is C++ (rule 11) and a
@@ -1746,6 +1773,23 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
+- [ ] Reimport pressed again while the same asset is still being copied makes a second one
+      (`sofa2.glb`), as `settle` in `import.rs` finds its path taken; and one renamed while
+      its copy runs comes back under its old name. Leave out what's being reimported, with a
+      word and a test (item 36 part 1; small, done with part 2)
+- [ ] The editor closed or crashed in the middle of a Replace leaves the old file beside
+      its place as `.replaced-<number>-<name>`; nothing puts it back at the next start
+- [ ] Import settings (item 36 part 1): a model's parts merged into one (its parts have
+      materials, culling, copies and hulls of their own here; Ctrl+J in Blender does it);
+      a shape for all of a model together, not for each part; settings of several files at
+      once; a `.ktx2` made smaller
+- [ ] A sound read from the disk as it plays, not only unpacked then (its packed file is
+      kept in memory, so it can be replaced meanwhile); for films' worth of music
+- [ ] Import: whole folders; a choice for each taken name, not one for all; Reimport From
+      another file; the original watched too, not only the one in Assets
+- [ ] Textures painted over each other on one surface are all filtered as its first one
+- [ ] Titles of tabs in one stack made narrower when they don't all fit: now they scroll, so
+      one at the edge can be cut off
 - [ ] To check by hand: clicking Create > Lights, not only hovering it, may place a light at
       once, as the submenu seems to open over its own line at the window's right edge (seen
       in a test of item 35 part 2b)

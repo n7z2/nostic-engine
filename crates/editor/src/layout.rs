@@ -57,6 +57,9 @@ pub enum EditorTab {
     Preferences,
     /// The open data files' settings (Unreal: a data asset's editor).
     DataAsset,
+    /// How the file of the asset chosen in Assets is read (Unreal: the import settings in
+    /// an asset's editor).
+    ImportSettings,
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
@@ -64,25 +67,27 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
         Self::DataAsset,
+        Self::ImportSettings,
         Self::Timeline,
         Self::Messages,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 10] = [
+    pub const EVERY: [Self; 11] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
         Self::DataAsset,
+        Self::ImportSettings,
         Self::Timeline,
         Self::Messages,
         Self::ProjectSettings,
@@ -101,6 +106,7 @@ impl EditorTab {
             Self::ProjectSettings => "Project Settings",
             Self::Preferences => "Preferences",
             Self::DataAsset => "Data File",
+            Self::ImportSettings => "Import Settings",
             Self::Messages => "Messages",
         }
     }
@@ -116,6 +122,7 @@ impl EditorTab {
             Self::ProjectSettings => icons::GEAR_SIX,
             Self::Preferences => icons::USER_GEAR,
             Self::DataAsset => icons::IDENTIFICATION_CARD,
+            Self::ImportSettings => icons::SLIDERS,
             Self::Messages => icons::LIST_BULLETS,
         }
     }
@@ -269,7 +276,7 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages]), under_viewport],
         EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages]), under_viewport],
         // Settings, as Properties': beside it.
-        EditorTab::DataAsset => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
+        EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline]), under_viewport],
         _ => Vec::new(),
@@ -720,6 +727,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::DataAsset) && state.open_tab != Some(EditorTab::DataAsset) {
         state.data.not_drawn();
     }
+    if !shown.contains(&EditorTab::ImportSettings) && state.open_tab != Some(EditorTab::ImportSettings) {
+        state.import_settings.not_drawn();
+    }
     if !shown.contains(&EditorTab::Viewport) {
         if let Some(mut cursor) = world.get_resource_mut::<nos_engine::widget::PictureCursor>() {
             cursor.set_if_neq(nos_engine::widget::PictureCursor::At(None));
@@ -769,15 +779,14 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Properties => crate::details::details_tab(ui, self.world),
             EditorTab::LevelSettings => crate::details::world_settings_tab(ui, self.world),
             EditorTab::DataAsset => crate::data_assets::data_tab(ui, self.world),
+            EditorTab::ImportSettings => crate::import_settings::import_settings_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
             EditorTab::Timeline => run_panel!(self.world, ui, crate::ui::ui_sequencer),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
             EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),
         }
-        if *tab != EditorTab::DataAsset {
-            crate::data_assets::lose_keys_to(ui, &mut self.world.resource_mut::<EditorState>().data);
-        }
+        crate::data_assets::lose_keys_to(ui, &mut self.world.resource_mut::<EditorState>(), *tab);
     }
 
     fn on_tab_button(&mut self, tab: &mut EditorTab, response: &egui::Response) {
@@ -978,7 +987,7 @@ fn content_drawer(ctx: &egui::Context, world: &mut World, layout: &mut EditorLay
             });
             inner.separator();
             run_panel!(world, &mut inner, crate::ui::ui_content_browser);
-            crate::data_assets::lose_keys_to(&inner, &mut world.resource_mut::<EditorState>().data);
+            crate::data_assets::lose_keys_to(&inner, &mut world.resource_mut::<EditorState>(), EditorTab::Assets);
 
             // Its top and right edges resize it.
             for (top, edge, cursor) in [
@@ -1029,7 +1038,10 @@ fn content_drawer(ctx: &egui::Context, world: &mut World, layout: &mut EditorLay
                 .and_then(|p| ctx.layer_id_at(p))
                 .is_some_and(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip)),
             typing: keys_on_layer(ctx, egui::LayerId::new(egui::Order::Middle, egui::Id::new("content_drawer"))),
-            window_open: world.resource::<EditorState>().content.has_window(),
+            window_open: {
+                let state = world.resource::<EditorState>();
+                state.content.has_window() || state.importing.has_window()
+            },
             resizing,
             dragging,
         };
@@ -1719,10 +1731,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Timeline", "Messages"]);
-        assert_eq!(EditorTab::EVERY[..8], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[8].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[9].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Timeline", "Messages"]);
+        assert_eq!(EditorTab::EVERY[..9], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[9].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[10].title(), "Preferences");
     }
 
     #[test]

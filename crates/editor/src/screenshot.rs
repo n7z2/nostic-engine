@@ -56,7 +56,11 @@
 //!   folder and `--delete-asset "Meshes/sofa.glb"` its Delete from Assets
 //!   window, with what uses it (nothing is deleted unless a button is
 //!   clicked); `--open-asset "Items/Tape.data.ron"` opens that data asset in the
-//!   Data File tab; `--asset-tray` opens the Asset Tray (so do those three when
+//!   Data File tab; `--import-settings "Meshes/sofa.glb"` shows that asset's import
+//!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
+//!   files into the folder that's open (with a question where a name is taken; run it on
+//!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
+//!   `--asset-tray` opens the Asset Tray (so do those three when
 //!   Assets isn't docked, until a click elsewhere); `--tray-size 900x320` gives
 //!   it that size and `--tray-auto-hide` ticks its Auto-hide (for this run).
 //!   C++ Classes is `--folder "C++ Classes"`, a class in it `--asset-menu
@@ -280,6 +284,9 @@ struct AutoScreenshot {
     asset_menu: Option<String>,
     delete_asset: Option<String>,
     open_asset: Option<String>,
+    import_settings: Option<String>,
+    import: Option<String>,
+    reimport: Option<String>,
     float_tab: Option<String>,
     close_tab: Option<String>,
     open_tab: Option<String>,
@@ -346,6 +353,9 @@ impl AutoScreenshot {
             asset_menu: value_after("--asset-menu"),
             delete_asset: value_after("--delete-asset"),
             open_asset: value_after("--open-asset"),
+            import_settings: value_after("--import-settings"),
+            import: value_after("--import"),
+            reimport: value_after("--reimport"),
             float_tab: value_after("--float-tab"),
             close_tab: value_after("--close-tab"),
             open_tab: value_after("--open-tab"),
@@ -815,6 +825,17 @@ fn auto_screenshot(
         }
         if let Some(path) = auto.open_asset.clone() {
             commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
+        }
+        if let Some(path) = auto.import_settings.clone() {
+            commands.queue(move |world: &mut World| crate::import_settings::open(world, &path));
+        }
+        if let Some(files) = &auto.import {
+            let files: Vec<PathBuf> = files.split(',').map(|file| PathBuf::from(file.trim())).collect();
+            let folder = state.content.open_folder().to_owned();
+            commands.queue(move |world: &mut World| crate::import::import_files(world, &files, &folder));
+        }
+        if let Some(path) = auto.reimport.clone() {
+            commands.queue(move |world: &mut World| crate::import::reimport_asset(world, &path));
         }
         if auto.bake_lighting {
             commands.queue(|world: &mut World| crate::menu::run(world, crate::menu::MenuCommand::BakeLighting));

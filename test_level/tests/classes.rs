@@ -3335,3 +3335,26 @@ fn cpp_tooltips_come_from_the_comments_in_the_headers() {
     let names: Vec<_> = class.defaults.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["angle", "count", "lit", "range", "signed_by", "start"]);
 }
+
+/// The import settings kept beside the Apartment's assets can be read, belong to a file
+/// that's there and say something; its wind outside is unpacked as it plays.
+#[test]
+fn the_apartments_import_settings_are_good() {
+    use nos_engine::import::{asset_of_settings, ImportSettings, SoundDecoding, SoundImport};
+    fn walk(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            match entry.path().is_dir() {
+                true => walk(&entry.path(), found),
+                false => found.extend(asset_of_settings(&entry.path().to_string_lossy()).map(Into::into)),
+            }
+        }
+    }
+    let mut assets = Vec::new();
+    walk(&asset_root(), &mut assets);
+    for asset in &assets {
+        assert!(asset.is_file(), "{} isn't there", asset.display());
+        assert!(!ImportSettings::load(asset).unwrap_or_else(|why| panic!("{}: {why}", asset.display())).is_usual(), "{}", asset.display());
+    }
+    let wind = assets.iter().find(|asset| asset.ends_with("night_wind.wav")).expect("the wind's");
+    assert_eq!(ImportSettings::load(wind), Ok(ImportSettings::Sound(SoundImport { decoding: SoundDecoding::WhilePlaying })));
+}

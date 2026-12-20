@@ -753,7 +753,7 @@ pub fn ui_outliner(
             let (name, has_parts) = names.get(entity).ok()?;
             Some(Item {
                 entity,
-                name: name.map_or_else(|| format!("Part {}", entity.index()), |n| n.to_string()),
+                name: name.filter(|name| !name.is_empty()).map_or_else(|| format!("Part {}", entity.index()), |n| n.to_string()),
                 folder: String::new(),
                 icon: icons::DOT_OUTLINE,
                 color: theme::TEXT_DIM,
@@ -826,7 +826,7 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
     added.reverse();
     let state = &mut *world.resource_mut::<EditorState>();
     state.selected.set(added);
-    state.data.lose_keys();
+    state.level_has_keys();
 }
 
 /// Copies next to the originals, which end up selected.

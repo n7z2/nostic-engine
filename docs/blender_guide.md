@@ -21,11 +21,41 @@ for the PS2 look.
 ## Export
 - **Format:** glTF Binary (`.glb`) **(engine)**. It holds the textures inside. A
   `.gltf` also works, but its texture files must stay in the same folder.
-- **Where:** in the game's `assets/` folder, e.g. `test_level/assets/Meshes/Kitchen/`.
-  It then shows in the editor's Content Browser.
+- **Where:** anywhere, then **Import** in the editor's Assets (or drop the file onto
+  its window), which copies it into the folder that's open there **(engine)**; or
+  straight into the game's `assets/` folder, e.g. `test_level/assets/Meshes/Kitchen/`.
+  A `.blend` or `.fbx` can't be imported: export a `.glb`.
+- **Changed it?** Export over the same file. If that's the one in `assets/`, the
+  editor sees it within a second and every object with it has the new one, its own
+  settings kept; while playing, a model in the level changes after Stop **(engine)**.
+  If it was imported from elsewhere: right-click it in Assets → **Reimport**. An export
+  that went wrong changes nothing in the level, and the editor says why it can't be read.
+- **Keep the names** of parts and clips: objects remember what's attached to which
+  point, and which clip they play, by name **(engine)**. Keep the number and order of
+  parts too where one can.
 - **Include:** Selected objects or the whole scene; Mesh → UVs, Normals, Vertex
   Colors on; Apply Modifiers on.
 - **One object or one room per file** is easiest to place and reuse.
+
+## Import settings (engine)
+Right-click a model, texture or sound in Assets → **Import Settings**. They're kept in
+a file beside it (`sofa.glb.import.ron`), only where they differ from the usual; they
+count for everything that uses the file, at once. Best not needed: a model made as this
+guide says is right without them.
+
+| Setting | For |
+|---|---|
+| Scale | a model made in other units: 0.01 for centimetres. Better: apply the scale in Blender |
+| Up Axis | a model that lies on its back: it was exported with +Y Up off |
+| Solid As | what it's solid as while playing: what's drawn, a hull, a box or nothing |
+| Textures Inside, or a texture's own: Up Close | Blocky or Smooth, for this one only |
+| Mipmaps | off for a text or sign only seen from near |
+| Largest Side | a texture that's too big or too sharp for the look: 256 halves a 1024 one twice |
+| Holds (a texture's own) | Data for a normal map or heights in a file of their own (Blender: Non-Color) |
+| Unpacked (a sound's) | While It Plays for music and long ambience: much less memory. An .mp3 that doesn't say how long it is is unpacked as it loads: .ogg always works |
+
+An object's own setting counts before the file's: Solid off in its Physics, and its
+Scale is times the file's. A file's counts before Project Settings > Rendering.
 
 ## Shape and detail (PS2 look)
 | What | Triangles |
@@ -66,10 +96,10 @@ keeps only:
 - **Size:** 128 to 256 px for most things, 512 for close-up hero items (a note, a
   photo), 64 to 128 for background clutter. About 128 px per metre on walls.
 - **Square, power of two** (64, 128, 256, 512): needed for mipmaps to look right.
-- **PNG or JPG.**
+- **PNG or JPG.** (TGA, BMP and KTX2 files can be read too.)
 - **Blocky up close (engine):** textures are shown with nearest filtering, so
-  pixels show as squares. Paint with that in mind; smooth filtering is planned as
-  an option.
+  pixels show as squares. Paint with that in mind. Smooth for all in Project Settings >
+  Rendering, or for one file in its import settings.
 - **Paint big, export small:** painting or baking at high resolution and scaling
   the result down usually looks better than painting small.
 - **Bake detail into the colour texture:** dirt, edge wear and ambient occlusion
@@ -86,7 +116,11 @@ keeps only:
   detail (cables, tiny knobs) in a separate object if it shouldn't trip the player.
 - **Physics props (engine):** collide as a convex hull of each mesh part. A
   hollow thing (a box, a bin) needs several parts if things should fall inside it.
-- Collision shape and physics are set per object in the editor's Details panel.
+- **Solid As (engine)**, in a model's import settings, makes each part a hull or a box
+  instead, or the model not solid at all: for things with many triangles that nobody
+  looks into (a hedge, a pile of books). A hull or box fills dents and doorways, so
+  not for a room.
+- Whether one object is solid, and its physics, are set in the editor's Properties.
 
 ## Characters and animation
 - **Rig:** an Armature. Mixamo models work **(engine)**: the script
@@ -109,5 +143,5 @@ keeps only:
 3. Textures 256 px or less (512 for hero items), power of two.
 4. Only Base Color, Emission and Alpha used in materials.
 5. No lights or cameras exported.
-6. Saved as `.glb` in the game's `assets/` folder; credited in its `CREDITS.md`
+6. Saved as `.glb` and imported in Assets, or in the game's `assets/` folder; credited in its `CREDITS.md`
    if not made by you (rule 7).

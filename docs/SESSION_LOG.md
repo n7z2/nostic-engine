@@ -5,6 +5,65 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-20: Session 151, import settings, Import and Reimport (item 36 part 1 of 3)
+
+Item 36 is planned in three parts ([Editor](roadmap/EDITOR.md) 7); part 1 is done.
+
+**Done**
+- The engine reads `<file>.import.ron` beside a model, texture or sound, only what differs (`nos_engine::import`). Models:
+  scale, up axis, solid as what's drawn, a hull, a box or nothing, how the textures inside look. Textures: blocky or smooth,
+  mipmaps, largest side, colours or data. Sounds: unpacked as they load or as they play. The object's own setting wins, then
+  the file's, then the project's. Not Bevy's `.meta`: that's for each loader, and not followed by what's made after loading
+- The Import Settings tab beside Properties: changes count at once, with reset arrows and undo of its own
+- Import in Assets, Import Here... on a folder, and files dropped on the window; Keep Both, Replace or Leave It Out for a
+  taken name; what can't be read is refused with what to do instead. Reimport from where it came from, kept per person in
+  `.editor/ImportedFrom.ron`. Rename, move, duplicate and delete take the settings along
+- Changed files are read again by themselves, also ones renamed into place: textures and sounds while playing too, a model
+  in the level after Stop. Selection, settings, attached things and running clips stay; light is baked again; a broken or
+  deleted file leaves the one from before
+- JPG, TGA and BMP textures are read too. The [Blender guide](blender_guide.md) is updated
+- The Apartment: `night_wind.wav` is unpacked as it plays, which changes nothing in how it looks
+
+**Fixed after its review** (a test for each, seen to fail before, but for the last three)
+- A texture's own settings were lost on painted layers and on cut-outs kept full far away when a level opened: both now
+  wait until the file's picture is prepared
+- Replace keeps the spelling there is (`Sofa.glb` for an imported `sofa.glb`), so levels still find it; a `.gltf` with its
+  files is replaced whole or not at all
+- Start Here put the player inside a model solid as a hull or box
+- Sequences with baked clips broke when a model's Scale or Up Axis was changed: the node added for them has no name now
+- Hulls have the right sides under an uneven scale; an `.mp3` that doesn't say how long it is is unpacked as it loads, as a
+  loop of it ended late or never; a change right after Reimport is seen; a broken file is said in plain words
+- Import settings left by an asset that's gone are asked about; questions wait for each other; files dropped on the game's
+  own window are said to belong on the editor's
+- Reimport compares the files on another thread, so one renamed meanwhile isn't made again under its old name
+- Settings left without their asset looked like a sequence in Assets: a plain file now (seen in a picture)
+- Without a test: the window for choosing files is in front of the editor, and Import says when it's open already
+
+**Tests**: the full run on the final code passes but for `editor_speed` (0 of 2, single frames of 464 and 454 ms; before the
+review also in 3 rounds alone, 425 to 478 ms). The computer was in standby (506 at 02:38:51, no 507 since), where it's known to stall; an editor from before this item
+stalls the same beside it (450 to 510 ms, both about 20 ms otherwise). Not yet passed with the computer awake. New ones
+cover reading and writing settings, what wins, reading files again in each way, Import and its question, Reimport, undo in
+the tab, settings following their asset, hulls and boxes, and the Apartment's own settings file
+
+**Checked by eye** (hidden, in `target/s128/i36p1`, on a copy of the Apartment)
+- The settings of a model, a texture and a sound; the question about a taken name, and a `.blend` refused; the sofa before
+  and after its file was replaced while the editor ran (shadow, picture and selection followed), at half size with smooth
+  32 px textures, and unchanged after its file was cut short
+- After the review again: the three settings tabs, the question about settings left behind, and what's said of a broken file.
+  With three tabs the first one's title is cut off at the edge, as the titles scroll (under Later)
+- A dark corner and the living room from the same cameras as an editor from before this item: no visible difference; the
+  game program by itself starts and looks right
+- It showed the folder's path running under the filter icons, and "Project Setting (Blocky)" cut off. Both fixed
+
+**Unverified**
+- With hands: Windows' own window for choosing files, dropping files from Explorer, and what's said while they're held over
+- A real export from Blender over a file in use, and how a sound that's unpacked as it plays sounds aloud
+- Settings and Reimport in the game program by itself and while playing (tests only)
+
+**Next**: item 36 part 2, the model window and the animation window
+
+---
+
 ## 2026-12-20: Session 150, the Apartment's items, inventory and keys (item 35 part 4 of 4)
 
 Item 35 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").

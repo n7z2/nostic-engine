@@ -38,6 +38,7 @@ use crate::{
     bake::StaticGeometry,
     character::Character,
     copies::ModelCopy,
+    import::{ModelCollision, ModelImports},
     level::{LevelObject, NoCollision, ObjectKind, Shape},
     player::{PlayerCamera, PlayerController, PlayerViewArm},
     shadows::Effect,
@@ -90,6 +91,15 @@ impl Plugin for PhysicsPlugin {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct WorldCollider {
     pub source: Entity,
+}
+
+/// On the collider of a mesh that's solid as its hull or box: the mesh's scale, which is
+/// in the shape's points already and not left to the collider's own. (Scaled after, the
+/// slanted faces of one that's scaled unevenly look the wrong way.)
+#[derive(Component, Clone, Copy, Debug)]
+struct ScaleInShape {
+    scale: Vec3,
+    collision: ModelCollision,
 }
 
 /// On every collider: the mesh, prop or character it stands for. Query this with
@@ -792,15 +802,16 @@ fn check_loaded(
 
 /// Which meshes things bump into in play: those of the level's objects, but not the
 /// body of a character (it has a capsule), what's moved by bones, what's only an
-/// effect, what has No Collision, and grass. What physics moves has a body of its
-/// own shape instead of its meshes'.
+/// effect, what has No Collision (the object's, or its model's file's), and grass.
+/// What physics moves has a body of its own shape instead of its meshes'.
 #[derive(SystemParam)]
 pub(crate) struct SolidMeshes<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     objects: Query<'w, 's, (), With<LevelObject>>,
-    solid: Query<'w, 's, (), (With<LevelObject>, Without<Character>, Without<NoCollision>)>,
+    solid: Query<'w, 's, &'static LevelObject, (Without<Character>, Without<NoCollision>)>,
     left_out: Query<'w, 's, (), Or<(With<SkinnedMesh>, With<Effect>)>>,
     copies: Query<'w, 's, &'static ModelCopy>,
+    files: Option<Res<'w, ModelImports>>,
 }
 
 impl SolidMeshes<'_, '_> {
@@ -810,11 +821,96 @@ impl SolidMeshes<'_, '_> {
     }
 
     pub(crate) fn is_solid(&self, mesh: Entity) -> bool {
-        self.solid.contains(self.object(mesh))
-            && !self.left_out.contains(mesh)
-            // Grass is walked through.
-            && self.copies.get(mesh).map_or(true, |copy| copy.solid)
+        self.shape(mesh) != ModelCollision::None
     }
+
+    /// What `mesh` is solid as.
+    pub(crate) fn shape(&self, mesh: Entity) -> ModelCollision {
+        let Ok(object) = self.solid.get(self.object(mesh)) else { return ModelCollision::None };
+        // Grass is walked through.
+        if self.left_out.contains(mesh) || self.copies.get(mesh).is_ok_and(|copy| !copy.solid) {
+            return ModelCollision::None;
+        }
+        collision_of(object, self.files.as_deref())
+    }
+}
+
+/// What an object's model is solid as, as its file's import settings say; what's drawn
+/// for everything else.
+fn collision_of(object: &LevelObject, files: Option<&ModelImports>) -> ModelCollision {
+    match (&object.0, files) {
+        (ObjectKind::Model { path, .. }, Some(files)) => files.of(path).collision,
+        _ => default(),
+    }
+}
+
+fn corners_of(mesh: &Mesh) -> Option<&Vec<[f32; 3]>> {
+    match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(corners)) => Some(corners),
+        _ => None,
+    }
+}
+
+/// The points whose [`Collider::convex_hull`] a part is solid as, in the mesh's own
+/// place: its corners, or for a [`Box`](ModelCollision::Box) that box's. A box is never
+/// quite flat, or a floor would be no shape at all.
+fn hull_points(mesh: &Mesh, collision: ModelCollision) -> Option<Vec<Vec3>> {
+    let corners = corners_of(mesh)?.iter().map(|corner| Vec3::from_array(*corner)).filter(|corner| corner.is_finite());
+    if collision != ModelCollision::Box {
+        return Some(corners.collect());
+    }
+    let (low, high) = corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), at| (low.min(at), high.max(at)));
+    let half = ((high - low) * 0.5).max(Vec3::splat(THINNEST_BOX * 0.5));
+    let middle = (low + high) * 0.5;
+    let sign = |bit: usize, i: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+    middle.is_finite().then(|| (0..8).map(|i| middle + half * Vec3::new(sign(1, i), sign(2, i), sign(4, i))).collect())
+}
+
+/// The shape of [`hull_points`], wherever they were put; `None` if they have none. (Not
+/// `Collider::convex_hull`, which panics then.)
+fn hull_of(points: Vec<Vec3>, collision: ModelCollision) -> Option<Collider> {
+    if collision == ModelCollision::Box {
+        // Its sides are known. (The hull of a thin one isn't found.)
+        const SIDES: [[u32; 4]; 6] = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+        let triangles = SIDES.iter().flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]]).collect();
+        let [x, y, z] = [1, 2, 4].map(|corner| points[corner] - points[0]);
+        return convex(points, triangles, x.cross(y).dot(z) < 0.0);
+    }
+    let points: Vec<_> = points.into_iter().map(Into::into).collect();
+    let (corners, triangles) = avian3d::parry::transformation::try_convex_hull(&points).ok()?;
+    convex(corners.into_iter().map(Into::into).collect(), triangles, false)
+}
+
+/// A convex shape of its corners and the triangles between them, turned over if it's
+/// `mirrored`.
+fn convex(corners: Vec<Vec3>, mut triangles: Vec<[u32; 3]>, mirrored: bool) -> Option<Collider> {
+    use avian3d::parry::shape::{ConvexPolyhedron, SharedShape};
+    if mirrored {
+        triangles.iter_mut().for_each(|triangle| triangle.swap(1, 2));
+    }
+    let corners = corners.into_iter().map(Into::into).collect();
+    Some(SharedShape::new(ConvexPolyhedron::from_convex_mesh(corners, &triangles)?).into())
+}
+
+/// How thick a box around something flat is, in metres.
+const THINNEST_BOX: f32 = 0.002;
+
+/// The hull or box a part is solid as if its file says so, with `scale` in its points.
+/// `None` for something flat, which has no hull: that's solid as it's drawn.
+fn hull_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<Collider> {
+    if !matches!(collision, ModelCollision::Hull | ModelCollision::Box) {
+        return None;
+    }
+    let points = hull_points(mesh, collision)?.into_iter().map(|point| point * scale).collect();
+    hull_of(points, collision).filter(|hull| hull.mass(1.0) > 0.0)
+}
+
+/// The corners, three by three, of the hull or box a part is solid as, in the mesh's own
+/// place, for tools ([`triangles_near`]); `None` for one solid as it's drawn.
+pub(crate) fn simple_triangles(mesh: &Mesh, collision: ModelCollision) -> Option<Vec<Vec3>> {
+    let shape = hull_shape(mesh, collision, Vec3::ONE)?;
+    let (corners, triangles) = shape.shape().as_convex_polyhedron()?.to_trimesh();
+    Some(triangles.iter().flatten().map(|i| Vec3::from(corners[*i as usize])).collect())
 }
 
 /// Whether a mesh has a shape in play (`build_colliders`): it has a triangle list.
@@ -827,20 +923,23 @@ pub(crate) fn has_shape(mesh: &Mesh) -> bool {
 /// when there are no colliders. Not those with no area: nothing can be told about
 /// what's nearest to one.
 pub(crate) fn triangles_near(mesh: &Mesh, at: &GlobalTransform, (middle, half): (Vec3, Vec3), found: &mut Vec<Vec3>) {
-    let (Some(indices), Some(VertexAttributeValues::Float32x3(corners))) = (mesh.indices(), mesh.attribute(Mesh::ATTRIBUTE_POSITION)) else {
-        return;
-    };
+    let (Some(indices), Some(corners)) = (mesh.indices(), corners_of(mesh)) else { return };
     let at = at.compute_transform(); // as the colliders are put (but for a negative scale)
     let corners: Vec<Vec3> = corners.iter().map(|corner| at.transform_point(Vec3::from(*corner))).collect();
     let mut indices = indices.iter();
     while let (Some(a), Some(b), Some(c)) = (indices.next(), indices.next(), indices.next()) {
         let (Some(&a), Some(&b), Some(&c)) = (corners.get(a), corners.get(b), corners.get(c)) else { continue };
-        // (False too where a number isn't one.)
-        let (low, high) = (a.min(b).min(c), a.max(b).max(c));
-        let has_area = (b - a).cross(c - a).length_squared() > 1e-18;
-        if has_area && low.cmple(middle + half).all() && high.cmpge(middle - half).all() && (a + b + c).is_finite() {
-            found.extend([a, b, c]);
-        }
+        add_if_near([a, b, c], (middle, half), found);
+    }
+}
+
+/// Adds a triangle (in the world) if it's in or near the box.
+pub(crate) fn add_if_near([a, b, c]: [Vec3; 3], (middle, half): (Vec3, Vec3), found: &mut Vec<Vec3>) {
+    // (False too where a number isn't one.)
+    let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+    let has_area = (b - a).cross(c - a).length_squared() > 1e-18;
+    if has_area && low.cmple(middle + half).all() && high.cmpge(middle - half).all() && (a + b + c).is_finite() {
+        found.extend([a, b, c]);
     }
 }
 
@@ -859,6 +958,7 @@ fn build_colliders(
 ) {
     // Copies of a mesh have one shape together.
     let mut of_copies: HashMap<AssetId<Mesh>, Option<Collider>> = HashMap::default();
+    let mut hulls_of_copies: HashMap<(AssetId<Mesh>, [u32; 3]), Option<Collider>> = HashMap::default();
     for (source, mesh, global, copy) in &new {
         let object = solid.object(source);
         let prop = props.get(object);
@@ -866,7 +966,8 @@ fn build_colliders(
         if prop == Ok((None, false)) {
             continue; // `build_props` hasn't decided yet
         }
-        if matches!(prop, Ok((Some(PropState::Simulated(_)), _))) || !solid.is_solid(source) {
+        let shape = solid.shape(source);
+        if matches!(prop, Ok((Some(PropState::Simulated(_)), _))) || shape == ModelCollision::None {
             commands.entity(source).insert(ColliderBuilt);
             continue;
         }
@@ -876,25 +977,35 @@ fn build_colliders(
             continue;
         };
         commands.entity(source).insert(ColliderBuilt);
-        // Without this flag, sliding props trip over the seams between triangles.
-        let build = || Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::FIX_INTERNAL_EDGES);
-        let collider = match copy {
-            Some(_) => of_copies.entry(id).or_insert_with(build).clone(),
+        let mut at = global.compute_transform();
+        let build = || hull_shape(mesh, shape, at.scale);
+        let hull = match copy {
+            Some(_) => hulls_of_copies.entry((id, at.scale.to_array().map(f32::to_bits))).or_insert_with(build).clone(),
             None => build(),
         };
+        let scale_in_shape = hull.is_some().then(|| ScaleInShape { scale: std::mem::replace(&mut at.scale, Vec3::ONE), collision: shape });
+        // Without this flag, sliding props trip over the seams between triangles.
+        let build = || Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::FIX_INTERNAL_EDGES);
+        let collider = hull.or_else(|| match copy {
+            Some(_) => of_copies.entry(id).or_insert_with(build).clone(),
+            None => build(),
+        });
         let Some(collider) = collider else {
             warn!("No collision for {source}: its mesh isn't a triangle list");
             continue;
         };
-        commands.spawn((
+        let mut body = commands.spawn((
             WorldCollider { source },
             ColliderOwner(source),
             RigidBody::Static,
             collider,
             // Asked about what it's attached to ([`Carriers`]).
             ActiveCollisionHooks::all(),
-            global.compute_transform(),
+            at,
         ));
+        if let Some(scale) = scale_in_shape {
+            body.insert(scale);
+        }
         if !switched.contains(object) {
             ready.steps = 0;
         }
@@ -1020,14 +1131,23 @@ impl CollisionHooks for Carriers<'_, '_> {
 /// Moves colliders with their meshes and drops those whose mesh is gone.
 fn follow_sources(
     mut commands: Commands,
-    mut colliders: Query<(Entity, &WorldCollider, &mut Transform)>,
+    mut colliders: Query<(Entity, &WorldCollider, &mut Transform, Option<(&mut Collider, &mut ScaleInShape)>)>,
     sources: Query<Ref<GlobalTransform>, With<Mesh3d>>,
     mut moved: ResMut<MovedColliders>,
 ) {
-    for (entity, collider, mut transform) in &mut colliders {
+    for (entity, collider, mut transform, in_shape) in &mut colliders {
         match sources.get(collider.source) {
             Ok(global) if global.is_changed() => {
-                if transform.set_if_neq(global.compute_transform()) {
+                let mut now = global.compute_transform();
+                if let Some((mut shape, mut in_it)) = in_shape {
+                    let new = std::mem::replace(&mut now.scale, Vec3::ONE);
+                    // (Flattened to nothing, it has no hull: it stays as it was.)
+                    if let Some(hull) = (new != in_it.scale).then(|| scaled_hull(&shape, in_it.collision, new / in_it.scale)).flatten() {
+                        (*shape, in_it.scale) = (hull, new);
+                        moved.0.insert(entity);
+                    }
+                }
+                if transform.set_if_neq(now) {
                     moved.0.insert(entity);
                 }
             }
@@ -1035,6 +1155,12 @@ fn follow_sources(
             Err(_) => commands.entity(entity).despawn(),
         }
     }
+}
+
+/// A hull again, its points this much further apart.
+fn scaled_hull(hull: &Collider, collision: ModelCollision, by: Vec3) -> Option<Collider> {
+    let points = hull.shape().as_convex_polyhedron()?.points().iter().map(|point| Vec3::from(*point) * by);
+    hull_of(points.collect(), collision).filter(|hull| hull.mass(1.0) > 0.0)
 }
 
 /// Starts simulating props once their meshes are loaded.
@@ -1050,6 +1176,7 @@ fn build_props(
     parts: Query<(&Mesh3d, &GlobalTransform, Has<ColliderBuilt>)>,
     (children, objects): (Query<&Children>, Query<(), With<LevelObject>>),
     colliders: Query<(Entity, &WorldCollider)>,
+    files: Option<Res<ModelImports>>,
 ) {
     // Nothing may fall before there is something to land on.
     if !ready.loaded {
@@ -1070,7 +1197,7 @@ fn build_props(
         }
 
         // Round shapes exactly (a many-sided hull wobbles and falls over);
-        // the convex hull of each mesh for everything else.
+        // the convex hull of each mesh, or its box, for everything else.
         let same = |a: f32, b: f32| (a - b).abs() < 1e-3;
         let (round, uniform) = (same(scale.x, scale.z), same(scale.x, scale.y));
         let exact = match object.0 {
@@ -1088,21 +1215,14 @@ fn build_props(
             },
             _ => None,
         };
+        let collision = collision_of(object, files.as_deref());
         let collider = exact.or_else(|| {
             let hulls: Vec<_> = parts
                 .iter()
                 .filter_map(|(mesh, part, _)| {
                     let to_body = to_body * part.compute_matrix();
-                    let Some(VertexAttributeValues::Float32x3(points)) =
-                        meshes.get(&mesh.0)?.attribute(Mesh::ATTRIBUTE_POSITION)
-                    else {
-                        return None;
-                    };
-                    let points = points
-                        .iter()
-                        .map(|p| to_body.transform_point3(Vec3::from_array(*p)))
-                        .collect();
-                    Collider::convex_hull(points)
+                    let points = hull_points(meshes.get(&mesh.0)?, collision)?;
+                    hull_of(points.into_iter().map(|p| to_body.transform_point3(p)).collect(), collision)
                 })
                 .map(|hull| (Position::default(), Rotation::default(), hull))
                 .collect();
@@ -1271,6 +1391,118 @@ mod tests {
         run(&mut app, 2.0);
         assert!(place(&app, on).y > 1.2);
         assert!(place(&app, through).y < 0.3);
+    }
+
+    /// The faces of a hull look straight out of it however unevenly it's scaled.
+    #[test]
+    fn an_unevenly_scaled_hull_has_the_right_faces() {
+        let (hull, cuboid) = (ModelCollision::Hull, ModelCollision::Box);
+        for (collision, scale) in [(hull, Vec3::new(4.0, 1.0, 1.0)), (hull, Vec3::new(-4.0, 1.0, 0.5)), (cuboid, Vec3::new(-4.0, 1.0, 0.5))] {
+            let mut app = test_app(60.0);
+            let mesh = Mesh::from(Cone { radius: 1.0, height: 2.0 });
+            let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+            let files = app.world_mut().get_resource_or_init::<ModelImports>().clone();
+            files.remember(&"cone.glb".into(), &crate::import::ModelImport { collision, ..default() });
+            let kind = ObjectKind::Model { path: "cone.glb".into(), animated: false, autoplay: None };
+            let cone = spawn_object(app.world_mut(), &LevelObjectData::new("Cone", Transform::from_xyz(3.0, 1.0, 0.0).with_scale(scale), kind));
+            app.world_mut().entity_mut(cone).with_child((Mesh3d(mesh), Transform::default()));
+            run(&mut app, 0.1);
+            // Scaled again after it's there.
+            let wider = Transform::from_xyz(3.0, 1.0, 0.0).with_scale(scale * Vec3::new(-1.0, 1.0, 2.0));
+            *app.world_mut().get_mut::<Transform>(cone).unwrap() = wider;
+            run(&mut app, 0.1);
+            let world = app.world_mut();
+            let shape = world.query_filtered::<&Collider, With<WorldCollider>>().iter(world).find_map(|c| c.shape_scaled().as_convex_polyhedron().cloned());
+            let shape = shape.expect("a hull");
+            let points = shape.points();
+            let widest = points.iter().map(|p| p.x.abs()).fold(0.0, f32::max);
+            let deepest = points.iter().map(|p| p.z.abs()).fold(0.0, f32::max);
+            assert!((widest - 4.0).abs() < 0.1 && (deepest - 2.0 * scale.z).abs() < 0.1, "{widest} {deepest}");
+            for face in shape.faces() {
+                let on_it = shape.vertices_adj_to_face()[face.first_vertex_or_edge as usize];
+                let height = points[on_it as usize].coords.dot(&face.normal);
+                assert!(points.iter().all(|p| p.coords.dot(&face.normal) < height + 1e-3), "{collision:?} {scale}: {:?}", face.normal);
+            }
+        }
+    }
+
+    /// A model of an open tray 1 m high and 2 m wide, its inside 1 m wide, whose file is
+    /// solid as `collision`, with its one part.
+    fn tray(app: &mut App, x: f32, collision: ModelCollision, look: impl FnOnce(&mut LevelObjectData)) -> Entity {
+        let wall = |x: f32| Mesh::from(Cuboid::new(0.5, 1.0, 2.0)).translated_by(Vec3::new(x, 0.5, 0.0));
+        let mut mesh = wall(-0.75);
+        mesh.merge(&wall(0.75)).unwrap();
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let path = format!("{collision:?}.glb");
+        let files = app.world_mut().get_resource_or_init::<ModelImports>().clone();
+        files.remember(&path.clone().into(), &crate::import::ModelImport { collision, ..default() });
+        let mut data = LevelObjectData::new("Tray", Transform::from_xyz(x, 0.0, 0.0), ObjectKind::Model { path, animated: false, autoplay: None });
+        look(&mut data);
+        let tray = spawn_object(app.world_mut(), &data);
+        app.world_mut().entity_mut(tray).with_child((Mesh3d(mesh), Transform::default()));
+        tray
+    }
+
+    /// A model is solid as its file's import settings say, unless the object isn't at all;
+    /// and what a tool asks of the level agrees with play.
+    #[test]
+    fn a_model_is_solid_as_its_file_says() {
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &floor());
+        let player = LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 10.0), ObjectKind::Player);
+        spawn_object(app.world_mut(), &player);
+        let kinds = [ModelCollision::Triangles, ModelCollision::Hull, ModelCollision::Box, ModelCollision::None];
+        for (i, collision) in kinds.into_iter().enumerate() {
+            tray(&mut app, i as f32 * 4.0, collision, |_| {});
+        }
+        tray(&mut app, 16.0, ModelCollision::Box, |object| object.no_collision = true);
+        app.update();
+        let world = app.world_mut();
+        let player = world.query_filtered::<Entity, With<Character>>().single(world).unwrap();
+        let mut floors = |x: f32| {
+            let down = Ray3d::new(Vec3::new(x, 5.0, 0.0), Dir3::NEG_Y);
+            crate::character::place_to_stand(world, player, down).map(|place| (place.y * 10.0).round() / 10.0)
+        };
+        assert_eq!([0.0, 4.0, 8.0, 12.0, 16.0].map(&mut floors), [0.0, 1.0, 1.0, 0.0, 0.0].map(Ok), "inside");
+        assert_eq!([0.75, 4.75, 8.75, 12.75, 16.75].map(&mut floors), [1.0, 1.0, 1.0, 0.0, 0.0].map(Ok), "on its side");
+
+        let inside = [0.0, 4.0, 8.0, 12.0, 16.0].map(|x| spawn_object(app.world_mut(), &ball(x, 2.0, default())));
+        let side = [0.75, 12.75].map(|x| spawn_object(app.world_mut(), &ball(x, 2.0, default())));
+        run(&mut app, 1.5);
+        let high = |balls: &[Entity]| balls.iter().map(|ball| place(&app, *ball).y > 1.0).collect::<Vec<_>>();
+        assert_eq!(high(&inside), [false, true, true, false, false]);
+        assert_eq!(high(&side), [true, false]);
+    }
+
+    /// What physics moves has no dents, whatever its file says: hulls, or boxes.
+    #[test]
+    fn a_model_physics_moves_has_hulls_or_boxes() {
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &floor());
+        let kinds = [ModelCollision::Triangles, ModelCollision::Hull, ModelCollision::Box, ModelCollision::None];
+        let trays = [0.0, 4.0, 8.0, 12.0].map(|x| tray(&mut app, x, kinds[(x / 4.0) as usize], |object| object.physics = Some(default())));
+        run(&mut app, 0.5);
+        for (tray, kind) in trays.into_iter().zip(kinds) {
+            let Some(PropState::Simulated(body)) = app.world().get(tray) else { panic!("{kind:?} isn't simulated") };
+            let shape = app.world().get::<Collider>(*body).unwrap();
+            assert!((shape.mass(1.0) - 4.0).abs() < 0.05, "{kind:?}: filled, 2 x 1 x 2 m: {}", shape.mass(1.0));
+            assert!(place(&app, tray).y.abs() < 0.05, "{kind:?}: on the floor");
+        }
+    }
+
+    /// Not a floor's: a box around it, or else what's drawn, and never a panic.
+    #[test]
+    fn shapes_of_flat_and_broken_meshes() {
+        let floor = Mesh::from(Plane3d::default().mesh().size(4.0, 4.0));
+        let shape = |collision| hull_shape(&floor, collision, Vec3::ONE);
+        assert!([ModelCollision::Triangles, ModelCollision::Hull].map(shape).iter().all(Option::is_none), "as it's drawn");
+        let hit = shape(ModelCollision::Box).expect("a box").cast_ray(Vec3::ZERO, Quat::IDENTITY, Vec3::Y, Vec3::NEG_Y, 5.0, true);
+        assert!(hit.is_some_and(|(far, _)| (far - 1.0).abs() < 0.01), "{hit:?}");
+        let mirrored = hull_shape(&floor, ModelCollision::Box, Vec3::new(-2.0, 3.0, 1.0)).expect("mirrored").mass(1.0);
+        assert!((mirrored - 8.0 * 4.0 * THINNEST_BOX * 3.0).abs() < 1e-3, "its sides look out: {mirrored}");
+        let broken = Mesh::from(Cuboid::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[f32::NAN; 3]; 24]);
+        assert!(hull_points(&broken, ModelCollision::Box).is_none());
+        assert!(hull_points(&broken, ModelCollision::Hull).and_then(|points| hull_of(points, ModelCollision::Hull)).is_none());
     }
 
     #[test]

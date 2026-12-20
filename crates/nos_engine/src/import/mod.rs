@@ -1,0 +1,437 @@
+//! Import settings: how an asset's file is read, kept in a small file next to it
+//! (`sofa.glb.import.ron`), with only what differs from the usual. No such file:
+//! everything as usual. Unreal keeps these in the asset it makes of a file; here the
+//! file itself is the asset, so they're beside it, to be seen and shared with it.
+//!
+//! Read wherever the file is read (the model loader, [`crate::render`]'s preparing of
+//! textures, the sound loader), so everything that uses the file has them: objects of
+//! a level, files game code and data files name, widgets, TVs, pictures of assets, the
+//! bake, a game on its own.
+//!
+//! Not Bevy's own `.meta` files. Those hold a loader's whole settings, so a file for
+//! one choice would fix all the others too; they know nothing of size, up axis or
+//! collision; and the textures inside a model have none.
+//!
+//! What wins: the object's own setting, where there is the same one (an object with No
+//! Collision isn't solid whatever its model's file says; its scale is times the
+//! file's); then the file's; then the project's (Project Settings > Rendering: Sharp
+//! Textures, Mipmaps).
+
+pub mod reimport;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+};
+
+use bevy::{
+    asset::{io::AssetSourceId, AssetPath, LoadContext},
+    prelude::*,
+    render::render_resource::TextureFormat,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::sound::is_sound_file;
+
+/// What a settings file's name ends with, after the asset's whole name.
+pub const SETTINGS_ENDING: &str = ".import.ron";
+
+/// Pictures that can be read.
+pub const TEXTURE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "tga", "bmp", "ktx2"];
+
+/// Models that can be read.
+pub const MODEL_EXTENSIONS: [&str; 2] = ["glb", "gltf"];
+
+/// The largest sides a texture can be limited to (0: not limited).
+pub const LARGEST_CHOICES: [u32; 8] = [0, 2048, 1024, 512, 256, 128, 64, 32];
+
+/// The least and most a model's file can be scaled by.
+pub const SCALES: std::ops::RangeInclusive<f32> = 0.0001..=10_000.0;
+
+/// What a model's file is read with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelImport {
+    /// Its size, times that of the file: 0.01 for one made in centimetres.
+    #[serde(skip_serializing_if = "is_one")]
+    pub scale: f32,
+    /// Which way is up in the file.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub up_axis: UpAxis,
+    /// What its parts are solid as, while playing.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub collision: ModelCollision,
+    /// How the textures inside the file are shown. One beside it (a `.gltf`'s) has a
+    /// settings file of its own.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub textures: TextureQuality,
+}
+
+impl Default for ModelImport {
+    fn default() -> Self {
+        Self { scale: 1.0, up_axis: default(), collision: default(), textures: default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpAxis {
+    /// As glTF has it, and Blender's exporter with +Y Up on (as it is unless changed).
+    #[default]
+    Y,
+    /// Exported with +Y Up off: it's stood up again.
+    Z,
+}
+
+/// What a model's parts (its meshes) are solid as. An object with physics is moved by
+/// shapes without dents: each part's [`Hull`](Self::Hull), or [`Box`](Self::Box).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelCollision {
+    /// Exactly what's drawn.
+    #[default]
+    Triangles,
+    /// Each part as if wrapped tight: no dents or holes.
+    Hull,
+    /// Each part as the box around it.
+    Box,
+    /// Walked through. (An object with physics still has its hulls.)
+    None,
+}
+
+/// How a texture is shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextureQuality {
+    #[serde(skip_serializing_if = "is_usual")]
+    pub filter: TextureFilter,
+    #[serde(skip_serializing_if = "is_usual")]
+    pub mipmaps: Mipmaps,
+    /// Its longest side at most, in pixels: a bigger one is halved until it fits.
+    /// 0: as big as it is.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub largest: u32,
+}
+
+/// What a texture's file is read with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextureImport {
+    /// [`TextureQuality::filter`].
+    #[serde(skip_serializing_if = "is_usual")]
+    pub filter: TextureFilter,
+    /// [`TextureQuality::mipmaps`].
+    #[serde(skip_serializing_if = "is_usual")]
+    pub mipmaps: Mipmaps,
+    /// [`TextureQuality::largest`].
+    #[serde(skip_serializing_if = "is_usual")]
+    pub largest: u32,
+    #[serde(skip_serializing_if = "is_usual")]
+    pub holds: TextureHolds,
+}
+
+impl TextureImport {
+    pub fn quality(&self) -> TextureQuality {
+        TextureQuality { filter: self.filter, mipmaps: self.mipmaps, largest: self.largest }
+    }
+}
+
+/// How a texture looks up close.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextureFilter {
+    /// Project Settings > Rendering > Sharp Textures.
+    #[default]
+    Project,
+    /// Its pixels are seen.
+    Blocky,
+    /// Blurred between its pixels.
+    Smooth,
+}
+
+/// Whether a texture has smaller copies of itself for far away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mipmaps {
+    /// Project Settings > Rendering > Mipmaps.
+    #[default]
+    Project,
+    On,
+    Off,
+}
+
+/// What a texture's numbers are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextureHolds {
+    /// As what uses it says: a model's normal and roughness maps are data, others
+    /// colours.
+    #[default]
+    Automatic,
+    /// Colours, as a person picked them (Blender: sRGB).
+    Colour,
+    /// Numbers to be read as they are: a normal map, heights, noise for a screen
+    /// effect (Blender: Non-Color).
+    Data,
+}
+
+/// What a sound's file is read with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SoundImport {
+    #[serde(skip_serializing_if = "is_usual")]
+    pub decoding: SoundDecoding,
+}
+
+/// When a sound's file is unpacked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundDecoding {
+    /// As it's loaded: starts at once, and takes about 20 MB a minute.
+    #[default]
+    WhenLoaded,
+    /// A little at a time as it plays: for music and long ambience, which then take
+    /// only as much memory as their file is big.
+    WhilePlaying,
+}
+
+fn is_usual<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
+/// The settings of one asset's file, of its kind.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportSettings {
+    Model(ModelImport),
+    Texture(TextureImport),
+    Sound(SoundImport),
+}
+
+impl ImportSettings {
+    /// The usual ones for a file, by its ending; `None` for a kind that has none
+    /// (levels, prefabs, shaders...).
+    pub fn usual(asset: &str) -> Option<Self> {
+        let ending = asset.rsplit_once('.')?.1.to_ascii_lowercase();
+        if MODEL_EXTENSIONS.contains(&ending.as_str()) {
+            Some(Self::Model(default()))
+        } else if TEXTURE_EXTENSIONS.contains(&ending.as_str()) {
+            Some(Self::Texture(default()))
+        } else {
+            is_sound_file(asset).then(|| Self::Sound(default()))
+        }
+    }
+
+    /// What a settings file's text says for `asset`, or why it can't be read.
+    pub fn from_text(asset: &str, text: &str) -> Result<Self, String> {
+        let said = |error: ron::error::SpannedError| format!("{} (line {})", error.code, error.position.line);
+        Ok(match Self::usual(asset).ok_or("this kind of file has no import settings")? {
+            Self::Model(_) => {
+                let model: ModelImport = ron::from_str(text).map_err(said)?;
+                if !SCALES.contains(&model.scale) {
+                    return Err(format!("scale: {} isn't between {} and {}", model.scale, SCALES.start(), SCALES.end()));
+                }
+                Self::Model(model)
+            }
+            Self::Texture(_) => Self::Texture(ron::from_str(text).map_err(said)?),
+            Self::Sound(_) => Self::Sound(ron::from_str(text).map_err(said)?),
+        })
+    }
+
+    /// What's written in the settings file: only what differs from the usual.
+    pub fn text(&self) -> String {
+        let pretty = ron::ser::PrettyConfig::new().struct_names(false);
+        let text = match self {
+            Self::Model(model) => ron::ser::to_string_pretty(model, pretty),
+            Self::Texture(texture) => ron::ser::to_string_pretty(texture, pretty),
+            Self::Sound(sound) => ron::ser::to_string_pretty(sound, pretty),
+        };
+        text.unwrap_or_default() + "\n"
+    }
+
+    pub fn is_usual(&self) -> bool {
+        match self {
+            Self::Model(model) => is_usual(model),
+            Self::Texture(texture) => is_usual(texture),
+            Self::Sound(sound) => is_usual(sound),
+        }
+    }
+
+    /// Those of the asset file `asset` (on disk); the usual ones if it has no settings
+    /// file. `Err` in words if that can't be read.
+    pub fn load(asset: &Path) -> Result<Self, String> {
+        let name = asset.to_string_lossy();
+        let usual = Self::usual(&name).ok_or("this kind of file has no import settings")?;
+        match std::fs::read_to_string(settings_file(asset)) {
+            Ok(text) => Self::from_text(&name, &text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(usual),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Writes them beside the asset file `asset` (on disk). With nothing but the usual,
+    /// there's no file: one that was there is deleted.
+    pub fn save(&self, asset: &Path) -> Result<(), String> {
+        let file = settings_file(asset);
+        if !self.is_usual() {
+            return crate::level::write_safely(&file, &self.text());
+        }
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", file.display())),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The settings file of the asset file `asset`: there only if something in it differs
+/// from the usual.
+pub fn settings_file(asset: &Path) -> PathBuf {
+    let mut name = asset.as_os_str().to_owned();
+    name.push(SETTINGS_ENDING);
+    name.into()
+}
+
+/// The asset whose settings file `path` is, by its name; `None` if it isn't one.
+pub fn asset_of_settings(path: &str) -> Option<&str> {
+    let at = path.len().checked_sub(SETTINGS_ENDING.len())?;
+    let ending = path.get(at..)?;
+    ending.eq_ignore_ascii_case(SETTINGS_ENDING).then(|| &path[..at]).filter(|asset| !asset.is_empty())
+}
+
+/// The files the `.gltf` file `gltf` (on disk) is made of besides itself, as paths from
+/// its folder: its data and its textures. (A `.glb` has them inside.) `Err` in words
+/// where one isn't in its folder or a folder in that, so it can't be kept together.
+pub fn files_of_gltf(gltf: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(gltf).map_err(|e| e.to_string())?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for list in ["buffers", "images"] {
+        for uri in json[list].as_array().into_iter().flatten().filter_map(|one| one["uri"].as_str()) {
+            if uri.starts_with("data:") {
+                continue; // written in the .gltf itself
+            }
+            let file = without_percents(uri);
+            // Only plain names down from its folder: no "..", no drive, no "C:" or "#".
+            let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':', '#', '*', '?']);
+            if !file.split('/').all(plain) {
+                return Err(format!("it uses {file}, which isn't in its folder"));
+            }
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// `%20` and the like as the letters they stand for.
+fn without_percents(uri: &str) -> String {
+    let (bytes, mut text, mut at) = (uri.as_bytes(), Vec::new(), 0);
+    while at < bytes.len() {
+        let letter = bytes.get(at + 1..at + 3).and_then(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok());
+        match letter.filter(|_| bytes[at] == b'%') {
+            Some(letter) => (text.push(letter), at += 3).1,
+            None => (text.push(bytes[at]), at += 1).1,
+        }
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Reading them where files are read
+// ---------------------------------------------------------------------------
+
+/// A settings file's path as an asset, in the same place as `asset`'s.
+fn settings_path(asset: &AssetPath<'static>) -> AssetPath<'static> {
+    AssetPath::from_path(&settings_file(asset.path())).with_source(asset.source().clone_owned()).into_owned()
+}
+
+/// What's read, or the usual ones; said in the log if the file can't be read.
+fn or_usual(asset: &AssetPath<'static>, bytes: Option<Vec<u8>>) -> Option<ImportSettings> {
+    let name = asset.path().to_string_lossy();
+    let usual = ImportSettings::usual(&name)?;
+    let Some(bytes) = bytes else { return Some(usual) };
+    let read = String::from_utf8(bytes).map_err(|_| "it isn't text".to_owned()).and_then(|text| ImportSettings::from_text(&name, &text));
+    Some(read.unwrap_or_else(|why| {
+        warn!("{name}{SETTINGS_ENDING} can't be read, so {name} is read as usual: {why}");
+        usual
+    }))
+}
+
+/// For a loader: the settings of the file it's reading.
+pub(crate) async fn while_loading(context: &mut LoadContext<'_>) -> Option<ImportSettings> {
+    let asset = context.asset_path().clone().without_label().into_owned();
+    let bytes = context.read_asset_bytes(settings_path(&asset)).await.ok();
+    or_usual(&asset, bytes)
+}
+
+/// For a file Bevy's own loader read: its settings, read now.
+pub(crate) fn of_file(server: &AssetServer, asset: &AssetPath<'static>) -> Option<ImportSettings> {
+    let source = server.get_source(asset.source()).ok()?;
+    let path = settings_file(asset.path());
+    let bytes = bevy::tasks::block_on(async {
+        let mut bytes = Vec::new();
+        let mut reader = source.reader().read(&path).await.ok()?;
+        reader.read_to_end(&mut bytes).await.ok()?;
+        Some(bytes)
+    });
+    or_usual(asset, bytes)
+}
+
+/// The settings of the model files read so far, by their path: what's needed of them
+/// after the file is read (its collision, how its textures are shown).
+#[derive(Resource, Clone, Default)]
+pub struct ModelImports(Arc<RwLock<HashMap<String, ModelImport>>>);
+
+impl ModelImports {
+    /// Those `path` (in `assets/`) was read with; the usual ones if it has none.
+    pub fn of(&self, path: &str) -> ModelImport {
+        let path = path.split('#').next().unwrap_or(path);
+        self.0.read().ok().and_then(|all| all.get(&path.replace('\\', "/")).cloned()).unwrap_or_default()
+    }
+
+    /// [`ModelImports::of`] for the file an asset is from or in.
+    pub(crate) fn at(&self, path: &AssetPath) -> ModelImport {
+        self.0.read().ok().and_then(|all| all.get(&key(path)).cloned()).unwrap_or_default()
+    }
+
+    /// `path` was read with these.
+    pub(crate) fn remember(&self, path: &AssetPath, model: &ModelImport) {
+        let Ok(mut all) = self.0.write() else { return };
+        // Only what differs: most files have none.
+        match is_usual(model) {
+            true => all.remove(&key(path)),
+            false => all.insert(key(path), model.clone()),
+        };
+    }
+}
+
+/// A path as objects name it: `Models/sofa.glb`, `embedded://...` for other places.
+fn key(path: &AssetPath) -> String {
+    let file = path.path().to_string_lossy().replace('\\', "/");
+    match path.source() {
+        AssetSourceId::Default => file,
+        AssetSourceId::Name(source) => format!("{source}://{file}"),
+    }
+}
+
+impl TextureHolds {
+    /// The kind of pixels `format` is when read this way.
+    pub(crate) fn format(self, format: TextureFormat) -> TextureFormat {
+        match self {
+            Self::Automatic => format,
+            Self::Colour => format.add_srgb_suffix(),
+            Self::Data => format.remove_srgb_suffix(),
+        }
+    }
+}
+
+/// The settings files' side of the engine: [`ModelImports`], and seeing changed files
+/// ([`reimport`]).
+pub struct ImportPlugin;
+
+impl Plugin for ImportPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ModelImports>().add_plugins(reimport::ReimportPlugin);
+    }
+}

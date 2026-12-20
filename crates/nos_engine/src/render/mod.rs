@@ -24,7 +24,7 @@ pub mod ambient_occlusion;
 pub mod draw_mode;
 pub mod leaves;
 pub mod lighting;
-mod mipmap;
+pub(crate) mod mipmap;
 pub mod picture;
 pub mod post_process_volume;
 pub mod screen_effect;

@@ -23,3 +23,10 @@ serde = { workspace = true }
 egui-phosphor = "0.9"
 # Docking tabs (MIT); 0.16 is the line for egui 0.31, which bevy_egui 0.34 uses.
 egui_dock = { version = "0.16", features = ["serde"] }
+# What Bevy's file watcher tells of changes through (`watch_assets`).
+crossbeam-channel = "0.5"
+
+# Windows' own window for choosing files (MIT), for Import in Assets. Elsewhere
+# files are dropped onto the editor's window.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }

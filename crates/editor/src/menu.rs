@@ -342,8 +342,8 @@ impl MenuCommand {
             SaveData => (!now.data.can_save).then_some("It has no unsaved changes"),
             SaveAll if !now.data.unsaved.is_empty() => None,
             SaveAll if !now.level_unsaved => Some("Nothing unsaved"),
-            Undo if now.data.keys => now.undo.is_none().then_some("Nothing to undo"),
-            Redo if now.data.keys => now.redo.is_none().then_some("Nothing to redo"),
+            Undo if now.data.keys || now.import_keys => now.undo.is_none().then_some("Nothing to undo"),
+            Redo if now.data.keys || now.import_keys => now.redo.is_none().then_some("Nothing to redo"),
             // Looking at the game from outside it, what's playing can be selected.
             SelectAll | InvertSelection if now.detached => None,
             DeselectAll if now.detached && now.selected > 0 => None,
@@ -380,6 +380,9 @@ pub struct MenuContext {
     /// The open data files; while their tab has the keys, `undo` and `redo` above are
     /// the shown one's.
     pub data: DataNow,
+    /// The Import Settings tab has the keys: `undo` and `redo` above are its own. (It has
+    /// nothing to save: Save Level's keys stay the level's.)
+    pub import_keys: bool,
     /// The level has unsaved changes.
     pub level_unsaved: bool,
     /// A menu or popup was open last frame: Esc and the keys were its.
@@ -411,8 +414,10 @@ pub struct MenuContext {
 impl MenuContext {
     pub fn new(playing: bool, state: &EditorState, history: &EditorHistory, keymap: &Keymap) -> Self {
         let data = state.data.now();
+        let import_keys = state.import_settings.has_keys();
         let (undo, redo) = match data.keys {
             true => (data.undo.clone(), data.redo.clone()),
+            false if import_keys => state.import_settings.steps_now(),
             false => (history.next_label(HistoryRequest::Undo).map(str::to_owned), history.next_label(HistoryRequest::Redo).map(str::to_owned)),
         };
         Self {
@@ -425,6 +430,7 @@ impl MenuContext {
             undo,
             redo,
             data,
+            import_keys,
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
@@ -582,7 +588,7 @@ pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Optio
         .filter(|c| c.why_not(now).is_none())
         // Esc is Stop's while playing, also where Deselect All can run (detached).
         .filter(|c| !(now.playing && *c == MenuCommand::DeselectAll))
-        .filter(|c| !((now.content_keys || now.data.keys) && c.acts_on_selection()))
+        .filter(|c| !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()))
         .find(|c| now.keymap.pressed(Command::Menu(*c), keys))
 }
 
@@ -717,8 +723,9 @@ pub fn run(world: &mut World, command: MenuCommand) {
     use MenuCommand::*;
     // The colour picker open: Undo takes back its colour first, a save keeps
     // it first; the command runs once it has ended (`end_colour_picker`).
-    let data_keys = world.resource::<EditorState>().data.now().keys;
-    if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !(data_keys && matches!(command, Undo | Redo))) {
+    let state = world.resource::<EditorState>();
+    let (data_keys, import_keys) = (state.data.has_keys(), state.import_settings.has_keys());
+    if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !((data_keys || import_keys) && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
         if state.colour_picker.open {
             state.colour_picker.then = Some((end, command));
@@ -728,7 +735,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.
     if command.acts_on_selection() {
-        world.resource_mut::<EditorState>().data.lose_keys();
+        world.resource_mut::<EditorState>().level_has_keys();
     }
     let selected = world.resource::<EditorState>().selected.all().to_vec();
     let leave = |world: &mut World, to: Leave| world.resource_mut::<EditorState>().leaving = Some(Leaving::new(to));
@@ -757,6 +764,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
         }
         Exit => leave(world, Leave::Exit),
         Undo | Redo if data_keys => data_assets::undo_or_redo(world, command == Redo),
+        Undo | Redo if import_keys => crate::import_settings::undo_or_redo(world, command == Redo),
         Undo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo),
         Redo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Redo),
         Duplicate => crate::outliner::duplicate(world, &selected),
@@ -863,7 +871,7 @@ pub fn menu_shortcuts(
     let Some(command) = shortcut_command(&keys, &now) else { return };
     // Undo waits while something is being dragged, so a whole drag is one step.
     // (With the colour picker open, it ends the pick first: `run`.)
-    if matches!(command, MenuCommand::Undo | MenuCommand::Redo) && history.busy() && !now.data.keys {
+    if matches!(command, MenuCommand::Undo | MenuCommand::Redo) && history.busy() && !now.data.keys && !now.import_keys {
         return;
     }
     commands.queue(move |world: &mut World| run(world, command));

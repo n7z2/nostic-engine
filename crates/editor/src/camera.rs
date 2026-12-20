@@ -250,16 +250,22 @@ fn editor_keys_in_play(world: &mut World) {
     let over_game = games.unwrap_or(state.viewport_hovered);
     let selected = state.selected.all().len();
     let data = state.data.now();
+    let import = (state.import_settings.has_keys(), state.import_settings.steps_now());
     let keymap = world.get_resource::<Preferences>().map(|p| p.shortcuts.clone()).unwrap_or_default();
     let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else { return };
     let free_mouse = keymap.chords(Command::FreeMouse).into_iter().find(|c| c.pressed(keys));
     let detached = is_view_detached(world);
-    // The Data File tab's, once it's clicked while playing: the mouse is free then.
-    let data = if panels && !detached && !is_mouse_captured(world) { data } else { default() };
-    let now = MenuContext { playing: true, held: is_held(world), detached, menu_open, selected, keymap, undo: data.undo.clone(), redo: data.redo.clone(), data, ..default() };
+    // The Data File tab's (and Import Settings'), once it's clicked while playing: the mouse is free then.
+    let clicked = panels && !detached && !is_mouse_captured(world);
+    let data = if clicked { data } else { default() };
+    let (import_keys, import_steps) = if clicked { import } else { default() };
+    let (undo, redo) = if import_keys { import_steps } else { (data.undo.clone(), data.redo.clone()) };
+    let now = MenuContext { playing: true, held: is_held(world), detached, menu_open, selected, keymap, undo, redo, data, import_keys, ..default() };
     let command = menu::shortcut_command(keys, &now).filter(|_| !typing);
     let chord = command.and_then(|command| command.chords_now(&now).into_iter().find(|c| c.pressed(keys)));
-    let data_keys = |command| now.data.keys && matches!(command, MenuCommand::SaveData | MenuCommand::SaveAll | MenuCommand::Undo | MenuCommand::Redo);
+    let data_keys = |command| {
+        now.data.keys && matches!(command, MenuCommand::SaveData | MenuCommand::SaveAll) || (now.data.keys || now.import_keys) && matches!(command, MenuCommand::Undo | MenuCommand::Redo)
+    };
     // While the editor holds the game the keys are the editor's; else Keep Changes'
     // is the game's, and while detached `menu::menu_shortcuts` runs it.
     let keeps = command == Some(MenuCommand::KeepChanges) && (now.held || games == Some(false)) && !detached;

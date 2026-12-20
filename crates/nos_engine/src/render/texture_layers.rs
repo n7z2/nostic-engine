@@ -33,7 +33,7 @@ use bevy::{
     },
 };
 
-use super::{mipmap::add_mipmaps, NosMaterial, NosRenderSettings};
+use super::{mipmap::{add_mipmaps, is_sharp, is_waiting, wants_mipmaps}, NosMaterial, NosRenderSettings};
 
 /// How many textures can be blended over a surface's own: one for each of red,
 /// green and blue.
@@ -221,8 +221,8 @@ pub(crate) fn build_layers(
             }
         }
         let mut sources = layers.textures.iter().chain([&layers.mask]).flatten();
-        if sources.any(|image| !images.contains(image)) {
-            continue; // still loading
+        if sources.any(|source| images.get(source).is_none_or(|image| is_waiting(source.id(), image, &server))) {
+            continue; // still loading, or not prepared
         }
         let key = layers.textures.each_ref().map(|t| t.as_ref().map(Handle::id));
         let textures = key.iter().any(Option::is_some).then(|| {
@@ -268,6 +268,10 @@ pub(super) fn pixels(image: &Image) -> Option<(UVec2, Vec<u8>)> {
 /// biggest (a smaller one's pixels drawn larger, so it looks the same), with
 /// their smaller copies for the distance. Black for a layer without one.
 fn layer_picture(sources: [Option<&Image>; LAYERS], settings: &NosRenderSettings) -> Image {
+    // One picture is filtered one way: as the first layer that's there.
+    let first = sources.iter().flatten().next();
+    let sharp = first.map_or(settings.force_nearest_textures, |first| is_sharp(first, settings));
+    let mipmaps = first.map_or(settings.mipmaps, |first| wants_mipmaps(first, settings));
     let sources = sources.map(|source| {
         let read = source.and_then(pixels);
         if source.is_some() && read.is_none() {
@@ -290,7 +294,7 @@ fn layer_picture(sources: [Option<&Image>; LAYERS], settings: &NosRenderSettings
         };
         let format = TextureFormat::Rgba8UnormSrgb;
         let mut layer = Image::new(extent, TextureDimension::D2, same_size, format, RenderAssetUsages::default());
-        if settings.mipmaps {
+        if mipmaps {
             add_mipmaps(&mut layer);
         }
         mips = layer.texture_descriptor.mip_level_count;
@@ -304,11 +308,11 @@ fn layer_picture(sources: [Option<&Image>; LAYERS], settings: &NosRenderSettings
         Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
     picture.data = Some(data);
     // Filtered as other textures (`mipmap::prepare_textures`).
-    let far = if mips > 1 || !settings.force_nearest_textures { ImageFilterMode::Linear } else { ImageFilterMode::Nearest };
+    let far = if mips > 1 || !sharp { ImageFilterMode::Linear } else { ImageFilterMode::Nearest };
     picture.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: if settings.force_nearest_textures { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
+        mag_filter: if sharp { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
         min_filter: far,
         mipmap_filter: far,
         ..default()

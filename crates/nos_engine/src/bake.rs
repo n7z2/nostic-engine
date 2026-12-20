@@ -46,6 +46,7 @@ use bevy::{
     render::{
         mesh::{Indices, VertexAttributeValues},
         primitives::Aabb,
+        render_resource::TextureFormat,
     },
     tasks::{futures_lite::future, ComputeTaskPool, TaskPool},
 };
@@ -428,9 +429,31 @@ pub(crate) struct LightBaked;
 
 /// The average of a picture's pixels, sRGB, if it's known.
 fn average_pixel(image: Option<&Handle<Image>>, images: &Assets<Image>) -> Option<[u8; 4]> {
+    let image = images.get(image?)?;
+    let data = image.data.as_ref()?;
     // The last mipmap is a single pixel.
-    let image = images.get(image?).filter(|image| image.texture_descriptor.mip_level_count > 1)?;
-    image.data.as_ref()?.last_chunk::<4>().copied()
+    if image.texture_descriptor.mip_level_count > 1 {
+        return data.last_chunk::<4>().copied();
+    }
+    // One without (its import settings, or the project's): of at most 4096 of its
+    // pixels, spread over it.
+    let UVec2 { x, y } = image.size();
+    let readable = matches!(image.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm);
+    if !readable || data.len() != (x * y * 4) as usize || data.is_empty() {
+        return None;
+    }
+    let (rows, columns) = (y.min(64), x.min(64));
+    let mut sum = [0.0; 4];
+    for row in 0..rows {
+        for column in 0..columns {
+            let at = ((row * y / rows * x + column * x / columns) * 4) as usize;
+            for (sum, value) in sum.iter_mut().zip(&data[at..at + 4]) {
+                *sum += (*value as f32 / 255.0).powf(2.2);
+            }
+        }
+    }
+    let count = (rows * columns) as f32;
+    Some(sum.map(|sum| ((sum / count).powf(1.0 / 2.2) * 255.0).round() as u8))
 }
 
 /// Average colour of a material, linear: one for the whole mesh, or with texture

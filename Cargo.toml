@@ -12,7 +12,9 @@ license = "MIT"
 [workspace.dependencies]
 # Upgrading Bevy: nos_engine's `naga` and `naga_oil` (its shader check) move
 # with it, to the versions the new Bevy uses; the build fails if they don't.
-bevy = { version = "0.16", features = ["wayland"] }
+# jpeg, tga, bmp: pictures of these kinds beside PNG, HDR and KTX2, as the Assets
+# list and docs/blender_guide.md say.
+bevy = { version = "0.16", features = ["wayland", "jpeg", "tga", "bmp"] }
 bevy_egui = "0.34"
 # 0.3 is the release line for Bevy 0.16.
 avian3d = { version = "0.3", default-features = false, features = [

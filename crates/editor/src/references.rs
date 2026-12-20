@@ -53,7 +53,8 @@ fn is_gltf(file: &str) -> bool {
     file.to_ascii_lowercase().ends_with(".gltf")
 }
 
-/// Whether this file can name other assets.
+/// Whether this file can name other assets. (Not import settings: those are only of the
+/// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
     [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION]
@@ -584,6 +585,12 @@ mod tests {
         assert_eq!(relative("texture_test/10", "texture_test/10/bed.bin"), "bed.bin");
         assert_eq!(relative("Meshes/Kitchen", "Textures/Shared/wood.png"), "../../Textures/Shared/wood.png");
         assert_eq!(relative("", "a.png"), "a.png");
+    }
+
+    #[test]
+    fn import_settings_use_nothing() {
+        let refers = ["a.level.ron", "a.prefab.ron", "a.data.ron", "a.gltf", "a.glb", "a.gltf.import.ron", "a.data.ron.import.ron"].map(can_refer);
+        assert_eq!(refers, [true, true, true, true, false, false, false]);
     }
 
     #[test]

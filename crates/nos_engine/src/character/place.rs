@@ -16,7 +16,10 @@ use bevy::{
 };
 
 use super::{lifted, Character};
-use crate::physics::{has_shape, triangles_near, SolidMeshes};
+use crate::{
+    import::ModelCollision,
+    physics::{add_if_near, has_shape, simple_triangles, triangles_near, SolidMeshes},
+};
 
 /// Why there's no place to stand ([`place_to_stand`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +68,7 @@ const AROUND: Vec3 = Vec3::new(1.0, 2.5, 1.0);
 fn search(In((character, ray)): In<(Entity, Ray3d)>, mut solids: Solids, characters: Query<&Character>) -> Result<Vec3, NoPlace> {
     let size = characters.get(character).map_err(|_| NoPlace::NoCharacter)?;
     *solids.near = None; // things have moved since the last time
+    solids.find_simple();
     let (point, normal) = solids.cast(ray.origin, ray.direction, RayCastVisibility::Visible).ok_or(NoPlace::NothingThere)?;
     let place = match solids.place(point, normal, size, size.radius + GAP) {
         // Tight: no more air than play itself needs.
@@ -72,7 +76,14 @@ fn search(In((character, ray)): In<(Entity, Ray3d)>, mut solids: Solids, charact
         found => found,
     };
     *solids.near = None;
+    solids.simple.clear();
     place
+}
+
+/// The shape of triangles, their corners three by three. (One of none can't be made.)
+fn trimesh(corners: Vec<Vec3>) -> Option<Collider> {
+    let triangles: Vec<[u32; 3]> = (0..corners.len() as u32 / 3).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
+    (!triangles.is_empty()).then(|| Collider::trimesh(corners, triangles))
 }
 
 /// The level's meshes, asked as physics would have them.
@@ -83,6 +94,50 @@ struct Solids<'w, 's> {
     meshes: Query<'w, 's, (Entity, &'static Mesh3d, &'static GlobalTransform, Option<&'static Aabb>)>,
     solid: SolidMeshes<'w, 's>,
     near: Local<'s, Option<Near>>,
+    simple: Local<'s, Vec<Simple>>,
+    seen: Query<'w, 's, &'static InheritedVisibility>,
+}
+
+/// A part that's solid as its hull or box ([`ModelCollision`]), in the world's place:
+/// what's asked instead of its mesh.
+struct Simple {
+    mesh: Entity,
+    corners: Vec<Vec3>,
+    /// Its sides: the way each faces, and how far out along it it is.
+    sides: Vec<(Vec3, f32)>,
+}
+
+impl Simple {
+    fn new(mesh: Entity, corners: Vec<Vec3>) -> Self {
+        let middle = corners.iter().sum::<Vec3>() / corners.len().max(1) as f32;
+        let side = |corner: &[Vec3]| {
+            let way = (corner[1] - corner[0]).cross(corner[2] - corner[0]).try_normalize()?;
+            // Out of it, whichever way round its corners are (it may be mirrored).
+            let way = if way.dot(corner[0] - middle) < 0.0 { -way } else { way };
+            Some((way, way.dot(corner[0])))
+        };
+        let sides = corners.chunks_exact(3).filter_map(side).collect();
+        Self { mesh, corners, sides }
+    }
+
+    /// Where a ray goes into it, how far along, and the way that side faces. None from
+    /// inside, as for a mesh: no side faces what's in it.
+    fn cast(&self, from: Vec3, way: Vec3) -> Option<(f32, Vec3)> {
+        let (mut into, mut out) = (None, f32::MAX);
+        for (side, far) in &self.sides {
+            let (along, left) = (side.dot(way), far - side.dot(from));
+            if along.abs() < 1e-6 {
+                if left < 0.0 {
+                    return None; // past that side all the way
+                }
+            } else if along > 0.0 {
+                out = out.min(left / along);
+            } else if into.is_none_or(|(into, _)| left / along > into) {
+                into = Some((left / along, *side));
+            }
+        }
+        into.filter(|(into, _)| *into >= 0.0 && *into <= out)
+    }
 }
 
 /// What's in a box of the level, as one shape in the world's place: none if nothing.
@@ -93,18 +148,51 @@ struct Near {
 }
 
 impl Solids<'_, '_> {
+    /// Finds the [`Simple`] parts: once for each question, before any other.
+    fn find_simple(&mut self) {
+        self.simple.clear();
+        for (entity, mesh, at, _) in &self.meshes {
+            let collision = self.solid.shape(entity);
+            if matches!(collision, ModelCollision::Triangles | ModelCollision::None) {
+                continue;
+            }
+            let Some(corners) = self.assets.get(&mesh.0).and_then(|mesh| simple_triangles(mesh, collision)) else { continue };
+            let at = at.compute_transform();
+            let corners: Vec<Vec3> = corners.into_iter().map(|corner| at.transform_point(corner)).collect();
+            self.simple.push(Simple::new(entity, corners));
+        }
+    }
+
+    fn is_simple(&self, mesh: Entity) -> bool {
+        self.simple.iter().any(|simple| simple.mesh == mesh)
+    }
+
     /// Casts a ray at the sides of meshes that face it, the nearest first or of every
     /// mesh one: which mesh, where and the way that side faces.
     fn hits(&mut self, from: Vec3, way: Dir3, visibility: RayCastVisibility, every: bool) -> Vec<(Entity, Vec3, Vec3)> {
+        let simple = &self.simple;
         let solid = |mesh: Entity| {
-            self.solid.is_solid(mesh) && self.meshes.get(mesh).is_ok_and(|(_, mesh, ..)| self.assets.get(&mesh.0).is_some_and(has_shape))
+            self.solid.is_solid(mesh) && !simple.iter().any(|simple| simple.mesh == mesh) && self.meshes.get(mesh).is_ok_and(|(_, mesh, ..)| self.assets.get(&mesh.0).is_some_and(has_shape))
         };
         let mut settings = MeshRayCastSettings::default().with_filter(&solid).with_visibility(visibility);
         if every {
             settings = settings.never_early_exit();
         }
         let hits = self.ray_cast.cast_ray(Ray3d::new(from, way), &settings);
-        hits.iter().map(|(mesh, hit)| (*mesh, hit.point, hit.normal)).collect()
+        let mut hits: Vec<(Entity, Vec3, Vec3)> = hits.iter().map(|(mesh, hit)| (*mesh, hit.point, hit.normal)).collect();
+        let before = hits.len();
+        for simple in self.simple.iter() {
+            if !matches!(visibility, RayCastVisibility::Any) && !self.seen.get(simple.mesh).is_ok_and(|seen| seen.get()) {
+                continue;
+            }
+            if let Some((far, normal)) = simple.cast(from, *way) {
+                hits.push((simple.mesh, from + way * far, normal));
+            }
+        }
+        if hits.len() > before {
+            hits.sort_by(|(_, a, _), (_, b, _)| a.distance_squared(from).total_cmp(&b.distance_squared(from)));
+        }
+        hits
     }
 
     /// The nearest surface that way: where, and the way it faces. Asked twice, a
@@ -138,16 +226,18 @@ impl Solids<'_, '_> {
                     let turned = at.affine().matrix3.abs() * bounds.half_extents;
                     (at.transform_point(bounds.center.into()) - middle).abs() - Vec3::from(turned) - half
                 });
-                if apart.max_element() <= 0.0 && self.solid.is_solid(entity) {
+                if apart.max_element() <= 0.0 && self.solid.is_solid(entity) && !self.is_simple(entity) {
                     if let Some(mesh) = self.assets.get(&mesh.0) {
                         triangles_near(mesh, at, (middle, half), &mut corners);
                     }
                 }
             }
-            let triangles: Vec<[u32; 3]> = (0..corners.len() as u32 / 3).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
-            // (A shape of no triangles can't be made.)
-            let shape = (!triangles.is_empty()).then(|| Collider::trimesh(corners, triangles));
-            *self.near = Some(Near { middle, half, shape });
+            for simple in self.simple.iter() {
+                for corner in simple.corners.chunks_exact(3) {
+                    add_if_near([corner[0], corner[1], corner[2]], (middle, half), &mut corners);
+                }
+            }
+            *self.near = Some(Near { middle, half, shape: trimesh(corners) });
         }
         self.near.as_ref()?.shape.as_ref()
     }
@@ -575,6 +665,32 @@ mod tests {
                 let wall = Block([0.1, 3.0, 4.0], Vec2::new(-10.05, CLEAR), 0.0);
                 let pillar = Block([thick, 3.0, thick], Vec2::new(-10.0 + gap + thick / 2.0, CLEAR), 0.3);
                 free(&[wall, pillar], floor(0..22, -9..9));
+            }
+        }
+    }
+
+    /// In a model solid as a box or a hull nobody can stand, though its inside is seen:
+    /// also one that's mirrored.
+    #[test]
+    fn never_put_in_a_model_thats_solid_all_through() {
+        use crate::import::{ModelCollision, ModelImport, ModelImports};
+        for collision in [ModelCollision::Box, ModelCollision::Hull] {
+            for mirrored in [1.0, -1.0] {
+                let mut app = app();
+                let mesh = Mesh::from(Cuboid::new(4.0, 3.0, 4.0)).translated_by(Vec3::Y * 1.5);
+                let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+                let files = app.world_mut().get_resource_or_init::<ModelImports>().clone();
+                files.remember(&"shed.glb".into(), &ModelImport { collision, ..default() });
+                let kind = ObjectKind::Model { path: "shed.glb".into(), animated: false, autoplay: None };
+                let at = Transform::from_xyz(5.0, 0.0, 0.0).with_scale(Vec3::new(mirrored, 1.0, 1.0));
+                let shed = spawn_object(app.world_mut(), &LevelObjectData::new("Shed", at, kind));
+                app.world_mut().entity_mut(shed).with_child((Mesh3d(mesh), Transform::default()));
+                spawn_object(app.world_mut(), &cube([1.0, 0.02, 1.0], [5.0, 0.01, 0.0]));
+                app.update();
+                let what = format!("{collision:?} {mirrored}");
+                assert_eq!(click(&mut app, [5.0, 2.0, 1.5], [5.0, 0.0, 0.0]), Err(NoPlace::NoRoom), "{what}: on the rug in it");
+                let on_top = click(&mut app, [5.0, 8.0, 1.5], [5.0, 3.0, 0.5]).unwrap();
+                assert!((on_top.y - 3.0).abs() < 0.03, "{what}: {on_top}");
             }
         }
     }

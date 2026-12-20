@@ -772,11 +772,13 @@ mod tests {
             app.init_asset::<StandardMaterial>()
                 .insert_resource(NosRenderSettings::default())
                 .init_resource::<BakeCountdown>()
-                .add_systems(Update, (texture_layers::build_layers, convert_gltf_materials))
+                .add_systems(Update, convert_gltf_materials)
                 .add_plugins(LookPlugin);
+            crate::render::mipmap::prepare_for_tests(app);
         });
         let dirt = app.world().resource::<AssetServer>().load::<Image>("dirt.png");
         app.world_mut().resource_mut::<Assets<Image>>().insert(&dirt, Image::default());
+        (0..2).for_each(|_| app.update()); // it's loaded and prepared
         let mut painted = Mesh::from(Cuboid::from_length(1.0));
         painted.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32, 0.0, 0.0, 1.0]; 24]);
         let mesh = Mesh3d(app.world_mut().resource_mut::<Assets<Mesh>>().add(painted));

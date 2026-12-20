@@ -6,6 +6,10 @@
 //! Unreal's Delete Assets window (ours: Delete from Assets, with Delete Anyway
 //! for its Force Delete and Replace and Delete for its Replace References).
 //!
+//! An asset's import settings are in a file beside it (`sofa.glb.import.ron`,
+//! `nos_engine::import`), which isn't shown as one of its own: what's done here with the
+//! asset is done with it too.
+//!
 //! Below the assets, **C++ Classes** (Unreal's C++ Classes folder) lists the
 //! game's C++ classes (`cpp_classes`): dragged into the level, one is placed
 //! as an Empty with the class.
@@ -19,6 +23,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     actor::{DataAsset, DataText, DATA_EXTENSION},
+    import::{asset_of_settings, settings_file, ImportSettings},
     level::{apply_object, object_data, write_safely},
     prelude::*,
     sound::is_sound_file,
@@ -37,6 +42,9 @@ use crate::{
     layout::EditorTab,
     ui::{assets_root, EditorHidden, EditorState, Leave, Leaving},
 };
+
+/// The endings of videos.
+pub const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "mkv", "webm", "mov", "avi", "mpg", "mpeg"];
 
 /// The engine looks for these files in a fixed place.
 const FIXED: [&str; 2] = ["levels", "sequences"];
@@ -236,6 +244,12 @@ enum Action {
     NewData { folder: String, kind: String },
     /// Open a data asset (`data_assets`).
     OpenData(String),
+    /// Choose files to copy into this folder (`import`).
+    Import(String),
+    /// Read an asset's file again, from where it was imported if it's still there.
+    Reimport(String),
+    /// Show an asset's import settings in their tab (`import_settings`).
+    ImportSettings(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -260,7 +274,7 @@ pub fn join(folder: &str, name: &str) -> String {
 
 /// The engine looks for it in a fixed place, or it isn't a file of `assets/`
 /// (C++ Classes): it can't be moved, renamed or have folders made in it.
-fn is_fixed(path: &str) -> bool {
+pub(crate) fn is_fixed(path: &str) -> bool {
     let top = path.split('/').next().unwrap_or("");
     FIXED.contains(&top) || top == CLASSES_FOLDER
 }
@@ -276,10 +290,13 @@ pub fn kind_of(name: &str) -> ContentKind {
     if name.ends_with(&format!(".{DATA_EXTENSION}")) {
         return ContentKind::Data;
     }
+    if asset_of_settings(&name).is_some() {
+        return ContentKind::Other; // import settings whose asset is gone
+    }
     match name.rsplit('.').next().unwrap_or("") {
         "glb" | "gltf" => ContentKind::Model,
         _ if is_sound_file(&name) => ContentKind::Sound,
-        "mp4" | "mkv" | "webm" | "mov" | "avi" | "mpg" | "mpeg" => ContentKind::Video,
+        ending if VIDEO_EXTENSIONS.contains(&ending) => ContentKind::Video,
         "ron" => ContentKind::Sequence,
         "png" | "jpg" | "jpeg" | "tga" | "bmp" | "ktx2" => ContentKind::Image,
         "wgsl" => ContentKind::Shader,
@@ -313,6 +330,25 @@ impl Content {
         self.selected = Some(path.to_owned());
         self.scroll_to_selected = true;
         self.scanned = false;
+    }
+
+    /// Chooses the asset `path`, in its folder, if it isn't chosen already.
+    pub fn select(&mut self, path: &str) {
+        if self.selected.as_deref() != Some(path) {
+            self.show(parent(path));
+            self.selected = Some(path.to_owned());
+            self.scroll_to_selected = true;
+        }
+    }
+
+    /// The folder on show.
+    pub fn open_folder(&self) -> &str {
+        &self.folder
+    }
+
+    /// The assets that are `path`, or in the folder `path`.
+    fn files_in(&self, path: &str) -> Vec<String> {
+        self.files.iter().filter(|f| is_in(&f.path, path)).map(|f| f.path.clone()).collect()
     }
 
     /// The file or folder chosen in it last, as Unreal's selected asset (Details'
@@ -417,6 +453,9 @@ impl Content {
                 if entry.path().is_dir() {
                     content.folders.push(path.clone());
                     walk(&entry.path(), &path, content);
+                } else if asset_of_settings(&name).is_some_and(|asset| dir.join(asset).is_file()) {
+                    // An asset's import settings: the asset's, not one of their own. (One
+                    // whose asset was taken away elsewhere shows, to be deleted.)
                 } else {
                     let kind = kind_of(&name);
                     let data_kind = match kind {
@@ -446,7 +485,7 @@ pub fn after_move(path: &str, from: &str, to: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     let allowed = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '.' | '(' | ')');
     if name.is_empty() || name.trim() != name || name.starts_with('.') || name.ends_with('.') {
         return Err(format!("\"{name}\" can't be used as a name"));
@@ -496,6 +535,11 @@ fn delete_on_disk(root: &Path, path: &str, replace_with: Option<&str>, not: &Not
         std::fs::remove_file(&target)
     }
     .map_err(|e| format!("Can't delete {path}: {e}"))?;
+    // (Gone already with its folder.)
+    let settings = settings_file(&target);
+    if settings.is_file() {
+        std::fs::remove_file(&settings).map_err(|e| format!("Deleted {path}, but not its import settings: {e}"))?;
+    }
     Ok(corrected.len())
 }
 
@@ -523,6 +567,11 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
     if target.exists() {
         return Err(format!("{to} already exists"));
     }
+    // Its import settings go along. Left behind by another, they'd become this one's.
+    let (its_settings, new_settings) = (settings_file(&source), settings_file(&target));
+    if source.is_file() && new_settings.exists() {
+        return Err(format!("The import settings of another {to} are there already: delete that file first"));
+    }
     // A .gltf finds its textures next to it. (A .glb contains them.)
     let is_gltf = |path: &Path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf"));
     if source.is_file() {
@@ -536,6 +585,13 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
     // Prepare everything that can fail before touching a file.
     let levels = references::retarget_on_disk(root, from, to, not).map_err(|e| format!("Nothing moved: {e}"))?;
     std::fs::rename(&source, &target).map_err(|e| format!("Can't move {from}: {e}"))?;
+    if its_settings.is_file() {
+        if let Err(e) = std::fs::rename(&its_settings, &new_settings) {
+            let back = std::fs::rename(&target, &source);
+            let where_now = if back.is_ok() { "Nothing moved" } else { "Moved without them" };
+            return Err(format!("{where_now}: can't move {from}'s import settings: {e}"));
+        }
+    }
     let mut corrected = Corrected::default();
     for (path, text) in &levels {
         // It may be inside what just moved.
@@ -559,7 +615,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 
 /// A file's name and the ending that says what kind it is:
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
-fn split_ending(name: &str) -> (&str, &str) {
+pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
     for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION] {
         let ending = format!(".{ending}");
@@ -575,7 +631,7 @@ fn split_ending(name: &str) -> (&str, &str) {
 
 /// Where a copy of `path` goes beside it, as Unreal names one: "sofa.glb" gives
 /// "sofa2.glb", "bed2.glb" gives "bed3.glb", or the next number that's free.
-fn copy_name(path: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(crate) fn copy_name(path: &str, taken: impl Fn(&str) -> bool) -> String {
     let (stem, ending) = split_ending(file_name(path));
     let base = stem.trim_end_matches(|c: char| c.is_ascii_digit());
     let (base, number) = match stem[base.len()..].parse::<u64>() {
@@ -596,7 +652,12 @@ fn duplicate_on_disk(root: &Path, path: &str, unsaved: Option<&String>) -> Resul
     if !source.is_file() {
         return Err(format!("Only files can be duplicated, {path} isn't one"));
     }
-    let copy = copy_name(path, |copy| root.join(copy).exists());
+    let copy = copy_name(path, |copy| root.join(copy).exists() || settings_file(&root.join(copy)).exists());
+    // Its import settings first: with only those copied, nothing else has changed.
+    let settings = settings_file(&source);
+    if settings.is_file() {
+        std::fs::copy(&settings, settings_file(&root.join(&copy))).map_err(|e| format!("Can't copy {path}'s import settings: {e}"))?;
+    }
     match unsaved {
         Some(text) => write_safely(&root.join(&copy), text)?,
         None => std::fs::copy(&source, root.join(&copy)).map(drop).map_err(|e| format!("Can't copy {path}: {e}"))?,
@@ -666,7 +727,10 @@ fn show_on_disk(full: &Path) -> Result<(), String> {
 pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &str) {
     let result = move_asset(root, from, to, &NotPaths::of(world));
     if result.is_ok() {
+        let files = world.resource::<EditorState>().content.files_in(from);
         follow_move(world, from, to);
+        crate::import::follow_move(world, from, to, &files);
+        crate::import_settings::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -787,6 +851,8 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
             crate::data_assets::retarget(world, path, to);
         }
         crate::data_assets::close_deleted(world, path);
+        let files = world.resource::<EditorState>().content.files_in(path);
+        crate::import::follow_delete(world, path, &files);
     }
     let mut state = world.resource_mut::<EditorState>();
     if result.is_ok() && state.content.selected.as_deref().is_some_and(|s| is_in(s, path)) {
@@ -949,12 +1015,16 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
             ContentKind::Data => Some((kind.icon(), "Open", Action::OpenData(own()))),
+            _ if ImportSettings::usual(path).is_some() => Some((icons::SLIDERS, "Import Settings", Action::ImportSettings(own()))),
             _ => None,
         };
         if let Some((icon, label, then)) = edit {
             if entry(ui, icon, label, "", true) {
                 action = Some(then);
             }
+        }
+        if matches!(kind, ContentKind::Model | ContentKind::Image | ContentKind::Sound | ContentKind::Video) && entry(ui, icons::DOWNLOAD_SIMPLE, "Reimport", "", true) {
+            action = Some(Action::Reimport(own()));
         }
         if entry(ui, icons::PENCIL_SIMPLE, "Rename", &rename_keys, movable) {
             content.naming = Some((Some(own()), file_name(path).to_owned()));
@@ -985,7 +1055,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         if !fixed {
             action = new_data_menu(ui, content, path, "New Data File").or(action);
         }
-        entry(ui, icons::DOWNLOAD_SIMPLE, "Import here...", "", false);
+        if entry(ui, icons::DOWNLOAD_SIMPLE, "Import Here...", "", !fixed) {
+            action = Some(Action::Import(own()));
+        }
         if removable {
             if entry(ui, icons::PENCIL_SIMPLE, "Rename", &rename_keys, movable) {
                 content.naming = Some((Some(own()), file_name(path).to_owned()));
@@ -1456,13 +1528,18 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                 action = new_data_menu(ui, content, &folder, ContentKind::Data.label()).or(action.take());
             });
             new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
+            let import = ui.button(format!("{}  Import", icons::DOWNLOAD_SIMPLE));
+            let hint = "Copy models, textures, sounds and videos from anywhere on the computer into the folder that's open, or drop them onto the window";
+            if import.on_hover_text(hint).on_disabled_hover_text(why_not).clicked() {
+                action = Some(Action::Import(content.folder.clone()));
+            }
         });
         if theme::icon_button(ui, icons::ARROWS_CLOCKWISE, "Look for new files").clicked() {
             content.scanned = false;
         }
         ui.separator();
         // Scrolls if it's long, so that searching stays within reach.
-        let width = (ui.available_width() - 440.0).max(80.0);
+        let width = (ui.available_width() - 480.0).max(80.0);
         egui::ScrollArea::horizontal()
             .id_salt("breadcrumbs")
             .max_width(width)
@@ -1537,7 +1614,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                     ui.label(egui::RichText::new(if deep {
                         "Nothing found in this folder"
                     } else {
-                        "This folder is empty.\nPut .glb models, textures, sounds or videos in it, or save objects from the Scene panel as assets."
+                        "This folder is empty.\nImport models, textures, sounds or videos into it, or save objects from the Scene panel as assets."
                     }).color(theme::TEXT_DIM));
                 });
             }
@@ -1650,6 +1727,7 @@ pub fn content_browser(
         | Action::Place(_)
         | Action::PlaceAnimated(_)
         | Action::NewData { .. }
+        | Action::Import(_)
             if !editing =>
         {
             Err("Stop playing first".to_owned())
@@ -1684,7 +1762,21 @@ pub fn content_browser(
             commands.queue(move |world: &mut World| crate::data_assets::open(world, &path));
             return;
         }
+        Action::Import(folder) => {
+            commands.queue(move |world: &mut World| crate::import::choose_files(world, &folder));
+            return;
+        }
+        Action::Reimport(path) => {
+            commands.queue(move |world: &mut World| crate::import::reimport_asset(world, &path));
+            return;
+        }
+        Action::ImportSettings(path) => {
+            commands.queue(move |world: &mut World| crate::import_settings::open(world, &path));
+            return;
+        }
         Action::Duplicate(path) => duplicate_on_disk(&root, &path, state.data.unsaved_texts().get(&path)).map(|copy| {
+            let (of, to) = (path.clone(), copy.clone());
+            commands.queue(move |world: &mut World| crate::import::follow_copy(world, &of, &to));
             state.content.reveal(&copy);
             // Named straight away, as in Unreal.
             if !is_fixed(&copy) {
@@ -1896,7 +1988,7 @@ fn drop_texture(world: &mut World, on: Option<Entity>, path: String, is_preview:
         return;
     }
     state.selected.set([on]);
-    state.data.lose_keys();
+    state.level_has_keys();
     apply_object(world, on, &data);
 }
 
@@ -2069,6 +2161,34 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// An asset's import settings go where it goes, and aren't an asset of their own.
+    #[test]
+    fn import_settings_follow_their_asset() {
+        let root = assets("settings");
+        let settings = |path: &str| std::fs::read_to_string(settings_file(&root.join(path))).ok();
+        std::fs::write(settings_file(&root.join("models/sofa.glb")), "(scale: 2.0)").unwrap();
+        std::fs::write(settings_file(&root.join("models/lost.glb")), "(scale: 3.0)").unwrap();
+        let listed = || {
+            let mut content = Content::default();
+            content.scan(&root);
+            content.files.iter().filter(|f| f.path.contains("import")).map(|f| f.path.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(listed(), ["models/lost.glb.import.ron"], "only one without its asset, to be deleted");
+
+        let copy = duplicate_on_disk(&root, "models/sofa.glb", None).unwrap();
+        assert_eq!((copy.as_str(), settings(&copy).as_deref()), ("models/sofa3.glb", Some("(scale: 2.0)")));
+        move_asset(&root, "models/sofa.glb", "Kitchen/chair.glb", &default()).unwrap();
+        assert_eq!((settings("models/sofa.glb"), settings("Kitchen/chair.glb").as_deref()), (None, Some("(scale: 2.0)")));
+        // Another's, left behind there, isn't taken for its own, nor lost.
+        assert!(move_asset(&root, "models/sofa2.glb", "models/lost.glb", &default()).unwrap_err().contains("delete that file first"));
+        assert!(root.join("models/sofa2.glb").is_file());
+        move_asset(&root, "Kitchen", "Hall", &default()).unwrap();
+        assert!(settings("Hall/chair.glb").is_some(), "with its folder");
+        delete_on_disk(&root, "Hall/chair.glb", None, &default()).unwrap();
+        assert_eq!(std::fs::read_dir(root.join("Hall")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn delete_with_force_or_replace_references() {
         let root = assets("delete");
@@ -2204,6 +2324,7 @@ mod tests {
         assert_eq!(kind_of("Shaders/VHS.WGSL"), ContentKind::Shader);
         assert_eq!(ContentKind::Shader.label(), "Shader");
         assert_eq!(kind_of("Shaders/notes.txt"), ContentKind::Other);
+        assert_eq!(kind_of("Meshes/Lost.glb.import.ron"), ContentKind::Other, "not a sequence");
     }
 
     #[test]
@@ -2436,7 +2557,7 @@ mod tests {
         content.show("models");
         content.open_menu("models/sofa.glb");
         let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
-        for label in ["USE", "Place in the level", "Place animated", "EDIT", "Rename", "Duplicate", "Delete", "ON DISK", "Show in Folder", "Copy Path", "FIND", "Where It's Used...", "Sizes..."] {
+        for label in ["USE", "Place in the level", "Place animated", "EDIT", "Import Settings", "Reimport", "Rename", "Duplicate", "Delete", "ON DISK", "Show in Folder", "Copy Path", "FIND", "Where It's Used...", "Sizes..."] {
             assert!(has(&texts, label), "{label} in the file's menu: {texts:?}");
         }
         assert!(!has(&texts, "New Folder"));
@@ -2444,7 +2565,7 @@ mod tests {
         content.show("");
         content.open_menu("Kitchen");
         let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
-        for label in ["FOLDER", "New Folder", "Import here...", "Rename", "Delete", "ON DISK", "Show in Folder"] {
+        for label in ["FOLDER", "New Folder", "Import Here...", "Rename", "Delete", "ON DISK", "Show in Folder"] {
             assert!(has(&texts, label), "{label} in the folder's menu: {texts:?}");
         }
         assert!(!has(&texts, "Move to"), "dragged, as in Unreal");

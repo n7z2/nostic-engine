@@ -31,6 +31,8 @@ mod details;
 mod details_view;
 mod gizmo;
 mod history;
+mod import;
+mod import_settings;
 mod keep;
 mod layout;
 mod live_move;
@@ -78,8 +80,39 @@ fn editor_settings() -> nos_engine::settings::UserSettings {
 /// The game's `assets/`, watched: a file saved while the editor runs is
 /// loaded again, so a screen effect's shader is checked and drawn again at
 /// once (Unreal recompiles a material the same way, in the editor only).
+/// Added to the app by [`watch_assets`] first.
 fn editor_asset_plugin() -> AssetPlugin {
     AssetPlugin { watch_for_changes_override: Some(true), ..nos_engine::asset_plugin() }
+}
+
+/// Before Bevy's asset plugin is added: the assets in `folder` are watched by Bevy except
+/// for models, textures, sounds and their settings, which Bevy would read while they're
+/// still being written. The engine reads those again itself (`nos_engine::import::reimport`).
+fn watch_assets(app: &mut App, folder: &str) {
+    use bevy::asset::io::{file::FileWatcher, AssetSourceBuilder, AssetSourceEvent, AssetSourceId, AssetWatcher};
+    use nos_engine::import::reimport::looks_after;
+    let base = bevy::asset::io::file::FileAssetReader::get_base_path().join(folder);
+    let source = AssetSourceBuilder::platform_default(folder, None).with_watcher(move |sender| {
+        let (all, seen) = crossbeam_channel::unbounded();
+        let watcher = FileWatcher::new(base.clone(), all, std::time::Duration::from_millis(300))
+            .inspect_err(|why| warn!("{} isn't watched for changes: {why}", base.display()))
+            .ok()?;
+        // Ends with the watcher.
+        std::thread::spawn(move || {
+            for event in seen {
+                let ours = match &event {
+                    AssetSourceEvent::AddedAsset(path) | AssetSourceEvent::ModifiedAsset(path) | AssetSourceEvent::RemovedAsset(path) => looks_after(path),
+                    AssetSourceEvent::RenamedAsset { new, .. } => looks_after(new),
+                    _ => false,
+                };
+                if !ours && sender.send(event).is_err() {
+                    return;
+                }
+            }
+        });
+        Some(Box::new(watcher) as Box<dyn AssetWatcher>)
+    });
+    app.register_asset_source(AssetSourceId::Default, source);
 }
 
 /// The engine's own editor, as its exe runs it: opens the project the command
@@ -98,8 +131,9 @@ pub fn start() -> std::process::ExitCode {
 /// Opens the editor with `game`: the game's plugins (its actor classes), or `()`.
 /// Assets come from the open project's `assets/`, else from the crate being run's.
 pub fn run<M>(game: impl Plugins<M>) {
-    App::new()
-        .add_plugins(default_plugins(status_bar::EDITOR_TITLE).set(WindowPlugin {
+    let mut app = App::new();
+    watch_assets(&mut app, &editor_asset_plugin().file_path);
+    app.add_plugins(default_plugins(status_bar::EDITOR_TITLE).set(WindowPlugin {
             // `ui::leave_level` asks about unsaved work first.
             close_when_requested: false,
             ..window_plugin(status_bar::EDITOR_TITLE)
@@ -160,6 +194,7 @@ pub fn run<M>(game: impl Plugins<M>) {
                     layout::ui_dock,
                     toast::ui_toasts,
                     ui::ui_unsaved,
+                    import::ui_import,
                     build_cpp::ui_build_question,
                     cpp_classes::ui_new_cpp_class,
                     autosave::ui_recover,
@@ -197,7 +232,7 @@ pub fn run<M>(game: impl Plugins<M>) {
                 .run_if(detach::view_is_the_editors),
         )
         .add_systems(Update, (gizmo::drop_to_floor, content::place_assets).run_if(in_state(EngineMode::Editing)))
-        .add_plugins((camera::play_in_editor_keys, play_pause::build, detach::build, details::build, keep::build, live_move::build, start_here::build, own_program::build, new_window::build, data_assets::build))
+        .add_plugins((camera::play_in_editor_keys, play_pause::build, detach::build, details::build, keep::build, live_move::build, start_here::build, own_program::build, new_window::build, data_assets::build, import::build))
         .add_systems(OnEnter(EngineMode::Playing), (camera::save_editor_camera, viewport::game_projection, ui::close_save_as))
         .add_systems(OnExit(EngineMode::Playing), (camera::restore_editor_camera, viewport::after_play))
         .run();
@@ -320,6 +355,48 @@ mod tests {
     }
     impl GameData for Item {}
 
+    /// Models, textures and sounds aren't Bevy's to read as they change: it would while
+    /// they're still being written.
+    #[test]
+    fn bevy_leaves_half_written_textures_alone() {
+        let dir = std::env::temp_dir().join(format!("editor_half_written_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One white pixel.
+        let mut picture = b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        picture.resize(54, 0);
+        picture.extend([255, 255, 255, 0]);
+        for name in ["wall.bmp", "note.txt"] {
+            std::fs::write(dir.join(name), &picture).unwrap();
+        }
+        let assets = AssetPlugin { file_path: dir.to_string_lossy().into_owned(), ..editor_asset_plugin() };
+        let mut app = App::new();
+        watch_assets(&mut app, &assets.file_path);
+        app.add_plugins((MinimalPlugins, assets)).init_asset::<Image>();
+        app.register_asset_loader(bevy::image::ImageLoader::new(bevy::image::CompressedImageFormats::NONE));
+        let server = app.world().resource::<AssetServer>().clone();
+        let load = |name: &str| server.load_with_settings::<Image, bevy::image::ImageLoaderSettings>(name.to_owned(), |s| s.format = bevy::image::ImageFormatSetting::Format(bevy::image::ImageFormat::Bmp));
+        let (_wall, _note) = (load("wall.bmp"), load("note.txt"));
+        let mut failed = Vec::new();
+        let mut go_on = |app: &mut App, seconds: f32| {
+            let start = Instant::now();
+            while start.elapsed().as_secs_f32() < seconds {
+                app.update();
+                let events = app.world_mut().resource_mut::<Events<bevy::asset::UntypedAssetLoadFailedEvent>>().drain().collect::<Vec<_>>();
+                failed.extend(events.into_iter().map(|e| e.path.to_string()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            failed.clone()
+        };
+        assert!(go_on(&mut app, 0.5).is_empty(), "read at first");
+        for name in ["wall.bmp", "note.txt"] {
+            std::fs::write(dir.join(name), "half").unwrap();
+        }
+        let failed = go_on(&mut app, 3.0);
+        assert!(failed.iter().all(|path| path == "note.txt") && !failed.is_empty(), "{failed:?}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A data asset saved while playing in the editor is read again at once.
     #[test]
     fn a_data_asset_saved_while_playing_is_read_again() {
@@ -332,6 +409,7 @@ mod tests {
         save("Tape");
         let assets = AssetPlugin { file_path: dir.to_string_lossy().into_owned(), ..editor_asset_plugin() };
         let mut app = App::new();
+        watch_assets(&mut app, &assets.file_path);
         app.add_plugins((MinimalPlugins, assets, bevy::state::app::StatesPlugin))
             .insert_state(EngineMode::Playing)
             .add_plugins(DataPlugin)

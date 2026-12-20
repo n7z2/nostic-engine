@@ -14,7 +14,11 @@ pub mod sequence;
 
 use std::{collections::HashMap, time::Duration};
 
-use bevy::{animation::AnimationTarget, gltf::Gltf, prelude::*};
+use bevy::{
+    animation::{AnimationTarget, RepeatAnimation},
+    gltf::Gltf,
+    prelude::*,
+};
 
 use sequence::{ActiveSequence, Sequence};
 
@@ -74,6 +78,26 @@ impl AnimationLibrary {
         names.sort();
         names
     }
+
+    /// The clip it plays now and where it is in it, for the model built anew.
+    pub(crate) fn playing(&self, players: &Query<&AnimationPlayer>) -> Option<GoingOn> {
+        let player = players.get(self.player?).ok()?;
+        // (Two while one fades into the other: the one that started last.)
+        let newest = player.playing_animations().min_by(|(_, a), (_, b)| a.elapsed().total_cmp(&b.elapsed()));
+        let (node, active) = newest?;
+        let name = self.clips.iter().find(|(_, clip)| clip.node == *node)?.0.clone();
+        Some(GoingOn { name, at: active.seek_time(), repeat: active.repeat_mode(), speed: active.speed(), paused: active.is_paused() })
+    }
+}
+
+/// On a model whose file was read again: what it was playing, to go on with.
+#[derive(Component, Clone, Debug)]
+pub(crate) struct GoingOn {
+    name: String,
+    at: f32,
+    repeat: RepeatAnimation,
+    speed: f32,
+    paused: bool,
 }
 
 /// Insert on an [`AnimatedModel`] root to cross-fade to a clip.
@@ -150,7 +174,7 @@ fn attach_animation_players(
     mut commands: Commands,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
-    mut libraries: Query<(&mut AnimationLibrary, &AnimatedModel)>,
+    mut libraries: Query<(&mut AnimationLibrary, &AnimatedModel, Option<&GoingOn>)>,
 ) {
     for (player_entity, mut player) in &mut players {
         // Walk up to the AnimatedModel root.
@@ -167,14 +191,25 @@ fn attach_animation_players(
             }
         }
         let Some(root) = found else { continue };
-        let Ok((mut library, model)) = libraries.get_mut(root) else {
+        let Ok((mut library, model, going_on)) = libraries.get_mut(root) else {
             continue;
         };
         library.player = Some(player_entity);
+        commands.entity(root).remove::<GoingOn>();
 
         let mut transitions = AnimationTransitions::new();
         let first = library.clip_names().into_iter().next();
-        if let Some(name) = model.autoplay.clone().or(first) {
+        let went_on = going_on.and_then(|going_on| Some((going_on, library.clips.get(&going_on.name)?)));
+        if let (Some(gone), None) = (going_on, &went_on) {
+            warn!("A model's file has no clip {:?} any more, which it was playing", gone.name);
+        }
+        if let Some((going_on, entry)) = went_on {
+            let active = transitions.play(&mut player, entry.node, Duration::ZERO);
+            active.set_repeat(going_on.repeat).set_speed(going_on.speed).seek_to(going_on.at);
+            if going_on.paused {
+                active.pause();
+            }
+        } else if let Some(name) = model.autoplay.clone().or(first) {
             if let Some(entry) = library.clips.get(&name) {
                 transitions
                     .play(&mut player, entry.node, Duration::ZERO)
@@ -260,7 +295,7 @@ fn bone_path(entity: Entity, stop_at: Entity, names: &Query<&Name>, parents: &Qu
     let mut path = Vec::new();
     let mut current = entity;
     loop {
-        if let Ok(name) = names.get(current) {
+        if let Some(name) = names.get(current).ok().filter(|name| !name.is_empty()) {
             path.push(name.as_str().to_owned());
         }
         if current == stop_at {

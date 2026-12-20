@@ -189,7 +189,9 @@ fn points(world: &World, of: Entity) -> Vec<(Entity, &str)> {
         return Vec::new();
     }
     let parts = own_parts(world, of).into_iter().skip(1).filter(|part| world.get::<Mesh3d>(*part).is_none());
-    parts.filter_map(|part| Some((part, world.get::<Name>(part)?.as_str()))).filter(|(_, name)| !name.is_empty()).collect()
+    let named = parts.filter_map(|part| Some((part, world.get::<Name>(part)?.as_str())));
+    // (The node its import settings put over the file's own has none.)
+    named.filter(|(_, name)| !name.is_empty()).collect()
 }
 
 fn find_point(world: &World, of: Entity, name: &str) -> Option<Entity> {

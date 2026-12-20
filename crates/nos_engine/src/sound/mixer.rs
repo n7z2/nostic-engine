@@ -12,12 +12,12 @@ use kira::{
         filter::{FilterBuilder, FilterHandle},
         reverb::{ReverbBuilder, ReverbHandle},
     },
-    sound::static_sound::StaticSoundHandle,
+    sound::{static_sound::StaticSoundHandle, streaming::StreamingSoundHandle, FromFileError},
     track::{SendTrackBuilder, SendTrackHandle, TrackBuilder, TrackHandle},
     AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Tween,
 };
 
-use super::{zone::Acoustics, update_voices, SoundFile, SoundVolumes, Voice};
+use super::{streamed, zone::Acoustics, update_voices, SoundFile, SoundVolumes, Voice};
 use crate::project::{ProjectSettings, ProjectSound};
 
 /// More than this at once can't be told apart.
@@ -51,9 +51,47 @@ pub(super) struct Mixer<B: Backend> {
     acoustics: Acoustics,
 }
 
+/// A sound on its track, however its file is unpacked.
+enum Sounding {
+    Decoded(StaticSoundHandle),
+    Streamed(StreamingSoundHandle<FromFileError>),
+}
+
+/// The same asked of either.
+macro_rules! of_either {
+    ($sounding:expr, $sound:ident => $do:expr) => {
+        match $sounding {
+            Sounding::Decoded($sound) => $do,
+            Sounding::Streamed($sound) => $do,
+        }
+    };
+}
+
+impl Sounding {
+    fn pause(&mut self) {
+        of_either!(self, sound => sound.pause(smooth()))
+    }
+
+    fn resume(&mut self) {
+        of_either!(self, sound => sound.resume(smooth()))
+    }
+
+    fn stop(&mut self) {
+        of_either!(self, sound => sound.stop(smooth()))
+    }
+
+    fn set(&mut self, volume: Decibels, pan: f32, speed: f64) {
+        of_either!(self, sound => {
+            sound.set_volume(volume, smooth());
+            sound.set_panning(pan, smooth());
+            sound.set_playback_rate(speed, smooth());
+        })
+    }
+}
+
 struct Playing {
     round: u32,
-    sound: StaticSoundHandle,
+    sound: Sounding,
     filter: FilterHandle,
     /// Dropping it removes the track, once the sound is done.
     track: TrackHandle,
@@ -137,35 +175,33 @@ pub(super) fn mix<B: Backend>(
         // The game is paused: this stays where it is, and takes no other's place.
         if voices.get(*entity).is_ok_and(|(_, v)| v.waits) {
             if !playing.paused {
-                playing.sound.pause(smooth());
+                playing.sound.pause();
                 playing.paused = true;
             }
             return true;
         }
         let keep = audible.iter().any(|(e, v, _)| e == entity && v.round == playing.round);
         if !keep {
-            playing.sound.stop(smooth());
+            playing.sound.stop();
         }
         keep
     });
 
-    for (entity, voice, SoundFile(data)) in audible {
+    for (entity, voice, file) in audible {
         let heard = voice.heard;
         let group = project.group(&voice.sound.group);
         let reverb = if group.reverb { acoustics.reverb } else { 0.0 };
         // Moved to another group: on again, in that one's track.
         if mixer.playing.get(&entity).is_some_and(|p| p.group != group.name) {
             if let Some(mut moved) = mixer.playing.remove(&entity) {
-                moved.sound.stop(smooth());
+                moved.sound.stop();
             }
         }
         if let Some(playing) = mixer.playing.get_mut(&entity) {
             if std::mem::take(&mut playing.paused) {
-                playing.sound.resume(smooth());
+                playing.sound.resume();
             }
-            playing.sound.set_volume(decibels(heard.gain), smooth());
-            playing.sound.set_panning(heard.pan, smooth());
-            playing.sound.set_playback_rate(f64::from(voice.speed()), smooth());
+            playing.sound.set(decibels(heard.gain), heard.pan, f64::from(voice.speed()));
             playing.filter.set_cutoff(f64::from(heard.cutoff), smooth());
             if playing.reverb != reverb {
                 // Fails only if the voice wasn't made with it, and all are.
@@ -194,17 +230,26 @@ pub(super) fn mix<B: Backend>(
             continue;
         };
         // Not from the beginning if it came back (or changed group) after a while.
-        let mut data = data
-            .volume(decibels(heard.gain))
-            .panning(heard.pan)
-            .playback_rate(f64::from(voice.speed()));
-        if voice.age > 0.1 {
-            data = data.start_position(f64::from(voice.age)).fade_in_tween(smooth());
+        macro_rules! set_up {
+            ($data:expr) => {{
+                let mut data = $data
+                    .volume(decibels(heard.gain))
+                    .panning(heard.pan)
+                    .playback_rate(f64::from(voice.speed()));
+                if voice.age > 0.1 {
+                    data = data.start_position(f64::from(voice.age)).fade_in_tween(smooth());
+                }
+                if voice.sound.seamless() {
+                    data = data.loop_region(..);
+                }
+                data
+            }};
         }
-        if voice.sound.seamless() {
-            data = data.loop_region(..);
-        }
-        if let Ok(sound) = track.play(data) {
+        let sound = match file {
+            SoundFile::Decoded(data) => track.play(set_up!(data)).ok().map(Sounding::Decoded),
+            SoundFile::Packed { bytes, .. } => streamed(bytes).ok().and_then(|data| track.play(set_up!(data)).ok()).map(Sounding::Streamed),
+        };
+        if let Some(sound) = sound {
             mixer.playing.insert(
                 entity,
                 Playing { round: voice.round, sound, filter, track, reverb, group: group.name, paused: false },

@@ -51,7 +51,7 @@ fn file_name(uri: &str) -> String {
 }
 
 /// A `.glb`'s text and its data.
-fn parts_of_glb(file: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(super) fn parts_of_glb(file: &[u8]) -> Option<(&[u8], &[u8])> {
     let rest = file.strip_prefix(b"glTF")?.get(8..)?;
     let chunk = |rest: &'_ [u8]| {
         let length = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
@@ -62,7 +62,7 @@ fn parts_of_glb(file: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((text, chunk(rest).map_or(&[], |(start, end)| &rest[start..end])))
 }
 
-fn glb_of(mut text: Vec<u8>, data: &[u8]) -> Vec<u8> {
+pub(super) fn glb_of(mut text: Vec<u8>, data: &[u8]) -> Vec<u8> {
     text.resize(text.len().next_multiple_of(4), b' ');
     let mut chunks = Vec::with_capacity(text.len() + data.len() + 16);
     for (kind, chunk) in [(JSON, text.as_slice()), (DATA, data)] {

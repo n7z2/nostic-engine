@@ -32,7 +32,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{mipmap::PreparedTextures, texture_layers::pixels, NosMaterial, NosRenderSettings};
+use super::{mipmap::{self, PreparedTextures}, texture_layers::pixels, NosMaterial, NosRenderSettings};
 
 /// A part whose normals point out of its object's crown, worked out as it's drawn
 /// ([`SurfaceLeaves::crown`]).
@@ -224,14 +224,13 @@ pub(crate) fn keep_full(
     mut images: ResMut<Assets<Image>>,
     mut events: EventReader<AssetEvent<Image>>,
     settings: Res<NosRenderSettings>,
+    server: Res<AssetServer>,
     prepared: Res<PreparedTextures>,
     mut full: Local<Full>,
     mut being_prepared: Local<HashSet<AssetId<Image>>>,
 ) {
-    // Prepared (`mipmap::prepare_textures`), maybe after its picture here was
-    // made: that changed nothing it's made from (its own pixels, how it
-    // repeats), so it isn't made again. Its `Modified` events come now or next
-    // frame.
+    // Prepared (`mipmap::prepare_textures`), which its picture here is made after: it
+    // isn't made again for the `Modified` events of that, which come now or next frame.
     being_prepared.extend(prepared.0.iter().copied());
     let mut passed = HashSet::new();
     for event in events.read() {
@@ -255,18 +254,18 @@ pub(crate) fn keep_full(
     let wanted: Vec<(AssetId<NosMaterial>, Handle<Image>)> = materials
         .iter()
         .filter_map(|(id, material)| Some((id, material.full_texture_of.clone()?)))
-        .filter(|(_, source)| settings.mipmaps && images.contains(source))
+        .filter(|(_, source)| images.get(source).is_some_and(|image| !mipmap::is_waiting(source.id(), image, &server) && mipmap::wants_mipmaps(image, &settings)))
         .collect();
     // Those to make, each on a thread of the compute pool, side by side: a
     // level's arrive together.
     let mut to_make: Vec<AssetId<Image>> = wanted.iter().map(|(_, source)| source.id()).filter(|id| !full.0.contains_key(id)).collect();
     to_make.sort_unstable();
     to_make.dedup();
-    let sharp = settings.force_nearest_textures;
+    let settings = &*settings;
     let pictures = ComputeTaskPool::get_or_init(TaskPool::default).scope(|scope| {
         for id in &to_make {
             let source = images.get(*id);
-            scope.spawn(async move { source.and_then(|source| full_picture(source, sharp)) });
+            scope.spawn(async move { source.and_then(|source| full_picture(source, mipmap::is_sharp(source, settings))) });
         }
     });
     let mut new = HashMap::new();
@@ -293,8 +292,7 @@ pub(crate) fn keep_full(
 /// A cut-out picture with smaller copies of which as much is there (half its alpha or
 /// more) as of itself. Their colours are those of what's there, not of the holes
 /// between: these are often black in the file, and would darken it far away.
-/// Sharp up close when textures are (`sharp`, Project Settings > Rendering > Sharp
-/// Textures), as the others ([`super::mipmap::prepare_textures`]).
+/// Sharp up close when the texture itself is (`sharp`, [`super::mipmap::prepare_textures`]).
 fn full_picture(source: &Image, sharp: bool) -> Option<Image> {
     if source.texture_descriptor.dimension != TextureDimension::D2 || source.texture_descriptor.size.depth_or_array_layers != 1 {
         return None;
