@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-20: Session 150, the Apartment's items, inventory and keys (item 35 part 4 of 4)
+
+Item 35 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").
+
+**Done** (game code in `test_level/`, C++)
+- `Pickup` on an object says which `Item` it is; its name is in the prompt. An `Item` now has a description, whether it's
+  kept, and how it's turned when first looked at. The tape is carried as before, and looked at with R
+- Looking at one: its model in the middle, turned and zoomed with the mouse, its name and description, E takes it, R or Esc
+  puts it back (in the editor Esc is Stop, so R there). The game is paused, the thing in the level hidden
+- The inventory (I): nine squares to a page, chosen by mouse, arrows or the walking keys, only the chosen one large and
+  turning; E looks at it, G puts it down in front of the player, or lets it fall where there's nothing under it
+- `Door` has a `key`: "Locked" once tried, "Unlock with Bedroom Key" with it; it stays unlocked. The keypad and the events
+  work as before
+- One screen at a time: the options menu, looking and the inventory only open while the game isn't paused
+- `Hands` also finds a small thing a few centimetres beside the crosshair (`aim_help`)
+- The level: a key on the kitchen counter for the bedroom door (its code 1999 still opens it), an "Inventory" object, the
+  tape's `Pickup`. The key's model is made by `test_level/tools/make_key.py`
+- Engine: `components.get<T>(object)` for C++, which Rust had (C API 54), and where a text's lines are in its box,
+  `widgets.set_text_alignment`, Rust and C++ (C API 55)
+- The options menu has the three new keys, its panels a little narrower and closer together
+
+**Fixed after its review**
+- The left mouse button bound to an action (the options menu allows it) did that action on these screens, on top of
+  turning and clicking: pressing to turn the key took it. There it's only the mouse now, and the labels leave it out.
+  Its test failed before. The wheel can't be bound to an action, so it has no such fault
+- Darker behind both screens, lighter words, descriptions centred
+- The tape's label said how many pixels a centimetre has; now it's a tape's (`make_textures.py`, and the picture in
+  its model). `make_texture_test.py` keeps one Inventory, as it does Hands
+
+**Tests** (Windows `cargo.exe`, full run on the final code): `cargo build` clean;
+`cargo test --workspace --lib --bins --tests --no-fail-fast`: 1133 passed, 0 failed, 1 ignored (engine 493, editor
+414, Apartment's classes 100)
+`editor_speed.rs` failed in the full run before that and 3 times alone, the computer awake: frame 8, as the editor opens,
+took 551 to 671 ms (250 allowed), and once frame 285 255 ms. Other programs were using 60 to 87% of the graphics card
+just after. Compared with the editor from before this part, under the same changing load, runs over 250 ms: first round
+5 of 12 for the old one, 8 of 12 for the new; second round 2 of 9 (under a new file name) and 1 of 9 (its own name) for
+the old one, 2 of 9 for the new. So 8 of 30 against 10 of 21, too few to prove or rule out a difference. All were about
+17 ms once the card was quieter. That it's the card's load and not this change is judged from what this part adds as
+the editor opens (one small model, two classes, a small data file). To run again on a quiet card; it can fail while
+something else uses the card
+New ones drive the C++ classes with the keys and clicks: look (the player neither walks nor turns), put back, take, the tape, a thing without an
+item, an item without its model, each action on the left mouse button, four of the same, eleven over two pages, put down on the floor, let fall, no room, a door
+without its key, with another item, with it and after it, locked again by an event, every pair of screens, changed keys, Stop in the middle.
+In the Apartment as saved (its models can't be read there, so the key is a box of its size): the key taken from the
+counter opens the bedroom, and in another run 1999 at the keypad does
+
+**Checked by eye** (hidden, in `target/s128/i35p4`, on copies of the Apartment with the player and things placed elsewhere)
+- The key on the counter and its prompt; looking at it and at the tape, labels facing the player, turned by a drag; the
+  inventory empty, with one and with twelve; "Locked"; the door opened with the key; a key put down on the counter; the
+  options menu with the new keys, also in a view narrower than 4:3
+- `nos_game` itself at 16:9 and 4:3 with the inventory open, from a copy whose C++ opens it (no flag presses keys there)
+- It showed a description that pushed the squares off the screen, buttons off centre, and a key that had to be hit
+  exactly. All three fixed
+
+**Unverified**
+- By hand: turning and zooming with a real mouse, how it feels, the sounds. On this screen a simulated drag turned the
+  key in a picture; the wheel is only in the Model element's own tests
+- Being caught by the Stalker with things in the inventory: nothing of it touches the inventory, but no test does both
+- Keep Changes (K) on a thing that's in the inventory keeps it hidden and not solid, as it is then
+
+**To try by hand**: Play, go to the kitchen, look at the key on the counter, E, drag it, E to take it. I, then E and G.
+Try the bedroom door without the key (E: Locked), then with it. Take the tape from the table and press R
+
+**Next**: item 36, assets from Blender in the editor
+
+---
+
 ## 2026-12-19: Session 149, a 3D model drawn in a widget (item 35 part 3 of 4)
 
 Part 3 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").

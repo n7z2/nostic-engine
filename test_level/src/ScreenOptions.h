@@ -52,7 +52,8 @@ public:
     std::string controls =
         "FORWARD:Player:Move:0 1 0, BACK:Player:Move:0 -1 0, LEFT:Player:Move:-1 0 0, "
         "RIGHT:Player:Move:1 0 0, RUN:Player:Run, JUMP:Player:Jump, VIEW:Player:SwitchView, "
-        "USE:Hands:Use, FLASHLIGHT:Flashlight:Flashlight, OPTIONS:ScreenOptions:OpenMenu";
+        "USE:Hands:Use, INVENTORY:Inventory:OpenInventory, LOOK AT:Inventory:LookAt, PUT DOWN:Inventory:PutDown, "
+        "FLASHLIGHT:Flashlight:Flashlight, OPTIONS:ScreenOptions:OpenMenu";
     /// The CONTROLS line (its name shown, "JUMP") waiting for a key as play
     /// starts; empty for none. Only with start open.
     std::string start_rebinding;
@@ -104,7 +105,7 @@ private:
 
     void make_menu();
     /// A row of the menu: its name, then what's added to it.
-    nos::Entity add_row(nos::Entity column, const std::string& label);
+    nos::Entity add_row(nos::Entity column, const std::string& label, float label_width = 124.0f);
     nos::Entity add_text(nos::Entity parent, const std::string& text, float size = 16.0f);
     /// A row whose button shows an effect's quality, `clicked` when pressed;
     /// gives the button's text, named `name` + "Quality".

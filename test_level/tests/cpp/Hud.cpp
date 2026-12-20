@@ -24,6 +24,7 @@ public:
         widgets.set_font(title, "", 24.0f);
         widgets.set_colour(title, {1.0f, 0.2f, 0.2f});
         widgets.set_shadow(title, 1.0f, 1.0f);
+        widgets.set_text_alignment(title, nos::Align::End);
 
         menu = widgets.add(root, nos::WidgetType::Column, "Menu");
         widgets.set_anchor(menu, nos::Anchor::Centre);

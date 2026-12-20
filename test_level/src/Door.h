@@ -1,9 +1,15 @@
 #pragma once
 #include <nos/actor.hpp>
 
+#include "Item.h"
+
+class Inventory;
+
 /// Swings open and shut on the event "use" (sent by Hands when the player
 /// presses E on it), away from whoever sent it; also on "open", "close", "lock"
-/// and "unlock". Tagged "Open" while open. Waits while someone or something
+/// and "unlock". Tagged "Open" while open, and "Locked" once someone found it locked,
+/// until it's unlocked. With its `key` in the player's Inventory, "use" unlocks and
+/// opens it, and it stays unlocked. Waits while someone or something
 /// that can be pushed is in its way, instead of swinging through them: a
 /// collision volume it gives itself where it sweeps tells it (triggered by the
 /// game's "Door Sweep" filter: characters and physics objects, not other moving
@@ -16,14 +22,19 @@ public:
     float speed = 140.0f;
     /// Where the hinge is, in metres to the side of the object's position.
     float hinge = 0.5f;
-    /// Doesn't open for the player until it gets the event "unlock".
+    /// Doesn't open for the player until it gets the event "unlock" or they have its key.
     bool locked = false;
+    /// The item that unlocks it (a file of assets/Items/ that's kept). None: only the
+    /// event does.
+    nos::DataRef<Item> key;
     /// Played as it opens: a sound file or folder.
     std::string open_sound;
     /// Played as it shuts: a sound file or folder.
     std::string close_sound;
     /// Played when the player tries it while it's locked: a sound file or folder.
     std::string locked_sound;
+    /// Played when its key unlocks it: a sound file or folder.
+    std::string unlock_sound;
 
     static void fields(nos::Fields<Door>& f) {
         f.add("angle", &Door::angle).units(nos::Unit::Degrees).clamp_min(0).clamp_max(180);
@@ -31,20 +42,28 @@ public:
         // Shown "Hinge Offset", not "Hinge" (Unreal's DisplayName).
         f.add("hinge", &Door::hinge).display_name("Hinge Offset").units(nos::Unit::Metres);
         f.add("locked", &Door::locked);
+        f.add("key", &Door::key);
         f.add("open_sound", &Door::open_sound).asset(nos::AssetKind::Sound);
         f.add("close_sound", &Door::close_sound).asset(nos::AssetKind::Sound);
         f.add("locked_sound", &Door::locked_sound).asset(nos::AssetKind::Sound);
+        f.add("unlock_sound", &Door::unlock_sound).asset(nos::AssetKind::Sound);
     }
 
     void on_begin() override;
     void on_event(const std::string& name, nos::Entity from) override;
     void on_tick(float dt) override;
 
+    /// The player has its key with them, by `inventory` (none: no).
+    bool opens_with(const Inventory* inventory) const;
+
 private:
     // Not in `fields`: only used while playing; the editor doesn't show them.
     bool open = false;
     bool backwards = false;
     bool tagged_open = false;
+    /// Someone tried it while it was locked.
+    bool tried = false;
+    bool tagged_locked = false;
     float current = 0.0f;
     nos::Transform closed;
 

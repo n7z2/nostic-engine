@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 53;
+pub const NOS_API_VERSION: u32 = 55;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -770,6 +770,7 @@ pub struct NosApi {
     pub widgets_set_font: extern "C" fn(Ctx, u64, Text, f32),
     /// X, y, colour.
     pub widgets_set_shadow: extern "C" fn(Ctx, u64, f32, f32, NosColour),
+    pub widgets_set_text_alignment: extern "C" fn(Ctx, u64, u32),
     /// The class's `on_clicked` gets the button when it's clicked; false if it
     /// isn't a button.
     pub widgets_on_clicked: extern "C" fn(Ctx, u64) -> bool,
@@ -1066,6 +1067,9 @@ pub struct NosApi {
     pub data_count: extern "C" fn(Ctx, *const NosClass) -> u32,
     /// The one at `index`, in their paths' order, as `data_get` gives one.
     pub data_at: extern "C" fn(Ctx, *const NosClass, u32, *mut *const c_void, *mut c_char, u32) -> u32,
+    /// The C++ object of the class on an object, its class's table in the last:
+    /// null if it has none, or one of another library than the asking class.
+    pub components_get: extern "C" fn(Ctx, u64, *mut *const NosClass) -> *const c_void,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1355,6 +1359,10 @@ extern "C" fn api_widgets_set_columns(ctx: Ctx, element: u64, columns: u32) {
 }
 extern "C" fn api_widgets_set_font(ctx: Ctx, element: u64, font: Text, size: f32) {
     with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_font(e, text(font), size)));
+}
+extern "C" fn api_widgets_set_text_alignment(ctx: Ctx, element: u64, align: u32) {
+    let Some(align) = Align::from_index(align) else { return };
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_text_alignment(e, align)));
 }
 extern "C" fn api_widgets_set_shadow(ctx: Ctx, element: u64, x: f32, y: f32, colour: NosColour) {
     with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_shadow(e, x, y, colour.into())));
@@ -2133,6 +2141,22 @@ extern "C" fn api_data_at(ctx: Ctx, kind: *const NosClass, index: u32, data: *mu
     })
 }
 
+// components
+extern "C" fn api_components_get(ctx: Ctx, of: u64, its_class: *mut *const NosClass) -> *const c_void {
+    with(ctx, |ctx| {
+        // Only of the same library: another's classes are built apart, and may not
+        // lie in memory as the asking one thinks.
+        let asking = ctx.ecs.get::<CppActor>(ctx.entity).map(|asking| &asking.0.class);
+        let found = entity(of).and_then(|of| ctx.ecs.get::<CppActor>(of));
+        let found = found.filter(|found| asking.is_some_and(|asking| asking.same_library(&found.0.class)));
+        if !its_class.is_null() {
+            // SAFETY: C++ gives room for one pointer at `its_class`.
+            unsafe { *its_class = found.map_or(std::ptr::null(), |found| found.0.class.table) };
+        }
+        found.map_or(std::ptr::null(), |found| found.0.ptr)
+    })
+}
+
 static API: NosApi = NosApi {
     version: NOS_API_VERSION,
     self_entity: api_self_entity,
@@ -2193,6 +2217,7 @@ static API: NosApi = NosApi {
     widgets_set_columns: api_widgets_set_columns,
     widgets_set_font: api_widgets_set_font,
     widgets_set_shadow: api_widgets_set_shadow,
+    widgets_set_text_alignment: api_widgets_set_text_alignment,
     widgets_on_clicked: api_widgets_on_clicked,
     widgets_create_on_panel: api_widgets_create_on_panel,
     widgets_create_on_camera: api_widgets_create_on_camera,
@@ -2395,6 +2420,7 @@ static API: NosApi = NosApi {
     data_get: api_data_get,
     data_count: api_data_count,
     data_at: api_data_at,
+    components_get: api_components_get,
 };
 
 // --- C++ objects in the world ---
@@ -2404,7 +2430,7 @@ static API: NosApi = NosApi {
 #[derive(Clone)]
 pub(crate) struct ClassRef {
     table: *const NosClass,
-    _library: Option<Arc<super::cpp_game::OpenLibrary>>,
+    library: Option<Arc<super::cpp_game::OpenLibrary>>,
 }
 
 // SAFETY: a class table is constant data and functions, kept alive by `library`.
@@ -2418,6 +2444,14 @@ impl ClassRef {
         unsafe { &*self.table }
     }
 
+    /// Both in one game library, or both built into the program.
+    fn same_library(&self, other: &Self) -> bool {
+        match (&self.library, &other.library) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// One C++ object, deleted with its last handle.
@@ -2704,7 +2738,7 @@ impl CppAppExt for App {
         // SAFETY: `entry` is the game's NOS_GAME_CLASSES function, built into
         // the program, whose class tables live as long as it.
         for table in unsafe { class_tables(entry) } {
-            let _ = add_class(self.world_mut(), ClassRef { table, _library: None });
+            let _ = add_class(self.world_mut(), ClassRef { table, library: None });
         }
         self
     }
@@ -2779,7 +2813,7 @@ pub(crate) fn add_library(world: &mut World, game: &CppGameLibrary) -> Added {
     let tables = unsafe { class_tables(code.entry) };
     let mut added = Added::default();
     for table in tables {
-        let class = ClassRef { table, _library: Some(code.library.clone()) };
+        let class = ClassRef { table, library: Some(code.library.clone()) };
         let data = class.get().data;
         match add_class(world, class) {
             Ok(name) if data => added.data.push(name),

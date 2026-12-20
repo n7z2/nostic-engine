@@ -560,6 +560,14 @@ impl WidgetsGroup<'_, '_> {
         element::set_shadow(self.ctx.ecs, element, x, y, colour);
     }
 
+    /// Where the lines of a text are in a box wider than they are (`set_size`, or
+    /// words that wrap): at its start, centred, at its end, or with both sides
+    /// straight (`Align::Fill`). `set_alignment` places the box itself. Unreal:
+    /// `UTextBlock::SetJustification`.
+    pub fn set_text_alignment(self, element: Entity, align: Align) {
+        element::set_text_alignment(self.ctx.ecs, element, align);
+    }
+
     /// Calls `function` of this actor, with the button, each time `button` is
     /// clicked: `ctx.widgets().on_clicked(ok, Self::pressed)`. One function per
     /// button and actor: another replaces it. Until the button or the actor

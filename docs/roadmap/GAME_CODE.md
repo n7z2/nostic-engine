@@ -394,12 +394,17 @@ dragging in the Scene list) isn't among them: it's a setting of the level's obje
   - drawn only while it's seen and something in it changed; goes with its element. Measured:
     20 of 200 by 200 pixels cost 6 to 7 ms a frame spinning, 2 at most still
   - used by part 4; so far the tape's model in a test of the Apartment's
-- [ ] 4. The Apartment, in C++ only: items from data assets, looking at one turned by the
+- [x] 4. The Apartment, in C++ only: items from data assets, looking at one turned by the
   mouse, the inventory, keys for locked doors. It also gives part 1's functions their
   use in the Apartment itself, so far only in its tests (rule 4): `rendering.set_visible`
   for an item that's put away in the inventory or being looked at (hidden with what's
   attached, still there to be put back), `physics.set_simulating` for one that's let go of
   where there's nothing to put it on, or that stands still until it's taken
+  - `Pickup` says which `Item` an object is; `Inventory` has both screens; `Door` a `key`
+  - for game code, in C++ (C API 54; Rust had it): another object's class,
+    `components.get<T>`, to read what it says about itself
+  - for game code, in Rust and C++ (C API 55): where a text's lines are in its box,
+    `widgets.set_text_alignment`
 
 Later, found in part 1:
 - [ ] Characters can't be attached (onto a moving platform or a horse): their own movement
@@ -418,6 +423,15 @@ Later, found in part 2:
       yet; both would get them at once (`FieldKind`)
 - [ ] A kind built on another kind (a Key that's an Item too, asked for by `all<Item>`)
 - [ ] Models, pictures and sounds a data asset names aren't loaded ahead of their first use
+
+Later, found in part 4:
+- [ ] No function scrolls a scroll box from code, so a list chosen from with keys can't
+      follow the choice: the inventory has pages instead
+- [ ] A hidden element keeps its room (Unreal's Hidden); none is hidden without it
+      (Unreal's Collapsed)
+- [ ] What game code attached to an item stays solid when the item is taken or held:
+      `physics.set_collision_enabled` covers the object alone, `rendering.set_visible` what's
+      attached to it too
 
 Later, found in part 3:
 - [ ] Other things than a model's file in a widget's scene: a prefab, a shape, several

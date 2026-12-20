@@ -1,68 +1,110 @@
 #include "Hands.h"
 
-#include <algorithm>
+#include "Door.h"
+#include "Inventory.h"
+#include "Pickup.h"
 
 void Hands::on_begin() {
     // E is an action, "Use", its key the project's (the mapping context
     // "Hands"): what reads it doesn't change when the key does.
     make_widget();
     shown.clear();
+    look_shown.clear();
     held = nos::Entity();
     pressing = false;
 }
 
 void Hands::make_widget() {
     const nos::Colour bone{0.92f, 0.92f, 0.88f};
-    nos::Entity root = widgets.create_on_screen();
-    nos::Entity crosshair = widgets.add(root, nos::WidgetType::Image, "Crosshair");
+    shown_root = widgets.add(widgets.create_on_screen(), nos::WidgetType::Canvas, "Hands");
+    widgets.set_anchor(shown_root, nos::Anchor::Stretch);
+    nos::Entity crosshair = widgets.add(shown_root, nos::WidgetType::Image, "Crosshair");
     widgets.set_anchor(crosshair, nos::Anchor::Centre);
     widgets.set_size(crosshair, crosshair_size, crosshair_size);
     widgets.set_colour(crosshair, {bone.r, bone.g, bone.b, 0.6f});
-    prompt_text = widgets.add(root, nos::WidgetType::Text, "Prompt");
-    widgets.set_anchor(prompt_text, nos::Anchor::Centre);
-    widgets.set_position(prompt_text, 0.0f, 56.0f);
-    widgets.set_font(prompt_text, "", prompt_size);
-    widgets.set_colour(prompt_text, bone);
-    widgets.set_shadow(prompt_text, 2.0f, 2.0f);
+    auto add_text = [&](const std::string& name, float down, float size) {
+        nos::Entity text = widgets.add(shown_root, nos::WidgetType::Text, name);
+        widgets.set_anchor(text, nos::Anchor::Centre);
+        widgets.set_position(text, 0.0f, down);
+        widgets.set_font(text, "", size);
+        widgets.set_colour(text, bone);
+        widgets.set_shadow(text, 2.0f, 2.0f);
+        return text;
+    };
+    prompt_text = add_text("Prompt", 56.0f, prompt_size);
+    look_text = add_text("Look Prompt", 56.0f + prompt_size * 1.3f, prompt_size * 0.75f);
 }
 
 void Hands::on_tick(float) {
+    // Nothing over a screen that has the game paused, and nothing done.
+    bool waits = world.is_paused();
+    widgets.set_visible(shown_root, !waits);
+    if (waits) return;
     if (held && !transform.get_of(held)) held = nos::Entity();  // removed by something else
+    const Pickup* holding = held ? components.get<Pickup>(held) : nullptr;
+    bool can_look = holding && holding->item;
+    show_look_prompt(can_look);
+    if (can_look && input.action_started("LookAt")) {
+        events.send(held, "look");
+        return;
+    }
     if (use_panels()) {
-        show_prompt("");
+        show_prompt({});
         return;
     }
     std::optional<nos::Hit> hit = look_at();
-    std::string prompt = prompt_for(hit);
+    Prompt prompt = prompt_for(hit);
     show_prompt(prompt);
-    if (prompt.empty() || !input.action_started("Use")) {
+    if (prompt.words.empty() || !input.action_started("Use")) {
         return;
     }
-    if (held) put_down();
-    else if (tags.has(hit->object, "Pickup")) pick_up(hit->object);
-    else events.send(hit->object, "use");
+    if (held) {
+        put_down();
+    } else if (tags.has(hit->object, "Pickup")) {
+        const Pickup* pickup = components.get<Pickup>(hit->object);
+        if (pickup && pickup->item && pickup->item->kept) events.send(hit->object, "look");
+        else pick_up(hit->object);
+    } else {
+        events.send(hit->object, "use");
+    }
 }
 
-void Hands::view_line(nos::Vec3& start, nos::Vec3& end) {
-    // Along the player's view. In third person the view is behind the player,
-    // looking at its head, so the reach counts from where the view's line passes
-    // the player (in first person that's the view itself).
-    nos::Transform view = camera.view_point();
-    nos::Vec3 ahead = view.forward();
-    start = view.translation;
-    float flat = ahead.x * ahead.x + ahead.z * ahead.z;
-    if (auto at = transform.location_of(world.player_pawn()); at && flat > 1e-4f) {
-        nos::Vec3 away = *at - view.translation;
-        start += ahead * std::max(0.0f, (away.x * ahead.x + away.z * ahead.z) / flat);
-    }
-    end = start + ahead * reach;
+void Hands::reach_line(nos::Vec3& start, nos::Vec3& end) {
+    placing::ViewLine line = placing::view_line(camera, transform, world.player_pawn());
+    start = line.start;
+    end = line.start + line.ahead * reach;
 }
 
 std::optional<nos::Hit> Hands::look_at() {
     nos::Vec3 start, end;
-    view_line(start, end);
+    reach_line(start, end);
     // The player is left out; a held thing doesn't collide, so the ray goes past it.
-    return physics.cast_ray(start, end, {world.player_pawn()});
+    std::optional<nos::Hit> hit = physics.cast_ray(start, end, {world.player_pawn()});
+    if (!hit || held) return hit;
+    for (const char* used : {"Pickup", "Door", "Usable"}) {
+        if (tags.has(hit->object, used)) return hit;
+    }
+    if (nos::Entity near = pickup_near(hit->point, start)) hit->object = near;
+    return hit;
+}
+
+nos::Entity Hands::pickup_near(nos::Vec3 point, nos::Vec3 start) {
+    nos::Entity nearest;
+    float nearest_by = 0.0f;
+    if (aim_help <= 0.0f) return nearest;
+    for (nos::Entity thing : physics.overlap_box(point, nos::Vec3(aim_help, aim_help, aim_help))) {
+        auto bounds = transform.bounds_of(thing);
+        if (!bounds || !tags.has(thing, "Pickup")) continue;
+        // Not through a thin wall or table top.
+        auto between = physics.cast_ray(start, bounds->center, {world.player_pawn()});
+        if (between && between->object != thing) continue;
+        float by = (bounds->center - point).length();
+        if (!nearest || by < nearest_by) {
+            nearest = thing;
+            nearest_by = by;
+        }
+    }
+    return nearest;
 }
 
 bool Hands::use_panels() {
@@ -73,7 +115,7 @@ bool Hands::use_panels() {
     }
     if (held) return false;  // hands full
     nos::Vec3 start, end;
-    view_line(start, end);
+    reach_line(start, end);
     if (!widgets.aim_pointer(start, end, {world.player_pawn()})) return false;
     if (input.action_started("Use")) {
         widgets.press_pointer();
@@ -82,44 +124,61 @@ bool Hands::use_panels() {
     return true;
 }
 
-std::string Hands::prompt_for(const std::optional<nos::Hit>& hit) {
-    if (!hit) return "";
+Hands::Prompt Hands::prompt_for(const std::optional<nos::Hit>& hit) {
+    if (!hit) return {};
     if (held) {
         // Only on something facing up (a table, the floor) with room for it.
-        return hit->normal.y > 0.7f && room_on(*hit) ? "Put down" : "";
+        auto room = placing::room_on(physics, *hit, lying, held, put_down_lift);
+        if (!room) return {};
+        put_down_at = *room;
+        return {"Put down"};
     }
-    if (tags.has(hit->object, "Pickup")) return "Pick up";
-    if (tags.has(hit->object, "Door")) return tags.has(hit->object, "Open") ? "Close" : "Open";
-    if (tags.has(hit->object, "Usable")) return "Use";
-    return "";
+    if (tags.has(hit->object, "Pickup")) {
+        const Pickup* pickup = components.get<Pickup>(hit->object);
+        if (!pickup || !pickup->item) return {"Pick up"};
+        return {(pickup->item->kept ? "Take " : "Pick up ") + pickup->item->name};
+    }
+    if (tags.has(hit->object, "Door")) return prompt_for_door(hit->object);
+    if (tags.has(hit->object, "Usable")) return {"Use"};
+    return {};
 }
 
-void Hands::show_prompt(const std::string& prompt) {
-    // The key shown is the one bound to Use now, so it follows a rebinding.
-    std::string text;
-    if (!prompt.empty()) {
-        std::vector<std::string> keys = input.keys_for_action("Use");
-        text = keys.empty() ? prompt : "[" + keys.front() + "] " + prompt;
-    }
+Hands::Prompt Hands::prompt_for_door(nos::Entity door) {
+    if (tags.has(door, "Open")) return {"Close"};
+    if (!tags.has(door, "Locked")) return {"Open"};
+    const Door* locked = components.get<Door>(door);
+    const Inventory* inventory = components.get<Inventory>(world.first_with_tag("Inventory"));
+    if (locked && locked->opens_with(inventory)) return {"Unlock with " + locked->key->name};
+    return {"Locked", false};
+}
+
+std::string Hands::with_key(const std::string& action, const std::string& words) {
+    std::vector<std::string> keys = input.keys_for_action(action);
+    return keys.empty() ? words : "[" + keys.front() + "] " + words;
+}
+
+void Hands::show_prompt(const Prompt& prompt) {
+    std::string text = prompt.words;
+    if (!text.empty() && prompt.with_key) text = with_key("Use", text);
     if (text == shown) return;
     shown = text;
     widgets.set_text(prompt_text, text);
 }
 
+void Hands::show_look_prompt(bool can_look) {
+    std::string text;
+    if (can_look && !input.keys_for_action("LookAt").empty()) text = with_key("LookAt", "Look at");
+    if (text == look_shown) return;
+    look_shown = text;
+    widgets.set_text(look_text, text);
+}
+
 void Hands::pick_up(nos::Entity thing) {
-    auto at = transform.get_of(thing);
     nos::Entity view = camera.object();
-    if (!at || !view) return;
+    if (!transform.get_of(thing) || !view) return;
     held = thing;
-    rest_rotation = at->rotation;
     // Its size as it lies, to find room for it when it's put down.
-    if (auto bounds = transform.bounds_of(thing)) {
-        rest_middle = bounds->center - at->translation;
-        rest_half_size = bounds->half_size;
-    } else {
-        rest_middle = nos::Vec3();
-        rest_half_size = nos::Vec3(0.05f, 0.05f, 0.05f);
-    }
+    lying = placing::lying_now(transform, thing);
     // Not colliding while carried: the player doesn't bump into it, rays miss it.
     physics.set_collision_enabled(thing, false);
     // Held below the middle of the view, turned the way it was and as big.
@@ -129,19 +188,11 @@ void Hands::pick_up(nos::Entity thing) {
     sound.play(pick_up_sound);
 }
 
-bool Hands::room_on(const nos::Hit& on) {
-    // Its bottom just above the surface, then nothing solid where it would be;
-    // a little smaller, so it can touch what's next to it.
-    nos::Vec3 middle = on.point + nos::Vec3(0.0f, put_down_lift + rest_half_size.y, 0.0f);
-    put_down_at = middle - rest_middle;
-    return physics.overlap_box(middle, rest_half_size * 0.9f, nos::Quat(), {held}).empty();
-}
-
 void Hands::put_down() {
     transform.detach(held);
     if (auto at = transform.get_of(held)) {
         at->translation = put_down_at;
-        at->rotation = rest_rotation;
+        at->rotation = lying.rotation;
         transform.set_of(held, *at);
     }
     physics.set_collision_enabled(held, true);

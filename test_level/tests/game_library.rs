@@ -41,8 +41,8 @@ fn the_apartment_is_a_library_of_its_own() {
     let game = load_cpp_game_library(&cpp_game_file("Apartment")).unwrap();
     assert!(game.file.ends_with("Binaries/Apartment.dll"), "{}", game.file.display());
     let expected = [
-        "Camcorder", "CctvOverlay", "Door", "EventZone", "Flashlight", "Hands", "Keypad", "NightPassing", "Notice",
-        "PlayerCharacter", "RoomSwitch", "ScreenOptions", "Stalker",
+        "Camcorder", "CctvOverlay", "Door", "EventZone", "Flashlight", "Hands", "Inventory", "Keypad", "NightPassing",
+        "Notice", "Pickup", "PlayerCharacter", "RoomSwitch", "ScreenOptions", "Stalker",
     ];
     assert_eq!(game.classes, expected);
     assert_eq!(game.data_kinds, ["Item"], "its kinds of data, not classes");
@@ -64,7 +64,7 @@ fn the_apartment_is_a_library_of_its_own() {
 }
 
 /// The Apartment's data assets: each of a kind its C++ has, every field one of
-/// that kind's, every file it names there.
+/// that kind's, every file it names there, and something to show in the inventory.
 #[test]
 fn the_apartments_data_assets_are_whole() {
     open_the_apartment();
@@ -73,22 +73,29 @@ fn the_apartments_data_assets_are_whole() {
     let folder = nos_engine::asset_root().join("Items");
     let mut names = Vec::new();
     for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-        let mut asset = DataAsset::load(&entry.path()).unwrap();
+        // Their models can be beside them.
+        if !entry.file_name().to_string_lossy().ends_with(".data.ron") {
+            continue;
+        }
+        let asset = DataAsset::load(&entry.path()).unwrap();
         let fields = &kinds[&asset.kind].fields;
         assert!(asset.fields.iter().all(|(name, value)| fields.fits(name, value)), "{asset:?}");
-        for field in ["picture", "model"] {
-            let path: String = asset.fields[field].clone().into_rust().unwrap();
+        let text = |field: &str| asset.fields.get(field).map(|value| value.clone().into_rust::<String>().unwrap());
+        let shown: Vec<String> = ["picture", "model"].into_iter().filter_map(text).collect();
+        assert!(!shown.is_empty(), "{asset:?} has neither a picture nor a model");
+        for path in shown {
             assert!(nos_engine::asset_root().join(&path).is_file(), "{path}");
         }
+        names.push(text("name").unwrap());
         // Saved by the engine, the file is as it was.
         let copy = std::env::temp_dir().join(format!("nos_item_{}.data.ron", std::process::id()));
         asset.save(&copy).unwrap();
         let lines = |path: &Path| std::fs::read_to_string(path).unwrap().replace("\r\n", "\n").trim_end().to_owned();
         assert_eq!(lines(&copy), lines(&entry.path()));
         let _ = std::fs::remove_file(copy);
-        names.push(asset.texts_mut().nth(1).unwrap().clone());
     }
-    assert_eq!(names, ["Video Tape"]);
+    names.sort();
+    assert_eq!(names, ["Bedroom Key", "Video Tape"]);
 }
 
 /// Edited as the editor does it, only what's changed is written in the tape's file.

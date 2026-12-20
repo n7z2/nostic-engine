@@ -361,6 +361,8 @@ pub struct TextLook {
     /// How thick the outline is, in design pixels (at least one picture pixel).
     pub outline_size: f32,
     pub shadow: Option<Shadow>,
+    /// Where each line of it starts, in a box wider than it.
+    pub align: Align,
 }
 
 impl Default for TextLook {
@@ -373,6 +375,7 @@ impl Default for TextLook {
             outline: None,
             outline_size: 1.0,
             shadow: None,
+            align: Align::Start,
         }
     }
 }

@@ -889,6 +889,16 @@ pub(crate) fn set_shadow(world: &mut World, element: Entity, x: f32, y: f32, col
     });
 }
 
+pub(crate) fn set_text_alignment(world: &mut World, element: Entity, align: Align) {
+    edit(world, element, "set_text_alignment", |e| match &mut e.kind {
+        ElementKind::Text(look) => {
+            look.align = align;
+            true
+        }
+        _ => false,
+    });
+}
+
 /// `owner`'s `callback` (none for C++) is called when `button` is clicked,
 /// instead of any it had for it. False if `button` isn't a button made from code.
 pub(crate) fn bind_click(world: &mut World, button: Entity, owner: Entity, callback: Option<Callback>) -> bool {
@@ -1301,6 +1311,13 @@ mod tests {
         let ElementKind::Button(look) = kind(&app, ok) else { panic!() };
         assert_eq!((look.normal, look.hovered, look.pressed), (rgba(normal), rgba(hovered), rgba(pressed)));
         assert_eq!((look.edge_width, look.corners), (0.0, 3.0));
+
+        // Its lines centred, the outline's copies with them; nothing on a button.
+        set_text_alignment(app.world_mut(), text, Align::Centre);
+        let before = kind(&app, ok);
+        set_text_alignment(app.world_mut(), ok, Align::End);
+        assert_eq!(kind(&app, ok), before);
+        assert!(matches!(kind(&app, text), ElementKind::Text(look) if look.align == Align::Centre));
 
         // The outline is drawn as copies behind, two design pixels off at 1080 lines.
         screen(&mut app);

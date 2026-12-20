@@ -1,0 +1,9 @@
+(
+    kind: "Item",
+    fields: {
+        "description": "A door key on a worn plastic tag. Somebody wrote the room on it.",
+        "kept": true,
+        "model": "Items/bedroom_key.glb",
+        "name": "Bedroom Key",
+    },
+)

@@ -6,10 +6,12 @@
 #include "EventZone.h"
 #include "Flashlight.h"
 #include "Hands.h"
+#include "Inventory.h"
 #include "Item.h"
 #include "Keypad.h"
 #include "NightPassing.h"
 #include "Notice.h"
+#include "Pickup.h"
 #include "PlayerCharacter.h"
 #include "RoomSwitch.h"
 #include "ScreenOptions.h"
@@ -25,9 +27,11 @@ NOS_GAME_CLASSES(
     NOS_CLASS(EventZone),
     NOS_CLASS(Flashlight),
     NOS_CLASS(Hands),
+    NOS_CLASS(Inventory),
     NOS_CLASS(Keypad),
     NOS_CLASS(NightPassing),
     NOS_CLASS(Notice),
+    NOS_CLASS(Pickup),
     NOS_CLASS(PlayerCharacter),
     NOS_CLASS(RoomSwitch),
     NOS_CLASS(ScreenOptions),

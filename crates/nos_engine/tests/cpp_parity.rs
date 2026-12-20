@@ -9,8 +9,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 /// Rust functions with no C++ method of the same name, and why.
 const RUST_ONLY: &[(&str, &str, &str)] = &[
-    ("ComponentsGroup", "get", "generic over a Rust component; C++ gets a named function per job (movement.max_walk_speed_of)"),
-    ("ComponentsGroup", "get_mut", "the same"),
+    ("ComponentsGroup", "get_mut", "C++ reads another object's class (components.get) and changes it by an event; an engine component by a named function (movement.set_max_walk_speed_of)"),
 ];
 
 fn root() -> &'static Path {
@@ -172,7 +171,7 @@ fn fingerprint(text: &str) -> u64 {
 fn what_a_game_library_shares_is_pinned_to_the_api_version() {
     let shared = fingerprint(&shared_text(&read("include/nos/engine.h")));
     let version = nos_engine::actor::cpp::NOS_API_VERSION;
-    let pinned = (53, 0x032c_ae45_af6e_4a7d);
+    let pinned = (55, 0x1942_4402_76ce_df9c);
     // The fingerprint takes in the version's own line, so it's read after the
     // version went up.
     assert!(

@@ -142,10 +142,10 @@ def metal(colour):
     return Image.fromarray(np.clip(data, 0, 255).astype(np.uint8))
 
 
-def vhs_tape(density):
+def vhs_tape(density, last_line="Tape 3 of 9,  SP,  180 min"):
     """The front of a cassette (18.8 x 10.3 cm) above a 2.5 cm strip for its
     sides, at `density` pixels per cm. Drawn large and scaled down, so every
-    density shows the same tape."""
+    density shows the same tape. `last_line` is written at the label's bottom."""
     big = 60
     image = Image.new("RGB", (int(18.8 * big), int(12.8 * big)), (22, 22, 25))
     draw = ImageDraw.Draw(image)
@@ -173,7 +173,7 @@ def vhs_tape(density):
     text(6.0, 4.55, "14 NOV 98  02:47", 0.8, ink)
     text(6.0, 5.8, "DO NOT WATCH", 0.85, (150, 26, 26))
     text(6.0, 7.1, "Property of Alder St. Security", 0.42, (70, 66, 58))
-    text(6.0, 7.8, f"texture: {density} px per cm", 0.55, (70, 66, 58))
+    text(6.0, 7.8, last_line, 0.55, (70, 66, 58))
     size = (round(18.8 * density), round(12.8 * density))
     return image.resize(size, Image.LANCZOS)
 

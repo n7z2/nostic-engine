@@ -920,8 +920,10 @@
                     "close_sound": "Sounds/Doors/Close",
                     "locked": true,
                     "hinge": 0.49,
+                    "key": "Items/Bedroom Key.data.ron",
                     "locked_sound": "Sounds/Doors/door_locked.wav",
                     "open_sound": "Sounds/Doors/Open",
+                    "unlock_sound": "Sounds/Doors/door_unlock.wav",
                 },
             )),
             tags: ["Door"],
@@ -1942,6 +1944,25 @@
             )),
         ),
         (
+            name: "Inventory",
+            folder: "Characters",
+            transform: (
+                translation: (-3.2, 0.0, 4.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "Inventory",
+            )),
+        ),
+        (
             name: "Flashlight",
             folder: "Characters",
             transform: (
@@ -1979,8 +2000,42 @@
             flicker: false,
             physics: None,
             footsteps: "",
-            actor: None,
+            actor: Some((
+                class: "Pickup",
+                fields: {
+                    "item": "Items/Video Tape.data.ron",
+                },
+            )),
             tags: ["Pickup", "Item.Tape"],
+        ),
+        (
+            name: "Bedroom Key",
+            folder: "Kitchen",
+            transform: (
+                translation: (-2.75, 0.934, -4.5),
+                rotation: (-0.698401, 0.110616, 0.110616, 0.698401),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Model(
+                path: "Items/bedroom_key.glb",
+                animated: false,
+                autoplay: None,
+            ),
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: Some((
+                mass: 0.1,
+            )),
+            footsteps: "",
+            actor: Some((
+                class: "Pickup",
+                fields: {
+                    "item": "Items/Bedroom Key.data.ron",
+                },
+            )),
+            tags: ["Pickup", "Item.Key"],
         ),
         (
             name: "Fill Light Living",

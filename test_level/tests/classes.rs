@@ -9,6 +9,8 @@ use nos_engine::{
     testing::{check_sounds, floor, key, player_camera, run, solid, stop},
 };
 
+mod items;
+
 /// A test app with the Apartment's classes and its project settings (its keys:
 /// Project Settings > Input in `project.ron`), as the game starts.
 fn game_app<M>(plugins: impl bevy::app::Plugins<M>) -> App {
@@ -450,8 +452,8 @@ fn apartment_doors_and_things_have_tags() {
     };
     assert_eq!(tagged("Door"), ["Bedroom Door", "Storage Door"]);
     assert_eq!(tagged("Keypad"), ["Bedroom Keypad"]);
-    assert_eq!(tagged("Pickup"), ["Tape"]);
-    assert_eq!(tagged("Item"), ["Tape"]);
+    assert_eq!(tagged("Pickup"), ["Tape", "Bedroom Key"]);
+    assert_eq!(tagged("Item"), ["Tape", "Bedroom Key"]);
 }
 
 #[test]
@@ -986,6 +988,8 @@ extern "C" {
     fn model_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/PauseProbe.cpp.
     fn pause_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// Built from `cpp/ClassReader.cpp`.
+    fn class_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -1345,6 +1349,7 @@ fn cpp_widgets_are_made_changed_and_clicked_from_code() {
         size: 24.0,
         colour: [1.0, 0.2, 0.2, 1.0],
         shadow: Some(Shadow { offset: [1.0, 1.0], colour: [0.0, 0.0, 0.0, 0.8] }),
+        align: Align::End,
         ..TextLook::default()
     };
     assert_eq!(text.kind, ElementKind::Text(look));
@@ -1522,6 +1527,24 @@ fn look_of(element: &nos_engine::widget::Element) -> nos_engine::widget::TextLoo
         nos_engine::widget::ElementKind::Text(look) => look.clone(),
         other => panic!("not text: {other:?}"),
     }
+}
+
+/// `components.get`: an object's class read by another's, as it is or as what it's
+/// built on; nothing for what has none or one of another library.
+#[test]
+fn cpp_classes_read_each_other() {
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(class_reader_test_classes);
+    let empty = |name: &str| LevelObjectData::new(name, Transform::IDENTITY, ObjectKind::Empty);
+    let fields = [("of", "\"Sign\""), ("plain", "\"Plain\""), ("foreign", "\"Door\"")];
+    let reader = spawn_object(app.world_mut(), &empty("Reader").with_actor(actor("ClassReader", &fields)));
+    spawn_object(app.world_mut(), &empty("Sign").with_actor(actor("Labelled", &[("words", "\"Keep out\"")])));
+    spawn_object(app.world_mut(), &empty("Plain"));
+    // Of the Apartment's library; the reader's class is built into this program.
+    spawn_object(app.world_mut(), &door(&[]));
+    run(&mut app, 0.2);
+    let tags = app.world().get::<nos_engine::level::Tags>(reader).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Read Keep out 8", "AsLabel", "NotReader", "NoClass", "Gone", "Foreign", "NoEngine"]);
 }
 
 #[test]
@@ -2567,7 +2590,7 @@ fn every_game_class_has_editable_fields() {
     let registry = app.world().resource::<ActorRegistry>();
     let door = &registry.0["Door"].defaults;
     let names: Vec<_> = door.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["angle", "close_sound", "hinge", "locked", "locked_sound", "open_sound", "speed"]);
+    assert_eq!(names, ["angle", "close_sound", "hinge", "key", "locked", "locked_sound", "open_sound", "speed", "unlock_sound"]);
     assert!(registry.0.values().all(|class| !class.defaults.is_empty()));
 }
 

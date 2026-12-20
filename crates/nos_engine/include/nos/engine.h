@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 53
+#define NOS_API_VERSION 55
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -449,6 +449,8 @@ struct NosApi {
     void (*widgets_set_font)(void*, NosEntity element, const char* font, float size);
     /* Alpha 0 takes it away. */
     void (*widgets_set_shadow)(void*, NosEntity element, float x, float y, NosColour colour);
+    /* NOS_ALIGN_*: where a text's lines are in a box wider than they are. */
+    void (*widgets_set_text_alignment)(void*, NosEntity element, uint32_t align);
     /* The class's on_clicked gets the button each time it's clicked; false if
        it isn't a button. */
     bool (*widgets_on_clicked)(void*, NosEntity button);
@@ -961,6 +963,12 @@ struct NosApi {
        path, as data_get gives one. Unreal: GetPrimaryAssetIdList. */
     uint32_t (*data_count)(void*, const struct NosClass* kind);
     uint32_t (*data_at)(void*, const struct NosClass* kind, uint32_t index, const void** data, char* path, uint32_t size);
+
+    /* The C++ object of the class on the level object `of`, and that class's
+       table in `its_class`: NULL if it has none, or its class isn't of the same
+       library as the asking one. Good until the event that asks ends. Unreal:
+       FindComponentByClass, Cast. */
+    const void* (*components_get)(void*, NosEntity of, const struct NosClass** its_class);
 };
 
 /* A class, or (data) a kind of data: a struct of values, whose events are never

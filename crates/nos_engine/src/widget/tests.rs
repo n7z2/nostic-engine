@@ -145,6 +145,33 @@ fn outlined_text_has_copies_behind() {
     assert_eq!(texts.iter(app.world()).count(), 9);
 }
 
+#[test]
+fn a_texts_lines_are_placed_in_its_box() {
+    for (align, justify) in [
+        (Align::Start, JustifyText::Left),
+        (Align::Centre, JustifyText::Center),
+        (Align::End, JustifyText::Right),
+        (Align::Fill, JustifyText::Justified),
+    ] {
+        for outline in [None, Some([0.0, 0.0, 0.0, 1.0])] {
+            let look = TextLook { outline, align, ..TextLook::new("DO NOT WATCH") };
+            let root = Element::new("Words", ElementKind::Text(look)).with_layout(Layout::sized(60.0, 40.0));
+            let (mut app, camera) = app(480);
+            app.world_mut().spawn(ShownWidget { widget: Widget { root, ..default() }, camera });
+            app.update();
+            let mut texts = app.world_mut().query::<(&TextLayout, &Node)>();
+            let texts: Vec<_> = texts.iter(app.world()).collect();
+            assert_eq!(texts.len(), if outline.is_some() { 9 } else { 1 });
+            for (text, node) in texts {
+                assert_eq!(text.justify, justify);
+                // Outlined, the copies fill the box, or there'd be nothing to centre them in.
+                let fills = node.justify_self == JustifySelf::Stretch;
+                assert!(outline.is_none() || fills == (align != Align::Start), "{align:?}: {:?}", node.justify_self);
+            }
+        }
+    }
+}
+
 // --- Part 2: grid, scroll box and controls ---
 
 fn controls() -> Widget {

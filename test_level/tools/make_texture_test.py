@@ -38,8 +38,8 @@ def make_level():
     for i, density in enumerate(DENSITIES):
         for source in objects + [tape, lamp]:
             x, y, z = map(float, position.search(source).groups())
-            # One player, and one Hands (the player's E) and Flashlight, each on its own object.
-            once = 'kind: Player' in source or 'class: "Hands"' in source or 'class: "Flashlight"' in source
+            # One player, and one Hands (the player's E), Inventory and Flashlight, each on its own object.
+            once = 'kind: Player' in source or any(f'class: "{c}"' in source for c in ("Hands", "Inventory", "Flashlight"))
             # No time going by: its light and window have other names here.
             night = 'class: "NightPassing"' in source
             if x > 1.05 or "kind: Sound" in source or night or (i > 0 and once):
@@ -61,7 +61,7 @@ def make_level():
 def main():
     for density in DENSITIES:
         (OUT / str(density)).mkdir(parents=True, exist_ok=True)
-        vhs_tape(density).save(OUT / str(density) / "vhs_tape.png")
+        vhs_tape(density, f"texture: {density} px per cm").save(OUT / str(density) / "vhs_tape.png")
         leaf(density).save(OUT / str(density) / "leaf.png")
     for name, draw in TEXTURES.items():
         master = draw()

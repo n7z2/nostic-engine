@@ -41,6 +41,8 @@ void ScreenOptions::on_tick(float) {
         show_keys();
         return;
     }
+    // Not over another screen that has the game paused (the Inventory's).
+    if (world.is_paused()) return;
     if (input.action_started("OpenMenu")) {
         open_menu();
         return;
@@ -63,24 +65,25 @@ nos::Entity ScreenOptions::add_text(nos::Entity parent, const std::string& text,
     return words;
 }
 
-nos::Entity ScreenOptions::add_row(nos::Entity column, const std::string& label) {
+nos::Entity ScreenOptions::add_row(nos::Entity column, const std::string& label, float label_width) {
     nos::Entity row = widgets.add(column, nos::WidgetType::Row, label + " Row");
     widgets.set_gap(row, 8.0f, 0.0f);
     widgets.set_alignment(row, nos::Align::Fill, nos::Align::Start);
     nos::Entity name = add_text(row, label);
-    widgets.set_size(name, 124.0f, 0.0f);
+    widgets.set_size(name, label_width, 0.0f);
     widgets.set_alignment(name, nos::Align::Start, nos::Align::Centre);
     return row;
 }
 
 void ScreenOptions::make_menu() {
     // Dark panels at the left, over everything else on the screen: the
-    // options, and CONTROLS beside them, their tops in line.
+    // options, and CONTROLS beside them, their tops in line. Together no wider than a
+    // picture that's a little narrower than 4:3.
     nos::Entity root = widgets.create_on_screen(10);
     nos::Entity panels = widgets.add(root, nos::WidgetType::Row, "Panels");
     widgets.set_anchor(panels, nos::Anchor::Left);
-    widgets.set_position(panels, 24.0f, 0.0f);
-    widgets.set_gap(panels, 12.0f, 0.0f);
+    widgets.set_position(panels, 12.0f, 0.0f);
+    widgets.set_gap(panels, 8.0f, 0.0f);
     menu = widgets.add(panels, nos::WidgetType::Box, "Options");
     widgets.set_alignment(menu, nos::Align::Start, nos::Align::Start);
     widgets.set_size(menu, 292.0f, 0.0f);
@@ -170,13 +173,13 @@ void ScreenOptions::make_controls(nos::Entity panels) {
     // A panel like the menu's, just right of it.
     controls_panel = widgets.add(panels, nos::WidgetType::Box, "Controls");
     widgets.set_alignment(controls_panel, nos::Align::Start, nos::Align::Start);
-    widgets.set_size(controls_panel, 292.0f, 0.0f);
-    widgets.set_padding(controls_panel, 12.0f, 12.0f, 12.0f, 12.0f);
+    widgets.set_size(controls_panel, 270.0f, 0.0f);
+    widgets.set_padding(controls_panel, 12.0f, 8.0f, 12.0f, 8.0f);
     widgets.set_colour(controls_panel, {0.05f, 0.05f, 0.07f, 0.9f});
     widgets.set_edge(controls_panel, 1.0f, bone);
     widgets.set_visible(controls_panel, false);
     nos::Entity column = widgets.add(controls_panel, nos::WidgetType::Column, "Control Lines");
-    widgets.set_gap(column, 0.0f, 6.0f);
+    widgets.set_gap(column, 0.0f, 3.0f);
     widgets.set_alignment(column, nos::Align::Fill, nos::Align::Start);
     add_text(column, "CONTROLS", 20.0f);
 
@@ -201,7 +204,7 @@ void ScreenOptions::make_controls(nos::Entity panels) {
     }
     for (size_t i = 0; i < control_list.size(); i++) {
         Control& control = control_list[i];
-        nos::Entity row = add_row(column, control.name);
+        nos::Entity row = add_row(column, control.name, 104.0f);
         nos::Entity button = widgets.add(row, nos::WidgetType::Button, "Rebind " + control.name);
         widgets.set_size(button, 132.0f, 0.0f);
         widgets.set_padding(button, 6.0f, 1.0f, 6.0f, 1.0f);

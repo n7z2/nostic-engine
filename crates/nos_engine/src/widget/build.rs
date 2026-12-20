@@ -406,7 +406,15 @@ impl Builder<'_, '_, '_> {
             offset: Vec2::from(s.offset) * self.scale,
             color: colour(s.colour),
         });
-        let words = (Text(look.text.clone()), font.clone(), TextColor(colour(look.colour)));
+        let lines = TextLayout::new_with_justify(match look.align {
+            Align::Start => JustifyText::Left,
+            Align::Centre => JustifyText::Center,
+            Align::End => JustifyText::Right,
+            Align::Fill => JustifyText::Justified,
+        });
+        // Outlined, each copy is as wide as the box its lines are placed in.
+        let across = if look.align == Align::Start { Align::Start } else { Align::Fill };
+        let words = (Text(look.text.clone()), font.clone(), TextColor(colour(look.colour)), lines);
         let Some(outline) = look.outline else {
             let text = self.commands.spawn((node, words, common)).id();
             if let Some(shadow) = shadow {
@@ -419,12 +427,12 @@ impl Builder<'_, '_, '_> {
         let step = (look.outline_size * self.scale).round().max(1.0);
         for (x, y) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
             let mut node = Node { left: Val::Px(x as f32 * step), top: Val::Px(y as f32 * step), ..default() };
-            place(&mut node, Slot::Stack, Align::Start, Align::Start);
-            let copy = (Text(look.text.clone()), font.clone(), TextColor(colour(outline)));
+            place(&mut node, Slot::Stack, across, Align::Start);
+            let copy = (Text(look.text.clone()), font.clone(), TextColor(colour(outline)), lines);
             self.commands.spawn((Outline, node, copy, Pickable::IGNORE, ChildOf(holder)));
         }
         let mut node = Node::default();
-        place(&mut node, Slot::Stack, Align::Start, Align::Start);
+        place(&mut node, Slot::Stack, across, Align::Start);
         let text = self.commands.spawn((node, words, Pickable::IGNORE, ChildOf(holder))).id();
         if let Some(shadow) = shadow {
             self.commands.entity(text).insert(shadow);

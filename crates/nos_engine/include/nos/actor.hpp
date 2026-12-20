@@ -1145,6 +1145,12 @@ public:
     void set_shadow(Entity element, float x, float y, Colour colour = {0.0f, 0.0f, 0.0f, 0.8f}) {
         api().widgets_set_shadow(ctx(), element.bits(), x, y, {colour.r, colour.g, colour.b, colour.a});
     }
+    /// Where the lines of a text are in a box wider than they are (set_size, or words
+    /// that wrap): at its start, centred, at its end, or with both sides straight
+    /// (Fill). set_alignment places the box itself. Unreal: UTextBlock::SetJustification.
+    void set_text_alignment(Entity element, Align align) {
+        api().widgets_set_text_alignment(ctx(), element.bits(), static_cast<uint32_t>(align));
+    }
     /// Calls `function` each time `button` is clicked, until it or this actor
     /// goes; another replaces it, an empty one ({}) stops it. Unreal:
     /// UButton::OnClicked.AddDynamic (Clear with an empty one).
@@ -1788,6 +1794,22 @@ public:
     void set_view_pitch_limits(float min, float max) { api().camera_set_view_pitch_limits(ctx(), min, max); }
     float view_pitch_min() const { return api().camera_view_pitch_min(ctx()); }
     float view_pitch_max() const { return api().camera_view_pitch_max(ctx()); }
+};
+
+/// `components`: what's on an object: its class. Unreal: FindComponentByClass.
+class ComponentsGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// The object of the class on `of`, if that is T or built on T, to read its
+    /// fields and call functions of its own: which item a thing is, whether a door
+    /// is locked. nullptr if it isn't, or it's gone. Asked in on_begin, the other may
+    /// have its fields but not have begun yet: what its own on_begin sets comes after.
+    /// Read it in this event and don't
+    /// keep it: its object can be destroyed. The engine's functions (tags, sound...)
+    /// don't work in a function called this way, as it isn't that object's event: to
+    /// have it do something, send it one (events.send). Unreal: Cast<T>(Actor).
+    template <class T>
+    const T* get(Entity of) const;
 };
 
 /// `data`: the game's data assets, files of assets/ that only hold values, each of
@@ -2527,6 +2549,7 @@ protected:
     PhysicsGroup physics{link_};
     CameraGroup camera{link_};
     DataGroup data{link_};
+    ComponentsGroup components{link_};
     LightGroup light{link_};
     SkyGroup sky{link_};
     ScreenGroup screen{link_};
@@ -2939,6 +2962,13 @@ struct Values {
     }
 };
 
+/// A class's table as the engine has it, and what only its own library uses: its
+/// object as an Actor, for components.get.
+struct ActorTable {
+    NosClass table;
+    const Actor* (*actor)(const void* object);
+};
+
 template <class T>
 struct Class : Values<T> {
     using V = Values<T>;
@@ -3008,19 +3038,22 @@ struct Class : Values<T> {
         static_assert(std::is_base_of_v<Actor, T>, "an actor class derives from nos::Actor");
         static_assert(std::is_default_constructible_v<T>, "an actor class needs a constructor without arguments");
         static const std::vector<NosField> c = V::c_fields(name, comments);
-        static const NosClass t = {
-            name,
-            c.data(),
-            static_cast<uint32_t>(c.size()),
-            ticks<T>::value,
-            ticks_when_paused<T>::value,
-            false,
-            T::base,
-            V::create, V::destroy, V::get_field, V::set_field,
-            on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
-            on_overlap_begin, on_overlap_end, on_clicked, on_changed, on_routine_step, on_hit,
+        static const ActorTable t = {
+            {
+                name,
+                c.data(),
+                static_cast<uint32_t>(c.size()),
+                ticks<T>::value,
+                ticks_when_paused<T>::value,
+                false,
+                T::base,
+                V::create, V::destroy, V::get_field, V::set_field,
+                on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
+                on_overlap_begin, on_overlap_end, on_clicked, on_changed, on_routine_step, on_hit,
+            },
+            [](const void* o) -> const Actor* { return static_cast<const T*>(o); },
         };
-        return &t;
+        return &t.table;
     }
 };
 
@@ -3060,6 +3093,16 @@ struct Data : Values<T> {
 };
 
 }  // namespace detail
+
+template <class T>
+const T* ComponentsGroup::get(Entity of) const {
+    const NosClass* its_class = nullptr;
+    const void* object = api().components_get(ctx(), of.bits(), &its_class);
+    if (!object || !its_class) return nullptr;
+    // The engine gives only classes of this library, each the start of its
+    // ActorTable (detail::Class::table).
+    return dynamic_cast<const T*>(reinterpret_cast<const detail::ActorTable*>(its_class)->actor(object));
+}
 
 /// The engine's description of a class, under its name in the editor, with the
 /// /// comments nos_header_tool read from the game's headers (none: {}).

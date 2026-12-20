@@ -2,7 +2,10 @@
 
 #include <algorithm>
 
+#include "Inventory.h"
+
 void Door::on_begin() {
+    if (key && !key->kept) log.warning(key.name() + " can't be its key: an item that isn't kept is never in the inventory");
     closed = transform.get();
     auto bounds = transform.bounds_of(self);
     if (!bounds) return;
@@ -42,10 +45,19 @@ nos::Transform Door::at_angle(float degrees) const {
 }
 
 
+bool Door::opens_with(const Inventory* inventory) const {
+    return inventory && inventory->has(key);
+}
+
 void Door::use(nos::Entity by) {
     if (locked) {
-        sound.play(locked_sound);
-        return;
+        if (!opens_with(components.get<Inventory>(world.first_with_tag("Inventory")))) {
+            tried = true;
+            sound.play(locked_sound);
+            return;
+        }
+        locked = false;
+        sound.play(unlock_sound);
     }
     open = !open;
     // Open away from whoever uses it.
@@ -69,6 +81,13 @@ void Door::on_tick(float dt) {
         tagged_open = open;
         if (open) tags.add(self, "Open");
         else tags.remove(self, "Open");
+    }
+    // Hands says it's locked once the player knows.
+    if (!locked) tried = false;
+    if (tried != tagged_locked) {
+        tagged_locked = tried;
+        if (tried) tags.add(self, "Locked");
+        else tags.remove(self, "Locked");
     }
     float target = !open ? 0.0f : backwards ? -angle : angle;
     if (current == target) {

@@ -23,11 +23,13 @@ things. **Game** lists what the Apartment builds from them.
 - [x] Engine: `attach(child, parent, offset)` and `view()` for objects held in front
       of the view, `set_solid`, `bounds_of`, `overlap_box`
 - [x] Engine: `set_visible`, physics on and off from code, forces (item 35 part 1)
-- [ ] Engine: data files a game defines for itself (an item's name, picture and
-      model), read from code; a 3D object shown inside a widget
-- [ ] Game: pick up, turn around and look at, put back
+- [x] Engine: data files a game defines for itself (an item's name, picture and
+      model), read from code; a 3D object shown inside a widget (item 35 parts 2 and 3)
+- [x] Game: pick up, turn around and look at, put back (`Pickup`, `Inventory`)
 - [ ] Game: carry and throw physics props
-- [ ] Game: inventory, keys for locked doors, batteries for the flashlight
+- [x] Game: inventory, keys for locked doors (`Inventory`, `Door`'s `key`)
+- [ ] Game: batteries for the flashlight
+- [ ] Game: what's carried kept over a level change and in a save
 - [ ] Game: notes and diary, from widgets
 ## 3. Body
 - [x] Engine: walk, run, jump, steps, slopes, first and third person (since item 18
