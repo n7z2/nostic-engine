@@ -153,7 +153,26 @@ keeps only:
   **(engine)**. Push each Action to an NLA track or use the exporter's
   "Animation → Actions" mode so all of them are exported. Name them plainly:
   `Idle`, `Walk`, `Run`.
-- **Frame rate:** 30 fps is enough.
+- **Frame rate:** 30 fps is enough. The file keeps seconds, not frames: the editor works
+  out the frames from how close the keys are **(engine)**, so leave the exporter's
+  "Sampling Animations" on, which writes a key for each. With it off, or with only a few
+  keys, the Model tab counts 30 frames a second. Frames there start at 0, whatever
+  frame the Action starts at in Blender.
+- **Loops:** the last frame the same as the first, or it jumps as it starts again.
+- **Seeing clips:** double-click the model in Assets and choose one under **Clips**: play
+  it, also backwards, step a frame, drag the marker along the timeline **(engine)**.
+- **Events on frames:** a foot put down, a hand that grabs, a bell that's struck: put one on
+  the clip there (**Add Event**, named, dragged to its frame) and the object's class is
+  told as the clip plays past it **(engine)**. Better than waiting a number of seconds in
+  code: after a change in Blender it's still on the clip.
+- **A clip renamed or exported again:** events are kept beside the model by the clip's
+  *name* and their *seconds*, not in the `.glb` **(engine)**.
+  - Renamed or left out in Blender: its events are kept and shown as missing, and tell
+    nothing. Choose the missing clip and **Move Its Events To** the new name.
+  - Made shorter: those past its end are kept and shown after it, and tell nothing. Drag
+    them back in.
+  - Made faster or slower in Blender: they stay at their seconds, so look at them again.
+  - Blender adds `.001` to an Action whose name is taken: look at the names before exporting.
 - **Face animation and lip sync:** make them as shape keys in Blender. Playing
   them is planned ([roadmap/ENEMIES.md](roadmap/ENEMIES.md) step 1).
 

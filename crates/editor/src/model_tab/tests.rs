@@ -1,6 +1,7 @@
 use nos_engine::{
+    anim::ClipFacts,
     import::{settings_file, ModelPoint},
-    widget::look::{ModelPart, ModelPlace},
+    widget::look::{FileFacts, ModelPart, ModelPlace},
 };
 
 use super::*;
@@ -31,7 +32,7 @@ fn show(desk: &mut Desk, path: &str) {
 }
 
 fn man() -> ModelFacts {
-    let place = |name: &str, bone, on| ModelPlace { name: name.into(), bone, on, place: default() };
+    let place = |name: &str, bone, on| ModelPlace { entity: Entity::PLACEHOLDER, name: name.into(), bone, on, place: default() };
     let body = ModelPart { entity: Entity::PLACEHOLDER, name: "Body".into(), material: "Skin".into(), textures: vec![], triangles: 1234, vertices: 800 };
     ModelFacts { high: Vec3::new(0.5, 1.8, 0.3), triangles: 1234, parts: vec![body], places: vec![place("Body", false, None), place("Arm", true, None), place("Hand", true, Some(1))], ..default() }
 }
@@ -419,4 +420,327 @@ fn while_playing_its_keys_dont_reach_the_game() {
     assert_eq!(seen(&mut app), [false, false, false, false, true]);
     app.world_mut().resource_mut::<EditorState>().level_has_keys();
     assert_eq!(seen(&mut app), [true; 5], "the game's again");
+}
+
+// ---------------------------------------------------------------------------
+// Clips and their events
+// ---------------------------------------------------------------------------
+
+const ADD_EVENT: &str = "Add Event";
+
+/// The man, whose file has these clips (and seconds) at 10 frames a second, with these
+/// events (name, clip, seconds).
+fn with_clips(test: &str, clips: &[(&str, f32)], events: &[(&str, &str, f32)]) -> Desk {
+    let mut desk = desk(test);
+    if !events.is_empty() {
+        let events = events.iter().map(|(name, clip, at)| ClipEvent { name: (*name).into(), clip: (*clip).into(), at: *at }).collect();
+        let root = desk.root.clone();
+        import_settings::change(desk.app.world_mut(), &root, MAN, "Events".into(), &ImportSettings::Model(ModelImport { events, ..default() }));
+    }
+    exported(&mut desk, clips);
+    desk.state().models.focused = true;
+    desk
+}
+
+/// Its file was read again, with these clips.
+fn exported(desk: &mut Desk, clips: &[(&str, f32)]) {
+    let clips = clips.iter().map(|(name, seconds)| ClipFacts { name: (*name).into(), seconds: *seconds, rate: 10.0 }).collect();
+    let mut file = FileFacts::default();
+    file.clips = clips;
+    let look = desk.state().models.open[0].look;
+    desk.app.world_mut().get_mut::<LookedAt>(look).unwrap().facts = Some(Arc::new(ModelFacts { file: Some(file), ..man() }));
+    desk.draw(vec![], draw);
+    desk.draw(vec![], draw);
+}
+
+fn events_now(desk: &mut Desk) -> Vec<(String, String, f32)> {
+    desk.state().models.open[0].settings.model().events.into_iter().map(|event| (event.name, event.clip, event.at)).collect()
+}
+
+fn one(name: &str, clip: &str, at: f32) -> (String, String, f32) {
+    (name.into(), clip.into(), at)
+}
+
+/// The clip as the picture is asked to show it.
+fn shown_clip(desk: &mut Desk) -> Option<ClipPlay> {
+    let look = desk.state().models.open[0].look;
+    desk.app.world().get::<ModelLook>(look).unwrap().clip.clone()
+}
+
+/// Where an event's name is on the timeline: the last drawn, under the picture.
+fn on_timeline(desk: &mut Desk, name: &str) -> egui::Pos2 {
+    lowest(desk, name).center()
+}
+
+fn left_on_timeline(desk: &mut Desk, name: &str) -> f32 {
+    lowest(desk, name).left()
+}
+
+fn lowest(desk: &mut Desk, name: &str) -> egui::Rect {
+    let drawn = desk.draw(vec![], draw);
+    let found = drawn.iter().filter(|(text, _)| text == name).max_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    found.unwrap_or_else(|| panic!("no {name}: {drawn:?}")).1
+}
+
+fn click_at(desk: &mut Desk, at: egui::Pos2) {
+    for down in [true, false] {
+        desk.press(at, down, draw);
+    }
+    desk.draw(vec![], draw);
+}
+
+fn drag(desk: &mut Desk, from: egui::Pos2, by: f32) {
+    desk.press(from, true, draw);
+    for share in [0.5, 1.0] {
+        desk.draw(vec![egui::Event::PointerMoved(from + egui::vec2(by * share, 0.0))], draw);
+    }
+    desk.press(from + egui::vec2(by, 0.0), false, draw);
+    desk.draw(vec![], draw);
+}
+
+#[test]
+fn a_clip_is_chosen_played_stepped_and_left() {
+    let mut desk = with_clips("model_clips", &[("Run", 0.8), ("Walk", 2.0)], &[]);
+    assert!(says(&mut desk, "Run") && says(&mut desk, "2.00 s") && !says(&mut desk, ADD_EVENT), "no timeline without a clip");
+    assert_eq!(shown_clip(&mut desk), None, "at rest");
+    desk.click("Walk", draw);
+    desk.draw(vec![], draw);
+    assert_eq!(shown_clip(&mut desk), Some(ClipPlay::new("Walk")));
+    assert!(says(&mut desk, "of 20") && says(&mut desk, ADD_EVENT));
+    let at = |desk: &mut Desk| shown_clip(desk).unwrap();
+    desk.click(icons::CARET_RIGHT, draw);
+    desk.click(icons::CARET_RIGHT, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(at(&mut desk).at, 0.2);
+    desk.click(icons::CARET_LEFT, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(at(&mut desk).at, 0.1);
+    desk.click(icons::REWIND, draw);
+    desk.draw(vec![], draw);
+    assert!(at(&mut desk).playing && at(&mut desk).speed == -1.0);
+    // What the engine played on is taken over, and kept as it's stopped.
+    let look = desk.state().models.open[0].look;
+    desk.app.world_mut().get_mut::<ModelLook>(look).unwrap().clip.as_mut().unwrap().at = 1.37;
+    desk.click(icons::PAUSE, draw);
+    desk.draw(vec![], draw);
+    assert_eq!((at(&mut desk).at, at(&mut desk).playing), (1.37, false));
+    desk.click(icons::SKIP_FORWARD, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(at(&mut desk).at, 2.0);
+    // Another one from its start; the same one clicked again: at rest.
+    desk.click("Run", draw);
+    desk.draw(vec![], draw);
+    assert_eq!((at(&mut desk).clip, at(&mut desk).at), ("Run".into(), 0.0));
+    desk.click("Run", draw);
+    desk.draw(vec![], draw);
+    assert_eq!(shown_clip(&mut desk), None);
+    assert_eq!(file(&desk, MAN), "", "looking changes nothing");
+}
+
+#[test]
+fn events_are_added_named_dragged_numbered_copied_and_deleted_and_undone() {
+    let mut desk = with_clips("model_events", &[("Walk", 2.0)], &[]);
+    desk.click("Walk", draw);
+    for _ in 0..5 {
+        desk.click(icons::CARET_RIGHT, draw);
+    }
+    desk.click(&format!("{}  {ADD_EVENT}", icons::DIAMOND), draw);
+    desk.draw(vec![], draw);
+    type_in(&mut desk, "left foot");
+    assert_eq!(file(&desk, MAN), r#"(events:[(name:"leftfoot",clip:"Walk",at:0.5,),],)"#);
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Rename Event Event to left foot"));
+
+    // Dragged: to whole frames, or anywhere.
+    // A second on: as far as from the ruler's 0 to its 10 at 10 frames a second, and a
+    // little less, which is that frame still.
+    let place = on_timeline(&mut desk, "left foot");
+    let second = left_on_timeline(&mut desk, "10") - left_on_timeline(&mut desk, "0");
+    drag(&mut desk, place, second - 4.0);
+    assert_eq!(events_now(&mut desk)[0].2, 1.5, "{second} points a second");
+    assert_eq!(shown_clip(&mut desk).unwrap().at, 1.5, "seen where it is");
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Edit Event left foot"), "one step");
+    undo(&mut desk, false);
+    assert_eq!(events_now(&mut desk), [one("left foot", "Walk", 0.5)]);
+    desk.state().models.snap = false;
+    let place = on_timeline(&mut desk, "left foot");
+    drag(&mut desk, place, 37.0); // (Not a whole number of frames: 0.24 s.)
+    let there = events_now(&mut desk)[0].2;
+    assert!((there * 10.0 - (there * 10.0).round()).abs() > 1e-3, "{there}");
+    // No further than the clip goes.
+    desk.state().models.snap = true;
+    let place = on_timeline(&mut desk, "left foot");
+    drag(&mut desk, place, -500.0);
+    assert_eq!(events_now(&mut desk)[0].2, 0.0);
+
+    // Its menus' commands: the copy has the same name, and is chosen.
+    press_key(&mut desk, egui::Key::D, egui::Modifiers::CTRL);
+    assert_eq!(events_now(&mut desk), [one("left foot", "Walk", 0.0), one("left foot", "Walk", 0.0)]);
+    assert_eq!((chosen(&mut desk), desk.state().models.point_with_keys()), (Some(Chosen::Event(1)), Some("left foot".into())));
+    press_key(&mut desk, egui::Key::F2, default());
+    type_in(&mut desk, "right foot");
+    assert_eq!(events_now(&mut desk)[1].0, "right foot");
+    press_key(&mut desk, egui::Key::Delete, default());
+    assert_eq!((events_now(&mut desk).len(), chosen(&mut desk)), (1, None));
+    let label = |desk: &mut Desk| desk.state().settings_steps().0.unwrap_or_default();
+    assert_eq!(label(&mut desk), "Delete Event right foot");
+    for (left, next) in [(2, "Rename Event left foot to right foot"), (2, "Add Event left foot"), (1, "Edit Event left foot")] {
+        undo(&mut desk, false);
+        assert_eq!((events_now(&mut desk).len(), label(&mut desk).as_str()), (left, next));
+    }
+}
+
+#[test]
+fn the_marker_is_scrubbed_and_an_event_chosen_on_the_timeline() {
+    let mut desk = with_clips("model_scrub", &[("Walk", 2.0)], &[("step", "Walk", 1.0), ("same", "Walk", 1.0)]);
+    desk.click("Walk", draw);
+    let (step, same) = (on_timeline(&mut desk, "step"), on_timeline(&mut desk, "same"));
+    assert!((step.y - same.y).abs() > 10.0, "two at one time are both seen: {step} {same}");
+    click_at(&mut desk, same);
+    assert_eq!((chosen(&mut desk), shown_clip(&mut desk).unwrap().at), (Some(Chosen::Event(1)), 1.0));
+    // Beside them, on the timeline's numbers.
+    let ruler = egui::pos2(step.x - 60.0, on_timeline(&mut desk, "0").y);
+    click_at(&mut desk, ruler);
+    let at = shown_clip(&mut desk).unwrap().at;
+    assert!(at < 0.95 && at > 0.3 && (at * 10.0 - (at * 10.0).round()).abs() < 1e-3, "{at}");
+    assert_eq!(chosen(&mut desk), None);
+    assert_eq!(events_now(&mut desk), [one("step", "Walk", 1.0), one("same", "Walk", 1.0)], "only looked at");
+}
+
+/// After an export a clip has another name, and one is shorter: nothing is lost.
+#[test]
+fn events_of_a_clip_thats_gone_or_shorter_are_kept_and_moved() {
+    let mut desk = with_clips("model_gone", &[("Walk", 2.0), ("Run", 1.0)], &[("left", "Walk", 0.5), ("right", "Walk", 1.5), ("puff", "Run", 0.3)]);
+    let before = file(&desk, MAN);
+    exported(&mut desk, &[("Walk.001", 2.0), ("Run", 1.0)]);
+    assert!(says(&mut desk, "missing   2 events"));
+    desk.click("Walk", draw);
+    desk.draw(vec![], draw);
+    assert!(says(&mut desk, "it may have been renamed") && says(&mut desk, "left") && !says(&mut desk, ADD_EVENT));
+    assert_eq!(file(&desk, MAN), before, "kept");
+    desk.click("Move Its Events To", draw);
+    desk.draw(vec![], draw);
+    desk.click("Walk.001", draw);
+    desk.draw(vec![], draw);
+    assert_eq!(events_now(&mut desk), [one("left", "Walk.001", 0.5), one("right", "Walk.001", 1.5), one("puff", "Run", 0.3)]);
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Edit Events"));
+    assert!(!says(&mut desk, "missing") && says(&mut desk, ADD_EVENT));
+
+    exported(&mut desk, &[("Walk.001", 1.0), ("Run", 1.0)]);
+    desk.state().models.open[0].choose_event(1);
+    desk.draw(vec![], draw);
+    assert!(says(&mut desk, "which is 1.00 s long: it's kept, but never told"));
+    let past = on_timeline(&mut desk, "right");
+    assert!(past.x > on_timeline(&mut desk, "left").x, "shown past the end");
+    assert!(past.x < 700.0 - SIDE, "its name before it, at the timeline's end: {past}");
+    // Taken back into the clip.
+    drag(&mut desk, past, -12.0);
+    assert_eq!(events_now(&mut desk)[1], one("right", "Walk.001", 1.0));
+    undo(&mut desk, false);
+    undo(&mut desk, false);
+    assert_eq!(file(&desk, MAN), before);
+}
+
+/// The game has the keys while it plays and has the mouse, however the tab was clicked
+/// before; with the mouse free, or the view detached, they're the tab's.
+#[test]
+fn the_tabs_keys_wait_while_the_game_has_the_mouse() {
+    use nos_engine::{
+        detached_view::{detach_view, return_to_player},
+        player::{set_input_mode, InputMode, MouseCaptured},
+        testing::{player_camera, test_app_with},
+        widget::WidgetPlugin,
+    };
+    let mut app = test_app_with(60.0, WidgetPlugin);
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
+    app.world_mut().spawn(player_camera());
+    app.update();
+    app.insert_resource(MouseCaptured(true));
+    let has = |app: &mut App, mode| {
+        set_input_mode(app.world_mut(), mode);
+        app.insert_resource(MouseCaptured(mode == InputMode::Game));
+        game_has_keys(app.world())
+    };
+    assert!(has(&mut app, InputMode::Game));
+    assert!(!has(&mut app, InputMode::GameAndWidgets));
+    assert!(has(&mut app, InputMode::Game));
+    assert!(detach_view(app.world_mut()).is_some());
+    app.insert_resource(MouseCaptured(true));
+    assert!(!game_has_keys(app.world()), "the view is the editor's");
+    return_to_player(app.world_mut());
+    app.world_mut().resource_mut::<NextState<nos_engine::EngineMode>>().set(nos_engine::EngineMode::Editing);
+    app.update();
+    assert!(!game_has_keys(app.world()));
+}
+
+/// The editor closes while a name is half typed, in either tab: it's kept.
+#[test]
+fn whats_typed_is_kept_as_the_editor_closes() {
+    let mut desk = with_points("model_closing", &["A"], 0);
+    press_key(&mut desk, egui::Key::F2, default());
+    desk.draw(vec![egui::Event::Text("Half".into())], draw);
+    assert_eq!(file(&desk, MAN), r#"(points:[(name:"A",),],)"#, "not yet");
+    let root = desk.root.clone();
+    let_go(desk.app.world_mut(), &root);
+    assert_eq!(file(&desk, MAN), r#"(points:[(name:"Half",),],)"#);
+    let_go(desk.app.world_mut(), &root);
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Rename Point A to Half"), "once");
+}
+
+/// The level's view is behind the tab: its draw modes don't change while the tab has the
+/// keys.
+#[test]
+fn the_viewports_keys_wait_for_the_viewport() {
+    use crate::shortcuts::Command;
+    use bevy::ecs::system::RunSystemOnce;
+    use nos_engine::prelude::DrawMode;
+    let mut desk = with_points("model_draw_modes", &["A"], 0);
+    let app = &mut desk.app;
+    app.init_resource::<crate::preferences::Preferences>().init_resource::<ViewportSettings>().init_resource::<EguiUserTextures>().init_resource::<ButtonInput<MouseButton>>();
+    app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow, bevy_egui::EguiContext::default()));
+    let mode = |app: &App| app.world().resource::<ViewportSettings>().draw_mode;
+    let before = mode(app);
+    let other = DrawMode::ALL.iter().copied().find(|other| *other != before && !Command::DrawMode(*other).defaults().is_empty()).unwrap();
+    let chord = Command::DrawMode(other).defaults()[0];
+    let press = |desk: &mut Desk| {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        if chord.alt {
+            keys.press(KeyCode::AltLeft);
+        }
+        keys.press(chord.key);
+        desk.app.insert_resource(keys);
+        desk.app.world_mut().run_system_once(crate::viewport::viewport_shortcuts).unwrap();
+        mode(&desk.app)
+    };
+    assert_eq!(press(&mut desk), before);
+    desk.state().level_has_keys();
+    assert_eq!(press(&mut desk), other, "the level's");
+}
+
+/// Where the points of a model of 200 parts with 500 bones are, which the tab asks for
+/// twice a frame: how long it takes to find them, and once they were, is written out.
+#[test]
+fn the_places_of_points_of_a_large_model() {
+    let mut world = World::new();
+    let root = world.spawn(Transform::default()).id();
+    let mut on = root;
+    for nth in 0..500 {
+        // Limbs of ten bones each.
+        on = world.spawn((Name::new(format!("Bone {nth}")), Transform::from_xyz(0.0, 0.1, 0.0), ChildOf(if nth % 10 == 0 { root } else { on }))).id();
+    }
+    for nth in 0..200 {
+        let part = world.spawn((Name::new(format!("Part {nth}")), Transform::default(), ChildOf(root))).id();
+        world.spawn((Name::new(format!("Mesh {nth}")), Mesh3d::default(), Transform::default(), ChildOf(part)));
+    }
+    let points: Vec<_> = (0..20).map(|nth| ModelPoint { name: format!("Point {nth}"), on: format!("Bone {}", nth * 20 + 9), ..default() }).collect();
+    let settings = ModelImport::default();
+    let timed = |what: &str, work: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        (0..200).for_each(|_| work());
+        println!("{what}: {:.4} ms", start.elapsed().as_secs_f64() * 1000.0 / 200.0);
+    };
+    let (mut places, mut again) = (Vec::new(), Vec::new());
+    timed("20 points found among 700 parts", &mut || places = nos_engine::actor::places_of_points(&world, root, &points, &settings));
+    timed("the same, once found", &mut || again = places.iter().map(|place| place.and_then(|place| PointPlace::of(&world, root, place.part, place.on_part))).collect());
+    assert_eq!(places, again);
+    assert!(places.iter().all(|place| place.is_some_and(|place| (place.now.translation.y - 1.0).abs() < 1e-4)));
 }

@@ -3,6 +3,8 @@
 //! * [`AnimatedModel`] – spawn a skinned glTF (Blender or Mixamo-converted),
 //!   every animation in the file becomes a named clip in an
 //!   [`AnimationLibrary`]. Play clips with [`PlayAnimation`].
+//! * [`events`] – names on moments of a clip, told to the object's class as it
+//!   plays.
 //! * [`sequence`] – a keyframe sequencer (UE "Level Sequence" style): object
 //!   and bone transform tracks, saved as RON, convertible to an
 //!   `AnimationClip`.
@@ -10,7 +12,12 @@
 //!   frame by frame into a [`sequence::Sequence`] with one track per bone,
 //!   so it can be hand-edited on the timeline.
 
+mod clips;
+pub mod events;
 pub mod sequence;
+
+pub(crate) use clips::clips_in;
+pub use clips::{ClipFacts, ClipPlay};
 
 use std::{collections::HashMap, time::Duration};
 
@@ -26,6 +33,7 @@ pub struct AnimPlugin;
 
 impl Plugin for AnimPlugin {
     fn build(&self, app: &mut App) {
+        events::build(app);
         app.init_resource::<ActiveSequence>().add_systems(
             Update,
             (
@@ -73,6 +81,37 @@ pub struct AnimationLibrary {
 }
 
 impl AnimationLibrary {
+    /// The clips of `gltf`, ready to be played.
+    pub(crate) fn of(gltf: &Gltf, graphs: &mut Assets<AnimationGraph>) -> Self {
+        let mut named: Vec<(String, Handle<AnimationClip>)> = gltf
+            .named_animations
+            .iter()
+            .map(|(name, clip)| (name.to_string(), clip.clone()))
+            .collect();
+        if named.is_empty() {
+            named = gltf
+                .animations
+                .iter()
+                .enumerate()
+                .map(|(i, clip)| (format!("Anim{i}"), clip.clone()))
+                .collect();
+        }
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut graph = AnimationGraph::new();
+        let mut clips = HashMap::new();
+        for (name, clip) in named {
+            let node = graph.add_clip(clip.clone(), 1.0, graph.root);
+            clips.insert(name, ClipEntry { node, clip });
+        }
+        Self { graph: graphs.add(graph), clips, player: None }
+    }
+
+    /// The clip `model` plays as it comes: its [`AnimatedModel::autoplay`], or the first.
+    fn starts_with(&self, model: &AnimatedModel) -> Option<&ClipEntry> {
+        self.clips.get(&model.autoplay.clone().or_else(|| self.clip_names().into_iter().next())?)
+    }
+
     pub fn clip_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.clips.keys().cloned().collect();
         names.sort();
@@ -137,36 +176,7 @@ fn instantiate_animated_models(
             continue;
         };
 
-        let mut named: Vec<(String, Handle<AnimationClip>)> = gltf
-            .named_animations
-            .iter()
-            .map(|(name, clip)| (name.to_string(), clip.clone()))
-            .collect();
-        if named.is_empty() {
-            named = gltf
-                .animations
-                .iter()
-                .enumerate()
-                .map(|(i, clip)| (format!("Anim{i}"), clip.clone()))
-                .collect();
-        }
-        named.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let mut graph = AnimationGraph::new();
-        let mut clips = HashMap::new();
-        for (name, clip) in named {
-            let node = graph.add_clip(clip.clone(), 1.0, graph.root);
-            clips.insert(name, ClipEntry { node, clip });
-        }
-
-        commands.entity(entity).insert((
-            SceneRoot(scene),
-            AnimationLibrary {
-                graph: graphs.add(graph),
-                clips,
-                player: None,
-            },
-        ));
+        commands.entity(entity).insert((SceneRoot(scene), AnimationLibrary::of(gltf, &mut graphs)));
     }
 }
 
@@ -198,7 +208,6 @@ fn attach_animation_players(
         commands.entity(root).remove::<GoingOn>();
 
         let mut transitions = AnimationTransitions::new();
-        let first = library.clip_names().into_iter().next();
         let went_on = going_on.and_then(|going_on| Some((going_on, library.clips.get(&going_on.name)?)));
         if let (Some(gone), None) = (going_on, &went_on) {
             warn!("A model's file has no clip {:?} any more, which it was playing", gone.name);
@@ -209,12 +218,8 @@ fn attach_animation_players(
             if going_on.paused {
                 active.pause();
             }
-        } else if let Some(name) = model.autoplay.clone().or(first) {
-            if let Some(entry) = library.clips.get(&name) {
-                transitions
-                    .play(&mut player, entry.node, Duration::ZERO)
-                    .repeat();
-            }
+        } else if let Some(entry) = library.starts_with(model) {
+            transitions.play(&mut player, entry.node, Duration::ZERO).repeat();
         }
         commands
             .entity(player_entity)
@@ -236,9 +241,8 @@ fn handle_play_requests(
             players.get_mut(player_entity),
         ) {
             let active = transitions.play(&mut player, entry.node, request.blend);
-            if request.repeat {
-                active.repeat();
-            }
+            // (Said either way: one that's played again keeps what it had.)
+            active.set_repeat(if request.repeat { RepeatAnimation::Forever } else { RepeatAnimation::Never });
         } else {
             warn!("No animation clip named {:?}", request.name);
         }

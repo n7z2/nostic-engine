@@ -24,7 +24,7 @@ use bevy::{
 use crate::{
     anim::{AnimatedModel, AnimationLibrary},
     bake::{BakeCountdown, StaticGeometry},
-    import::{self, ImportSettings, ModelImports},
+    import::{self, reimport::{HearAnswers, Reimports}, ImportSettings, ModelImports},
     render::texture_layers::SECOND_COLORS,
 };
 
@@ -98,6 +98,13 @@ impl AssetLoader for ModelLoader {
                 }
             }
         }
+        if !model.events.is_empty() {
+            let file = context.path().to_string_lossy().replace('\\', "/");
+            let trouble = import::trouble_with_events(&model.events, &placed::clips_of(&bytes));
+            for (event, trouble) in model.events.iter().zip(trouble) {
+                trouble.into_iter().for_each(|trouble| warn!("{file}: {}", trouble.said(event)));
+            }
+        }
         let bytes = placed::placed(bytes, &model);
         // Before its textures and meshes are there to ask for them.
         self.1.remember(context.asset_path(), &model);
@@ -137,7 +144,8 @@ pub struct ModelsPlugin;
 
 impl Plugin for ModelsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, build_changed_models);
+        // (Before it's known to be read.)
+        app.add_systems(Update, build_changed_models.before(HearAnswers));
     }
 }
 
@@ -145,8 +153,8 @@ impl Plugin for ModelsPlugin {
 /// placed of it is built anew, as a whole, and its light is baked again.
 /// Bevy only changes its meshes where they are, so copies (baked ones) would
 /// stay old and new parts wouldn't come. An animated one goes on with the clip it
-/// plays, where it is in it. Not in a game: there files don't
-/// change, but one that's asked for in two ways is read twice.
+/// plays, where it is in it. Not one that was only read once more as something asked for
+/// it in another way (its clips, in a tool): that changed nothing.
 #[allow(clippy::type_complexity)]
 fn build_changed_models(
     mut commands: Commands,
@@ -155,13 +163,15 @@ fn build_changed_models(
     players: Query<&AnimationPlayer>,
     bake: Option<ResMut<BakeCountdown>>,
     server: Res<AssetServer>,
+    reimports: Option<Res<Reimports>>,
 ) {
     if !server.watching_for_changes() {
         events.clear();
         return;
     }
+    let is_new = |id: &AssetId<Scene>| reimports.as_ref().is_none_or(|files| files.was_read_again(&server, id.untyped()));
     let changed: HashSet<AssetId<Scene>> =
-        events.read().filter_map(|e| if let AssetEvent::Modified { id } = e { Some(*id) } else { None }).collect();
+        events.read().filter_map(|e| if let AssetEvent::Modified { id } = e { Some(*id).filter(is_new) } else { None }).collect();
     if changed.is_empty() {
         return;
     }

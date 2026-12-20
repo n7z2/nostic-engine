@@ -59,7 +59,9 @@
 //!   in its tab (several with commas: the last is shown); for a model, `--model-show
 //!   "solid,bones"` shows those of its Show menu and no others (floor, solid, bounds,
 //!   triangles, bones, points), `--model-choose "Head"` chooses the point, part or bone of
-//!   that name and `--model-try "Meshes/hat.glb"` tries that model on it; `--import-settings "Meshes/sofa.glb"` shows that asset's import
+//!   that name and `--model-try "Meshes/hat.glb"` tries that model on it, `--model-clip
+//!   "Walk,0.4"` shows it in that clip at 0.4 seconds (then `--model-choose` finds its
+//!   events too); `--import-settings "Meshes/sofa.glb"` shows that asset's import
 //!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
 //!   files into the folder that's open (with a question where a name is taken; run it on
 //!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
@@ -287,8 +289,8 @@ struct AutoScreenshot {
     asset_menu: Option<String>,
     delete_asset: Option<String>,
     open_asset: Option<String>,
-    /// `--model-show`, `--model-choose` and `--model-try`.
-    model: [Option<String>; 3],
+    /// `--model-show`, `--model-choose`, `--model-try` and `--model-clip`.
+    model: [Option<String>; 4],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -358,7 +360,7 @@ impl AutoScreenshot {
             asset_menu: value_after("--asset-menu"),
             delete_asset: value_after("--delete-asset"),
             open_asset: value_after("--open-asset"),
-            model: ["--model-show", "--model-choose", "--model-try"].map(value_after),
+            model: ["--model-show", "--model-choose", "--model-try", "--model-clip"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -689,8 +691,8 @@ fn auto_screenshot(
     }
     if auto.elapsed == 150 && auto.model.iter().any(Option::is_some) {
         // (It has been read by now.)
-        let [show, choose, tried] = auto.model.clone();
-        commands.queue(move |world: &mut World| crate::model_tab::set_up(world, show.as_deref(), choose.as_deref(), tried.as_deref()));
+        let [show, choose, tried, clip] = auto.model.clone();
+        commands.queue(move |world: &mut World| crate::model_tab::set_up(world, show.as_deref(), choose.as_deref(), tried.as_deref(), clip.as_deref()));
     }
     if auto.elapsed == 60 {
         if let Some(ctx) = contexts.try_ctx_mut().filter(|_| auto.scale_lock) {

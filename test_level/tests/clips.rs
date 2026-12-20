@@ -1,0 +1,108 @@
+//! What the Apartment's own models have besides their meshes: the wall clock's clip with
+//! its events, and the tape's grip. Their real files, read as in the game.
+
+use super::*;
+use nos_engine::{anim::{AnimPlugin, AnimationLibrary}, models::{ModelLoaderPlugin, ModelsPlugin}, sound::Voice};
+
+const CLOCK: &str = "Meshes/Living Room/Living Room Props/wall_clock.glb";
+/// As the level's clock has them.
+const CLOCK_SOUNDS: [(&str, &str); 2] = [("tick_sound", "\"Sounds/Clock/tick.wav\""), ("tock_sound", "\"Sounds/Clock/tock.wav\"")];
+const TAPE: &str = "Meshes/Living Room/Living Room Props/vhs_tape.glb";
+
+/// An app that reads models, as `import`'s own tests make one.
+fn model_app() -> App {
+    let mut app = game_app((GamePlugin, bevy::scene::ScenePlugin, bevy::render::mesh::MeshPlugin, bevy::animation::AnimationPlugin, AnimPlugin, ModelLoaderPlugin, ModelsPlugin));
+    app.init_asset::<StandardMaterial>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<Mesh3d>()
+        .register_type::<bevy::render::primitives::Aabb>();
+    app
+}
+
+fn model(name: &str, path: &str, animated: bool, at: Transform, class: &str, fields: &[(&str, &str)]) -> LevelObjectData {
+    let kind = ObjectKind::Model { path: path.into(), animated, autoplay: None };
+    LevelObjectData::new(name, at, kind).with_actor(actor(class, fields))
+}
+
+/// Frames go on, with no time passing in the game, until `there` gives something.
+fn until<T>(app: &mut App, why: &str, there: impl Fn(&mut App) -> Option<T>) -> T {
+    nos_engine::pause::set_held(app.world_mut(), true);
+    let start = std::time::Instant::now();
+    loop {
+        app.update();
+        if let Some(found) = there(app) {
+            nos_engine::pause::set_held(app.world_mut(), false);
+            return found;
+        }
+        assert!(start.elapsed().as_secs() < 30, "{why}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// How far the pendulum is out, in degrees.
+fn pendulum(app: &mut App) -> f32 {
+    let mut parts = app.world_mut().query::<(&Name, &Transform)>();
+    let (_, at) = parts.iter(app.world()).find(|(name, _)| name.as_str() == "Pendulum").unwrap();
+    at.rotation.to_euler(EulerRot::XYZ).2.to_degrees()
+}
+
+/// Its sounds are on the frames its pendulum goes through the middle, one of each in every
+/// swing there and back.
+#[test]
+fn the_wall_clock_is_heard_as_its_pendulum_passes_the_middle() {
+    let mut app = model_app();
+    let clock = spawn_object(app.world_mut(), &model("Wall Clock", CLOCK, true, Transform::from_xyz(0.0, 1.6, -2.0), "Clock", &CLOCK_SOUNDS));
+    until(&mut app, "the clock was never read", |app| app.world().get::<AnimationLibrary>(clock)?.player);
+    let (mut known, mut heard) = (Vec::<Entity>::new(), Vec::new());
+    for _ in 0..60 * 6 {
+        app.update();
+        let mut voices = app.world_mut().query::<(Entity, &Voice)>();
+        let new: Vec<_> = voices.iter(app.world()).filter(|(voice, _)| !known.contains(voice)).map(|(voice, of)| (voice, of.sound().to_owned(), of.place())).collect();
+        for (voice, sound, place) in new {
+            known.push(voice);
+            assert_eq!(place, SoundPlace::On(clock), "from the clock itself");
+            heard.push(sound);
+            let out = pendulum(&mut app);
+            assert!(out.abs() < 1.5, "{out} degrees out");
+        }
+    }
+    let wanted = ["Sounds/Clock/tick.wav", "Sounds/Clock/tock.wav"].repeat(3);
+    assert_eq!(heard, wanted);
+    for sound in wanted {
+        assert!(asset_root().join(sound).is_file());
+    }
+}
+
+/// The tape is held by its middle, the point added to its model, whichever way it lies.
+#[test]
+fn the_tape_is_held_by_its_grip() {
+    for turn in [Quat::IDENTITY, Quat::from_xyzw(-0.5, 0.5, 0.5, 0.5)] {
+        let mut app = model_app();
+        app.world_mut().spawn(player_camera());
+        let middle = Vec3::new(0.0, 1.6, -1.2);
+        let grip = Vec3::new(0.0, 0.0515, 0.0);
+        let mut tape = model("Tape", TAPE, false, Transform::from_translation(middle - turn * grip).with_rotation(turn), "Pickup", &[]);
+        tape.tags = vec!["Pickup".into()];
+        for object in [floor(), player(Vec3::ZERO), hands(), tape] {
+            spawn_object(app.world_mut(), &object);
+        }
+        until(&mut app, "the tape was never read", |app| {
+            let mut parts = app.world_mut().query::<&Name>();
+            parts.iter(app.world()).any(|name| name.as_str() == "vhs_tape").then_some(())
+        });
+        run(&mut app, 0.5);
+        assert_eq!(prompt(&mut app), "[E] Pick up", "{turn}");
+        tap(&mut app, KeyCode::KeyE);
+        run(&mut app, 0.1);
+        let mut players = app.world_mut().query_filtered::<(&Transform, &Character), With<PlayerController>>();
+        let (at, character) = players.single(app.world()).unwrap();
+        let in_hands = at.translation + Vec3::new(0.0, character.eye_height - 0.2, -0.55);
+        let mut query = app.world_mut().query::<(&Name, &GlobalTransform)>();
+        let (_, tape) = query.iter(app.world()).find(|(name, _)| name.as_str() == "Tape").unwrap();
+        let held = tape.transform_point(grip);
+        assert!(held.distance(in_hands) < 0.01, "{turn}: held at {held}, not {in_hands}");
+    }
+}

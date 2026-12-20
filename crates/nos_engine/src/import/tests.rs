@@ -32,6 +32,7 @@ fn only_what_differs_is_written_and_nothing_means_no_file() {
     model.collision = ModelCollision::Hull;
     model.up_axis = UpAxis::Z;
     model.points = vec![ModelPoint { name: "Muzzle".into(), on: "Hand.R".into(), at: [0.0, 0.25, 0.0], turn: [0.0, 0.0, 90.0] }];
+    model.events = vec![ClipEvent { name: "step".into(), clip: "Walk".into(), at: 0.25 }, ClipEvent { name: "start".into(), clip: "Walk".into(), at: 0.0 }];
     save(ImportSettings::Model(model.clone()));
     assert_eq!(ImportSettings::load(&sofa), Ok(ImportSettings::Model(model)), "read as written");
     assert!(sofa.with_file_name("Sofa.GLB.import.ron").is_file());
@@ -52,9 +53,14 @@ fn what_cant_be_read_is_said() {
     for points in ["(name: \"\")", "(on: \"Hand\")", "(name: \"a\", at: (NaN, 0, 0))", "(name: \"a\", where: 1)"] {
         assert!(read("a.glb", &format!("(points: [{points}])")).is_err(), "{points}");
     }
-    // As written before there were points.
+    for events in ["(name: \" \")", "(clip: \"Walk\")", "(name: \"a\", at: -0.1)", "(name: \"a\", at: NaN)", "(name: \"a\", frame: 1)"] {
+        assert!(read("a.glb", &format!("(events: [{events}])")).is_err(), "{events}");
+    }
+    // As written before there were points, and before there were events.
     let before = ModelImport { scale: 0.01, collision: ModelCollision::Hull, ..default() };
     assert_eq!(read("a.glb", "(\n    scale: 0.01,\n    collision: Hull,\n)"), Ok(ImportSettings::Model(before)));
+    let before = ModelImport { points: vec![ModelPoint { name: "Grip".into(), on: "Hand".into(), ..default() }], ..default() };
+    assert_eq!(read("a.glb", "(\n    points: [(\n        name: \"Grip\",\n        on: \"Hand\",\n    )],\n)"), Ok(ImportSettings::Model(before)));
     assert!(read("a.level.ron", "()").is_err());
     let kinds = ["a.png", "B.JPG", "c.gltf", "d.ogg", "e.wgsl", "f.data.ron", "g"].map(|name| ImportSettings::usual(name).is_some());
     assert_eq!(kinds, [true, true, true, true, false, false, false]);
@@ -404,8 +410,9 @@ fn points_are_kept_with_a_model_and_count_at_once() {
 
     let ImportSettings::Model(before) = ImportSettings::load(&folder.0.join("post.gltf")).unwrap() else { panic!() };
     let now = ModelImport { points: vec![ModelPoint { name: "Top".into(), at: [0.0, 3.0, 0.0], ..default() }], ..before.clone() };
-    assert!(before.only_points_differ(&now) && !before.only_points_differ(&before));
-    assert!(!before.only_points_differ(&ModelImport { scale: 1.0, ..now.clone() }));
+    assert!(before.reads_as(&now) && before.points != now.points);
+    assert!(!before.reads_as(&ModelImport { scale: 1.0, ..now.clone() }));
+    assert!(before.reads_as(&ModelImport { events: vec![default()], ..now.clone() }));
     ImportSettings::Model(now.clone()).save(&folder.0.join("post.gltf")).unwrap();
     points_changed(app.world_mut(), "post.gltf", &now.points);
     assert_eq!(top(&mut app), Some(Vec3::Y * 6.0), "its scale is still known");
@@ -415,6 +422,29 @@ fn points_are_kept_with_a_model_and_count_at_once() {
     folder.settings("post.gltf", "(points: [(name: \"Foot\")])");
     until_high(&mut app, 1.5, "not read again");
     assert_eq!(points(&mut app), ["Grip", "Foot"]);
+}
+
+/// A tool that asks for a model's clips has its file read once more: the level's stays as
+/// it is, with its baked light, and so does its clip.
+#[test]
+fn a_file_asked_for_in_another_way_changes_nothing_in_the_level() {
+    let folder = Folder::new("two_ways");
+    moving(&folder, "post.gltf", 1.5, &["Swing"]);
+    let mut app = folder.app_with((bevy::animation::AnimationPlugin, crate::anim::AnimPlugin));
+    let post = place(&mut app, "post.gltf");
+    until_high(&mut app, 1.5, "not loaded");
+    look_around(&mut app);
+    let parts = |app: &mut App| app.world().get::<Children>(post).map(|children| children.to_vec());
+    let before = parts(&mut app);
+    assert!(before.is_some());
+    let file = server(&mut app).load::<bevy::gltf::Gltf>("post.gltf");
+    until(&mut app, "its clips weren't read", |app| app.world().resource::<Assets<bevy::gltf::Gltf>>().get(&file).map(drop));
+    look_around(&mut app);
+    assert_eq!(parts(&mut app), before);
+    // And a change of it is still seen.
+    moving(&folder, "post.gltf", 3.0, &["Swing"]);
+    until_high(&mut app, 3.0, "the new file wasn't read");
+    until(&mut app, "its parts are the old ones", |app| (parts(app) != before).then_some(()));
 }
 
 #[test]

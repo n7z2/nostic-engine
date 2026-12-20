@@ -12,7 +12,9 @@ void Stalker::on_begin() {
     movement.set_max_walk_speed(speed);
 }
 
-void Stalker::on_event(const std::string& name, nos::Entity) {
+void Stalker::on_event(const std::string& name, nos::Entity from) {
+    // (Sent by the level's events, not by its own model's clips.)
+    if (from == self) return;
     if (name == "wake") asleep = false;
     else if (name == "sleep") asleep = true;
 }

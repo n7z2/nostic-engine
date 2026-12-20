@@ -9,11 +9,12 @@ use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 use drawing::Drawing;
 use nos_engine::{
     actor::{place_of_part, place_of_point},
+    anim::ClipPlay,
     import::{ModelCollision, ModelImport, ModelPoint},
     prelude::*,
     render::lighting::LightingMethodOverride,
     widget::{
-        look::{model_root, part_at, LookedAt, ModelLook},
+        look::{model_root, part_at, LookedAt, ModelLook, PlaceOnPart},
         ModelView, WidgetPlugin,
     },
 };
@@ -25,7 +26,8 @@ const SIZE: UVec2 = UVec2::new(240, 240);
 
 /// A post made in centimetres, 40 by 100, on the bone Arm, which holds the bone Hand at
 /// its top, which holds the empty Grip 20 higher; and a red box of a metre standing
-/// 2 metres to its right, on the floor.
+/// 2 metres to its right, on the floor. Its clip Slide, of a second, moves the arm a metre
+/// to the right and the block one up; Back moves only the arm, half a metre to the left.
 fn rig() -> String {
     let (mut data, mut views, mut accessors) = (Vec::<u8>::new(), Vec::new(), Vec::new());
     let mut add = |bytes: Vec<u8>, kind: u32, count: usize, of: &str, ends: Option<[[f32; 3]; 2]>| {
@@ -69,6 +71,16 @@ fn rig() -> String {
     post["WEIGHTS_0"] = json!(add(floats([1.0, 0.0, 0.0, 0.0].repeat(24)), 5126, 24, "VEC4", None));
     let down = Mat4::from_translation(Vec3::NEG_Y * 100.0);
     let back = add(floats([Mat4::IDENTITY, down].iter().flat_map(|m| m.to_cols_array()).collect()), 5126, 2, "MAT4", None);
+    let seconds = add(floats(vec![0.0, 1.0]), 5126, 2, "SCALAR", None);
+    let mut keys = |to: Vec3, from: Vec3| add(floats([from, to].iter().flat_map(|at| at.to_array()).collect()), 5126, 2, "VEC3", None);
+    let (right, left, up) = (keys(Vec3::X * 100.0, Vec3::ZERO), keys(Vec3::X * -50.0, Vec3::ZERO), keys(Vec3::new(2.0, 1.5, 0.0), Vec3::new(2.0, 0.5, 0.0)));
+    let clip = |name: &str, moves: &[(u32, usize)]| {
+        let samplers: Vec<_> = moves.iter().map(|(_, keys)| json!({"input": seconds, "output": keys})).collect();
+        let channels: Vec<_> = moves.iter().enumerate().map(|(nth, (node, _))| json!({"sampler": nth, "target": {"node": node, "path": "translation"}})).collect();
+        json!({"name": name, "samplers": samplers, "channels": channels})
+    };
+    let clips = [clip("Slide", &[(1, right), (5, up)]), clip("Back", &[(1, left)])];
+    (accessors[seconds]["min"], accessors[seconds]["max"]) = (json!([0.0]), json!([1.0]));
     let paint = |name: &str, colour: [f32; 4]| json!({"name": name, "pbrMetallicRoughness": {"baseColorFactor": colour, "metallicFactor": 0}});
     json!({
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0, 4, 5]}],
@@ -87,7 +99,7 @@ fn rig() -> String {
         "skins": [{"joints": [1, 2], "inverseBindMatrices": back}],
         "materials": [paint("Wood", [0.0, 0.0, 0.8, 1.0]), paint("Paint", [0.8, 0.0, 0.0, 1.0])],
         "buffers": [{"byteLength": data.len(), "uri": format!("data:application/octet-stream;base64,{}", base64(&data))}],
-        "bufferViews": views, "accessors": accessors,
+        "bufferViews": views, "accessors": accessors, "animations": clips,
     })
     .to_string()
 }
@@ -153,6 +165,25 @@ impl Table {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         panic!("it never came: {:?}", self.at());
+    }
+
+    /// Until what was asked for is read and put there.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.view.app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn until_clip(&mut self, is: impl Fn(&ClipPlay) -> bool) {
+        for _ in 0..2000 {
+            self.view.app.update();
+            if is(self.look().clip.as_ref().unwrap()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("it never got there: {:?}", self.look().clip);
     }
 
     fn again(&mut self) {
@@ -301,7 +332,7 @@ fn another_model_is_tried_on_a_point_and_points_are_where_they_are_on_it() {
     let over = Vec3::new(2.0, 1.6, 0.5);
     let before = table.picture();
     assert_eq!(table.colour_of(&before, over), Vec3::ZERO);
-    table.change(|look| look.tried = Some((RIG.into(), Transform::from_translation(Vec3::Y * 1.1))));
+    table.change(|look| look.tried = Some((RIG.into(), PlaceOnPart { part: root, place: Transform::from_translation(Vec3::Y * 1.1) })));
     table.until(|at| at.picture.is_some());
     let image = table.picture();
     assert!(table.colour_of(&image, over).x > 0.4, "{}", table.colour_of(&image, over));
@@ -311,6 +342,85 @@ fn another_model_is_tried_on_a_point_and_points_are_where_they_are_on_it() {
     table.change(|look| look.tried = None);
     let image = table.picture();
     assert_eq!(table.colour_of(&image, over), Vec3::ZERO, "taken off again");
+}
+
+/// Put at moments of its clips, played, and back at rest: the model, its bones and points
+/// and what's tried on it; and nothing is drawn while nothing moves.
+#[test]
+fn a_clip_is_stood_at_played_and_left_again() {
+    let mut table = table(RIG, LightingMethod::PerPixel);
+    let facts = table.at().facts.unwrap();
+    let root = model_root(table.view.app.world(), table.look).unwrap();
+    let hand = facts.places.iter().find(|place| place.name == "Hand").unwrap().entity;
+    table.change(|look| look.frame(Vec3::new(-1.0, 0.0, -0.5), Vec3::new(3.0, 2.0, 0.5)));
+    let rest = table.picture();
+    let stand = |table: &mut Table, clip: &str, at: f32| table.change(|look| look.clip = Some(ClipPlay { at, ..ClipPlay::new(clip) }));
+    // (A little off the middle, where no line goes.)
+    let (red, blue) = (|c: Vec3| c.x > 0.5 && c.z < 0.1, |c: Vec3| c.z > 0.5 && c.x < 0.1);
+    let post = |x: f32| Vec3::new(x + 0.1, 0.45, 0.2);
+
+    stand(&mut table, "Slide", 0.5);
+    // (Its clips are read first.)
+    table.settle();
+    let half = table.picture();
+    assert!(blue(table.colour_of(&half, post(0.5))) && !blue(table.colour_of(&half, post(0.0))), "the post, half way");
+    assert!(red(table.colour_of(&half, Vec3::new(2.0, 1.4, 0.5))) && !red(table.colour_of(&half, Vec3::new(2.0, 0.1, 0.5))), "the block, with a player of its own");
+    let world = table.view.app.world();
+    let place = place_of_point(world, root, &ModelPoint { name: "Lamp".into(), on: "Hand".into(), ..default() }, &default()).unwrap();
+    assert!(near(place.translation, Vec3::new(0.5, 1.0, 0.0)), "{place:?}");
+    assert_eq!(part_at(world, table.look, table.look().in_picture(post(0.5)).unwrap()), Some(facts.parts[0].entity));
+    table.settle(); // after what the picture turned
+    for _ in 0..10 {
+        table.view.app.update();
+        assert!(!table.draws(), "it stands still");
+    }
+
+    // With its bones, and another on its hand.
+    table.change(|look| (look.bones, look.tried) = (true, Some((RIG.into(), PlaceOnPart { part: hand, place: default() }))));
+    table.settle();
+    let image = table.picture();
+    let over = Vec3::new(0.6, 1.45, 0.2);
+    assert!(blue(table.colour_of(&image, over)), "what's tried on the hand is there");
+    stand(&mut table, "Slide", 1.0);
+    let image = table.picture();
+    assert!(blue(table.colour_of(&image, over + Vec3::X * 0.5)) && !blue(table.colour_of(&image, over)), "and goes along");
+    let on_bone = table.look().in_picture(Vec3::new(1.0, 0.5, 0.0)).unwrap() * SIZE.as_vec2();
+    let light = (-3..=3).any(|x| colour(&image, (on_bone.x as i32 + x) as u32, on_bone.y as u32).y > 0.3);
+    assert!(light, "its bones too");
+    table.change(|look| (look.bones, look.tried) = (false, None));
+
+    // Another clip: what it leaves alone is at rest, not where the first had it.
+    stand(&mut table, "Back", 1.0);
+    let back = table.picture();
+    assert!(blue(table.colour_of(&back, post(-0.5))) && red(table.colour_of(&back, Vec3::new(2.0, 0.1, 0.5))));
+    for none in [Some(ClipPlay::new("Gone")), None] {
+        stand(&mut table, "Slide", 0.7);
+        table.picture();
+        table.change(|look| look.clip = none);
+        assert!(table.picture().data == rest.data, "as it was at rest");
+    }
+    assert!(std::sync::Arc::ptr_eq(&table.at().facts.unwrap(), &facts), "its file wasn't taken as another");
+
+    // Played, also backwards; only while it's seen.
+    table.change(|look| look.clip = Some(ClipPlay { playing: true, looping: false, speed: 2.0, ..ClipPlay::new("Slide") }));
+    let at = |table: &Table| table.look().clip.unwrap().at;
+    table.view.app.update();
+    assert!(table.draws());
+    table.until_clip(|clip| clip.at > 0.1);
+    table.change(|look| look.size = UVec2::ZERO);
+    let then = at(&table);
+    for _ in 0..5 {
+        table.view.app.update();
+    }
+    assert_eq!((at(&table), table.draws()), (then, false), "out of sight it waits");
+    table.change(|look| look.size = SIZE);
+    table.until_clip(|clip| !clip.playing);
+    assert_eq!(at(&table), 1.0);
+    let image = table.picture();
+    assert!(blue(table.colour_of(&image, post(1.0))));
+    table.change(|look| look.clip.as_mut().unwrap().play(true, true, 1.0));
+    table.until_clip(|clip| !clip.playing);
+    assert_eq!(at(&table), 0.0);
 }
 
 /// Read again while nobody looks, its parts are others once somebody does.

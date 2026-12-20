@@ -1,5 +1,7 @@
 #include "Hands.h"
 
+#include <algorithm>
+
 #include "Door.h"
 #include "Inventory.h"
 #include "Pickup.h"
@@ -173,17 +175,27 @@ void Hands::show_look_prompt(bool can_look) {
     widgets.set_text(look_text, text);
 }
 
+nos::Vec3 Hands::grip_from(nos::Entity thing, const nos::Transform& view) {
+    std::vector<std::string> points = transform.attach_points(thing);
+    if (grip_point.empty() || std::find(points.begin(), points.end(), grip_point) == points.end()) return {};
+    auto at = transform.get_of(thing);
+    auto grip = transform.attach_point(thing, grip_point);
+    if (!at || !grip) return {};
+    return view.rotation.inverse() * (grip->translation - at->translation);
+}
+
 void Hands::pick_up(nos::Entity thing) {
     nos::Entity view = camera.object();
-    if (!transform.get_of(thing) || !view) return;
+    auto seen_from = transform.get_of(view);
+    if (!transform.get_of(thing) || !seen_from) return;
     held = thing;
     // Its size as it lies, to find room for it when it's put down.
     lying = placing::lying_now(transform, thing);
     // Not colliding while carried: the player doesn't bump into it, rays miss it.
     physics.set_collision_enabled(thing, false);
-    // Held below the middle of the view, turned the way it was and as big.
+    // Held below the middle of the view by its grip, turned the way it was and as big.
     nos::Transform offset;
-    offset.translation = nos::Vec3(0.0f, -hold_below, -hold_distance);
+    offset.translation = nos::Vec3(0.0f, -hold_below, -hold_distance) - grip_from(thing, *seen_from);
     transform.attach_to(thing, view, "", offset, {nos::AttachRule::Snap, nos::AttachRule::Keep, nos::AttachRule::Keep});
     sound.play(pick_up_sound);
 }

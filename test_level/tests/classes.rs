@@ -10,6 +10,7 @@ use nos_engine::{
     testing::{check_sounds, floor, key, player_camera, run, solid, stop},
 };
 
+mod clips;
 mod items;
 
 /// A test app with the Apartment's classes and its project settings (its keys:
@@ -1589,6 +1590,8 @@ fn everything_in_the_apartment_exists() {
 fn apartment_plays() {
     let mut level = Level::load(&level_path("Apartment")).unwrap();
     let mut app = app(&[]);
+    // (Its clock's model is animated.)
+    app.init_asset::<bevy::gltf::Gltf>();
     let unknown: Vec<_> = {
         let classes = &app.world().resource::<ActorRegistry>().0;
         let actors = level.objects.iter().filter_map(|o| o.actor.as_ref());

@@ -2,6 +2,7 @@
 // Details > Actor class; a kind of data (NOS_DATA) has files in assets/.
 #include "Camcorder.h"
 #include "CctvOverlay.h"
+#include "Clock.h"
 #include "Door.h"
 #include "EventZone.h"
 #include "Flashlight.h"
@@ -23,6 +24,7 @@
 NOS_GAME_CLASSES(
     NOS_CLASS(Camcorder),
     NOS_CLASS(CctvOverlay),
+    NOS_CLASS(Clock),
     NOS_CLASS(Door),
     NOS_CLASS(EventZone),
     NOS_CLASS(Flashlight),

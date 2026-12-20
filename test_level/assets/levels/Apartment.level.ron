@@ -1334,6 +1334,34 @@
             actor: None,
         ),
         (
+            name: "Wall Clock",
+            folder: "Living Room",
+            transform: (
+                translation: (-5.0, 1.65, 3.45),
+                rotation: (0.0, 0.7071068, 0.0, 0.7071068),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Model(
+                path: "Meshes/Living Room/Living Room Props/wall_clock.glb",
+                animated: true,
+                autoplay: Some("Swing"),
+            ),
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            casts_shadow: Some(false),
+            actor: Some((
+                class: "Clock",
+                fields: {
+                    "tick_sound": "Sounds/Clock/tick.wav",
+                    "tock_sound": "Sounds/Clock/tock.wav",
+                },
+            )),
+        ),
+        (
             name: "Plant",
             folder: "Living Room",
             transform: (

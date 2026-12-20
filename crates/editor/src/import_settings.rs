@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     import::{
-        reimport::{points_changed, Reimports}, settings_file, ImportSettings, Mipmaps, ModelCollision, ModelImport, ModelImports, ModelPoint, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
+        reimport::{events_changed, points_changed, Reimports}, settings_file, ImportSettings, Mipmaps, ModelCollision, ModelImport, ModelImports, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
         TextureImport, UpAxis, LARGEST_CHOICES, SCALES,
     },
     project::{ProjectRendering, ProjectSettings},
@@ -102,7 +102,7 @@ impl Shown {
     }
 
     /// What was changed and isn't written yet: what that's called, and the settings then,
-    /// for [`change`]. A point left without a name has the one it had.
+    /// for [`change`]. A point or event left without a name has the one it had.
     pub fn changed(&mut self) -> Option<(String, ImportSettings)> {
         if self.now == self.saved {
             return None;
@@ -112,13 +112,15 @@ impl Shown {
             return None;
         }
         if let ImportSettings::Model(model) = &mut self.now {
-            let saved = if let ImportSettings::Model(saved) = &self.saved { saved.points.as_slice() } else { &[] };
-            for (nth, point) in model.points.iter_mut().enumerate() {
-                point.name = match point.name.trim() {
-                    "" => saved.get(nth).map_or("Point".into(), |saved| saved.name.clone()),
+            let saved = if let ImportSettings::Model(saved) = &self.saved { saved.clone() } else { default() };
+            let name = |now: &mut String, before: Option<&String>, usual: &str| {
+                *now = match now.trim() {
+                    "" => before.map_or(usual, String::as_str).to_owned(),
                     name => name.to_owned(),
                 };
-            }
+            };
+            model.points.iter_mut().enumerate().for_each(|(nth, point)| name(&mut point.name, saved.points.get(nth).map(|saved| &saved.name), "Point"));
+            model.events.iter_mut().enumerate().for_each(|(nth, event)| name(&mut event.name, saved.events.get(nth).map(|saved| &saved.name), "Event"));
         }
         (self.now != self.saved).then(|| (what_changed(&self.saved, &self.now), self.now.clone()))
     }
@@ -243,13 +245,22 @@ pub fn not_drawn(world: &mut World) {
     not_drawn_in(world, &assets_root());
 }
 
+/// The editor closes, or opens another level: what's typed and isn't written yet is kept.
+pub fn keep_typed(world: &mut World) {
+    let_go(world, &assets_root());
+}
+
 fn not_drawn_in(world: &mut World, root: &Path) {
+    let_go(world, root);
+    let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
+    (tab.focused, tab.busy, tab.shown) = (false, false, None);
+}
+
+fn let_go(world: &mut World, root: &Path) {
     let shown = world.resource_mut::<EditorState>().into_inner().import_settings.shown.as_mut();
     if let Some((path, (label, settings))) = shown.and_then(|shown| Some((shown.path.clone(), shown.let_go()?))) {
         change(world, root, &path, label, &settings);
     }
-    let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
-    (tab.focused, tab.busy, tab.shown) = (false, false, None);
 }
 
 /// Shows the import settings of the asset `path` in `assets/`.
@@ -335,15 +346,17 @@ fn apply(world: &mut World, root: &Path, path: &str, settings: &ImportSettings) 
         state.toasts.push(ToastKind::Fail, format!("Couldn't keep the import settings of {path}"), why);
         return false;
     }
-    let mut points = None;
+    // Only what's added to the file is another: it's read the same.
+    let mut added = None;
     for shown in shown_of(state, path) {
         if let (ImportSettings::Model(before), ImportSettings::Model(after), None) = (&shown.saved, settings, &shown.unreadable) {
-            points = before.only_points_differ(after).then(|| after.points.clone());
+            added = before.reads_as(after).then(|| after.clone());
         }
         (shown.now, shown.saved, shown.unreadable) = (settings.clone(), settings.clone(), None);
     }
-    if let Some(points) = points {
-        points_changed(world, path, &points);
+    if let Some(model) = added {
+        points_changed(world, path, &model.points);
+        events_changed(world, path, &model.events);
         return true;
     }
     state.importing.for_settings.insert(path.to_owned());
@@ -491,10 +504,11 @@ fn is_in(ui: &egui::Ui, widget: egui::Id) -> bool {
 pub(crate) fn what_changed(before: &ImportSettings, after: &ImportSettings) -> String {
     let quality = |a: (TextureFilter, Mipmaps, u32), b: (TextureFilter, Mipmaps, u32)| [("Up Close", a.0 != b.0), ("Mipmaps", a.1 != b.1), ("Largest Side", a.2 != b.2)];
     let all: Vec<(&str, bool)> = match (before, after) {
-        (ImportSettings::Model(a), ImportSettings::Model(b)) if a.only_points_differ(b) => return points_changed_how(&a.points, &b.points),
+        (ImportSettings::Model(a), ImportSettings::Model(b)) if a.reads_as(b) && a.events == b.events => return list_changed_how("Point", &a.points, &b.points, |point| &point.name),
+        (ImportSettings::Model(a), ImportSettings::Model(b)) if a.reads_as(b) && a.points == b.points => return list_changed_how("Event", &a.events, &b.events, |event| &event.name),
         (ImportSettings::Model(a), ImportSettings::Model(b)) => {
             let (of_a, of_b) = (&a.textures, &b.textures);
-            let mut all = vec![("Scale", a.scale != b.scale), ("Up Axis", a.up_axis != b.up_axis), ("Solid As", a.collision != b.collision), ("Points", a.points != b.points)];
+            let mut all = vec![("Scale", a.scale != b.scale), ("Up Axis", a.up_axis != b.up_axis), ("Solid As", a.collision != b.collision), ("Points", a.points != b.points), ("Events", a.events != b.events)];
             all.extend(quality((of_a.filter, of_a.mipmaps, of_a.largest), (of_b.filter, of_b.mipmaps, of_b.largest)));
             all
         }
@@ -512,18 +526,18 @@ pub(crate) fn what_changed(before: &ImportSettings, after: &ImportSettings) -> S
     }
 }
 
-/// What a change of a model's points is called in Undo.
-fn points_changed_how(before: &[ModelPoint], after: &[ModelPoint]) -> String {
-    let missing = |of: &[ModelPoint], from: &[ModelPoint]| of.iter().find(|one| !from.iter().any(|other| other.name == one.name)).map(|one| one.name.clone());
-    let (made, gone) = (missing(after, before), missing(before, after));
-    match (made, gone) {
-        (Some(made), None) => format!("Add Point {made}"),
-        (None, Some(gone)) => format!("Delete Point {gone}"),
-        (Some(made), Some(gone)) => format!("Rename Point {gone} to {made}"),
-        (None, None) => {
-            let moved = before.iter().zip(after).find(|(a, b)| a != b).map(|(_, point)| point.name.as_str());
-            moved.map_or("Edit Points".into(), |name| format!("Edit Point {name}"))
-        }
+/// What a change of a model's points or events, each a `kind`, is called in Undo.
+fn list_changed_how<T: PartialEq>(kind: &str, before: &[T], after: &[T], name: impl Fn(&T) -> &String) -> String {
+    let first_other = |of: &[T], from: &[T]| of.iter().enumerate().find(|(nth, one)| from.get(*nth) != Some(*one)).map(|(_, one)| name(one).clone()).unwrap_or_default();
+    match after.len() as i32 - before.len() as i32 {
+        1 => format!("Add {kind} {}", first_other(after, before)),
+        -1 => format!("Delete {kind} {}", first_other(before, after)),
+        0 => match before.iter().zip(after).filter(|(a, b)| a != b).collect::<Vec<_>>()[..] {
+            [(a, b)] if name(a) != name(b) => format!("Rename {kind} {} to {}", name(a), name(b)),
+            [(_, one)] => format!("Edit {kind} {}", name(one)),
+            _ => format!("Edit {kind}s"),
+        },
+        _ => format!("Edit {kind}s"),
     }
 }
 

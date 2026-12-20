@@ -47,6 +47,9 @@ public:
     float hold_distance = 0.55f;
     /// How far below the eyes a held thing is.
     float hold_below = 0.2f;
+    /// The point of a thing's model it's held by, if it has one (added in the Model tab);
+    /// else it's held by where it is.
+    std::string grip_point = "Grip";
     /// How far above the surface a thing is put down.
     float put_down_lift = 0.02f;
     /// Played as a thing is picked up.
@@ -61,6 +64,7 @@ public:
         f.add("crosshair_size", &Hands::crosshair_size).units(nos::Unit::Pixels).clamp_min(0);
         f.add("hold_distance", &Hands::hold_distance).units(nos::Unit::Metres);
         f.add("hold_below", &Hands::hold_below).units(nos::Unit::Metres);
+        f.add("grip_point", &Hands::grip_point);
         f.add("put_down_lift", &Hands::put_down_lift).units(nos::Unit::Metres);
         f.add("pick_up_sound", &Hands::pick_up_sound).asset(nos::AssetKind::Sound);
         f.add("put_down_sound", &Hands::put_down_sound).asset(nos::AssetKind::Sound);
@@ -113,6 +117,9 @@ private:
     void show_look_prompt(bool can_look);
     /// `words` after the key bound to `action` now, so it follows a rebinding.
     std::string with_key(const std::string& action, const std::string& words);
+    /// From where `thing` is to what it's held by, the point `grip_point` of its model, as
+    /// seen from `view`; nothing if it has none.
+    nos::Vec3 grip_from(nos::Entity thing, const nos::Transform& view);
     void pick_up(nos::Entity thing);
     void put_down();
 };

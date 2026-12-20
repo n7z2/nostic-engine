@@ -6,7 +6,7 @@
 use serde_json::{json, Value};
 
 use super::listed_copies::{glb_of, parts_of_glb};
-use crate::import::{ModelImport, UpAxis};
+use crate::{anim::{clips_in, ClipFacts}, import::{ModelImport, UpAxis}};
 
 /// The name of the node put over a file's own: none, not even Bevy's for one without.
 /// What names a part by those it's under is the same with and without it then: Bevy's
@@ -34,6 +34,12 @@ pub(super) fn names_of_parts(file: &[u8]) -> Vec<String> {
     let gltf = serde_json::from_slice::<Value>(text).unwrap_or_default();
     let names = gltf["nodes"].as_array().into_iter().flatten().filter_map(|node| node["name"].as_str());
     names.filter(|name| !name.is_empty()).map(str::to_owned).collect()
+}
+
+/// The clips of a model's file.
+pub(super) fn clips_of(file: &[u8]) -> Vec<ClipFacts> {
+    let text = parts_of_glb(file).map_or(file, |(text, _)| text);
+    clips_in(&serde_json::from_slice::<Value>(text).unwrap_or_default())
 }
 
 fn put_over(gltf: &mut Value, model: &ModelImport) {

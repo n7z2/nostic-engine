@@ -3,7 +3,7 @@
 //! empties its file has.
 
 use nos_engine::{
-    actor::{place_of_part, place_of_point, places_of_points},
+    actor::{place_of_part, place_of_point, places_of_points, PointPlace},
     import::{trouble_with, ModelPoint, PointTrouble},
     widget::look::ModelPlace,
 };
@@ -82,18 +82,18 @@ pub(super) fn delete(points: &mut Vec<ModelPoint>, nth: usize) -> Option<usize> 
     None
 }
 
-/// Which of the points `now` is the `nth` of those `before`: where only that one was
-/// changed, it's in its place; else the same one, or the only one of its name.
-pub(super) fn find_again(before: &[ModelPoint], nth: usize, now: &[ModelPoint]) -> Option<usize> {
+/// Which of those `now` is the `nth` of those `before`: where only that one was changed,
+/// it's in its place; else the same one, or the only one called the same.
+pub(super) fn find_again<T: PartialEq>(before: &[T], nth: usize, now: &[T], called_the_same: impl Fn(&T, &T) -> bool) -> Option<usize> {
     let one = before.get(nth)?;
     if before.len() == now.len() && before.iter().zip(now).enumerate().all(|(at, (a, b))| at == nth || a == b) {
         return Some(nth);
     }
-    let only = |of: &[ModelPoint], is: &dyn Fn(&ModelPoint) -> bool| {
+    let only = |of: &[T], is: &dyn Fn(&T) -> bool| {
         let mut found = of.iter().enumerate().filter(|(_, point)| is(point)).map(|(at, _)| at);
         found.next().filter(|_| found.next().is_none())
     };
-    let named = |point: &ModelPoint| point.name == one.name;
+    let named = |other: &T| called_the_same(other, one);
     only(now, &|point| point == one).or_else(|| only(before, &named).and_then(|_| only(now, &named)))
 }
 
@@ -101,20 +101,44 @@ fn names_of(places: &[ModelPlace]) -> Vec<String> {
     places.iter().map(|place| place.name.clone()).collect()
 }
 
+/// Where a model's points were found, so that its parts are gone through again only once
+/// something about them changed: that takes a while with hundreds.
+pub(super) struct Found {
+    facts: Arc<ModelFacts>,
+    points: Vec<ModelPoint>,
+    as_read: ModelImport,
+    places: Vec<Option<PointPlace>>,
+}
+
+/// Where the added points are now.
+fn places(one: &mut OpenModel, world: &World, root: Entity, facts: &Arc<ModelFacts>) -> Vec<Option<PointPlace>> {
+    let (points, as_read) = (one.settings.model().points, one.settings.as_read(world));
+    let same = |found: &&Found| Arc::ptr_eq(&found.facts, facts) && found.points == points && found.as_read == as_read;
+    if let Some(found) = one.found.as_ref().filter(same) {
+        let now: Vec<_> = found.places.iter().map(|place| place.and_then(|place| PointPlace::of(world, root, place.part, place.on_part))).collect();
+        // (Its parts may have come anew.)
+        if now.iter().zip(&found.places).all(|(now, before)| now.is_some() == before.is_some()) {
+            return now;
+        }
+    }
+    let places = places_of_points(world, root, &points, &as_read);
+    one.found = Some(Found { facts: facts.clone(), points, as_read, places: places.clone() });
+    places
+}
+
 /// What can be clicked in the picture, and where it is: the added points, the file's
 /// empties with them, and its bones where those show; also what's chosen, shown or not.
-pub(super) fn seen(one: &OpenModel, world: &World, root: Option<Entity>, show: &ModelShow) -> Vec<(Chosen, Transform)> {
-    let (Some(root), Some(facts)) = (root, &one.facts) else { return Vec::new() };
+pub(super) fn seen(one: &mut OpenModel, world: &World, root: Option<Entity>, show: &ModelShow) -> Vec<(Chosen, PointPlace)> {
+    let (Some(root), Some(facts)) = (root, one.facts.clone()) else { return Vec::new() };
+    let places = places(one, world, root, &facts);
     let is = |of: &Chosen| one.chosen.as_ref() == Some(of);
-    let (points, as_read) = (one.settings.model().points, one.settings.as_read(world));
-    let places = places_of_points(world, root, &points, &as_read);
     let added = places.into_iter().enumerate().filter_map(|(nth, place)| Some((Chosen::Point(nth), place?)));
     let mut seen: Vec<_> = added.filter(|(of, _)| show.points || is(of)).collect();
     for of_file in &facts.places {
         let of = Chosen::Place(of_file.name.clone());
         let part = || facts.parts.iter().any(|part| part.name == of_file.name);
         if is(&of) || if of_file.bone { show.bones } else { show.points && !part() } {
-            seen.push((of, of_file.place));
+            seen.extend(PointPlace::of(world, root, of_file.entity, Transform::IDENTITY).map(|place| (of, place)));
         }
     }
     seen
@@ -125,16 +149,16 @@ const GIZMO_SIZE: f32 = 75.0;
 
 /// The names of the added points and of what's chosen, beside them, on a dark plate: a
 /// model can have any colour. The chosen one's is out of its gizmo's way.
-pub(super) fn names(ui: &egui::Ui, rect: egui::Rect, one: &OpenModel, look: &ModelLook, seen: &[(Chosen, Transform)]) {
+pub(super) fn names(ui: &egui::Ui, rect: egui::Rect, one: &OpenModel, look: &ModelLook, seen: &[(Chosen, PointPlace)]) {
     let points = one.settings.model().points;
     for (of, place) in seen {
         let chosen = one.chosen.as_ref() == Some(of);
         let name = match of {
             Chosen::Point(nth) => points.get(*nth).map(|point| point.name.as_str()),
             Chosen::Place(name) => Some(name.as_str()).filter(|_| chosen),
-            Chosen::Part(_) => None,
+            Chosen::Part(_) | Chosen::Event(_) => None,
         };
-        let (Some(name), Some(at)) = (name, look.in_picture(place.translation)) else { continue };
+        let (Some(name), Some(at)) = (name, look.in_picture(place.now.translation)) else { continue };
         let colour = if chosen { theme::ACCENT_LIGHT } else { theme::TEXT };
         let (align, aside) = match (chosen, of) {
             (true, Chosen::Point(_)) => (egui::Align2::CENTER_TOP, egui::vec2(0.0, GIZMO_SIZE)),
@@ -241,24 +265,7 @@ pub(super) fn rows(panel: &mut Panel, one: &mut OpenModel, model: &mut ModelImpo
 /// One of the model's own points, as its settings show it.
 fn point_rows(ui: &mut egui::Ui, nth: usize, point: &mut ModelPoint, saved_name: Option<String>, places: &[ModelPlace], scale: f32) {
     let usual = ModelPoint::default();
-    let hint = "What game code calls it: transform.attach_to(lamp, car, \"Roof\")";
-    let mut name = point.name.clone();
-    let as_saved = saved_name.unwrap_or_else(|| name.clone());
-    field(ui, "Name", hint, &mut name, &as_saved, |ui, name| {
-        let typed = ui.add(egui::TextEdit::singleline(name).id(ui.id().with(("point name", nth))).desired_width(200.0));
-        if ui.data_mut(|d| d.remove_temp::<bool>(name_request())).is_some() {
-            typed.request_focus();
-            let mut state = egui::TextEdit::load_state(ui.ctx(), typed.id).unwrap_or_default();
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::default(), egui::text::CCursor::new(name.chars().count()));
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), typed.id);
-        }
-        if typed.lost_focus() {
-            // Without a name there's no way to call it.
-            *name = Some(name.trim()).filter(|name| !name.is_empty()).map_or(as_saved.clone(), str::to_owned);
-        }
-    });
-    point.name = name;
+    name_field(ui, ("point name", nth), &mut point.name, saved_name, "What game code calls it: transform.attach_to(lamp, car, \"Roof\")");
     let hint = "What it moves with: a bone, or a part or an empty of the file";
     field(ui, "On", hint, &mut point.on, &usual.on, |ui, on| part_dropdown(ui, on, places));
     let mut at = point.at.map(|metres| metres * scale);
@@ -270,6 +277,25 @@ fn point_rows(ui: &mut egui::Ui, nth: usize, point: &mut ModelPoint, saved_name:
     }
     field(ui, "Rotation", "From the way what it's on is turned", &mut point.turn, &usual.turn, |ui, turn| {
         details::xyz(ui, turn, 0.5, f32::NEG_INFINITY..=f32::INFINITY, "°");
+    });
+}
+
+/// The name of a point or an event, typed at once if that was asked for ([`ask_name`]).
+pub(super) fn name_field(ui: &mut egui::Ui, id: (&str, usize), name: &mut String, saved_name: Option<String>, hint: &str) {
+    let as_saved = saved_name.unwrap_or_else(|| name.clone());
+    field(ui, "Name", hint, name, &as_saved, |ui, name| {
+        let typed = ui.add(egui::TextEdit::singleline(name).id(ui.id().with(id)).desired_width(200.0));
+        if ui.data_mut(|d| d.remove_temp::<bool>(name_request())).is_some() {
+            typed.request_focus();
+            let mut state = egui::TextEdit::load_state(ui.ctx(), typed.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::default(), egui::text::CCursor::new(name.chars().count()));
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), typed.id);
+        }
+        if typed.lost_focus() {
+            // Without a name there's no way to call it.
+            *name = Some(name.trim()).filter(|name| !name.is_empty()).map_or(as_saved.clone(), str::to_owned);
+        }
     });
 }
 
@@ -334,7 +360,7 @@ pub(super) fn file_rows(panel: &mut Panel, one: &mut OpenModel) {
 }
 
 /// With a capital at its start.
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }

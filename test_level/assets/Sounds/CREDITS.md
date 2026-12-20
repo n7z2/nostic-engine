@@ -15,6 +15,7 @@ out in loudness.
 | Ambience/night_wind (part) | IgnasD | https://opengameart.org/content/loopable-dungeon-ambience |
 | Electric/tv_static (part) | Gena Sealov | https://opengameart.org/content/frequency-static-sound-effects |
 | Electric/fridge_hum | see page | https://opengameart.org/content/fridge-loop-1 |
+| Clock/tick, tock | made for this project (`tools/make_clock.py`) | |
 | Electric/neon_buzz | bonder | https://opengameart.org/content/electric-buzz |
 
 Add a line here for every sound you download.

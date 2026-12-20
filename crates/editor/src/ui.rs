@@ -184,6 +184,7 @@ pub fn leave_level(
     main: Query<(), With<PrimaryWindow>>,
     mut levels: EventWriter<LevelCommand>,
     mut exit: EventWriter<AppExit>,
+    mut commands: Commands,
 ) {
     // (Only the editor's: the X of the game's own window is Stop.)
     if close.read().filter(|event| main.contains(event.window)).count() > 0 && state.leaving.is_none() {
@@ -199,6 +200,8 @@ pub fn leave_level(
     }
     if leaving.age == 0 {
         history.look_now = true; // also what's still being typed
+        commands.queue(crate::import_settings::keep_typed);
+        commands.queue(crate::model_tab::keep_typed);
     }
     if !(leaving.saving && naming) {
         leaving.age += 1;

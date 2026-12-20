@@ -5,6 +5,68 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-20: Session 153, clips on a timeline with events on their frames (item 36 part 2b: part 2 done)
+
+**Done**
+- The **Model** tab shows a model's clips: one chosen (clicked again: at rest), played forwards and backwards, again and
+  again or once, at any speed, stepped a frame, scrubbed on a timeline with seconds and frames. Bones, points, what's solid
+  and the model tried on follow. It's drawn only while something moves or changes
+- Events on the timeline: added at the marker, named, dragged (to whole frames or freely), by numbers, duplicated, deleted,
+  undone, several at one time. Kept in `<file>.import.ron` by the clip's name and the seconds. Those of a clip that's gone or
+  shorter are kept and said, and can be moved to another clip. Changed ones count at once, also while playing
+- In the game the object's class is told each through `on_event(name, from)`, Rust and C++; the C API stays 55. Once each time
+  it's passed, at any speed, backwards, in a long frame in order, at a loop's end and start; what's decided for parts, blends,
+  sequences and jumps is in [Editor](roadmap/EDITOR.md) 7 and `anim/events.rs`
+- As play starts in the editor each placed model starts its clip again, as in the game on its own
+- The Apartment: a clock on the living room's wall (model and sounds made by `tools/make_clock.py`), its class `Clock` heard
+  on the events "tick" and "tock" as the pendulum passes its middle. The tape has an added point "Grip" at its middle and
+  Hands holds a thing by that point if it has one: the tape is now in the middle of where it's held, which was its bottom edge
+- Footsteps stay as they are: no character in the Apartment has a clip, and steps go by the way walked and the floor
+
+**Fixed**
+- From 2a's last review: the tab's keys are the game's while it has the mouse; a name half typed in Model or Import Settings is
+  kept as the editor closes; the Viewport's draw mode and view keys leave the level alone while the Model tab has the keys
+- A clip that looped and was then played once (`PlayAnimation` with `repeat: false`) went on looping
+- A model's file asked for by another part of the program built every object with it anew
+- The points' places with 200 parts and 500 bones: 0.28 ms each time the tab asks (twice a frame); now their parts are found
+  once, until the points, the settings or the model change, and then it's 0.02 ms
+
+- An event's name at the timeline's end ran off its edge, where it couldn't be grabbed: it goes before its mark there
+
+**Fixed after its review**
+- The clock's sounds are set on the level's Wall Clock, not in its C++ (they were, so a move in Assets wasn't followed); the
+  names it and Hands go by are fields with the names as defaults, as EventZone's event is: `tick_event`, `tock_event`,
+  `grip_point`
+- Pickup and Stalker leave events of their own model's clips alone (`from` is themselves)
+- Events of several clips played together, without one fading into another, come in the order they're reached, not the
+  clips' order in a list; a widget's model, or anything else that isn't the level's (`Effect`), tells none, and it's tested
+- The clock cast a long shadow on the wall from the TV's light, which looked like a second object beside it: it casts none
+  now, as the neon sign and strips on the walls don't (found by taking out the clock's shadow, the neon, the fill light and the flashlight
+  one at a time). The picture is dark because the Apartment is at night
+
+**Tests**: `cargo build` and the Apartment's C++ build clean; the full run on the final code passes, after the review's fixes too, 1227 tests, `editor_speed` too (the computer awake since 16:59, 507). New ones cover events told at any speed, backwards, round loops, in long frames, once after a pause, a hold
+or starting again, not after a stop, from the clip that comes in, to the nearest object with a class, not from a sequence, and
+as play starts; clips read from files; events kept, checked and changed while playing; the tab's clips, timeline, events,
+missing clips, undo, keys, typing kept at closing and the Viewport's keys; a clip stood at in the picture; the clock heard on
+its pendulum's frames and the tape held by its grip, through the Apartment's C++
+
+**Checked by eye** (hidden, in `target/s128/i36p2b`, on a copy of the Apartment)
+- The clock at 0, 0.5 and 1.2 s of Swing, its pendulum where the clip has it, the timeline with tick and tock, tick chosen
+- A character in its clip with its bones, points and the tape tried on its hand following the arm
+- A clip renamed after an export (its events kept, said, Move Its Events To); a clip shorter than its events (two at one
+  frame on two rows, one past the end with its warning)
+- The tape's Grip point; the clock on the living room's wall in the game
+
+**Unverified**
+- With hands: dragging events and the marker, the speed and frame fields, the right-click menus and keys on the timeline;
+  only tested and seen standing still. Nothing was heard: the clock's sounds were only checked to play, from the clock, on
+  the right frames. The tape held by its middle was only tested, not seen
+- Characters and prefabs with clips: the Apartment has none, so who's told there is tested on small ones only
+
+**Next**: item 36 part 3, the texture and sound windows
+
+---
+
 ## 2026-12-20: Session 152, the Model tab and points to attach things to (item 36 part 2a)
 
 Part 2 was too big for one review, so it's two: 2a, the model window with points, is done; 2b, the animation window with

@@ -1195,7 +1195,8 @@ Assets come finished from Blender and other tools (see "Left to Blender").
       Model tab: item 36 part 2a)
 - [ ] Texture window: the picture at full size, its settings, how much memory it takes
 - [ ] Sound window: play, loop points, volume, its group
-- [ ] Animation window: the clips in a model, play them, events on frames (footsteps)
+- [x] Animation window: the clips in a model, play them, events on frames (the Model tab:
+      item 36 part 2b)
 - [ ] Materials as their own files ([Object settings](OBJECTS.md) 3), opened in a
       Material window with a preview ball
 
@@ -1227,17 +1228,23 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
       `attach_to`, `attach_points` and `attach_point` as the file's own (an added one wins
       where names meet). Changed points count at once, also while playing; one whose bone is
       gone is kept and said
-- [ ] **Part 2b: the animation window.** In the Model tab: the clips played, stopped,
-      stepped and scrubbed on a timeline, with speed and loop; events on their frames (a
-      name on a time, kept in the same settings file), told to the object's class once each
-      while the clip plays in the game, also in a long frame, as it loops, at another speed,
-      backwards, blended or stopped (Unreal's Anim Notifies), through `on_event` or the
-      smallest addition to it, Rust and C++. One whose clip was renamed is kept and said.
-      Then whether footsteps should use them. Also a use of an added point in the Apartment
-      itself (rule 4): so far only its C++ tests attach to one
-      From 2a's last review: the tab's keys while the game has the mouse; a name half typed
-      as the editor closes; the Viewport's draw mode and view keys behind the tab; the
-      points' places measured with 200 parts and 500 bones
+- [x] **Part 2b: the animation window.** In the Model tab: clips chosen, played forwards and
+      backwards, stepped, scrubbed on a timeline, with speed and loop; bones, points, what's
+      solid and what's tried on follow. Events on their frames, kept in the same settings file
+      by the clip's name and the seconds; those of a clip that's gone or shorter kept, said
+      and moved. In the game told through `on_event(name, from)`, the C API unchanged:
+      - `from` is the object whose clip it is, so a class's own model's come from itself and
+        can't be taken for the level's, which come from another object
+      - told: the model's object, or the nearest it's a part of that has a class (a prefab of
+        several), but not what it's attached to in play
+      - of two clips that blend, only those of the one that comes in (Unreal's by weight:
+        one knob more, no use yet)
+      - a sequence, a widget's model and a jump in a clip tell none
+      - Footsteps don't use them: the Apartment's characters have no clips to put them on, and
+        steps go by the way walked and the floor's surface, at any speed. Once a character
+        with a walk clip is in the game, its own class can play the step on an event
+      - In the Apartment: a clock on the living room's wall, heard on its pendulum's frames,
+        and the tape held by a point "Grip" at its middle
 - [ ] **Part 3: the texture window and the sound window.** The picture at full size and
       pixel by pixel, its smaller copies and its memory; the sound played from any place in
       it, its wave, loop points, memory. Both with the same settings rows as part 1's tab
@@ -1970,3 +1977,10 @@ a game needs them:
 - [ ] The "Baking lighting" toast: a Cancel link that stops the bake, and the
       bake started only by hand while a setting says so (Unreal's lighting
       build notification's Cancel; left out of roadmap item 32 part 2)
+- [ ] Model tab, clips: Space and the arrows for play and a frame on (Unreal's), zooming
+      and scrolling the timeline, several tracks with names, an event that lasts a while
+      (Unreal's Notify States), an event told by how much its clip weighs in a blend, the
+      names already used offered as one is typed, several events chosen at once (left out
+      of roadmap item 36 part 2b)
+- [ ] Clips and their events in a file with several animated roots: only the last root's
+      player is used (found in roadmap item 36 part 2b, as it was before)

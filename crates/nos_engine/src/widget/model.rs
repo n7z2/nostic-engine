@@ -63,7 +63,7 @@ use crate::{
 };
 
 pub(super) fn build(app: &mut App) {
-    app.init_resource::<PipelinesWaiting>().add_systems(
+    app.init_resource::<PipelinesWaiting>().add_systems(PostUpdate, look::pose_looks.before(bevy::app::Animation)).add_systems(
         PostUpdate,
         (move_on, build_stages, change_clips, dress_stages, look::look_at_models.run_if(look::looks_to_do), draw_stages)
             .chain()
@@ -305,6 +305,8 @@ pub(crate) struct Stage {
     camera: Entity,
     /// Another model a tool shows with it, and its root ([`look`]): not in its ball.
     tried: Option<(String, Entity)>,
+    /// The moment of a clip a tool has it stand at.
+    posing: look::Posing,
     /// Its own copies of the file's materials.
     materials: HashMap<AssetId<StandardMaterial>, Handle<NosMaterial>>,
     /// The ball its parts at rest fit in, once all of it is there.
@@ -451,6 +453,7 @@ fn build_stages(
             file,
             camera,
             tried: None,
+            posing: default(),
             materials: HashMap::new(),
             ball: None,
             failed: false,

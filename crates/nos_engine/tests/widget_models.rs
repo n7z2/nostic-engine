@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, prelude::*};
 use drawing::Drawing;
 use nos_engine::{
-    anim::{AnimPlugin, AnimationLibrary},
+    anim::{AnimPlugin, AnimatedModel, AnimationLibrary},
     level::{LevelObject, ObjectKind},
     pause::{set_held, set_paused, PausePlugin},
     prelude::*,
@@ -446,6 +446,10 @@ fn a_clip_goes_on_in_a_pause_on_the_screen_but_not_on_a_panel() {
             }
         }
         assert!(stand.clip_goes_on(), "panel {on_panel}: while playing");
+        // Not an object of the level, so its clips' events are never told.
+        let world = stand.view.app.world_mut();
+        let models: Vec<bool> = world.query::<(&AnimatedModel, Has<nos_engine::shadows::Effect>)>().iter(world).map(|(_, effect)| effect).collect();
+        assert!(!models.is_empty() && models.iter().all(|effect| *effect), "{models:?}");
         set_paused(stand.view.app.world_mut(), true);
         assert_eq!(stand.clip_goes_on(), !on_panel, "panel {on_panel}: in the game's pause");
         set_held(stand.view.app.world_mut(), true);

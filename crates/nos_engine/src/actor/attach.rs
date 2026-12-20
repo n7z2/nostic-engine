@@ -222,17 +222,43 @@ fn find_added(of: Entity, parts: &[(Entity, &str)], added: &ModelPoint, model: &
     Some(Point { part, place: Some(place) })
 }
 
+/// Where a point of a model is, for a tool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointPlace {
+    /// What it moves with: a part of the model, or the model's root.
+    pub part: Entity,
+    /// From `part`, along its axes, in metres.
+    pub on_part: Transform,
+    /// From the model's root, as its parts are now.
+    pub now: Transform,
+}
+
+impl PointPlace {
+    /// `on_part` from `part` of the model under `model`; nothing if that's no part of it.
+    pub fn of(world: &World, model: Entity, part: Entity, on_part: Transform) -> Option<Self> {
+        let now = Point { part, place: Some(on_part) }.pose(world, model)?;
+        Some(Self { part, on_part, now })
+    }
+}
+
 /// Where `point` is from `model`'s root, as one of it with these `settings`: for tools,
 /// which show and move points of a model that's in no level. Nothing if the part it's
 /// on isn't there.
 pub fn place_of_point(world: &World, model: Entity, point: &ModelPoint, settings: &ModelImport) -> Option<Transform> {
-    places_of_points(world, model, std::slice::from_ref(point), settings).pop()?
+    Some(places_of_points(world, model, std::slice::from_ref(point), settings).pop()??.now)
 }
 
 /// [`place_of_point`] for several at once: the model is gone through only once.
-pub fn places_of_points(world: &World, model: Entity, points: &[ModelPoint], settings: &ModelImport) -> Vec<Option<Transform>> {
+pub fn places_of_points(world: &World, model: Entity, points: &[ModelPoint], settings: &ModelImport) -> Vec<Option<PointPlace>> {
+    if points.is_empty() {
+        return Vec::new();
+    }
     let parts = parts_of_model(world, model);
-    points.iter().map(|point| find_added(model, &parts, point, settings)?.pose(world, model)).collect()
+    let place = |point: &ModelPoint| {
+        let Point { part, place } = find_added(model, &parts, point, settings)?;
+        PointPlace::of(world, model, part, place.unwrap_or_default())
+    };
+    points.iter().map(place).collect()
 }
 
 /// Where the part named `part` of the model under `model` is from its root, "" for the

@@ -508,15 +508,17 @@ pub fn apply_view(
 }
 
 /// The keys of the draw modes and views (Unreal's: Alt+2 to Alt+7, Alt+G, J,
-/// H, K, with Shift the other side), the person's (Preferences > Shortcuts).
+/// H, K, with Shift the other side), the person's (Preferences > Shortcuts). Not while the
+/// Model tab has the keys: the level is behind it.
 pub fn viewport_shortcuts(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     preferences: Res<crate::preferences::Preferences>,
     mut settings: ResMut<ViewportSettings>,
+    state: Res<EditorState>,
 ) {
-    if mouse.pressed(MouseButton::Right) || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c)) {
+    if state.models.with_keys().is_some() || mouse.pressed(MouseButton::Right) || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c)) {
         return;
     }
     let keymap = &preferences.shortcuts;

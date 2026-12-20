@@ -6,10 +6,13 @@
 //!   solid, its bounds, triangles, bones and points.
 //! - On the right what it has and how it's read: the same import settings as in the
 //!   Import Settings tab, with the same undo steps (`import_settings`), its parts, its
-//!   bones and empties, and the points added to it (`points`).
+//!   bones and empties, the points added to it (`points`), and its clips.
+//! - Under the picture the chosen clip's timeline, with the events on it (`clips`); the
+//!   model stands as the clip has it.
 //! - A change counts at once and there's nothing to save, as in Import Settings.
 //! - Nothing is drawn or worked out for one that isn't shown.
 
+mod clips;
 mod points;
 
 use std::{path::Path, sync::Arc};
@@ -17,10 +20,14 @@ use std::{path::Path, sync::Arc};
 use bevy::{ecs::world::CommandQueue, prelude::*, render::camera::CameraProjection};
 use bevy_egui::{egui, EguiUserTextures};
 use nos_engine::{
-    import::{ImportSettings, ModelImport, ModelPoint},
+    actor::PointPlace,
+    anim::ClipPlay,
+    detached_view::is_view_detached,
+    import::{ClipEvent, ImportSettings, ModelImport, ModelPoint},
+    player::is_mouse_captured,
     project::ProjectSettings,
     widget::{
-        look::{model_root, part_at, LookedAt, ModelFacts, ModelLook},
+        look::{model_root, part_at, LookedAt, ModelFacts, ModelLook, PlaceOnPart},
         ModelView,
     },
 };
@@ -66,7 +73,7 @@ impl ModelShow {
         [
             (&mut self.grid, "Floor", "The floor's grid: a metre from line to line, or 10 cm or 1 cm for something small"),
             (&mut self.solid, "What's Solid", "What its parts are solid as while playing: what's chosen at Solid As"),
-            (&mut self.bounds, "Bounds", "The box around it"),
+            (&mut self.bounds, "Bounds", "The box around it at rest"),
             (&mut self.triangles, "Triangles", "The edges of its triangles"),
             (&mut self.bones, "Bones", "Its skeleton, also inside it"),
             (&mut self.points, "Points", "The points things can be attached to: those added here, and the file's empties"),
@@ -83,6 +90,8 @@ enum Chosen {
     Place(String),
     /// One of the points added to it.
     Point(usize),
+    /// One of the events in its clips.
+    Event(usize),
 }
 
 /// What the mouse drags in the picture.
@@ -106,8 +115,14 @@ struct OpenModel {
     facts: Option<Arc<ModelFacts>>,
     framed: bool,
     chosen: Option<Chosen>,
-    /// Its points when one of them was chosen, to find that one again.
+    /// Its points and events when one of them was chosen, to find that one again.
     points: Vec<ModelPoint>,
+    events: Vec<ClipEvent>,
+    found: Option<points::Found>,
+    /// The clip it's shown in; at rest for none.
+    clip: Option<ClipPlay>,
+    /// An event is being dragged along the timeline.
+    moving: Option<clips::Moving>,
     /// A model shown at the chosen point.
     tried: Option<String>,
     gizmo: Gizmo,
@@ -117,17 +132,25 @@ struct OpenModel {
 }
 
 /// The models open in the editor.
-#[derive(Default)]
 pub struct OpenModels {
     open: Vec<OpenModel>,
     /// The one shown, of `open`.
     shown: usize,
     show: ModelShow,
+    /// The marker and the events of a clip go to whole frames.
+    snap: bool,
     search: String,
-    /// The tab was clicked last: Undo, Redo and the keys for a chosen point are its own.
+    /// The tab was clicked last: Undo, Redo and the keys for a chosen point or event are
+    /// its own.
     focused: bool,
-    /// Edit > Rename: the chosen point's name is typed next.
+    /// Edit > Rename: the chosen one's name is typed next.
     ask_name: bool,
+}
+
+impl Default for OpenModels {
+    fn default() -> Self {
+        Self { open: Vec::new(), shown: 0, show: default(), snap: true, search: String::new(), focused: false, ask_name: false }
+    }
 }
 
 /// The tab's own keys while it has them: not the level's then, nor the game's.
@@ -151,12 +174,16 @@ impl OpenModels {
         self.shown().filter(|_| self.focused).map(|one| one.settings.path.as_str())
     }
 
-    /// The name of the chosen point, while the tab has the keys and it can be changed.
+    /// The name of the chosen point or event, while the tab has the keys and it can be
+    /// changed.
     pub fn point_with_keys(&self) -> Option<String> {
         let one = self.shown().filter(|one| self.focused && one.settings.unreadable.is_none())?;
-        let Some(Chosen::Point(nth)) = one.chosen else { return None };
-        let now = one.settings.model().points;
-        now.get(points::find_again(&one.points, nth, &now)?).map(|point| point.name.clone())
+        let now = one.settings.model();
+        match one.chosen {
+            Some(Chosen::Point(nth)) => Some(now.points.get(one.point_again(nth, &now.points)?)?.name.clone()),
+            Some(Chosen::Event(nth)) => Some(now.events.get(one.event_again(nth, &now.events)?)?.name.clone()),
+            _ => None,
+        }
     }
 
     pub fn lose_keys(&mut self) {
@@ -180,10 +207,15 @@ fn not_drawn_in(world: &mut World, root: &Path) {
     let models = &mut world.resource_mut::<EditorState>().into_inner().models;
     models.focused = false;
     for one in &mut models.open {
-        (one.drag, one.placing) = (None, false);
+        (one.drag, one.placing, one.moving) = (None, false, None);
     }
     let looks: Vec<Entity> = models.open.iter().map(|one| one.look).collect();
     rest(world, &looks);
+}
+
+/// The editor closes, or opens another level: what's typed and isn't written yet is kept.
+pub fn keep_typed(world: &mut World) {
+    let_go(world, &assets_root());
 }
 
 /// Keeps what was changed and isn't written yet, as the tab shows something else now.
@@ -227,6 +259,10 @@ fn open_in(world: &mut World, root: &Path, path: &str) {
             framed: false,
             chosen: None,
             points: Vec::new(),
+            events: Vec::new(),
+            found: None,
+            clip: None,
+            moving: None,
             tried: None,
             gizmo: Gizmo::default(),
             placing: false,
@@ -244,7 +280,7 @@ fn open_in(world: &mut World, root: &Path, path: &str) {
 }
 
 /// Delete, Duplicate or Rename of the Edit and Object menus while the tab has the keys:
-/// for its chosen point.
+/// for its chosen point or event.
 pub fn act_on_point(world: &mut World, command: MenuCommand) {
     let models = &mut world.resource_mut::<EditorState>().into_inner().models;
     if models.point_with_keys().is_none() {
@@ -254,7 +290,7 @@ pub fn act_on_point(world: &mut World, command: MenuCommand) {
     one.find_chosen();
     match (command, &one.chosen) {
         (MenuCommand::Rename, _) => models.ask_name = true,
-        (command, Some(Chosen::Point(nth))) => one.act_on_point(command, *nth),
+        (command, Some(_)) => one.act_on_chosen(command),
         _ => {}
     }
 }
@@ -302,8 +338,9 @@ pub fn close_deleted(world: &mut World, path: &str) {
 }
 
 /// For screenshots: what's shown (`--model-show "solid,bones"`), what's chosen, by its
-/// name (`--model-choose`), and what's tried on it (`--model-try`).
-pub fn set_up(world: &mut World, show: Option<&str>, choose: Option<&str>, tried: Option<&str>) {
+/// name (`--model-choose`), what's tried on it (`--model-try`), and the clip it's in and
+/// its seconds (`--model-clip "Walk,0.4"`).
+pub fn set_up(world: &mut World, show: Option<&str>, choose: Option<&str>, tried: Option<&str>, clip: Option<&str>) {
     let models = &mut world.resource_mut::<EditorState>().into_inner().models;
     if let Some(list) = show {
         for (on, name, _) in models.show.rows() {
@@ -312,8 +349,18 @@ pub fn set_up(world: &mut World, show: Option<&str>, choose: Option<&str>, tried
     }
     let Some(one) = models.open.get_mut(models.shown) else { return };
     one.tried = tried.map(str::to_owned);
+    if let Some(clip) = clip {
+        let (name, at) = clip.rsplit_once(',').and_then(|(name, at)| Some((name, at.trim().parse().ok()?))).unwrap_or((clip, 0.0));
+        one.clip = Some(ClipPlay { at, ..ClipPlay::new(name) });
+    }
     let Some(name) = choose else { return };
-    let point = one.settings.model().points.iter().position(|point| point.name == name);
+    let model = one.settings.model();
+    let event = model.events.iter().position(|event| event.name == name && one.clip.as_ref().is_some_and(|play| play.clip == event.clip));
+    if let Some(nth) = event {
+        one.chosen = Some(Chosen::Event(nth));
+        return;
+    }
+    let point = model.points.iter().position(|point| point.name == name);
     let part = || one.facts.as_ref()?.parts.iter().position(|part| part.name == name);
     one.chosen = point.map(Chosen::Point).or_else(|| part().map(Chosen::Part)).or_else(|| Some(Chosen::Place(name.to_owned())));
 }
@@ -363,7 +410,7 @@ fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         act = strip(ui, &models);
         let others: Vec<Entity> = models.open.iter().enumerate().filter(|(nth, _)| *nth != shown).map(|(_, one)| one.look).collect();
         rest(world, &others);
-        let (focused, show) = (models.focused, &mut models.show);
+        let (focused, show, snap) = (models.focused, &mut models.show, &mut models.snap);
         let one = &mut models.open[shown];
         one.follow(world);
         let time = ui.input(|i| i.time);
@@ -376,11 +423,15 @@ fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         act = bar(ui, one, show, world).or(act);
         act = notices(ui, one, world).or(act);
         let side = egui::SidePanel::right("model_side").default_width(SIDE).width_range(220.0..=560.0);
-        side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, &mut models.search, world, &mut queue));
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, show, focused));
-        let dragged = one.placing || import_settings::is_dragging_in(ui);
+        side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, *snap, &mut models.search, world, &mut queue));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
+            one.timeline(ui, snap);
+            one.draw(ui, world, show, focused);
+        });
+        let dragged = one.placing || one.moving.is_some() || import_settings::is_dragging_in(ui);
         one.settings.hold(before, dragged);
-        one.points = one.settings.model().points;
+        let now = one.settings.model();
+        (one.points, one.events) = (now.points, now.events);
         // Once it's let go of.
         let busy = dragged || import_settings::is_typing_in(ui) || ui.input(|i| i.pointer.any_down());
         change = if busy { None } else { one.settings.changed() };
@@ -504,8 +555,8 @@ fn notices(ui: &mut egui::Ui, one: &OpenModel, world: &World) -> Option<Act> {
     import_settings::notices(ui, world, &one.settings).then_some(Act::StartOver)
 }
 
-/// Its settings, its points, and what it has.
-fn rows(ui: &mut egui::Ui, one: &mut OpenModel, search: &mut String, world: &mut World, queue: &mut CommandQueue) {
+/// Its settings, its points and clips, and what it has.
+fn rows(ui: &mut egui::Ui, one: &mut OpenModel, snap: bool, search: &mut String, world: &mut World, queue: &mut CommandQueue) {
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let project = world.get_resource::<ProjectSettings>().map(|project| project.rendering.clone()).unwrap_or_default();
     let content = &mut world.resource_mut::<EditorState>().into_inner().content;
@@ -526,6 +577,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenModel, search: &mut String, world: &mut
         ui.push_id(&path, |ui| {
             details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
                 points::rows(panel, one, &mut model, (world, root), &mut commands);
+                clips::rows(panel, one, &mut model, snap);
                 import_settings::model_rows(panel, &mut model, &project);
                 points::file_rows(panel, one);
                 parts(panel, one);
@@ -570,7 +622,7 @@ fn parts(panel: &mut Panel, one: &mut OpenModel) {
 
 fn facts(panel: &mut Panel, one: &OpenModel) {
     let Some(facts) = one.facts.clone() else { return };
-    panel.section("About", "size metres triangles vertices bones file clips animations length", |ui, _| {
+    panel.section("About", "size metres triangles vertices bones file", |ui, _| {
         let line = |ui: &mut egui::Ui, name: &str, value: String| {
             ui.label(name);
             ui.add(egui::Label::new(egui::RichText::new(&value).color(theme::TEXT_DIM)).truncate()).on_hover_text(value);
@@ -587,9 +639,6 @@ fn facts(panel: &mut Panel, one: &OpenModel) {
             }
             if let Some(file) = &facts.file {
                 line(ui, "File", bytes(file.bytes));
-                for (nth, (clip, seconds)) in file.clips.iter().enumerate() {
-                    line(ui, if nth == 0 { "Clips" } else { "" }, format!("{clip}  {seconds:.2} s"));
-                }
             }
         });
     });
@@ -625,8 +674,13 @@ fn bytes(size: u64) -> String {
 // ---------------------------------------------------------------------------
 
 impl OpenModel {
-    /// Takes over what's known of it by now, and its picture.
+    /// Takes over what's known of it by now, how far its clip has gone on, and its picture.
     fn follow(&mut self, world: &mut World) {
+        if let Some((play, now)) = self.clip.as_mut().zip(world.get::<ModelLook>(self.look).and_then(|look| look.clip.as_ref())) {
+            if play.clip == now.clip {
+                (play.at, play.playing) = (now.at, now.playing);
+            }
+        }
         let Some(at) = world.get::<LookedAt>(self.look).cloned() else { return };
         if let Some(facts) = at.facts.filter(|facts| !self.facts.as_ref().is_some_and(|known| Arc::ptr_eq(known, facts))) {
             // Another file maybe, with other parts.
@@ -646,14 +700,24 @@ impl OpenModel {
         }
     }
 
-    /// After Undo, Redo or a change from outside: the chosen point is the same one, or
-    /// none, wherever it is among them now.
+    /// After Undo, Redo or a change from outside: the chosen point or event is the same
+    /// one, or none, wherever it is among them now.
     fn find_chosen(&mut self) {
-        let now = self.settings.model().points;
-        if let Some(Chosen::Point(nth)) = self.chosen {
-            self.chosen = points::find_again(&self.points, nth, &now).map(Chosen::Point);
+        let now = self.settings.model();
+        match self.chosen {
+            Some(Chosen::Point(nth)) => self.chosen = self.point_again(nth, &now.points).map(Chosen::Point),
+            Some(Chosen::Event(nth)) => self.chosen = self.event_again(nth, &now.events).map(Chosen::Event),
+            _ => {}
         }
-        self.points = now;
+        (self.points, self.events) = (now.points, now.events);
+    }
+
+    fn point_again(&self, nth: usize, now: &[ModelPoint]) -> Option<usize> {
+        points::find_again(&self.points, nth, now, |a, b| a.name == b.name)
+    }
+
+    fn event_again(&self, nth: usize, now: &[ClipEvent]) -> Option<usize> {
+        points::find_again(&self.events, nth, now, |a, b| a.name == b.name && a.clip == b.clip)
     }
 
     /// Draws it where `ui` has room, and takes the mouse and the keys there.
@@ -691,12 +755,14 @@ impl OpenModel {
         // (Those of after the mouse and the gizmo.)
         let seen = points::seen(self, world, root, show);
         let chosen = seen.iter().position(|(of, _)| Some(of) == self.chosen.as_ref());
-        look.tried = self.tried.clone().zip(chosen.map(|nth| seen[nth].1));
+        let on_part = |place: &PointPlace| PlaceOnPart { part: place.part, place: place.on_part };
+        look.tried = self.tried.clone().zip(chosen.map(|nth| on_part(&seen[nth].1)));
+        look.clip.clone_from(&self.clip);
         points::names(ui, rect, self, &look, &seen);
         // Its gizmo has axes already.
         let with_gizmo = matches!(self.chosen, Some(Chosen::Point(_))) && self.settings.unreadable.is_none();
         look.point = chosen.filter(|_| !with_gizmo);
-        look.points = seen.iter().enumerate().filter(|(nth, _)| !(with_gizmo && chosen == Some(*nth))).map(|(_, (_, place))| *place).collect();
+        look.points = seen.iter().enumerate().filter(|(nth, _)| !(with_gizmo && chosen == Some(*nth))).map(|(_, (_, place))| on_part(place)).collect();
         if let Some(mut at) = world.get_mut::<ModelLook>(self.look) {
             at.set_if_neq(look);
         }
@@ -731,7 +797,7 @@ impl OpenModel {
     /// Left or right drags turn the camera around it, the middle button moves it, the
     /// wheel zooms, and a click chooses. Read from the pointer itself, as the gizmo takes
     /// what's under the mouse.
-    fn mouse(&mut self, ui: &egui::Ui, world: &World, picture: &egui::Response, look: &mut ModelLook, seen: &[(Chosen, Transform)]) {
+    fn mouse(&mut self, ui: &egui::Ui, world: &World, picture: &egui::Response, look: &mut ModelLook, seen: &[(Chosen, PointPlace)]) {
         use egui::PointerButton::{Middle, Primary, Secondary};
         let rect = picture.rect;
         let pointer = ui.input(|i| i.pointer.clone());
@@ -774,8 +840,8 @@ impl OpenModel {
     }
 
     /// What a click at `at` chooses: a point near it, else the part there.
-    fn under(&self, world: &World, rect: egui::Rect, look: &ModelLook, seen: &[(Chosen, Transform)], at: egui::Pos2) -> Option<Chosen> {
-        let far = |place: &Transform| look.in_picture(place.translation).map(|on| on_screen(rect, on).distance(at));
+    fn under(&self, world: &World, rect: egui::Rect, look: &ModelLook, seen: &[(Chosen, PointPlace)], at: egui::Pos2) -> Option<Chosen> {
+        let far = |place: &PointPlace| look.in_picture(place.now.translation).map(|on| on_screen(rect, on).distance(at));
         let points = seen.iter().filter_map(|(of, place)| Some((of, far(place)?))).filter(|(_, far)| *far < NEAR);
         if let Some((point, _)) = points.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(point.clone());
@@ -789,7 +855,7 @@ impl OpenModel {
     fn keys(&mut self, ui: &egui::Ui, world: &mut World) {
         // (Once a press, not again while it's held.)
         let repeated = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, repeat: true, .. })));
-        if ui.ctx().wants_keyboard_input() || repeated {
+        if ui.ctx().wants_keyboard_input() || repeated || game_has_keys(world) {
             return;
         }
         let keymap = shortcuts::keymap(ui.ctx());
@@ -799,18 +865,33 @@ impl OpenModel {
             (Key::MoveTool, _, Some(mut tool)) => tool.kind = GizmoModeKind::Translate,
             (Key::RotateTool, _, Some(mut tool)) => tool.kind = GizmoModeKind::Rotate,
             (Key::WorldOrLocal, _, Some(mut tool)) => tool.orientation = other_axes(tool.orientation),
-            (Key::Menu(MenuCommand::Rename), Some(Chosen::Point(_)), _) => points::ask_name(ui.ctx()),
-            (Key::Menu(command), Some(Chosen::Point(nth)), _) => self.act_on_point(command, *nth),
+            (Key::Menu(MenuCommand::Rename), Some(Chosen::Point(_) | Chosen::Event(_)), _) => points::ask_name(ui.ctx()),
+            (Key::Menu(command), ..) => self.act_on_chosen(command),
             _ => {}
         }
     }
 
-    fn act_on_point(&mut self, command: MenuCommand, nth: usize) {
-        match command {
-            MenuCommand::Delete => self.change_points(|points| points::delete(points, nth)),
-            MenuCommand::Duplicate => self.change_points(|points| points::duplicate(points, nth)),
+    /// Delete or Duplicate of the chosen point or event.
+    fn act_on_chosen(&mut self, command: MenuCommand) {
+        match (command, self.chosen.clone()) {
+            (MenuCommand::Delete, Some(Chosen::Point(nth))) => self.change_points(|points| points::delete(points, nth)),
+            (MenuCommand::Duplicate, Some(Chosen::Point(nth))) => self.change_points(|points| points::duplicate(points, nth)),
+            (MenuCommand::Delete, Some(Chosen::Event(nth))) => self.change_events(|events| drop(events.remove(nth)), None),
+            (MenuCommand::Duplicate, Some(Chosen::Event(nth))) => self.change_events(|events| _ = clips::duplicate(events, nth), Some(nth + 1)),
             _ => {}
         }
+    }
+
+    /// Changes its events, which has the one at `chosen` chosen then.
+    fn change_events(&mut self, change: impl FnOnce(&mut Vec<ClipEvent>), chosen: Option<usize>) {
+        if self.settings.unreadable.is_some() {
+            return;
+        }
+        let mut model = self.settings.model();
+        change(&mut model.events);
+        self.chosen = chosen.filter(|nth| *nth < model.events.len()).map(Chosen::Event);
+        self.events.clone_from(&model.events);
+        self.settings.now = ImportSettings::Model(model);
     }
 
     fn change_points(&mut self, change: impl FnOnce(&mut Vec<ModelPoint>) -> Option<usize>) {
@@ -822,6 +903,12 @@ impl OpenModel {
         self.points.clone_from(&model.points);
         self.settings.now = ImportSettings::Model(model);
     }
+}
+
+/// Whether the keys are the game's that plays, however the tab was clicked before: it has
+/// the mouse.
+fn game_has_keys(world: &World) -> bool {
+    is_mouse_captured(world) && !is_view_detached(world)
 }
 
 /// A place of the picture ([`ModelLook::in_picture`]) drawn in `rect`.

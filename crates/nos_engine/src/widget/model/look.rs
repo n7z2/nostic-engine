@@ -3,7 +3,8 @@
 //! ([`super`]), drawn into a picture the tool shows ([`LookedAt::picture`]), and only
 //! when something seen in it changed. Here the model stays as it is and the camera goes
 //! around it ([`ModelLook`]), and what isn't drawn in a game is drawn with it: the
-//! floor's grid, what's solid, its bounds, its triangles, bones and points.
+//! floor's grid, what's solid, its bounds, its triangles, bones and points. It stands
+//! still, or as one of its clips has it ([`ModelLook::clip`]), and all that goes with it.
 //!
 //! A place in it is a place from the model's root, as in a level.
 
@@ -21,7 +22,8 @@ use bevy::{
 
 use super::*;
 use crate::{
-    actor::parts_of_model,
+    actor::{parts_of_model, PointPlace},
+    anim::{clips_in, ClipFacts, ClipPlay},
     import::{files_of_gltf, reimport::Reimports, ModelCollision},
     models::text_of_model,
     physics::{own_parts, simple_triangles, triangles_of},
@@ -55,13 +57,31 @@ pub struct ModelLook {
     pub bounds: bool,
     pub triangles: bool,
     pub bones: bool,
+    /// The clip it's in, played, stopped or stepped ([`ClipPlay`]); at rest for none. It
+    /// goes on by itself, by real time, while it's seen.
+    pub clip: Option<ClipPlay>,
     /// The points shown, as small axes, and the chosen one of them.
-    pub points: Vec<Transform>,
+    pub points: Vec<PlaceOnPart>,
     pub point: Option<usize>,
     /// The part whose triangles are shown as chosen ([`ModelPart::entity`]).
     pub part: Option<Entity>,
     /// Another model shown with it, at this place: a hat tried on a point.
-    pub tried: Option<(String, Transform)>,
+    pub tried: Option<(String, PlaceOnPart)>,
+}
+
+/// A place that moves with a part of the model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaceOnPart {
+    /// A part of it, or its root ([`model_root`]).
+    pub part: Entity,
+    /// From there, along its axes, in metres.
+    pub place: Transform,
+}
+
+impl PlaceOnPart {
+    fn now(&self, world: &World, root: Entity) -> Option<Transform> {
+        PointPlace::of(world, root, self.part, self.place).map(|at| at.now)
+    }
 }
 
 impl Default for ModelLook {
@@ -79,6 +99,7 @@ impl Default for ModelLook {
             bounds: false,
             triangles: false,
             bones: false,
+            clip: None,
             points: Vec::new(),
             point: None,
             part: None,
@@ -153,7 +174,7 @@ impl ModelLook {
 
     /// What's drawn with the model, wherever it's seen from.
     fn helpers(&self) -> Self {
-        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, ..self.clone() }
+        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, clip: None, ..self.clone() }
     }
 }
 
@@ -168,7 +189,7 @@ pub struct LookedAt {
     pub failed: bool,
 }
 
-/// What a model has, as it's drawn at rest.
+/// What a model has, as it's drawn at rest, with no clip.
 #[derive(Clone, Debug, Default)]
 pub struct ModelFacts {
     /// The box around it, in metres from its root.
@@ -203,11 +224,12 @@ pub struct PartTexture {
 
 #[derive(Clone, Debug)]
 pub struct ModelPlace {
+    pub entity: Entity,
     pub name: String,
     pub bone: bool,
     /// The one it's under, by its number among [`ModelFacts::places`].
     pub on: Option<usize>,
-    /// From the model's root, without a size.
+    /// From the model's root, without a size, at rest.
     pub place: Transform,
 }
 
@@ -216,8 +238,7 @@ pub struct ModelPlace {
 pub struct FileFacts {
     /// With the data and textures beside a `.gltf`.
     pub bytes: u64,
-    /// Its clips' names and lengths in seconds.
-    pub clips: Vec<(String, f32)>,
+    pub clips: Vec<ClipFacts>,
     /// Its textures' names, by their number in it.
     textures: Vec<String>,
 }
@@ -241,16 +262,12 @@ impl FileFacts {
         let bytes = size(file) + beside.iter().map(|one| size(&file.with_file_name(one))).sum::<u64>();
         let gltf = text_of_model(file).and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
         let list = |name: &str| gltf[name].as_array().cloned().unwrap_or_default();
-        let (accessors, images) = (list("accessors"), list("images"));
-        let length = |clip: &serde_json::Value| {
-            let keys = clip["samplers"].as_array().into_iter().flatten().filter_map(|sampler| accessors.get(sampler["input"].as_u64()? as usize));
-            keys.filter_map(|keys| keys["max"][0].as_f64()).fold(0.0, f64::max) as f32
-        };
+        let images = list("images");
         let name = |one: &serde_json::Value| one["name"].as_str().filter(|name| !name.is_empty()).map(str::to_owned);
         let image = |texture: &serde_json::Value| name(images.get(texture["source"].as_u64()? as usize)?).or_else(|| name(texture));
         Self {
             bytes,
-            clips: list("animations").iter().enumerate().map(|(nth, clip)| (name(clip).unwrap_or(format!("Anim{nth}")), length(clip))).collect(),
+            clips: clips_in(&gltf),
             textures: list("textures").iter().enumerate().map(|(nth, texture)| image(texture).unwrap_or(format!("Texture {nth}"))).collect(),
         }
     }
@@ -386,7 +403,7 @@ fn facts(world: &World, root: Entity, model: &str) -> ModelFacts {
         if let (Some(name), Some(place)) = (names.get(&part), place_in(world, root, part)) {
             let (_, rotation, translation) = place.to_scale_rotation_translation();
             let place = Transform { translation, rotation, ..default() };
-            facts.places.push(ModelPlace { name: name.to_string(), bone: only_bones || bones.contains(&part), on, place });
+            facts.places.push(ModelPlace { entity: part, name: name.to_string(), bone: only_bones || bones.contains(&part), on, place });
             on = Some(facts.places.len() - 1);
         }
         left.extend(world.get::<Children>(part).into_iter().flat_map(|children| children.iter().rev()).map(|child| (child, on)));
@@ -441,7 +458,111 @@ pub(super) struct Helpers {
     within: Entity,
     over: Entity,
     /// What they were drawn for, and of which parts.
-    drawn: Option<(ModelLook, Arc<ModelFacts>)>,
+    drawn: Option<(ModelLook, Arc<ModelFacts>, Pose)>,
+}
+
+/// A clip and the seconds it's at; nothing at rest.
+type Pose = Option<(String, f32)>;
+
+/// How a tool has the model stand.
+#[derive(Default)]
+pub(super) struct Posing {
+    /// Its file with its clips, once one was asked for, and them.
+    file: Option<Handle<Gltf>>,
+    clips: Option<AnimationLibrary>,
+    /// Frames until Bevy has taken them in.
+    wait: u32,
+    /// What its parts are put to, and whether they're still being put there.
+    now: Pose,
+    putting: bool,
+}
+
+/// Goes on with the clips of the models looked at, and has their parts put where those
+/// have them: only when that changes, so one that stands still costs nothing. Before Bevy's
+/// own animation, which does it, in the same frame.
+#[allow(clippy::type_complexity)]
+pub(super) fn pose_looks(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    server: Res<AssetServer>,
+    (files, lengths): (Option<Res<Assets<Gltf>>>, Option<Res<Assets<AnimationClip>>>),
+    graphs: Option<ResMut<Assets<AnimationGraph>>>,
+    mut looks: Query<(&mut ModelLook, &LookedAt, &ModelView, &StagesOf)>,
+    mut stages: Query<&mut Stage>,
+    children: Query<&Children>,
+    mut players: Query<(&mut AnimationPlayer, Has<OnStage>)>,
+    mut parts: Query<(&OnStage, &mut Transform)>,
+) {
+    let (Some(files), Some(lengths), Some(mut graphs)) = (files, lengths, graphs) else { return };
+    for (mut look, at, view, of) in &mut looks {
+        let Some(mut stage) = of.0.first().and_then(|stage| stages.get_mut(*stage).ok()) else { continue };
+        if stage.posing.file.is_none() && look.clip.is_none() || look.size.min_element() == 0 {
+            continue;
+        }
+        let holder = stage.holder;
+        let playing: Vec<Entity> = children.iter_descendants(holder).filter(|part| players.contains(*part)).collect();
+        // Its parts come, or come again: they're taken as they are at rest first.
+        let fresh = playing.iter().any(|player| players.get(*player).is_ok_and(|(_, on_stage)| !on_stage));
+        if at.facts.is_none() || stage.ball.is_none() || fresh {
+            stage.posing = default();
+            continue;
+        }
+        let posing = &mut stage.posing;
+        let file = posing.file.get_or_insert_with(|| server.load(view.model.clone()));
+        if posing.clips.is_none() {
+            let Some(file) = files.get(&*file) else { continue };
+            let clips = AnimationLibrary::of(file, &mut graphs);
+            for player in &playing {
+                commands.entity(*player).insert(AnimationGraphHandle(clips.graph.clone()));
+            }
+            (posing.clips, posing.wait) = (Some(clips), 3);
+        }
+        if posing.wait > 0 {
+            posing.wait -= 1;
+            continue;
+        }
+        // (One the file hasn't got is none.)
+        let wanted: Pose = look.clip.clone().and_then(|mut play| {
+            let length = lengths.get(&posing.clips.as_ref()?.clips.get(&play.clip)?.clip)?.duration();
+            play.at = play.at.clamp(0.0, length);
+            play.go_on(time.delta_secs(), length);
+            let pose = (play.clip.clone(), play.at);
+            if look.clip.as_ref() != Some(&play) {
+                look.clip = Some(play);
+            }
+            Some(pose)
+        });
+        if wanted == posing.now {
+            if std::mem::take(&mut posing.putting) {
+                for player in playing {
+                    if let Ok((mut player, _)) = players.get_mut(player) {
+                        player.stop_all();
+                    }
+                }
+            }
+            continue;
+        }
+        let clip = |pose: &Pose| pose.as_ref().map(|(clip, _)| clip.clone());
+        if clip(&wanted) != clip(&posing.now) {
+            // What this one doesn't move isn't left where the other had it.
+            for part in children.iter_descendants(holder) {
+                if let Ok((rest, mut at)) = parts.get_mut(part) {
+                    at.set_if_neq(rest.0);
+                }
+            }
+        }
+        let node = wanted.as_ref().and_then(|(clip, at)| Some((posing.clips.as_ref()?.clips.get(clip)?.node, *at)));
+        for player in playing {
+            let Ok((mut player, _)) = players.get_mut(player) else { continue };
+            player.stop_all();
+            if let Some((node, at)) = node {
+                player.start(node).seek_to(at).pause();
+            }
+        }
+        (posing.now, posing.putting) = (wanted, true);
+        // Its picture is another one.
+        stage.drawn = None;
+    }
 }
 
 /// Whether [`look_at_models`] has anything to do: it keeps the frame's other systems
@@ -449,7 +570,7 @@ pub(super) struct Helpers {
 pub(super) fn looks_to_do(
     looks: Query<(&ModelLook, &LookedAt, &StagesOf)>,
     stages: Query<(&Stage, Option<&Helpers>)>,
-    places: Query<&Transform>,
+    tried_at: Query<&TriedAt>,
 ) -> bool {
     looks.iter().any(|(look, at, of)| {
         let Some((stage, helpers)) = of.0.first().and_then(|stage| stages.get(*stage).ok()) else { return false };
@@ -457,11 +578,11 @@ pub(super) fn looks_to_do(
             return true;
         }
         let tried = match (&look.tried, &stage.tried) {
-            (Some((model, place)), Some((now, holder))) => model == now && places.get(*holder).is_ok_and(|at| at == place),
+            (Some((model, place)), Some((now, holder))) => model == now && tried_at.get(*holder).is_ok_and(|at| at.0 == *place && at.1 == stage.posing.now),
             (wanted, now) => wanted.is_none() && now.is_none(),
         };
         let drawn = || match (&at.facts, helpers.and_then(|helpers| helpers.drawn.as_ref())) {
-            (Some(facts), Some((drawn, of))) => *drawn == look.helpers() && Arc::ptr_eq(of, facts),
+            (Some(facts), Some((drawn, of, pose))) => *pose == stage.posing.now && *drawn == look.helpers() && Arc::ptr_eq(of, facts),
             _ => false,
         };
         look.size.min_element() > 0 && !(tried && (stage.ball.is_none() || drawn()))
@@ -493,35 +614,47 @@ pub(super) fn look_at_models(world: &mut World, looks: &mut QueryState<(Entity, 
     }
 }
 
-fn try_model(world: &mut World, stage: Entity, tried: Option<&(String, Transform)>) {
+/// On a model that's tried on: where it was put, and as the other stood how.
+#[derive(Component)]
+pub(super) struct TriedAt(PlaceOnPart, Pose);
+
+fn try_model(world: &mut World, stage: Entity, tried: Option<&(String, PlaceOnPart)>) {
+    let Some((holder, pose)) = world.get::<Stage>(stage).map(|stage| (stage.holder, stage.posing.now.clone())) else { return };
+    // (On a part that's gone, until another is said: where it was.)
+    let place_of = |world: &World, tried: &PlaceOnPart| tried.now(world, holder);
     let Some(now) = world.get::<Stage>(stage).map(|stage| stage.tried.as_ref().map(|(model, holder)| (model.clone(), *holder))) else { return };
     if now.as_ref().map(|(model, _)| model) != tried.map(|(model, _)| model) {
         if let Some((_, old)) = now {
             world.entity_mut(old).despawn();
         }
-        let made = tried.map(|(model, place)| {
+        let made = tried.map(|(model, on)| {
+            let place = place_of(world, on).unwrap_or_default();
             let scene: Handle<Scene> = world.resource::<AssetServer>().load(GltfAssetLabel::Scene(0).from_asset(model.clone()));
-            let holder = world.spawn((Name::new("Tried On"), Effect, ChildOf(stage), *place, Visibility::default(), SceneRoot(scene))).id();
+            let holder = world.spawn((Name::new("Tried On"), Effect, ChildOf(stage), place, TriedAt(*on, pose), Visibility::default(), SceneRoot(scene))).id();
             (model.clone(), holder)
         });
         if let Some(mut stage) = world.get_mut::<Stage>(stage) {
             (stage.tried, stage.drawn) = (made, None);
         }
-    } else if let Some(((_, holder), (_, place))) = now.zip(tried) {
-        world.get_mut::<Transform>(holder).into_iter().for_each(|mut at| {
-            at.set_if_neq(*place);
-        });
+    } else if let Some(((_, holder), (_, on))) = now.zip(tried) {
+        let place = place_of(world, on);
+        let mut holder = world.entity_mut(holder);
+        holder.insert(TriedAt(*on, pose));
+        if let Some((mut at, place)) = holder.get_mut::<Transform>().zip(place) {
+            at.set_if_neq(place);
+        }
     }
 }
 
 fn draw_helpers(world: &mut World, stage: Entity, root: Entity, look: ModelLook, facts: Arc<ModelFacts>) {
     let before = world.get::<Helpers>(stage).and_then(|helpers| helpers.drawn.as_ref());
-    if before.is_some_and(|(drawn, of)| *drawn == look && Arc::ptr_eq(of, &facts)) {
+    let pose = world.get::<Stage>(stage).and_then(|stage| stage.posing.now.clone());
+    if before.is_some_and(|(drawn, of, at)| *drawn == look && Arc::ptr_eq(of, &facts) && *at == pose) {
         return;
     }
-    let same_parts = before.is_some_and(|(_, of)| Arc::ptr_eq(of, &facts));
+    let same_parts = before.is_some_and(|(_, of, _)| Arc::ptr_eq(of, &facts));
     let wires = |look: &ModelLook| (look.triangles, look.part, look.accent);
-    if !(same_parts && before.is_some_and(|(drawn, _)| wires(drawn) == wires(&look))) {
+    if !(same_parts && before.is_some_and(|(drawn, ..)| wires(drawn) == wires(&look))) {
         for part in facts.parts.iter().map(|part| part.entity) {
             let Ok(mut part) = world.get_entity_mut(part) else { continue };
             let chosen = look.part == Some(part.id());
@@ -545,7 +678,7 @@ fn draw_helpers(world: &mut World, stage: Entity, root: Entity, look: ModelLook,
     };
     let within = lines_of(0, within, 1.5, -0.0005);
     let over = lines_of(1, over, 2.0, -1.0);
-    world.entity_mut(stage).insert(Helpers { within, over, drawn: Some((look, facts)) });
+    world.entity_mut(stage).insert(Helpers { within, over, drawn: Some((look, facts, pose)) });
 }
 
 /// The lines among the model's parts and those over them; nothing where none can be
@@ -576,9 +709,10 @@ fn lines(world: &World, root: Entity, look: &ModelLook, facts: &ModelFacts) -> O
         }
     }
     if look.bones {
-        draw_bones(&mut over, &facts.places, size);
+        draw_bones(&mut over, world, root, &facts.places, size);
     }
     for (nth, place) in look.points.iter().enumerate() {
+        let Some(place) = place.now(world, root) else { continue };
         let chosen = look.point == Some(nth);
         let long = size * if chosen { 0.1 } else { 0.05 };
         for (axis, colour) in AXES {
@@ -592,12 +726,12 @@ fn lines(world: &World, root: Entity, look: &ModelLook, facts: &ModelFacts) -> O
 }
 
 /// A line from each bone to the one it's on, and a small ball at each.
-fn draw_bones(lines: &mut GizmoAsset, places: &[ModelPlace], size: f32) {
-    for bone in places.iter().filter(|place| place.bone) {
-        let at = bone.place.translation;
-        lines.sphere(Isometry3d::from_translation(at), size * 0.008, BONES).resolution(8);
-        if let Some(on) = bone.on.map(|on| &places[on]).filter(|on| on.bone) {
-            lines.line(on.place.translation, at, BONES);
+fn draw_bones(lines: &mut GizmoAsset, world: &World, root: Entity, places: &[ModelPlace], size: f32) {
+    let now: Vec<Vec3> = places.iter().map(|place| place_in(world, root, place.entity).map_or(place.place.translation, |now| now.translation.into())).collect();
+    for (bone, at) in places.iter().zip(&now).filter(|(place, _)| place.bone) {
+        lines.sphere(Isometry3d::from_translation(*at), size * 0.008, BONES).resolution(8);
+        if let Some(on) = bone.on.filter(|on| places[*on].bone) {
+            lines.line(now[on], *at, BONES);
         }
     }
 }

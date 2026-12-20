@@ -324,7 +324,7 @@ impl MenuCommand {
         match self {
             // The Model tab has the keys: never for what's selected in the level behind it.
             Duplicate | Delete | Rename if now.point.is_some() => None,
-            Duplicate | Delete | Rename | HideSelected | DropToFloor if now.model_keys => Some("Choose a point in the Model tab, or click in the level first"),
+            Duplicate | Delete | Rename | HideSelected | DropToFloor if now.model_keys => Some("Choose a point or an event in the Model tab, or click in the level first"),
             KeepChanges if now.playing && now.model_keys => Some("Click in the level first"),
             Play | Simulate if now.playing => Some("Already playing"),
             Stop | Pause | Step | Detach | KeepChanges if !now.playing => Some("Not playing"),
@@ -389,7 +389,7 @@ pub struct MenuContext {
     pub import_keys: bool,
     /// ...or the Model tab has them.
     pub model_keys: bool,
-    /// The point chosen in it then: Delete, Duplicate and Rename are for that.
+    /// The point or event chosen in it then: Delete, Duplicate and Rename are for that.
     pub point: Option<String>,
     /// The level has unsaved changes.
     pub level_unsaved: bool,

@@ -1,0 +1,15 @@
+(
+    collision: None,
+    events: [
+        (
+            name: "tick",
+            clip: "Swing",
+            at: 0.5,
+        ),
+        (
+            name: "tock",
+            clip: "Swing",
+            at: 1.5,
+        ),
+    ],
+)

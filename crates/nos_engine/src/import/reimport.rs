@@ -32,7 +32,7 @@ use bevy::{
     tasks::{block_on, poll_once, IoTaskPool, Task},
 };
 
-use super::{asset_of_settings, settings_file, ImportSettings, ModelImports, ModelPoint, MODEL_EXTENSIONS};
+use super::{asset_of_settings, settings_file, ClipEvent, ImportSettings, ModelImport, ModelImports, ModelPoint, MODEL_EXTENSIONS};
 use crate::{
     bake::{BakeCountdown, StaticGeometry},
     level::{LevelObject, ObjectKind},
@@ -64,9 +64,13 @@ impl Plugin for ReimportPlugin {
             .add_event::<AssetEvent<Gltf>>()
             .add_event::<AssetEvent<SoundFile>>()
             .add_event::<UntypedAssetLoadFailedEvent>()
-            .add_systems(Update, (hear_answers, look_at_files, read_waiting, bake_again).chain().run_if(resource_exists::<AssetServer>));
+            .add_systems(Update, (hear_answers.in_set(HearAnswers), look_at_files, read_waiting, bake_again).chain().run_if(resource_exists::<AssetServer>));
     }
 }
+
+/// When it's heard that a file was read: what does something for it goes before.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct HearAnswers;
 
 /// What became of an asset's file that changed, for a tool to say. Also in the log.
 #[derive(Event, Clone, Debug, PartialEq, Eq)]
@@ -118,6 +122,9 @@ pub struct Reimports {
     /// Those that could never be read, or not as they are now: looked at too.
     failed: HashSet<String>,
     reading: HashMap<String, Reading>,
+    /// Read again just now, and for how many frames that still counts: what Bevy says of
+    /// their assets comes a frame or so later.
+    just_read: HashMap<String, u32>,
     after_stop: BTreeSet<String>,
     look: Option<Task<HashMap<String, Stamp>>>,
     wait: f32,
@@ -140,6 +147,7 @@ impl Reimports {
             changing: default(),
             failed: default(),
             reading: default(),
+            just_read: default(),
             after_stop: default(),
             look: None,
             wait: 0.0,
@@ -159,6 +167,12 @@ impl Reimports {
     /// Where the files are: the project's `assets/`.
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// Whether what's new of `asset` is so as its file was read again, not only once more
+    /// for something else that asked for it.
+    pub(crate) fn was_read_again(&self, server: &AssetServer, asset: bevy::asset::UntypedAssetId) -> bool {
+        file_of(server, asset).is_none_or(|file| self.reading.contains_key(&file) || self.just_read.contains_key(&file))
     }
 
     /// The models that wait for Stop.
@@ -200,7 +214,17 @@ pub fn reimport(world: &mut World, path: &str) -> bool {
 /// and wrote them: all that's attached to them has the new ones at once, also while
 /// playing, and the file isn't read again for it.
 pub fn points_changed(world: &mut World, path: &str, points: &[ModelPoint]) {
-    world.get_resource_or_init::<ModelImports>().set_points(path, points);
+    added_changed(world, path, |model| model.points = points.to_vec());
+}
+
+/// As [`points_changed`], for the events in the model's clips: what plays one of them has
+/// the new ones at once.
+pub fn events_changed(world: &mut World, path: &str, events: &[ClipEvent]) {
+    added_changed(world, path, |model| model.events = events.to_vec());
+}
+
+fn added_changed(world: &mut World, path: &str, change: impl FnOnce(&mut ModelImport)) {
+    world.get_resource_or_init::<ModelImports>().change_added(path, change);
     let Some(mut reimports) = world.get_resource_mut::<Reimports>() else { return };
     let now = look(&reimports.folder, HashSet::from([path.to_owned()])).remove(path).unwrap_or_default();
     reimports.look = None; // it may have seen them change
@@ -316,10 +340,15 @@ fn hear_answers(
     models.read().for_each(|e| if let AssetEvent::LoadedWithDependencies { id } = e { loaded(id.untyped()) });
     sounds.read().for_each(|e| if let AssetEvent::LoadedWithDependencies { id } = e { loaded(id.untyped()) });
 
+    reimports.just_read.retain(|_, frames| {
+        *frames -= 1;
+        *frames > 0
+    });
     for path in read {
         reimports.failed.remove(&path);
         if let Some(reading) = reimports.reading.remove(&path) {
             info!("{path} was read again");
+            reimports.just_read.insert(path.clone(), 4);
             said.write(FileReimported { path, outcome: Reimported::Read, asked: reading.asked });
         }
     }

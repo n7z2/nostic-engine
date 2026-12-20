@@ -37,7 +37,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::sound::is_sound_file;
+use crate::{anim::ClipFacts, sound::is_sound_file};
 
 /// What a settings file's name ends with, after the asset's whole name.
 pub const SETTINGS_ENDING: &str = ".import.ron";
@@ -74,11 +74,14 @@ pub struct ModelImport {
     /// Points to attach things to, besides those the file has.
     #[serde(skip_serializing_if = "is_usual")]
     pub points: Vec<ModelPoint>,
+    /// What's told as its clips play ([`crate::anim::events`]).
+    #[serde(skip_serializing_if = "is_usual")]
+    pub events: Vec<ClipEvent>,
 }
 
 impl Default for ModelImport {
     fn default() -> Self {
-        Self { scale: 1.0, up_axis: default(), collision: default(), textures: default(), points: default() }
+        Self { scale: 1.0, up_axis: default(), collision: default(), textures: default(), points: default(), events: default() }
     }
 }
 
@@ -91,9 +94,11 @@ impl ModelImport {
         }
     }
 
-    /// Whether `other` differs only in its points, which nothing is read again for.
-    pub fn only_points_differ(&self, other: &Self) -> bool {
-        self.points != other.points && Self { points: default(), ..self.clone() } == Self { points: default(), ..other.clone() }
+    /// Whether the file is read the same with `other`: they differ at most in what's
+    /// added to it (its points and events), which nothing is read again for.
+    pub fn reads_as(&self, other: &Self) -> bool {
+        let read = |model: &Self| Self { points: default(), events: default(), ..model.clone() };
+        read(self) == read(other)
     }
 }
 
@@ -170,6 +175,62 @@ pub fn trouble_with(points: &[ModelPoint], parts: &[String]) -> Vec<Option<Point
         has(&point.name).then_some(PointTrouble::OverFiles)
     };
     points.iter().enumerate().map(trouble).collect()
+}
+
+/// Something told as a clip of a model plays past a moment of it ([`crate::anim::events`]):
+/// a foot that's put down, a bell that's struck. Kept by the clip's name and by seconds,
+/// so it stays when the file is exported again. Unreal: an Anim Notify.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClipEvent {
+    /// What the class of the object is told: `on_event(name, from)`.
+    pub name: String,
+    /// The clip it's in, as the file calls it.
+    pub clip: String,
+    /// Seconds from the clip's start, as it plays at its own speed.
+    #[serde(skip_serializing_if = "is_usual")]
+    pub at: f32,
+}
+
+/// How far past a clip's end, in seconds, an event still is at its very end: the same
+/// length exported again is seldom the same number.
+const AT_THE_END: f32 = 0.001;
+
+impl ClipEvent {
+    /// When it's told in its clip, as that's `length` seconds long now; never if it's
+    /// past its end.
+    pub fn moment(&self, length: f32) -> Option<f32> {
+        (self.at <= length + AT_THE_END).then(|| self.at.min(length))
+    }
+}
+
+/// What's the matter with one of a model's events.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventTrouble {
+    /// The file has no such clip (any more): it's kept, but never told.
+    ClipGone,
+    /// The clip is only this many seconds long (now): it's kept, but never told.
+    PastEnd(f32),
+}
+
+impl EventTrouble {
+    /// For the `event` it's of, in words.
+    pub fn said(&self, event: &ClipEvent) -> String {
+        let ClipEvent { name, clip, at } = event;
+        match self {
+            Self::ClipGone => format!("the event \"{name}\" is in the clip \"{clip}\", which the file hasn't got (any more): it's kept, but never told"),
+            Self::PastEnd(length) => format!("the event \"{name}\" is at {at:.2} s of the clip \"{clip}\", which is {length:.2} s long: it's kept, but never told"),
+        }
+    }
+}
+
+/// What's the matter with each of `events` in a file with these `clips`.
+pub fn trouble_with_events(events: &[ClipEvent], clips: &[ClipFacts]) -> Vec<Option<EventTrouble>> {
+    let trouble = |event: &ClipEvent| match clips.iter().find(|clip| clip.name == event.clip) {
+        None => Some(EventTrouble::ClipGone),
+        Some(clip) => event.moment(clip.seconds).is_none().then_some(EventTrouble::PastEnd(clip.seconds)),
+    };
+    events.iter().map(trouble).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +394,12 @@ impl ImportSettings {
                 if let Some(point) = model.points.iter().find(|point| !point.at.iter().chain(&point.turn).all(|number| number.is_finite())) {
                     return Err(format!("points: \"{}\" is nowhere", point.name));
                 }
+                if model.events.iter().any(|event| event.name.trim().is_empty()) {
+                    return Err("events: one has no name".into());
+                }
+                if let Some(event) = model.events.iter().find(|event| !(event.at.is_finite() && event.at >= 0.0)) {
+                    return Err(format!("events: \"{}\" is never", event.name));
+                }
                 Self::Model(model)
             }
             Self::Texture(_) => Self::Texture(ron::from_str(text).map_err(said)?),
@@ -481,7 +548,8 @@ pub(crate) fn of_file(server: &AssetServer, asset: &AssetPath<'static>) -> Optio
 }
 
 /// The settings of the model files read so far, by their path: what's needed of them
-/// after the file is read (its collision, how its textures are shown, its points).
+/// after the file is read (its collision, how its textures are shown, its points and
+/// events).
 #[derive(Resource, Clone, Default)]
 pub struct ModelImports(Arc<RwLock<HashMap<String, ModelImport>>>, Arc<AtomicU32>);
 
@@ -508,9 +576,15 @@ impl ModelImports {
         self.1.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// `path` (in `assets/`) has these points now, read again or not.
-    fn set_points(&self, path: &str, points: &[ModelPoint]) {
-        let model = ModelImport { points: points.to_vec(), ..self.of(path) };
+    /// The events in the clips of the file an asset is from or in.
+    pub(crate) fn events_at(&self, path: &AssetPath) -> Vec<ClipEvent> {
+        self.0.read().ok().and_then(|all| all.get(&key(path)).map(|model| model.events.clone())).unwrap_or_default()
+    }
+
+    /// `path` (in `assets/`) has other points or events now, read again or not.
+    fn change_added(&self, path: &str, change: impl FnOnce(&mut ModelImport)) {
+        let mut model = self.of(path);
+        change(&mut model);
         self.remember(&AssetPath::from(path.to_owned()), &model);
     }
 

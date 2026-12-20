@@ -2512,6 +2512,12 @@ public:
     /// routines wait. Unreal: Tick, PrimaryActorTick.bTickEvenWhenPaused.
     virtual void on_tick(float /*dt*/) {}
     /// Another actor sent it an event (events.send).
+    ///
+    /// Also the events put on a clip of its model in the Model tab, as the clip plays
+    /// past them, once each time, also backwards: `from` is the object whose clip it
+    /// is, so `self` for its own model, or the part of it without a class of its own
+    /// that the model is on. Of two clips that blend, those of the one that comes in.
+    /// Unreal: AnimNotify_ functions.
     virtual void on_event(const std::string& /*name*/, Entity /*from*/) {}
     /// When play stops or the actor is removed. Unreal: EndPlay.
     virtual void on_end() {}

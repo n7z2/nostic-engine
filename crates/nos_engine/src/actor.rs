@@ -52,7 +52,7 @@ pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
-pub use attach::{place_of_part, place_of_point, places_of_points, AttachRule, AttachRules};
+pub use attach::{place_of_part, place_of_point, places_of_points, AttachRule, AttachRules, PointPlace};
 pub(crate) use attach::{parts_of_model, set_attached_place, AttachedInPlay};
 pub(crate) use looking::{cast, world_transform};
 pub use routines::{ConditionFunction, Routine, RoutineHandle};
@@ -219,6 +219,11 @@ pub trait Actor:
     fn on_tick(&mut self, ctx: &mut ActorContext, dt: f32) {}
     /// Something sent it an event with `ctx.events().send`. Unreal has no one
     /// event for it (custom events, interfaces).
+    ///
+    /// Also the events put on a clip of its model in the Model tab, as the clip plays
+    /// past them ([`crate::anim::events`]): `from` is the object whose clip it is, so
+    /// `ctx.me()` for its own model, or the part of it without a class of its own that
+    /// the model is on. Unreal: `AnimNotify_...`.
     fn on_event(&mut self, ctx: &mut ActorContext, name: &str, from: Entity) {}
     /// When play stops or the actor is removed. Unreal: `AActor::EndPlay`.
     fn on_end(&mut self, ctx: &mut ActorContext) {}
