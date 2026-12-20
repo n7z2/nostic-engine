@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 52
+#define NOS_API_VERSION 53
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -167,7 +167,8 @@ enum { NOS_QUALITY_OFF = 0, NOS_QUALITY_LOW = 1, NOS_QUALITY_MEDIUM = 2, NOS_QUA
 
 /* What widgets_add makes (Unreal: UCanvasPanel, UHorizontalBox, UVerticalBox,
    UOverlay, UUniformGridPanel, UScrollBox, UTextBlock, UImage, UBorder,
-   UButton, UProgressBar, USpacer, UCheckBox, USlider, UEditableTextBox). */
+   UButton, UProgressBar, USpacer, UCheckBox, USlider, UEditableTextBox, a
+   UImage of a scene capture). */
 enum {
     NOS_WIDGET_CANVAS = 0,
     NOS_WIDGET_ROW = 1,
@@ -183,7 +184,8 @@ enum {
     NOS_WIDGET_SPACER = 11,
     NOS_WIDGET_CHECK_BOX = 12,
     NOS_WIDGET_SLIDER = 13,
-    NOS_WIDGET_TEXT_BOX = 14
+    NOS_WIDGET_TEXT_BOX = 14,
+    NOS_WIDGET_MODEL = 15
 };
 
 /* Where in a canvas an element is placed from, for widgets_set_anchor. */
@@ -498,6 +500,25 @@ struct NosApi {
                               float seconds, uint32_t ease);
     void (*widgets_stop_animations)(void*, NosEntity element);
     bool (*widgets_is_animating)(void*, NosEntity element);
+    /* A 3D model in a NOS_WIDGET_MODEL element, in a small scene of its own. */
+    void (*widgets_set_model)(void*, NosEntity element, const char* model);
+    void (*widgets_set_model_animation)(void*, NosEntity element, const char* clip);
+    void (*widgets_set_model_turn)(void*, NosEntity element, float yaw, float pitch, float roll);
+    /* Yaw (x), pitch (y) and roll (z) in degrees; 0 for anything else. */
+    NosVec3 (*widgets_model_turn)(void*, NosEntity element);
+    void (*widgets_turn_model)(void*, NosEntity element, float yaw, float pitch, float roll);
+    void (*widgets_set_model_spin)(void*, NosEntity element, float degrees_per_second);
+    void (*widgets_set_model_zoom)(void*, NosEntity element, float zoom);
+    float (*widgets_model_zoom)(void*, NosEntity element);
+    /* Degrees around it and above it, and the lens's across the shorter side. */
+    void (*widgets_set_model_view)(void*, NosEntity element, float around, float above, float lens);
+    /* direction as the viewer sees it: x to the right, y up, z towards them. */
+    void (*widgets_set_model_light)(void*, NosEntity element, NosVec3 direction, NosColour colour,
+                                    float strength, float ambient);
+    /* How fast dragging turns it and the wheel zooms it; 0 for not at all. */
+    void (*widgets_set_model_mouse)(void*, NosEntity element, float turning, float zooming);
+    void (*widgets_set_model_limits)(void*, NosEntity element, float min_pitch, float max_pitch, float min_zoom,
+                                     float max_zoom);
 
     /* Fills `out` (may be NULL); false if the object is gone. */
     bool (*transform_get_of)(void*, NosEntity of, NosTransform* out);

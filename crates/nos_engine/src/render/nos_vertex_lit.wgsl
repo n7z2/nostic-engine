@@ -42,6 +42,8 @@
 //   from their side; with NOS_OTHER_NORMALS the normals aren't the surface's own
 //   (a grass blade's are its ground's), so both sides are lit alike; with NOS_CROWN
 //   they point out of its object's crown, worked out here.
+// * With NOS_OWN_LIGHT (`OwnLight`) only the material's own light reaches it, which
+//   is then in `sun_dir`, `sun_color` and `ambient`, per pixel too.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -255,10 +257,12 @@ fn object_light(bits: u32, n: vec3<f32>) -> vec3<f32> {
 fn sky_or_baked_light(vcol: vec4<f32>, n: vec3<f32>, instance_index: u32) -> vec3<f32> {
     var light = material.ambient.rgb
         + material.sun_color.rgb * max(dot(n, material.sun_dir.xyz), 0.0);
+#ifndef NOS_OWN_LIGHT
     let object_bits = mesh_functions::get_tag(instance_index);
     if object_bits != 0u {
         light = object_light(object_bits, n);
     }
+#endif
 #ifdef VERTEX_COLORS
     if (material.flags & FLAG_VCOL_IS_LIGHTING) != 0u {
         // Baked lighting replaces ambient + sun.
@@ -769,6 +773,24 @@ fn shone_spot(light_id: u32, input: ptr<function, lighting::LightingInput>, shin
     return shone_point(light_id, input, shine) * (cone * cone);
 }
 
+#ifdef NOS_OWN_LIGHT
+// As AMBIENT_SHARE in `lighting.rs`.
+const AMBIENT_SHARE: f32 = 0.452;
+
+// A surface lit by the material's own light alone, with Bevy's functions: as its
+// `directional_light` and `ambient_light` would, the strengths as the level's sun and
+// ambient light have them (`lighting::sun_lux`, `ambient_brightness`), the camera's
+// exposure having nothing to do with it.
+fn own_light(input: ptr<function, lighting::LightingInput>) -> vec3<f32> {
+    let layer = (*input).layers[lighting::LAYER_BASE];
+    var towards = lighting::derive_lighting_input(layer.N, (*input).V, material.sun_dir.xyz);
+    let direct = ((*input).diffuse_color * lighting::Fd_Burley(input, &towards) + lighting::specular(input, &towards, 1.0)) * towards.NdotL * 3.14159265;
+    let matte = lighting::EnvBRDFApprox((*input).diffuse_color, lighting::F_AB(1.0, layer.NdotV));
+    let shiny = lighting::EnvBRDFApprox((*input).F0_, (*input).F_ab) * saturate(dot((*input).F0_, vec3<f32>(50.0 * 0.33)));
+    return direct * material.sun_color.rgb + (matte + shiny) * material.ambient.rgb / AMBIENT_SHARE;
+}
+#endif
+
 // The surface of colour `surface` lit at this pixel by Bevy's real-time lights
 // and ambient light (already through the camera's exposure), with a share of
 // each point light bounced back from the room. As Bevy's `apply_pbr_lighting`
@@ -821,6 +843,9 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     input.F0_ = F0;
     input.F_ab = lighting::F_AB(perceptual_roughness, NdotV);
 
+#ifdef NOS_OWN_LIGHT
+    return own_light(&input);
+#else
     // Shadows fall on it unless the mesh says otherwise.
     let receives = (in.mesh_flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
     let groups = groups_of(in.mesh_flags);
@@ -889,6 +914,7 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let indirect = pbr_ambient::ambient_light(world_position, N, V, NdotV, diffuse_color, F0, perceptual_roughness, vec3<f32>(1.0));
     let diffuse = surface * (1.0 - metallic);
     return view.exposure * (direct + indirect * arrives) + diffuse * bounced * arrives * (material.surface.z * 81.0 / 4.0 / 3.14159265) * view.exposure;
+#endif
 }
 
 // How much of the light that comes from all around arrives at this pixel, 0 to
@@ -1072,6 +1098,13 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
         var srgb = pow(max(color.rgb, vec3<f32>(0.0, 0.0, 0.0)), vec3<f32>(1.0 / 2.2));
         srgb = floor(srgb * material.color_levels + threshold) / material.color_levels;
         color = vec4<f32>(pow(clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2)), color.a);
+    }
+#endif
+#ifdef NOS_OWN_LIGHT
+    // Its picture is laid over another: solid where the surface is, whatever its
+    // texture's alpha says.
+    if (material.flags & FLAG_SEE_THROUGH) == 0u {
+        color.a = 1.0;
     }
 #endif
     return color;

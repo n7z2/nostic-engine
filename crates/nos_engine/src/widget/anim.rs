@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use super::{
     build::show_widgets,
     element::{CameraRoot, ElementOf, PanelRoot},
+    model::ModelNode,
     input::show_controls,
     ShownWidget, WidgetElement, WidgetPart, WidgetRoot,
 };
@@ -231,6 +232,7 @@ type Looks<'a> = (
     Option<&'a mut TextColor>,
     Option<&'a mut ImageNode>,
     Option<&'a mut TextShadow>,
+    Option<&'a mut ModelNode>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -332,8 +334,12 @@ fn animate(
 }
 
 /// The part's colours as they were, `opacity` times as solid.
-fn set_alpha(looks: Option<(Option<Mut<BackgroundColor>>, Option<Mut<BorderColor>>, Option<Mut<TextColor>>, Option<Mut<ImageNode>>, Option<Mut<TextShadow>>)>, base: &Unfaded, opacity: f32) {
-    let Some((background, border, text, image, shadow)) = looks else { return };
+#[allow(clippy::type_complexity)]
+fn set_alpha(looks: Option<(Option<Mut<BackgroundColor>>, Option<Mut<BorderColor>>, Option<Mut<TextColor>>, Option<Mut<ImageNode>>, Option<Mut<TextShadow>>, Option<Mut<ModelNode>>)>, base: &Unfaded, opacity: f32) {
+    let Some((background, border, text, image, shadow, model)) = looks else { return };
+    if let Some(mut model) = model.filter(|m| m.opacity != opacity) {
+        model.opacity = opacity;
+    }
     let faded = |c: Color| c.with_alpha(c.alpha() * opacity);
     if let (Some(mut now), Some(was)) = (background, base.background) {
         now.set_if_neq(BackgroundColor(faded(was)));

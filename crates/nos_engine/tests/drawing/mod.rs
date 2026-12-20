@@ -40,25 +40,32 @@ pub struct Drawing {
 }
 
 impl Drawing {
+    #[allow(dead_code)] // not every test file's
     pub fn new(environment: NosEnvironment) -> Self {
-        Self::made(environment, None, false)
+        Self::made(environment, None, false, |_| {})
+    }
+
+    /// With more plugins, and what else `more` does to the app.
+    #[allow(dead_code)] // not every test file's
+    pub fn with(environment: NosEnvironment, more: impl FnOnce(&mut App)) -> Self {
+        Self::made(environment, None, false, more)
     }
 
     /// On a graphics card that allows no more than `limits`, however much this
     /// one does.
     #[allow(dead_code)] // not every test file's
     pub fn with_limits(environment: NosEnvironment, limits: WgpuLimits) -> Self {
-        Self::made(environment, Some(limits), false)
+        Self::made(environment, Some(limits), false, |_| {})
     }
 
     /// With what each mesh needs for drawing worked out here, as Bevy does where the
     /// graphics card can't.
     #[allow(dead_code)] // not every test file's
     pub fn with_meshes_sent_whole(environment: NosEnvironment) -> Self {
-        Self::made(environment, None, true)
+        Self::made(environment, None, true, |_| {})
     }
 
-    fn made(environment: NosEnvironment, constrained_limits: Option<WgpuLimits>, meshes_sent_whole: bool) -> Self {
+    fn made(environment: NosEnvironment, constrained_limits: Option<WgpuLimits>, meshes_sent_whole: bool, more: impl FnOnce(&mut App)) -> Self {
         let render_creation = WgpuSettings { constrained_limits, ..default() }.into();
         let mut app = App::new();
         let plugins = default_plugins("test")
@@ -74,6 +81,7 @@ impl Drawing {
             .insert_resource(UserSettings::for_editor(&ProjectSettings::default()))
             .init_resource::<Taken>()
             .add_plugins(NosRenderPlugin);
+        more(&mut app);
         while app.plugins_state() == bevy::app::PluginsState::Adding {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -109,6 +117,7 @@ impl Drawing {
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_translation(at))).id()
     }
 
+    #[allow(dead_code)] // not every test file's
     pub fn look(&mut self, change: impl FnOnce(&mut PictureSettings)) {
         change(&mut self.app.world_mut().resource_mut::<NosEnvironment>().picture);
     }
@@ -123,8 +132,13 @@ impl Drawing {
 
     /// The very next frame, whatever isn't ready in it.
     pub fn next_frame(&mut self) -> Image {
+        self.next_frame_of(self.picture.clone())
+    }
+
+    /// The same of another picture cameras draw into.
+    pub fn next_frame_of(&mut self, picture: Handle<Image>) -> Image {
         self.app.world_mut().resource_mut::<Taken>().0 = None;
-        self.app.world_mut().spawn(Screenshot::image(self.picture.clone())).observe(
+        self.app.world_mut().spawn(Screenshot::image(picture)).observe(
             |shot: Trigger<ScreenshotCaptured>, mut taken: ResMut<Taken>| taken.0 = Some(shot.event().0.clone()),
         );
         for _ in 0..200 {

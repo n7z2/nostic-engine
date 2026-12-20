@@ -27,7 +27,7 @@ use bevy::{ecs::event::EventCursor, log::warn_once, prelude::*};
 use super::{
     anim::ElementAnimations,
     build::{show_widgets, ProgressFill, ShownWidget, WidgetPart},
-    Align, Anchor, ButtonLook, Change, CheckBoxLook, Ease, Element, ElementKind, Length, Rgba, Shadow, SliderLook,
+    Align, Anchor, ButtonLook, Change, CheckBoxLook, Ease, Element, ElementKind, Length, ModelLook, ModelView, Rgba, Shadow, SliderLook,
     TextBoxLook, TextCommit, TextLook, Widget, WidgetEvent, WidgetSays, WidgetValue,
 };
 use crate::{
@@ -122,10 +122,12 @@ pub enum WidgetType {
     Slider,
     /// One line of writing typed in after clicking it (`UEditableTextBox`).
     TextBox,
+    /// A 3D model in a small scene of its own (a `UImage` of a scene capture).
+    Model,
 }
 
 impl WidgetType {
-    pub const ALL: [WidgetType; 15] = [
+    pub const ALL: [WidgetType; 16] = [
         WidgetType::Canvas,
         WidgetType::Row,
         WidgetType::Column,
@@ -141,6 +143,7 @@ impl WidgetType {
         WidgetType::CheckBox,
         WidgetType::Slider,
         WidgetType::TextBox,
+        WidgetType::Model,
     ];
 
     /// From its number in C; none for one it doesn't know.
@@ -168,6 +171,7 @@ impl WidgetType {
             WidgetType::CheckBox => ElementKind::CheckBox(CheckBoxLook::default()),
             WidgetType::Slider => ElementKind::Slider(SliderLook::default()),
             WidgetType::TextBox => ElementKind::TextBox(TextBoxLook::default()),
+            WidgetType::Model => ElementKind::Model(ModelLook::default()),
         }
     }
 }
@@ -314,7 +318,11 @@ pub(crate) fn add(world: &mut World, parent: Entity, kind: WidgetType, name: &st
         return None;
     }
     let element = WidgetElement(Element::new(name, kind.kind()));
-    Some(world.spawn((Name::new(format!("Widget: {name}")), element, ElementOf(parent))).id())
+    let added = world.spawn((Name::new(format!("Widget: {name}")), element, ElementOf(parent))).id();
+    if kind == WidgetType::Model {
+        world.entity_mut(added).insert(ModelView::default());
+    }
+    Some(added)
 }
 
 /// Takes an element away with everything in it; a root leaves the screen.
@@ -461,7 +469,7 @@ fn cut(text: &str, letters: u32) -> &str {
 }
 
 /// Whether all of `values` are numbers (not NaN or infinite); warns once if not.
-fn finite(what: &str, values: &[f32]) -> bool {
+pub(super) fn finite(what: &str, values: &[f32]) -> bool {
     let ok = values.iter().all(|v| v.is_finite());
     if !ok {
         warn_once!("widgets.{what}: needs numbers, not NaN or infinity; left as it was");
@@ -793,9 +801,23 @@ pub(crate) fn set_colour(world: &mut World, element: Entity, colour: Color) {
             ElementKind::CheckBox(look) => look.mark = c,
             ElementKind::Slider(look) => look.fill = c,
             ElementKind::TextBox(look) => look.text.colour = c,
+            ElementKind::Model(look) => look.background = c,
             _ => return false,
         }
         true
+    });
+}
+
+pub(crate) fn set_model_mouse(world: &mut World, element: Entity, turning: f32, zooming: f32) {
+    if !finite("set_model_mouse", &[turning, zooming]) {
+        return;
+    }
+    edit(world, element, "set_model_mouse", |e| match &mut e.kind {
+        ElementKind::Model(look) => {
+            (look.turning, look.zooming) = (turning, zooming);
+            true
+        }
+        _ => false,
     });
 }
 

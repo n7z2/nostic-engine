@@ -4,7 +4,7 @@
 //! over a placed camera's picture (`widgets.create_on_screen`, `create_on_panel`,
 //! `create_on_camera`, then `widgets.add`; see `element.rs`). Panels hold other
 //! elements (canvas, boxes, overlay); elements show something (text, image,
-//! border, progress bar).
+//! border, progress bar, a 3D model in a small scene of its own: `model.rs`).
 //!
 //! Buttons, check boxes, sliders and text boxes answer the mouse (see
 //! [`WidgetPointer`]) and keys, and send [`WidgetEvent`]s.
@@ -18,6 +18,7 @@ mod build;
 mod edit;
 pub(crate) mod element;
 pub(crate) mod input;
+pub(crate) mod model;
 pub(crate) mod world;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ use bevy::prelude::*;
 
 pub use anim::{Change, Ease, ElementAnimations, Track, WidgetAnimation};
 pub use element::{CameraRoot, CheckFunction, ClickFunction, CommitFunction, TextFunction, ValueFunction, ElementChildren, ElementOf, PanelRoot, ScreenRoot, WidgetElement, WidgetType};
+pub use model::ModelView;
 pub use build::{build_widget, Outline, ShownWidget, WidgetPart, WidgetRoot};
 pub use world::{PlacedWidget, WidgetFace, WidgetPanel, WorldPointer};
 pub use input::{
@@ -55,6 +57,7 @@ impl Plugin for WidgetPlugin {
         anim::build(app);
         world::build(app);
         element::build(app);
+        model::build(app);
         app.add_systems(PostUpdate, build::show_widgets.before(bevy::ui::UiSystem::Prepare));
     }
 }
@@ -200,6 +203,21 @@ pub enum ElementKind {
     /// One line of writing typed in after clicking it; Enter sends it
     /// (`UEditableTextBox`).
     TextBox(TextBoxLook),
+    /// A 3D model in a small scene of its own, which the element's [`ModelView`]
+    /// says (an image of a scene capture's render target).
+    Model(ModelLook),
+}
+
+/// What's behind a model, and what the mouse does to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelLook {
+    /// See-through until set: what's behind the element shows.
+    pub background: Rgba,
+    /// How far dragging turns it: 1 is half a turn across the element's shorter
+    /// side, 0 not at all.
+    pub turning: f32,
+    /// How fast the wheel zooms it: 1 is a tenth for each notch, 0 not at all.
+    pub zooming: f32,
 }
 
 /// How a button looks, and its colour when the mouse is over it or held on it.

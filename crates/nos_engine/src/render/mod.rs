@@ -17,6 +17,8 @@
 //!   swapped for a [`NosMaterial`].
 //! * A surface can have other textures blended over its own where they're painted
 //!   in Blender ([`texture_layers`]), and sway in the level's wind ([`wind`]).
+//! * A surface can have a light of its own instead of the level's lights and fog
+//!   ([`OwnLight`]): a model shown in a widget.
 
 pub mod ambient_occlusion;
 pub mod draw_mode;
@@ -94,7 +96,7 @@ impl Plugin for NosRenderPlugin {
         let project = app.world().get_resource::<ProjectSettings>();
         let switches = project.map_or_else(default, |p| NosRenderSettings::from_project(&p.rendering));
 
-        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(MaterialPlugin::<NosMaterial> {
+        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(MaterialPlugin::<NosMaterial> {
             // Lit per vertex, shadows are baked into vertex colours or drawn as
             // blobs, and there are no Bevy lights, so no shadow maps are drawn;
             // per pixel, the real-time lights whose Shadows are on draw our
@@ -662,9 +664,24 @@ pub struct NosMaterial {
     /// Filled in automatically ([`leaves::hold_crowns`]) where `leaves.crown` is set:
     /// from the world to its object's crown.
     pub crown: Affine3A,
+    /// Lit by this light alone, whichever the lighting method: nothing of the
+    /// level's lights, fog, sky or view mode. Its vertex colours tint it.
+    pub own_light: Option<OwnLight>,
     /// The level's wind, the same for every material: leave it as it is.
     #[storage(111, read_only, visibility(vertex))]
     pub wind: Handle<ShaderStorageBuffer>,
+}
+
+/// A light of a material's own ([`NosMaterial::own_light`]): one from far away, as
+/// the sun's, and some from all around.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OwnLight {
+    /// The way it shines, in the world.
+    pub direction: Vec3,
+    /// Linear, times its strength.
+    pub colour: Vec3,
+    /// From all around: linear, times its strength.
+    pub ambient: Vec3,
 }
 
 /// What makes one [`NosMaterial`]'s shader differ from another's.
@@ -675,6 +692,7 @@ pub struct NosMaterialKey {
     layers: texture_layers::LayerWeights,
     sway: wind::SwayWeights,
     leaves: leaves::SurfaceLeaves,
+    own_light: bool,
 }
 
 impl From<&NosMaterial> for NosMaterialKey {
@@ -685,6 +703,7 @@ impl From<&NosMaterial> for NosMaterialKey {
             layers: texture_layers::LayerWeights::of(material),
             sway: wind::SwayWeights::of(material),
             leaves: material.leaves,
+            own_light: material.own_light.is_some(),
         }
     }
 }
@@ -714,6 +733,7 @@ impl Default for NosMaterial {
             leaves: default(),
             full_texture_of: None,
             crown: Affine3A::IDENTITY,
+            own_light: None,
             wind: wind::WIND_BUFFER,
         }
     }
@@ -789,18 +809,17 @@ fn leave_out_backs(primitive: &mut PrimitiveState, key: MeshPipelineKey, leaves:
     }
 }
 
-/// The shader's switches for a material: per-vertex materials get none, so
-/// their shader is the PS2 one whatever maps they have.
+/// The shader's switches for a material: per-vertex materials get none but for a
+/// light of their own, so their shader is the PS2 one whatever maps they have.
 fn shader_defs(key: NosMaterialKey, high_range: bool) -> Vec<&'static str> {
-    if !key.per_pixel {
-        return vec![];
-    }
-    let switches = [("PER_PIXEL", true), ("NOS_NORMAL_MAP", key.normal_map), (picture::HIGH_RANGE, high_range)];
+    let per_pixel = key.per_pixel;
+    let switches =
+        [("PER_PIXEL", per_pixel), ("NOS_NORMAL_MAP", per_pixel && key.normal_map), (picture::HIGH_RANGE, per_pixel && high_range), ("NOS_OWN_LIGHT", key.own_light)];
     switches.into_iter().filter(|(_, on)| *on).map(|(def, _)| def).collect()
 }
 
 /// Lighting shared by every material this frame.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct FrameLighting {
     ambient: Vec4,
     sun_dir: Vec4,
@@ -824,7 +843,23 @@ struct FrameLighting {
     bright_light: bool,
 }
 
+impl FrameLighting {
+    /// Only `light`, in the colour levels the level is drawn in.
+    fn only(&self, light: &OwnLight) -> Self {
+        Self {
+            ambient: light.ambient.extend(1.0),
+            sun_dir: (-light.direction).try_normalize().unwrap_or(Vec3::Y).extend(0.0),
+            sun_color: light.colour.extend(1.0),
+            color_levels: self.color_levels,
+            dither: self.dither,
+            ..default()
+        }
+    }
+}
+
 fn build_uniform(frame: &FrameLighting, mat: &NosMaterial) -> NosMaterialUniform {
+    let own = mat.own_light.map(|light| frame.only(&light));
+    let frame = own.as_ref().unwrap_or(frame);
     let mut flags = frame.draw_flags;
     if mat.unlit {
         flags |= FLAG_UNLIT;
@@ -1007,23 +1042,7 @@ pub(crate) fn convert_gltf_materials(
             let Some(std) = std_materials.get(id) else {
                 continue;
             };
-            // Emission in Blender means it glows: neon, screens, lamp shades.
-            let glow = LinearRgba {
-                alpha: 1.0,
-                ..std.emissive
-            };
-            let glows = glow != LinearRgba::BLACK;
-            let h = nos_materials.add(NosMaterial {
-                texture: std.base_color_texture.clone(),
-                base_color: if glows { glow.into() } else { std.base_color },
-                unlit: std.unlit || glows,
-                alpha_mode: std.alpha_mode,
-                roughness: std.perceptual_roughness,
-                metallic: std.metallic,
-                normal_map: std.normal_map_texture.clone(),
-                metallic_roughness_map: std.metallic_roughness_texture.clone(),
-                ..default()
-            });
+            let h = nos_materials.add(from_standard(std));
             cache.insert(id, h.clone());
             h
         };
@@ -1038,10 +1057,31 @@ pub(crate) fn convert_gltf_materials(
     }
 }
 
+/// A model's material as Bevy reads it from its file, as ours.
+pub(crate) fn from_standard(std: &StandardMaterial) -> NosMaterial {
+    // Emission in Blender means it glows: neon, screens, lamp shades.
+    let glow = LinearRgba {
+        alpha: 1.0,
+        ..std.emissive
+    };
+    let glows = glow != LinearRgba::BLACK;
+    NosMaterial {
+        texture: std.base_color_texture.clone(),
+        base_color: if glows { glow.into() } else { std.base_color },
+        unlit: std.unlit || glows,
+        alpha_mode: std.alpha_mode,
+        roughness: std.perceptual_roughness,
+        metallic: std.metallic,
+        normal_map: std.normal_map_texture.clone(),
+        metallic_roughness_map: std.metallic_roughness_texture.clone(),
+        ..default()
+    }
+}
+
 /// Gives a mesh tangents (the mikktspace way, as Blender's) if it has none,
 /// so a normal map can be read on it. Looked at first: `get_mut` alone marks
 /// the mesh changed, which uploads it again.
-fn add_tangents(meshes: &mut Assets<Mesh>, mesh: &Handle<Mesh>) {
+pub(crate) fn add_tangents(meshes: &mut Assets<Mesh>, mesh: &Handle<Mesh>) {
     if !meshes.get(mesh).is_some_and(|m| m.attribute(Mesh::ATTRIBUTE_TANGENT).is_none()) {
         return;
     }
@@ -1138,7 +1178,7 @@ fn resize_render_target(mut target: ResMut<NosRenderTarget>, mut images: ResMut<
 }
 
 /// A picture cameras draw into, `size` pixels, black.
-fn camera_picture(size: UVec2) -> Image {
+pub(crate) fn camera_picture(size: UVec2) -> Image {
     let size = Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 };
     let mut image = Image::new_fill(
         size,

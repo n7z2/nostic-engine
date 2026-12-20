@@ -29,8 +29,8 @@ use crate::{
     settings::{self, UserSettings, WindowMode},
     sound::{self, SoundPlace, SoundSource, Voice},
     widget::{
-        self, element::{self, Listen}, Align, Anchor, Change, CheckFunction, ClickFunction, CommitFunction, Ease, TextFunction,
-        ValueFunction, WidgetType,
+        self, element::{self, Listen}, model::{self, ModelView}, Align, Anchor, Change, CheckFunction, ClickFunction, CommitFunction, Ease,
+        TextFunction, ValueFunction, WidgetType,
     },
 };
 
@@ -481,7 +481,7 @@ impl WidgetsGroup<'_, '_> {
     }
 
     /// A text's colour, an image's tint, a box's background, a bar's fill, a
-    /// button's colour. Unreal: `SetColorAndOpacity`, `SetBrushColor`,
+    /// button's colour, what's behind a model. Unreal: `SetColorAndOpacity`, `SetBrushColor`,
     /// `SetFillColorAndOpacity`, `SetBackgroundColor`.
     pub fn set_colour(self, element: Entity, colour: Color) {
         element::set_colour(self.ctx.ecs, element, colour);
@@ -755,6 +755,113 @@ impl WidgetsGroup<'_, '_> {
     /// that has ended isn't). Unreal: `UUserWidget::IsAnyAnimationPlaying`.
     pub fn is_animating(self, element: Entity) -> bool {
         element::is_animating(self.ctx.ecs, element)
+    }
+
+    /// The 3D model a Model element shows, a file in `assets/` ("" for none), in a
+    /// small scene of its own: lit by a light of its own, with nothing of the
+    /// level's light, fog or effects, over what's behind the element or its colour
+    /// ([`WidgetsGroup::set_colour`]). All of it fits however it's turned; the
+    /// rest is as it was (its turn, zoom...). It shows once all of it is loaded;
+    /// one that can't be read shows nothing, with a warning. Unreal: a scene
+    /// capture's render target in a `UImage`.
+    pub fn set_model(self, element: Entity, model: &str) {
+        model::change(self.ctx.ecs, element, "set_model", &[], |view| view.model = model.to_owned());
+    }
+
+    /// Plays one of the shown model's animation clips, again and again, also
+    /// while the game is paused when it's on the screen; "" for none (at first). It
+    /// takes over on the model that's shown. The model is framed as it is at rest.
+    /// Unreal: `USkeletalMeshComponent::PlayAnimation`.
+    pub fn set_model_animation(self, element: Entity, clip: &str) {
+        model::change(self.ctx.ecs, element, "set_model_animation", &[], |view| view.animation = clip.to_owned());
+    }
+
+    /// Turns the shown model to this many degrees: `yaw` around, to the right;
+    /// `pitch` with its top towards the viewer, kept within
+    /// [`WidgetsGroup::set_model_limits`]; `roll` over its side. All 0 at first.
+    /// The light stays where it is. Unreal: `SetRelativeRotation` of what's
+    /// captured.
+    pub fn set_model_turn(self, element: Entity, yaw: f32, pitch: f32, roll: f32) {
+        model::change(self.ctx.ecs, element, "set_model_turn", &[yaw, pitch, roll], |view| view.turn = Vec3::new(yaw, pitch, roll));
+    }
+
+    /// How the shown model is turned now, also by the mouse and its spin: yaw (x),
+    /// pitch (y) and roll (z) in degrees, yaw and roll from -180 to 180. 0 for
+    /// anything else. Unreal: `GetRelativeRotation`.
+    pub fn model_turn(self, element: Entity) -> Vec3 {
+        self.ctx.ecs.get::<ModelView>(element).map_or(Vec3::ZERO, |view| view.turn)
+    }
+
+    /// Turns the shown model by this many degrees more: a stick's or the keys'
+    /// share of a turn each tick. Unreal: `AddRelativeRotation`.
+    pub fn turn_model(self, element: Entity, yaw: f32, pitch: f32, roll: f32) {
+        model::change(self.ctx.ecs, element, "turn_model", &[yaw, pitch, roll], |view| view.turn += Vec3::new(yaw, pitch, roll));
+    }
+
+    /// Spins the shown model by this many degrees of yaw a second until it's 0
+    /// again; also while the game is paused when it's on the screen. Unreal:
+    /// `URotatingMovementComponent::RotationRate`.
+    pub fn set_model_spin(self, element: Entity, degrees_per_second: f32) {
+        model::change(self.ctx.ecs, element, "set_model_spin", &[degrees_per_second], |view| view.spin = degrees_per_second);
+    }
+
+    /// How close the shown model is: 1 (at first) and all of it fits, 2 twice as
+    /// large; kept within [`WidgetsGroup::set_model_limits`]. Unreal: a scene
+    /// capture's `FOVAngle`.
+    pub fn set_model_zoom(self, element: Entity, zoom: f32) {
+        model::change(self.ctx.ecs, element, "set_model_zoom", &[zoom], |view| view.zoom = zoom);
+    }
+
+    /// How close the shown model is now, also by the wheel; 0 for anything else.
+    pub fn model_zoom(self, element: Entity) -> f32 {
+        self.ctx.ecs.get::<ModelView>(element).map_or(0.0, |view| view.zoom)
+    }
+
+    /// Where the shown model is seen from: `around` degrees to its right and
+    /// `above` degrees over it (30 and 22 at first, as in the editor's Assets), with
+    /// a lens of `lens` degrees across the element's shorter side (28 at first;
+    /// more bends it as close by, less is flatter). It fits whatever the lens.
+    /// Unreal: a scene capture's rotation and `FOVAngle`.
+    pub fn set_model_view(self, element: Entity, around: f32, above: f32, lens: f32) {
+        model::change(self.ctx.ecs, element, "set_model_view", &[around, above, lens], |view| {
+            (view.seen_from, view.lens) = ([around, above], lens);
+        });
+    }
+
+    /// The shown model's own light: the `direction` it shines in as the viewer
+    /// sees it (x to the right, y up, z towards them; from above, the left and
+    /// the viewer at first), its `colour`, its `strength` (0.9 at first) and how
+    /// much comes from all around (`ambient`, 0.35 at first), as strong as the
+    /// level's sun and ambient light of the same numbers. Unreal: a directional
+    /// and a sky light in a lighting channel of its own.
+    pub fn set_model_light(self, element: Entity, direction: Vec3, colour: Color, strength: f32, ambient: f32) {
+        let values = [direction.x, direction.y, direction.z, strength, ambient];
+        model::change(self.ctx.ecs, element, "set_model_light", &values, |view| {
+            (view.light_colour, view.light_strength, view.ambient) = (colour, strength, ambient);
+            if direction != Vec3::ZERO {
+                view.light_direction = direction;
+            }
+        });
+    }
+
+    /// Lets the player turn the shown model by dragging it and zoom it with the
+    /// wheel: how fast, 1 being half a turn for a drag across the element's
+    /// shorter side and a tenth closer for each notch; below 0 the other way, 0
+    /// not at all (at first, and then the mouse is left to what's behind it). Also
+    /// while the game is paused; on a panel, dragged with the panels' pointer.
+    /// Unreal has none (`OnMouseMove` of a `UUserWidget`).
+    pub fn set_model_mouse(self, element: Entity, turning: f32, zooming: f32) {
+        element::set_model_mouse(self.ctx.ecs, element, turning, zooming);
+    }
+
+    /// The least and most pitch (-90 and 90 at first) and zoom (0.5 and 3 at
+    /// first) of the shown model, for the mouse and game code alike; it's put
+    /// within them at once. Unreal: a camera manager's `ViewPitchMin`, `Max`.
+    pub fn set_model_limits(self, element: Entity, min_pitch: f32, max_pitch: f32, min_zoom: f32, max_zoom: f32) {
+        let values = [min_pitch, max_pitch, min_zoom, max_zoom];
+        model::change(self.ctx.ecs, element, "set_model_limits", &values, |view| {
+            (view.pitch_limits, view.zoom_limits) = ([min_pitch, max_pitch], [min_zoom, max_zoom]);
+        });
     }
 }
 

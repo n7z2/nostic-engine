@@ -379,9 +379,21 @@ dragging in the Scene list) isn't among them: it's a setting of the level's obje
     - a file renamed, moved, deleted, changed or broken outside or in Assets while it's open
     - an asset dragged onto any asset picker, with why not; a picker's button that opens its
       data file; arrays of pickers as narrow as the other rows
-- [ ] 3. A 3D object drawn in a widget: a small scene of its own (the object, its light,
+- [x] 3. A 3D object drawn in a widget: a small scene of its own (the object, its light,
   its camera), turned by game code or the mouse, not in the level's light or fog.
-  Unreal: a scene capture to a render target in UMG
+  Unreal: a scene capture to a render target in UMG. In Rust and C++ (C API 53):
+  - a `Model` element, `widgets.set_model`: only its path needed, framed by itself, any
+    size, several at once, on the screen, on panels and over placed cameras' pictures;
+    one of its clips (`set_model_animation`)
+  - `set_model_turn`, `model_turn`, `turn_model`, `set_model_spin`, `set_model_zoom`,
+    `model_zoom`, `set_model_view`, `set_model_light`; `set_model_mouse` (drag and wheel,
+    off at first) within `set_model_limits`; all of it, and a clip, also in the game's pause
+    on the screen; a drag goes on when its widget changes, a slider's and a button's too
+  - both lighting methods, by a light of its material's own (`OwnLight`); nothing passes
+    between it and the level (a test compares the level's picture, pixel for pixel)
+  - drawn only while it's seen and something in it changed; goes with its element. Measured:
+    20 of 200 by 200 pixels cost 6 to 7 ms a frame spinning, 2 at most still
+  - used by part 4; so far the tape's model in a test of the Apartment's
 - [ ] 4. The Apartment, in C++ only: items from data assets, looking at one turned by the
   mouse, the inventory, keys for locked doors. It also gives part 1's functions their
   use in the Apartment itself, so far only in its tests (rule 4): `rendering.set_visible`
@@ -406,6 +418,19 @@ Later, found in part 2:
       yet; both would get them at once (`FieldKind`)
 - [ ] A kind built on another kind (a Key that's an Item too, asked for by `all<Item>`)
 - [ ] Models, pictures and sounds a data asset names aren't loaded ahead of their first use
+
+Later, found in part 3:
+- [ ] Other things than a model's file in a widget's scene: a prefab, a shape, several
+      things, a floor or a picture behind it, a second light (Unreal: any scene captured)
+- [ ] Its own textures, colours or parts changed while it's shown (`rendering`'s functions
+      for an object of the level); a clip stopped at a moment or played once
+- [ ] Between two clips one frame shows the parts at rest; a shape key moved by a clip
+      stays as it was when the clip is taken away
+- [ ] A clip on a panel that stands still in a pause is still drawn every frame
+- [ ] A thin side seen almost edge on is dotted in its texture's average colour (the
+      tape's label on its black side): the smallest mipmap is picked. May show on the
+      level's objects too. A material of its own for the sides, or a limit on the smallest
+      mipmap (`mipmap.rs`)
 
 ## 10. Engine functions in our own style (Next up 13, rule 16)
 

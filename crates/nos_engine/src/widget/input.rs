@@ -7,6 +7,8 @@
 //! the render scale. [`WidgetPointer`] says where the mouse is; what the
 //! controls do comes out as [`WidgetEvent`]s.
 
+use std::mem::discriminant;
+
 use bevy::{
     ecs::system::SystemParam,
     input::{
@@ -212,6 +214,24 @@ pub(crate) enum ControlKind {
     CheckBox { mark: Entity, colour: Rgba },
     Slider { look: SliderLook, fill: Entity, handle: Entity },
     TextBox { look: TextBoxLook, typed: Entity, hint: Entity },
+    /// Dragged around and zoomed, so many times as fast as usual, from where the
+    /// mouse was on it last.
+    Model { turning: f32, zooming: f32, from: Option<Vec2> },
+}
+
+/// What the mouse was doing to controls of `widget` (`were`) goes on with the nodes it
+/// was just drawn with again, as Slate keeps the mouse with a widget that's still there.
+pub(super) fn keep_held(world: &mut World, widget: Entity, were: &[(WidgetPart, WidgetControl)]) {
+    let mut controls = world.query::<(&WidgetPart, &mut WidgetControl)>();
+    for (part, mut control) in controls.iter_mut(world).filter(|(_, c)| c.widget == widget) {
+        let same = |was: &WidgetPart| if was.element.is_some() { was.element == part.element } else { was == part };
+        let was = were.iter().find(|(p, was)| same(p) && discriminant(&was.kind) == discriminant(&control.kind));
+        let Some((_, was)) = was else { continue };
+        (control.hovered, control.held) = (was.hovered, was.held);
+        if let (ControlKind::Model { from, .. }, ControlKind::Model { from: last, .. }) = (&mut control.kind, &was.kind) {
+            *from = *last;
+        }
+    }
 }
 
 /// What a control holds now: a check box's tick, a slider's number, a text
@@ -348,6 +368,7 @@ fn use_controls(
     mut focused: ResMut<FocusedElement>,
     elements: Query<&super::WidgetElement>,
     parents: Query<&super::ElementOf>,
+    mut models: Query<&mut super::ModelView>,
     pause: Option<Res<GamePause>>,
     away: InputAway,
 ) {
@@ -368,6 +389,12 @@ fn use_controls(
         .max_by_key(|(_, _, _, _, node, _, _)| node.stack_index)
         .map(|(entity, ..)| entity);
     let mut typing_in = None;
+    let mut scroll = pointer.scroll;
+    let list = scrolls
+        .iter()
+        .filter(|(area, _, node, at, shown)| on_picture(area.widget) && under(node, at, *shown))
+        .map(|(_, _, node, ..)| node.stack_index)
+        .max();
 
     for (entity, mut control, value, part, node, at, _) in &mut controls {
         let hovered = top == Some(entity);
@@ -380,6 +407,24 @@ fn use_controls(
         }
         if pointer.pressed && control.held != hovered {
             control.held = hovered;
+        }
+        if let ControlKind::Model { turning, zooming, from } = control.kind {
+            let is_held = control.held && pointer.held;
+            if let Some(mut model) = part.element.and_then(|e| models.get_mut(e).ok()) {
+                if let (Some(from), Some(now), true) = (from, pointer.position, is_held && turning != 0.0) {
+                    model.drag((now - from) / node.size().min_element().max(1.0) * turning);
+                }
+                // Not the scroll box's it's in or over; one over it has the wheel.
+                if hovered && zooming != 0.0 && scroll != 0.0 && list.is_none_or(|list| node.stack_index > list) {
+                    model.wheel(scroll * zooming);
+                    scroll = 0.0;
+                }
+            }
+            control.kind = ControlKind::Model { turning, zooming, from: pointer.position.filter(|_| is_held) };
+            if pointer.released {
+                control.held = false;
+            }
+            continue;
         }
         let (widget, name, element) = (control.widget, part.name.clone(), part.element);
         let says = move |says: WidgetSays| WidgetEvent { widget, part: name.clone(), says, element };
@@ -463,7 +508,7 @@ fn use_controls(
     }
 
     // The wheel scrolls the scroll box under the mouse.
-    if pointer.scroll != 0.0 {
+    if scroll != 0.0 {
         let top = scrolls
             .iter_mut()
             .filter(|(area, _, node, at, shown)| on_picture(area.widget) && under(node, at, *shown))
@@ -471,7 +516,7 @@ fn use_controls(
         if let Some((area, mut position, ..)) = top {
             let height = roots.get(area.widget).map_or(480, |r| r.height) as f32;
             // Bevy keeps it from going past the end.
-            position.offset_y = (position.offset_y - pointer.scroll * LINE * height / 480.0).max(0.0);
+            position.offset_y = (position.offset_y - scroll * LINE * height / 480.0).max(0.0);
         }
     }
     (pointer.pressed, pointer.released, pointer.scroll) = (false, false, 0.0);

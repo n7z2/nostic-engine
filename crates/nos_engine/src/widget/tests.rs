@@ -256,6 +256,34 @@ fn a_button_let_go_of_while_the_game_is_held_comes_up() {
     assert_eq!(click(&mut app, camera, at).len(), 1, "the next one is");
 }
 
+/// Changed while the button is down on it, a widget's nodes are new ones: still pressed,
+/// still dragged.
+#[test]
+fn a_control_stays_held_while_its_widget_is_drawn_again() {
+    let (mut app, camera, shown) = shown_controls();
+    let draw_again = |app: &mut App| {
+        app.world_mut().get_mut::<ShownWidget>(shown).unwrap().set_changed();
+        app.update();
+        lay_out(app, "Ok", Vec2::new(50.0, 50.0), Vec2::new(40.0, 20.0), 5);
+        lay_out(app, "Volume", Vec2::new(150.0, 150.0), Vec2::new(100.0, 12.0), 5);
+    };
+    let first = part(&mut app, "Ok");
+    mouse(&mut app, camera, Vec2::new(50.0, 50.0), true);
+    draw_again(&mut app);
+    let again = part(&mut app, "Ok");
+    assert_ne!(again, first);
+    assert_eq!(app.world().get::<BackgroundColor>(again).unwrap().0, super::colour(ButtonLook::default().pressed), "looks it at once");
+    let let_go = mouse(&mut app, camera, Vec2::new(50.0, 50.0), false);
+    assert_eq!(says(&let_go), [("Ok".into(), WidgetSays::Clicked)]);
+    draw_again(&mut app);
+    assert!(mouse(&mut app, camera, Vec2::new(50.0, 50.0), false).is_empty(), "once");
+
+    mouse(&mut app, camera, Vec2::new(110.0, 150.0), true);
+    draw_again(&mut app);
+    let dragged = mouse(&mut app, camera, Vec2::new(190.0, 150.0), true);
+    assert!(matches!(dragged.as_slice(), [WidgetEvent { says: WidgetSays::Changed(WidgetValue::Number(_)), .. }]), "{dragged:?}");
+}
+
 #[test]
 fn buttons_light_up_under_the_mouse() {
     let (mut app, camera, _) = shown_controls();

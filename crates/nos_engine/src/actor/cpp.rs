@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 52;
+pub const NOS_API_VERSION: u32 = 53;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -814,6 +814,19 @@ pub struct NosApi {
     pub widgets_play_move: extern "C" fn(Ctx, u64, f32, f32, f32, f32, f32, u32),
     pub widgets_stop_animations: extern "C" fn(Ctx, u64),
     pub widgets_is_animating: extern "C" fn(Ctx, u64) -> bool,
+    pub widgets_set_model: extern "C" fn(Ctx, u64, Text),
+    pub widgets_set_model_animation: extern "C" fn(Ctx, u64, Text),
+    pub widgets_set_model_turn: extern "C" fn(Ctx, u64, f32, f32, f32),
+    /// Yaw, pitch and roll in degrees.
+    pub widgets_model_turn: extern "C" fn(Ctx, u64) -> NosVec3,
+    pub widgets_turn_model: extern "C" fn(Ctx, u64, f32, f32, f32),
+    pub widgets_set_model_spin: extern "C" fn(Ctx, u64, f32),
+    pub widgets_set_model_zoom: extern "C" fn(Ctx, u64, f32),
+    pub widgets_model_zoom: extern "C" fn(Ctx, u64) -> f32,
+    pub widgets_set_model_view: extern "C" fn(Ctx, u64, f32, f32, f32),
+    pub widgets_set_model_light: extern "C" fn(Ctx, u64, NosVec3, NosColour, f32, f32),
+    pub widgets_set_model_mouse: extern "C" fn(Ctx, u64, f32, f32),
+    pub widgets_set_model_limits: extern "C" fn(Ctx, u64, f32, f32, f32, f32),
     /// Fills `out` and gives true if the object is there.
     pub transform_get_of: extern "C" fn(Ctx, u64, *mut NosTransform) -> bool,
     pub transform_set_of: extern "C" fn(Ctx, u64, NosTransform) -> bool,
@@ -1446,6 +1459,42 @@ extern "C" fn api_widgets_stop_animations(ctx: Ctx, element: u64) {
 }
 extern "C" fn api_widgets_is_animating(ctx: Ctx, element: u64) -> bool {
     with(ctx, |ctx| entity(element).is_some_and(|e| ctx.widgets().is_animating(e)))
+}
+extern "C" fn api_widgets_set_model(ctx: Ctx, element: u64, model: Text) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model(e, text(model))));
+}
+extern "C" fn api_widgets_set_model_animation(ctx: Ctx, element: u64, clip: Text) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_animation(e, text(clip))));
+}
+extern "C" fn api_widgets_set_model_turn(ctx: Ctx, element: u64, yaw: f32, pitch: f32, roll: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_turn(e, yaw, pitch, roll)));
+}
+extern "C" fn api_widgets_model_turn(ctx: Ctx, element: u64) -> NosVec3 {
+    with(ctx, |ctx| entity(element).map_or(Vec3::ZERO, |e| ctx.widgets().model_turn(e)).into())
+}
+extern "C" fn api_widgets_turn_model(ctx: Ctx, element: u64, yaw: f32, pitch: f32, roll: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().turn_model(e, yaw, pitch, roll)));
+}
+extern "C" fn api_widgets_set_model_spin(ctx: Ctx, element: u64, degrees_per_second: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_spin(e, degrees_per_second)));
+}
+extern "C" fn api_widgets_set_model_zoom(ctx: Ctx, element: u64, zoom: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_zoom(e, zoom)));
+}
+extern "C" fn api_widgets_model_zoom(ctx: Ctx, element: u64) -> f32 {
+    with(ctx, |ctx| entity(element).map_or(0.0, |e| ctx.widgets().model_zoom(e)))
+}
+extern "C" fn api_widgets_set_model_view(ctx: Ctx, element: u64, around: f32, above: f32, lens: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_view(e, around, above, lens)));
+}
+extern "C" fn api_widgets_set_model_light(ctx: Ctx, element: u64, direction: NosVec3, colour: NosColour, strength: f32, ambient: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_light(e, direction.into(), colour.into(), strength, ambient)));
+}
+extern "C" fn api_widgets_set_model_mouse(ctx: Ctx, element: u64, turning: f32, zooming: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_mouse(e, turning, zooming)));
+}
+extern "C" fn api_widgets_set_model_limits(ctx: Ctx, element: u64, min_pitch: f32, max_pitch: f32, min_zoom: f32, max_zoom: f32) {
+    with(ctx, |ctx| entity(element).map(|e| ctx.widgets().set_model_limits(e, min_pitch, max_pitch, min_zoom, max_zoom)));
 }
 
 // transform
@@ -2171,6 +2220,18 @@ static API: NosApi = NosApi {
     widgets_play_move: api_widgets_play_move,
     widgets_stop_animations: api_widgets_stop_animations,
     widgets_is_animating: api_widgets_is_animating,
+    widgets_set_model: api_widgets_set_model,
+    widgets_set_model_animation: api_widgets_set_model_animation,
+    widgets_set_model_turn: api_widgets_set_model_turn,
+    widgets_model_turn: api_widgets_model_turn,
+    widgets_turn_model: api_widgets_turn_model,
+    widgets_set_model_spin: api_widgets_set_model_spin,
+    widgets_set_model_zoom: api_widgets_set_model_zoom,
+    widgets_model_zoom: api_widgets_model_zoom,
+    widgets_set_model_view: api_widgets_set_model_view,
+    widgets_set_model_light: api_widgets_set_model_light,
+    widgets_set_model_mouse: api_widgets_set_model_mouse,
+    widgets_set_model_limits: api_widgets_set_model_limits,
     transform_get_of: api_transform_get_of,
     transform_set_of: api_transform_set_of,
     transform_teleport: api_transform_teleport,

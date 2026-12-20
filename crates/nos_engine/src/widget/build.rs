@@ -4,7 +4,8 @@ use bevy::{prelude::*, render::camera::RenderTarget, text::FontSmoothing};
 
 use super::{
     colour,
-    input::{ControlKind, ScrollArea, WidgetControl, WidgetValue},
+    input::{keep_held, ControlKind, ScrollArea, WidgetControl, WidgetValue},
+    model::ModelNode,
     Align, Element, ElementKind, Length, TextLook, Widget,
 };
 
@@ -48,6 +49,7 @@ pub(super) fn show_widgets(
     images: Res<Assets<Image>>,
     shown: Query<(Entity, Ref<ShownWidget>, Option<&WidgetRoot>)>,
     cameras: Query<&Camera>,
+    controls: Query<(&WidgetPart, &WidgetControl)>,
 ) {
     for (entity, shown, root) in &shown {
         let height = cameras.get(shown.camera).ok().and_then(|camera| picture_height(camera, &images));
@@ -58,7 +60,12 @@ pub(super) fn show_widgets(
         commands.entity(entity).despawn_related::<Children>();
         match height {
             Some(height) => {
+                let used = controls.iter().filter(|(_, c)| c.widget == entity && (c.hovered || c.held));
+                let used: Vec<_> = used.map(|(part, control)| (part.clone(), control.clone())).collect();
                 build_widget(&mut commands, &assets, &shown.widget, entity, shown.camera, height);
+                if !used.is_empty() {
+                    commands.queue(move |world: &mut World| keep_held(world, entity, &used));
+                }
             }
             None => {
                 commands.entity(entity).remove::<WidgetRoot>();
@@ -85,7 +92,7 @@ pub fn build_widget(commands: &mut Commands, assets: &AssetServer, widget: &Widg
         ..default()
     };
     commands.entity(root).insert((WidgetRoot { camera, height }, all, UiTargetCamera(camera), Pickable::IGNORE));
-    let mut builder = Builder { commands, assets, scale: widget.scale(height), root };
+    let mut builder = Builder { commands, assets, scale: widget.scale(height), root, camera };
     builder.element(&widget.root, root, Slot::Root, &mut Vec::new());
 }
 
@@ -109,6 +116,7 @@ struct Builder<'a, 'w, 's> {
     scale: f32,
     /// The widget's root, which its controls report to.
     root: Entity,
+    camera: Entity,
 }
 
 impl Builder<'_, '_, '_> {
@@ -132,11 +140,12 @@ impl Builder<'_, '_, '_> {
         let across = if layout.width == Length::Fill { Align::Fill } else { across };
         let down = if layout.height == Length::Fill { Align::Fill } else { down };
 
-        // Sliders and text boxes have a size of their own when given none.
+        // Sliders, text boxes and models have a size of their own when given none.
         let (default_width, default_height) = match &element.kind {
             ElementKind::Slider(_) => (Some(100.0), Some(12.0)),
             ElementKind::TextBox(_) => (Some(120.0), None),
             ElementKind::CheckBox(look) => (Some(look.size), Some(look.size)),
+            ElementKind::Model(_) => (Some(100.0), Some(100.0)),
             _ => (None, None),
         };
         let size = |length: Length, default: Option<f32>| match (length, default) {
@@ -313,6 +322,16 @@ impl Builder<'_, '_, '_> {
                 let control = self.control(ControlKind::TextBox { look: look.clone(), typed, hint });
                 self.commands.entity(text_box).insert((control, WidgetValue::Text(look.text.text.clone())));
                 text_box
+            }
+            ElementKind::Model(look) => {
+                let shows = ModelNode { camera: self.camera, opacity: 1.0 };
+                let model = self.commands.spawn((stack(node), BackgroundColor(colour(look.background)), shows, common)).id();
+                // Left to what's behind it while the mouse does nothing to it.
+                if look.turning != 0.0 || look.zooming != 0.0 {
+                    let control = self.control(ControlKind::Model { turning: look.turning, zooming: look.zooming, from: None });
+                    self.commands.entity(model).insert(control);
+                }
+                model
             }
         };
         if let Some(holds) = holds {

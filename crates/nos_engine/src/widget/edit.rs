@@ -41,6 +41,7 @@ impl ElementKind {
             ElementKind::CheckBox(_) => "Check Box",
             ElementKind::Slider(_) => "Slider",
             ElementKind::TextBox(_) => "Text Box",
+            ElementKind::Model(_) => "Model",
         }
     }
 }

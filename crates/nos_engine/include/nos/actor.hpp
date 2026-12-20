@@ -683,6 +683,9 @@ enum class WidgetType : uint32_t {
     Slider = NOS_WIDGET_SLIDER,
     /// One line of writing typed in after clicking it. Unreal: UEditableTextBox.
     TextBox = NOS_WIDGET_TEXT_BOX,
+    /// A 3D model in a small scene of its own: widgets.set_model. Unreal: a
+    /// UImage of a scene capture's render target.
+    Model = NOS_WIDGET_MODEL,
 };
 
 /// How the player was done with a text box, for on_text_committed. Unreal: ETextCommit.
@@ -1099,7 +1102,7 @@ public:
     /// Hidden, it keeps its room. Unreal: SetVisibility.
     void set_visible(Entity element, bool visible) { api().widgets_set_visible(ctx(), element.bits(), visible); }
     /// A text's colour, an image's tint, a box's background, a bar's fill, a
-    /// button's colour. Unreal: SetColorAndOpacity, SetBrushColor...
+    /// button's colour, what's behind a model. Unreal: SetColorAndOpacity, SetBrushColor...
     void set_colour(Entity element, Colour colour) {
         api().widgets_set_colour(ctx(), element.bits(), {colour.r, colour.g, colour.b, colour.a});
     }
@@ -1263,6 +1266,71 @@ public:
     void stop_animations(Entity element) { api().widgets_stop_animations(ctx(), element.bits()); }
     /// Whether a blink, fade or move plays on it. Unreal: IsAnyAnimationPlaying.
     bool is_animating(Entity element) const { return api().widgets_is_animating(ctx(), element.bits()); }
+
+    /// The 3D model a Model element shows, a file in assets/ ("" for none), in a
+    /// small scene of its own: a light of its own, nothing of the level's light,
+    /// fog or effects, over what's behind it or its set_colour. It all fits
+    /// however it's turned, and shows once it's loaded. Unreal: a scene capture's
+    /// render target in a UImage.
+    void set_model(Entity element, const std::string& model) {
+        api().widgets_set_model(ctx(), element.bits(), model.c_str());
+    }
+    /// Plays one of its animation clips again and again, from now on the one
+    /// shown; "" for at rest, which is how it's framed. Unreal:
+    /// USkeletalMeshComponent::PlayAnimation.
+    void set_model_animation(Entity element, const std::string& clip) {
+        api().widgets_set_model_animation(ctx(), element.bits(), clip.c_str());
+    }
+    /// Turns it to this many degrees: yaw around, to the right; pitch with its
+    /// top towards the viewer, within set_model_limits; roll over its side. The
+    /// light stays where it is. Unreal: SetRelativeRotation.
+    void set_model_turn(Entity element, float yaw, float pitch, float roll = 0.0f) {
+        api().widgets_set_model_turn(ctx(), element.bits(), yaw, pitch, roll);
+    }
+    /// How it's turned now, also by the mouse and its spin: yaw (x), pitch (y)
+    /// and roll (z) in degrees. Unreal: GetRelativeRotation.
+    Vec3 model_turn(Entity element) const { return detail::cpp(api().widgets_model_turn(ctx(), element.bits())); }
+    /// Turns it by this many degrees more: a stick's or the keys' share each
+    /// tick. Unreal: AddRelativeRotation.
+    void turn_model(Entity element, float yaw, float pitch, float roll = 0.0f) {
+        api().widgets_turn_model(ctx(), element.bits(), yaw, pitch, roll);
+    }
+    /// Spins it by this many degrees of yaw a second; 0 to stop. Unreal:
+    /// URotatingMovementComponent::RotationRate.
+    void set_model_spin(Entity element, float degrees_per_second) {
+        api().widgets_set_model_spin(ctx(), element.bits(), degrees_per_second);
+    }
+    /// How close it is: 1 and all of it fits, 2 twice as large; within
+    /// set_model_limits. Unreal: a scene capture's FOVAngle.
+    void set_model_zoom(Entity element, float zoom) { api().widgets_set_model_zoom(ctx(), element.bits(), zoom); }
+    /// How close it is now, also by the wheel; 0 for anything else.
+    float model_zoom(Entity element) const { return api().widgets_model_zoom(ctx(), element.bits()); }
+    /// Where it's seen from: degrees to its right and over it, with a lens of
+    /// `lens` degrees across the element's shorter side (it fits whatever the
+    /// lens). Unreal: a scene capture's rotation and FOVAngle.
+    void set_model_view(Entity element, float around, float above, float lens = 28.0f) {
+        api().widgets_set_model_view(ctx(), element.bits(), around, above, lens);
+    }
+    /// Its own light: the direction it shines in as the viewer sees it (x to the
+    /// right, y up, z towards them), colour, strength and how much comes from all
+    /// around, as the level's sun and ambient light. Unreal: a directional and a
+    /// sky light in a lighting channel of its own.
+    void set_model_light(Entity element, Vec3 direction, Colour colour, float strength = 0.9f, float ambient = 0.35f) {
+        api().widgets_set_model_light(ctx(), element.bits(), detail::c(direction), {colour.r, colour.g, colour.b, colour.a},
+                                      strength, ambient);
+    }
+    /// Lets the player turn it by dragging and zoom it with the wheel, how fast:
+    /// 1 is half a turn for a drag across its shorter side and a tenth closer for
+    /// each notch, below 0 the other way, 0 not at all (as at first). Unreal:
+    /// a UUserWidget's OnMouseMove.
+    void set_model_mouse(Entity element, float turning, float zooming) {
+        api().widgets_set_model_mouse(ctx(), element.bits(), turning, zooming);
+    }
+    /// The least and most pitch (-90 and 90 at first) and zoom (0.5 and 3), for
+    /// the mouse and game code alike. Unreal: ViewPitchMin, ViewPitchMax.
+    void set_model_limits(Entity element, float min_pitch, float max_pitch, float min_zoom, float max_zoom) {
+        api().widgets_set_model_limits(ctx(), element.bits(), min_pitch, max_pitch, min_zoom, max_zoom);
+    }
 
 private:
     template <class>

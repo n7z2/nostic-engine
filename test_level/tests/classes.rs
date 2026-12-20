@@ -982,6 +982,8 @@ extern "C" {
     fn carrier_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/HitProbe.cpp.
     fn hit_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/ModelProbe.cpp.
+    fn model_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/PauseProbe.cpp.
     fn pause_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
@@ -1605,6 +1607,41 @@ fn apartment_plays() {
         assert_eq!((&after.kind, &after.actor), (&before.kind, &before.actor));
         assert_eq!(after.footsteps, before.footsteps);
     }
+}
+
+/// The tape's model from its own data file, shown in a widget and changed with every
+/// function there is for one.
+#[test]
+fn cpp_widgets_show_the_tapes_model() {
+    use nos_engine::widget::{ElementKind, ModelView, WidgetElement, WidgetPlugin};
+    let mut app = test_app_with(60.0, (GamePlugin, WidgetPlugin));
+    app.init_asset::<bevy::gltf::Gltf>();
+    app.add_cpp_game(model_probe_test_classes);
+    let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("ModelProbe", &[]));
+    let probe = spawn_object(app.world_mut(), &probe);
+    run(&mut app, 0.5);
+    let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Turn 30 60 -170", "Added -170 50 -170", "Zoom 2", "NoModel"]);
+
+    let view = |app: &mut App, name: &str| {
+        let mut query = app.world_mut().query::<(&WidgetElement, &ModelView)>();
+        let found = query.iter(app.world()).find(|(e, _)| e.0.name == name).map(|(e, v)| (e.0.kind.clone(), v.clone()));
+        found.expect("made by the class")
+    };
+    let (kind, shown) = view(&mut app, "Shown");
+    let tape = "Meshes/Living Room/Living Room Props/vhs_tape.glb";
+    assert_eq!(shown.model, tape);
+    assert_eq!((shown.seen_from, shown.lens), ([10.0, 20.0], 40.0));
+    assert_eq!((shown.light_direction, shown.light_strength, shown.ambient), (Vec3::NEG_Y, 0.75, 0.125));
+    assert_eq!(shown.light_colour.to_srgba(), Color::srgb(1.0, 0.5, 0.25).to_srgba());
+    let ElementKind::Model(look) = kind else { panic!("{kind:?}") };
+    assert_eq!((look.background, look.turning, look.zooming), ([0.0, 0.0, 0.0, 0.5], 1.0, 0.5));
+    let (_, small) = view(&mut app, "Small");
+    assert_eq!((small.model.as_str(), small.animation.as_str(), small.spin), (tape, "Open", 90.0));
+    assert!((20.0..60.0).contains(&small.turn.x), "half a second of spinning: {}", small.turn);
+
+    stop(&mut app);
+    assert!(app.world_mut().query::<&ModelView>().iter(app.world()).next().is_none());
 }
 
 #[test]

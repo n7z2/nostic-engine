@@ -946,6 +946,8 @@ mod tests {
         // The sun: colour × (1 / π) × lux × exposure, facing it.
         assert!((sun_lux(0.8) / PI * exposure() - 0.8).abs() < 1e-4);
         assert!((ambient_brightness(0.3) * AMBIENT_SHARE * exposure() - 0.3).abs() < 1e-4);
+        // The shader takes it away again for a material's own light.
+        assert!(include_str!("nos_vertex_lit.wgsl").contains(&format!("const AMBIENT_SHARE: f32 = {AMBIENT_SHARE};")));
     }
 
     /// Bevy's ambient light on a fully rough surface: its `F_AB` and

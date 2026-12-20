@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-19: Session 149, a 3D model drawn in a widget (item 35 part 3 of 4)
+
+Part 3 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").
+
+**Done** (Rust and C++, C API 53)
+- A `Model` element shows a model's file in a small scene of its own: `widgets.set_model`, and only the path is needed.
+  Framed from its size so it fits however it's turned; a light and a camera of its own; see-through until `set_colour`; any
+  size, several at once, on the screen, on panels and over placed cameras' pictures; one of its clips
+- Turned by game code (`set_model_turn`, `model_turn`, `turn_model`, `set_model_spin`, `set_model_zoom`, `model_zoom`),
+  seen and lit another way (`set_model_view`, `set_model_light`), and, once `set_model_mouse` turns it on, dragged and
+  zoomed by the mouse, within `set_model_limits`. All of it, and a clip, goes on in the game's pause on the screen; on a
+  panel or a placed camera's picture a spin and a clip stand still with the world
+- Its materials are copies with a light of their own (`OwnLight`), in both lighting methods, so none of the level's light,
+  fog, exposure or effects reach it, and the level never sees it
+- Drawn only while it's seen and something in it changed (with a clip or a spin, every frame); shown once all of it is
+  loaded and its shaders are compiled; a file or clip that can't be found is said in the log; it goes with its element
+- Nothing changes in how the Apartment plays: its tape is shown in a test of its classes. Part 4 uses it
+
+**Fixed after its review** (with tests that failed before it; the missing clip's
+part of its test wasn't seen failing by itself, and the last needed no fix)
+- Nothing was drawn in a frame in which its widget was made anew, so beside something that changes every frame it never
+  showed or turned; with its own size changing every frame neither. Now both do
+- The wheel zoomed a model under a scroll box. What's on top has it; a model in a scroll box zooms
+- A drag on a model, slider or button ended when its widget was made anew, as by words changed beside it
+- Another clip left the element empty for some frames; it takes over on what's shown. A clip that isn't there was drawn
+  every frame for nothing. One that goes far from where the model rests was cut off in depth
+- A model's file put right while playing shows
+- That a clip goes on in a pause was written here without a test; it has one now, and it did
+
+**Cost** (`nos_game`, hidden, the computer awake, 1920x1080, the middle one of 3 runs' median frames)
+
+| | none | still | spinning |
+|---|---|---|---|
+| one, 1080 pixels high, lit per vertex (before the review's fixes) | 8.93 ms | 8.93 | 9.38 |
+| the same per pixel | 30.43 | 30.82 | 30.57 |
+| 20 at once, 200 by 200, ten different models, per vertex | 9.27 | 10.90 | 15.08 |
+| the same per pixel | 29.83 | 31.00 | 36.79 |
+
+Runs of the same thing differ by up to 2.4 ms. So 20 spinning cost about 6 to 7 ms a frame, and 20 still ones 1 to 2,
+which is within that (per pixel about 1 ms may be real, it's in all three runs): an inventory had better turn only the one that's chosen
+
+**Tests** (Windows `cargo.exe`, full run on the final code): `cargo build` clean;
+`cargo test --workspace --lib --bins --tests --no-fail-fast`: 1115 passed, 0 failed, 1 ignored (engine 492, editor
+414, Apartment's classes 83), `editor_speed.rs` with the computer awake
+New ones: framing, turning, limits, the mouse, the wheel over and under a list, drags that outlast their nodes, spinning in a
+pause; drawn for real: shown, turned, lit, faded, hidden, a missing file and one put right, resized and beside something
+changing every frame, clips in a pause, held, on a panel and changed, what's left after it goes; in both lighting methods
+the level's picture with and without two, pixel for pixel the same; every function from C++ with the tape of its data file
+
+**Checked by eye** (hidden, in `target/s128/i35p3`, on a copy of the Apartment with a class only for pictures)
+- The tape over the level in both lighting methods, turned, zoomed until its element cuts it off, at render scale 0.33; a
+  plant, a sofa and the neon sign at once; two tapes, one over a dark background; one half see-through; 20 at once
+- In a pause, pictures at different moments: the tape turned on, a man's arm swung on
+- The tape's side, seen all but edge on, can be a row of light dots: the colour is its texture's average, so the smallest
+  mip. The level's objects use the same textures, but weren't looked at for it
+- In the editor's viewport, dragged there in a pause; In a New Window, both pictures; on a panel (lit by the room as the
+  rest of that panel) and on the TV over the storage camera's picture
+
+**Unverified**
+- By hand: dragging and the wheel with a real mouse (tests and a simulated drag do them; the wheel only in a test)
+- In Its Own Program wasn't started from the editor; it runs the same `nos_game` the pictures are from
+- The real Apartment can't be compared pixel for pixel: its TV and lamps differ from run to run; the test's level can
+
+**Next**: item 35 part 4, the Apartment's inspect screen, inventory and keys
+
+---
+
 ## 2026-12-19: Session 148, making and editing data assets in the editor (item 35 part 2b of 4)
 
 Part 2 is done ([Game code](roadmap/GAME_CODE.md), "Roadmap item 35 in parts").
