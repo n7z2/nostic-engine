@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 56;
+pub const NOS_API_VERSION: u32 = 57;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1090,6 +1090,19 @@ pub struct NosApi {
     /// The C++ object of the class on an object, its class's table in the last:
     /// null if it has none, or one of another library than the asking class.
     pub components_get: extern "C" fn(Ctx, u64, *mut *const NosClass) -> *const c_void,
+    /// A flag of the game by name (text that isn't UTF-8 is no name: nothing).
+    pub game_set_flag: extern "C" fn(Ctx, Text, bool),
+    pub game_flag: extern "C" fn(Ctx, Text) -> bool,
+    pub game_set_count: extern "C" fn(Ctx, Text, i32),
+    pub game_count: extern "C" fn(Ctx, Text) -> i32,
+    /// Gives the count now.
+    pub game_add_to_count: extern "C" fn(Ctx, Text, i32) -> i32,
+    pub game_clear: extern "C" fn(Ctx),
+    /// A slot by name; each gives whether it was done.
+    pub saves_save: extern "C" fn(Ctx, Text) -> bool,
+    pub saves_load: extern "C" fn(Ctx, Text) -> bool,
+    pub saves_exists: extern "C" fn(Ctx, Text) -> bool,
+    pub saves_remove: extern "C" fn(Ctx, Text) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -2184,6 +2197,38 @@ extern "C" fn api_components_get(ctx: Ctx, of: u64, its_class: *mut *const NosCl
     })
 }
 
+// game and saves
+extern "C" fn api_game_set_flag(ctx: Ctx, name: Text, on: bool) {
+    with(ctx, |ctx| ctx.game().set_flag(text(name), on))
+}
+extern "C" fn api_game_flag(ctx: Ctx, name: Text) -> bool {
+    with(ctx, |ctx| ctx.game().flag(text(name)))
+}
+extern "C" fn api_game_set_count(ctx: Ctx, name: Text, value: i32) {
+    with(ctx, |ctx| ctx.game().set_count(text(name), value))
+}
+extern "C" fn api_game_count(ctx: Ctx, name: Text) -> i32 {
+    with(ctx, |ctx| ctx.game().count(text(name)))
+}
+extern "C" fn api_game_add_to_count(ctx: Ctx, name: Text, amount: i32) -> i32 {
+    with(ctx, |ctx| ctx.game().add_to_count(text(name), amount))
+}
+extern "C" fn api_game_clear(ctx: Ctx) {
+    with(ctx, |ctx| ctx.game().clear())
+}
+extern "C" fn api_saves_save(ctx: Ctx, slot: Text) -> bool {
+    with(ctx, |ctx| ctx.saves().save(text(slot)))
+}
+extern "C" fn api_saves_load(ctx: Ctx, slot: Text) -> bool {
+    with(ctx, |ctx| ctx.saves().load(text(slot)))
+}
+extern "C" fn api_saves_exists(ctx: Ctx, slot: Text) -> bool {
+    with(ctx, |ctx| ctx.saves().exists(text(slot)))
+}
+extern "C" fn api_saves_remove(ctx: Ctx, slot: Text) -> bool {
+    with(ctx, |ctx| ctx.saves().remove(text(slot)))
+}
+
 static API: NosApi = NosApi {
     version: NOS_API_VERSION,
     self_entity: api_self_entity,
@@ -2450,6 +2495,16 @@ static API: NosApi = NosApi {
     data_count: api_data_count,
     data_at: api_data_at,
     components_get: api_components_get,
+    game_set_flag: api_game_set_flag,
+    game_flag: api_game_flag,
+    game_set_count: api_game_set_count,
+    game_count: api_game_count,
+    game_add_to_count: api_game_add_to_count,
+    game_clear: api_game_clear,
+    saves_save: api_saves_save,
+    saves_load: api_saves_load,
+    saves_exists: api_saves_exists,
+    saves_remove: api_saves_remove,
 };
 
 // --- C++ objects in the world ---
@@ -3505,6 +3560,43 @@ mod tests {
         assert_eq!(length as usize, long.len());
         assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap(), &long[..7]);
         assert_eq!((API.events_answered_at)(ctx, teller.to_bits(), 1, std::ptr::null_mut(), 0) as usize, long.len(), "only asked how long");
+    }
+
+    #[test]
+    fn flags_counts_and_saves_through_the_c_table() {
+        let folder = std::env::temp_dir().join(format!("nos_engine_cpp_saves_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut app = test_app(60.0);
+        app.insert_resource(crate::saves::SaveFolder(Some(folder.clone())));
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        // Not UTF-8, or none: no name.
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+        (API.game_set_flag)(ctx, not_utf8.as_ptr(), true);
+        (API.game_set_flag)(ctx, std::ptr::null(), true);
+        assert_eq!((API.game_add_to_count)(ctx, not_utf8.as_ptr(), 3), 0);
+        assert!(!(API.game_flag)(ctx, not_utf8.as_ptr()) && !(API.game_flag)(ctx, std::ptr::null()));
+        (API.game_set_flag)(ctx, c"tape taken".as_ptr(), true);
+        (API.game_set_count)(ctx, c"cold spots".as_ptr(), 2);
+        assert_eq!((API.game_add_to_count)(ctx, c"cold spots".as_ptr(), -5), -3);
+        assert!((API.game_flag)(ctx, c"tape taken".as_ptr()));
+        assert_eq!((API.game_count)(ctx, c"cold spots".as_ptr()), -3);
+        assert!((API.saves_save)(ctx, c"Slot 1".as_ptr()));
+        assert!(!(API.saves_save)(ctx, c"../Slot 1".as_ptr()) && !(API.saves_save)(ctx, not_utf8.as_ptr()));
+        assert!(!(API.saves_save)(ctx, std::ptr::null()));
+        (API.game_clear)(ctx);
+        assert!(!(API.game_flag)(ctx, c"tape taken".as_ptr()));
+        assert!((API.saves_exists)(ctx, c"Slot 1".as_ptr()) && (API.saves_load)(ctx, c"Slot 1".as_ptr()));
+        assert!((API.game_flag)(ctx, c"tape taken".as_ptr()));
+        assert_eq!((API.game_count)(ctx, c"cold spots".as_ptr()), -3);
+        assert!((API.saves_remove)(ctx, c"Slot 1".as_ptr()) && !(API.saves_exists)(ctx, c"Slot 1".as_ptr()));
+        assert!(!(API.saves_load)(ctx, c"Slot 1".as_ptr()));
+        let left = std::fs::read_dir(&folder).unwrap().count();
+        assert_eq!(left, 0, "nothing written but the slot");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

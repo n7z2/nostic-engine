@@ -15,10 +15,14 @@ public:
     /// Stays where it's placed until it's taken, also with Simulate physics on in its
     /// Properties (which then only says how heavy it is when it's dropped).
     bool still_until_taken = true;
+    /// A flag of the game set when it's picked up or taken (engine: `game`), for
+    /// zones that wait for it ("tape taken").
+    std::string taken_flag;
 
     static void fields(nos::Fields<Pickup>& f) {
         f.add("item", &Pickup::item);
         f.add("still_until_taken", &Pickup::still_until_taken);
+        f.add("taken_flag", &Pickup::taken_flag);
     }
 
     void on_begin() override;

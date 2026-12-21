@@ -2076,3 +2076,13 @@ a game needs them:
       of its own blend (item 37 part 1)
 - [ ] The Event dropdown lists the events of the first object of the name chosen, so inside a
       prefab's copy it may show another copy's object's (Play finds the right one) (item 37 part 1)
+- [ ] While playing, the game's flags and counts shown (and changed) in a panel of the
+      editor, as a debugger's watch (Unreal's Gameplay Debugger shows a game's own values only
+      through its categories); for now the log and the save file show them (item 37 part 2)
+- [ ] A way to delete the editor's Play saves (`EditorSaveGames`) from the editor, for a fresh
+      start (Unreal has none either: the files are deleted by hand) (item 37 part 2)
+- [ ] Choosing which values go into a save: a slot holds every flag and count now, where
+      Unreal's `USaveGame` holds only what the game puts in it (a save object of the game's
+      own fields, or the flags and counts named) (item 37 part 2)
+- [ ] An EventZone's conditions grouped under a heading in Properties: C++ fields have no
+      categories yet (Unreal `UPROPERTY(Category=...)`) (item 37 part 2)

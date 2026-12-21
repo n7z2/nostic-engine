@@ -5,6 +5,84 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 158, conditions, flags and counts, saves (item 37 part 2: item 37 done)
+
+**Done**
+- Engine, `game` (Rust `ctx.game()`, C++ `game`): the game's own flags and counts by name, `set_flag` / `flag` /
+  `set_count` / `count` / `add_to_count` / `clear` (Unreal: a `UGameInstance`'s variables, Gameplay Tags). Kept across
+  levels (a level replaced keeps them), none as Play starts and after Stop; off and 0 unless set
+- Engine, `saves` (Rust `ctx.saves()`, C++ `saves`): `save` / `load` / `exists` / `remove` a slot (Unreal
+  `SaveGameToSlot`, `LoadGameFromSlot`, `DoesSaveGameExist`, `DeleteGameInSlot`; `remove` as `delete` is C++'s own
+  word). Only the flags and counts for now (the player's place, inventory and level are later items). `<slot>.sav`
+  (RON) in `%LOCALAPPDATA%\<project>\SaveGames`, the editor's Play's in `EditorSaveGames` beside it, never the
+  project; written beside and renamed over; a slot's name 1 to 64 English letters, digits, spaces, `_`, `-` (no
+  paths, no device names, nothing like `COM¹` that Windows takes for one); `--save-folder` gives another folder, and
+  the editor's Play In Its Own Program gives the game its `EditorSaveGames` with it; a run nobody is at
+  (`--unattended`, a picture) and a test app have none and save nothing. C API 57 (`game_*`, `saves_*`, text in as before: null or not UTF-8 is no name)
+- Decided: no Save / Load in the options menu (Unreal's templates have none; a game's menus are its own, later);
+  flags shown in the editor while playing, deleting the editor's saves, choosing which values go into a save (as a
+  `USaveGame` holds only what the game puts in) and a heading for a class's conditions are Later lines in EDITOR.md
+- The Apartment's `EventZone` (game code): conditions `needs_item` (the Inventory), `needs_flag`, `unless_flag`,
+  `needs_count` / `needs_count_at_least`, `unless_seen` (`rendering.was_drawn_of` and a ray from `camera.view_point`:
+  `sight` is a pawn's), `enabled` with the events `enable` / `disable` (a Gate); asked as the player walks in and
+  while they stay; after the delay it waits until `unless_seen` isn't seen. Sets `set_flag`, adds `add_to_count_by`
+  to `add_to_count`. A Pickup's `taken_flag` (set by Hands and the Inventory); `SaveSlot` (save, load, remove,
+  `load_on_start`)
+- The Apartment: the kitchen scare only once the tape has been picked up (`tape taken`) and while its ceiling tube
+  isn't looked at; three cold spots (by the clock, the fridge, the passage), each counted once and saved, unlock the
+  bedroom door ("Somewhere a lock clicked."), each saved by the Save Slot; at the bedroom door, with the key kept,
+  "The key is cold in your pocket." The Save Slot writes the save but leaves `load_on_start` off: a save holds every
+  flag, so loading it as play starts would have the tape taken while it lies on the table (the scare without the
+  tape) and every Play start with the bedroom unlocked. A save of flags alone can't be loaded sensibly in the
+  Apartment until section 4 saves the inventory and where things are (written in EVENTS.md); the test turns it on
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`, no warnings);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes):
+nos_engine 562 passed and 1 ignored (8 new: flags and counts off until set, across levels, none after Stop and at
+Play; slots saved, loaded, removed, names checked (ASCII only), a broken one left, nothing without a folder; the
+folders (player's, editor's, given, none unattended); a save written whole and read back; the C table's `game_*` and
+`saves_*`; the game program's command line now with `--save-folder`), cpp_parity 3 (pinned at 57), editor 476 (the
+Play In Its Own Program test also checks the editor's save folder is passed), the Apartment's classes 115 (9 new in
+`conditions.rs`: flags and counts waited for and set, met inside or on walking in again, unless_flag; enable /
+disable; an item; unseen, behind a wall, seen again during the delay; a Pickup's flag from the hands and the
+inventory; a SaveSlot keeping the flags for the next Play, removed; the kitchen after the tape and with the tube
+unwatched; the cold spots unlocking the bedroom and saved, the Apartment not loading the save itself, loaded with
+`load_on_start` turned on in the test, locked without the save; the key line; the kitchen test and the zone, call
+and class counts changed), game_library 11, every other file ok except editor_speed: 1 passed, 1 failed
+(`a_static_shape_s_size_dragged_bakes_its_light_without_a_freeze`, frame 24 took 470 ms) with Windows in standby
+(Kernel-Power 506 at 09:31, no 507 since, checked at 12:05), so not run alone. Rounds of the full run this session:
+first, 0 passed 2 failed; second (before two test counts were fixed), the same; third (after the review), 1 passed
+1 failed: all in the same standby
+
+**Checked by eye** (`target/s128/i37p2`, on a copy of the project)
+- `properties_kitchen.png` (Only Changed Settings): the kitchen zone's Needs Flag "tape taken", Tell's five calls,
+  Unless Seen "Ceiling Tube"; `properties_cold_spot.png`: Add To Count, Set Flag, Tell Save Slot with Event Save from
+  its dropdown, Unless Flag; `properties_cold_spots_found.png`: Needs Count "cold spots", Needs Count At Least 3, Tell
+  Bedroom Door Unlock; `properties_key_zone.png`: Needs Item Bedroom Key (crops `crop_*.png`). Properties lists a
+  class's fields by name, so the fields were named to sit together (Needs Count / Needs Count At Least, Add To Count /
+  Add To Count By, Unless Flag / Unless Seen)
+- `game_kitchen_before.png`: the game started in the kitchen turned to the passage, no save: no line, the stool where
+  it stands, the tape on the coffee table; `game_kitchen_save_not_loaded.png`: the same with a save holding `tape
+  taken` in the folder (`--save-folder`), the Apartment as it is now: the same picture, as the Save Slot doesn't load
+  it. The first round's `game_kitchen_after.png` (the save loaded by a Save Slot loading on start: the line and the
+  stool moved while the tape still lay on the table) is kept as `old_game_kitchen_flag_loaded_test_copy.png`: that is
+  what turned `load_on_start` off. Picking up the tape can't be done in a picture, so the scare after it is checked
+  only by the test. The player's real save folders weren't made
+- First tries: `--start-at=` isn't read (the value goes after a space); a scrollbar drag doesn't scroll Properties
+  (Only Changed Settings used instead)
+
+**Unverified**
+- Walking through it by hand: picking up the tape, looking at the tube in the kitchen, the cold spots, a save kept
+  between two real Plays in the editor (tested in code, with a temporary folder)
+- Saving in a real `%LOCALAPPDATA%` folder (the tests only use temporary ones; no run here wrote one)
+- Play In Its Own Program from an editor someone is at, saving in `EditorSaveGames` (the arguments are tested; no
+  attended run here)
+
+**Next**
+- Item 38: world, light and rules as Unreal 5's (Directional Light, Sky Light, height fog as objects, post-process volumes, World Settings)
+
+---
+
 ## 2026-12-21: Session 157, more events (item 37 part 1)
 
 **Done**

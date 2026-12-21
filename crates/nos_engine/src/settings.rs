@@ -271,11 +271,7 @@ impl UserSettings {
     /// on Windows (Unreal: `%LOCALAPPDATA%\<Project>\Saved\Config\Windows\GameUserSettings.ini`
     /// for a packaged game), `$XDG_CONFIG_HOME` or `~/.config` elsewhere.
     pub fn player_file(project: &ProjectSettings) -> Option<PathBuf> {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join(folder_name(&project.name())).join(USER_SETTINGS_FILE))
+        Some(player_folder(project)?.join(USER_SETTINGS_FILE))
     }
 
     fn from_ron(text: &str, defaults: &ScreenSettings) -> Result<ScreenSettings, String> {
@@ -343,6 +339,18 @@ impl UserSettings {
     }
 }
 
+/// The player's own folder for this game, where their settings and saves are kept:
+/// `%LOCALAPPDATA%\<project name>` on Windows (Unreal: `%LOCALAPPDATA%\<Project>\Saved`
+/// for a packaged game), in `$XDG_CONFIG_HOME` or `~/.config` elsewhere. None if
+/// the system says no folder for its user.
+pub fn player_folder(project: &ProjectSettings) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join(folder_name(&project.name())))
+}
+
 /// The command line's flag for another player's settings file, after it.
 pub const USER_SETTINGS_FLAG: &str = "--user-settings";
 
@@ -374,7 +382,7 @@ pub fn folder_name(name: &str) -> String {
 /// Whether Windows keeps the name for a device: its part before the first dot
 /// (spaces at its end don't count) is `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`
 /// or `LPT1`-`LPT9`, in any case.
-fn is_device_name(name: &str) -> bool {
+pub(crate) fn is_device_name(name: &str) -> bool {
     let base = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     match base.as_str() {
         "CON" | "PRN" | "AUX" | "NUL" => true,
@@ -399,7 +407,7 @@ pub fn is_unattended() -> bool {
     unattended_arg(&std::env::args().collect::<Vec<_>>())
 }
 
-fn unattended_arg(args: &[String]) -> bool {
+pub(crate) fn unattended_arg(args: &[String]) -> bool {
     args.iter().any(|a| matches!(a.as_str(), "--unattended" | "--screenshot" | "--ui-screenshot"))
 }
 

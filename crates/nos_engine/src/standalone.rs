@@ -43,6 +43,7 @@ use crate::{
     level::{CurrentLevel, Level, LEVEL_EXTENSION},
     player::PlayerController,
     project::{find_project, PROJECT_FLAG},
+    saves::SAVE_FOLDER_FLAG,
     settings::{folder_name, USER_SETTINGS_FLAG},
 };
 
@@ -88,6 +89,9 @@ pub struct StandaloneRun {
     pub start_at: Option<Transform>,
     /// The player's settings file it uses, if not the player's own.
     pub user_settings: Option<PathBuf>,
+    /// The folder it saves in (`--save-folder`), if not the player's own: the
+    /// editor's Play gives its own, so testing never touches a player's saves.
+    pub save_folder: Option<PathBuf>,
     /// More for its command line.
     pub more_args: Vec<OsString>,
 }
@@ -105,6 +109,9 @@ impl StandaloneRun {
         }
         if let Some(file) = &self.user_settings {
             args.extend([USER_SETTINGS_FLAG.into(), file.into()]);
+        }
+        if let Some(folder) = &self.save_folder {
+            args.extend([SAVE_FOLDER_FLAG.into(), folder.into()]);
         }
         args.extend(self.more_args.iter().cloned());
         args
@@ -466,7 +473,7 @@ mod tests {
         let project = dir.join("My Game");
         std::fs::create_dir_all(project.join("assets/levels")).unwrap();
         std::fs::write(project.join(PROJECT_FILE), "()").unwrap();
-        StandaloneRun { program, project, level: level("Old Hall"), data: BTreeMap::new(), start_at: None, user_settings: None, more_args: Vec::new() }
+        StandaloneRun { program, project, level: level("Old Hall"), data: BTreeMap::new(), start_at: None, user_settings: None, save_folder: None, more_args: Vec::new() }
     }
 
     fn folders(runs: &Path) -> Vec<PathBuf> {
@@ -494,8 +501,9 @@ mod tests {
         assert_eq!(run.args(&copy), [PROJECT_FLAG.into(), project.clone(), "--level".into(), copy.clone().into_os_string()]);
         let at = Transform::from_xyz(-1.25, 0.1, 7.0).with_rotation(Quat::from_rotation_y(-0.5));
         (run.start_at, run.user_settings, run.more_args) = (Some(at), Some("my settings.ron".into()), vec!["--unattended".into()]);
+        run.save_folder = Some("my saves".into());
         let args = run.args(&copy);
-        assert_eq!(args[6..], ["--user-settings", "my settings.ron", "--unattended"]);
+        assert_eq!(args[6..], ["--user-settings", "my settings.ron", "--save-folder", "my saves", "--unattended"]);
         // Data assets not saved yet go beside the level's copy.
         run.data.insert("Items/Tape é.data.ron".into(), "(kind: \"Item\") // \"new\"\r\n".into());
         let data = dir.join(DATA_FILE);

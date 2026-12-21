@@ -1,13 +1,23 @@
 #pragma once
 #include <nos/actor.hpp>
 
+#include "Item.h"
+
 /// Does what it's set to when the player walks into its collision volume: tells
 /// objects an event each (slam a door, wake a monster, turn a lamp off, play a
 /// sound, hide a thing), shows a line on the screen, moves a thing to a place,
 /// adds a prefab (a thing that falls, a figure at the end of the hall) or throws
-/// a thing that simulates physics at the player (a crate falling off its stack).
+/// a thing that simulates physics at the player (a crate falling off its stack),
+/// and sets a flag of the game or adds to a count (engine: `game`).
 /// Attach it to an Empty and give that a volume in Properties (Collision Volume:
 /// a Box, Triggered By: Only Characters).
+///
+/// Its conditions: only with an item in the Inventory, only once a flag is set
+/// (by another zone, a Pickup taken...), not once another is, only once a count
+/// is high enough, only while a thing isn't looked at, and only while it's
+/// enabled (the events enable and disable: Unreal's Gate). They're asked as the
+/// player walks in and as long as they stay inside; once they're met it's done
+/// (for `once`), and after `delay` it fires, as soon as `unless_seen` isn't seen.
 class EventZone : public nos::Actor {
 public:
     static constexpr bool ticks = false;
@@ -44,6 +54,27 @@ public:
     float delay = 0.0f;
     /// Only the first time the player walks in.
     bool once = true;
+    /// Fires at all; off, it waits for the event enable (a Gate that starts closed).
+    bool enabled = true;
+    /// Only while this is kept in the player's Inventory.
+    nos::DataRef<Item> needs_item;
+    /// Only once this flag of the game is set, e.g. "tape taken".
+    std::string needs_flag;
+    /// Not once this flag is set: its own set_flag, to fire once in all, saves too.
+    std::string unless_flag;
+    /// Only once this count of the game is high enough.
+    std::string needs_count;
+    /// How high needs_count has to be.
+    int needs_count_at_least = 1;
+    /// Only while the player doesn't see this: not drawn in a view, or something
+    /// between their eyes and it.
+    nos::Entity unless_seen;
+    /// A flag of the game set as it fires.
+    std::string set_flag;
+    /// A count of the game added to as it fires.
+    std::string add_to_count;
+    /// What's added to it.
+    int add_to_count_by = 1;
 
     static void fields(nos::Fields<EventZone>& f) {
         f.add("tell", &EventZone::tell);
@@ -60,12 +91,37 @@ public:
         f.add("push_speed", &EventZone::push_speed).units(nos::Unit::MetresPerSecond).clamp_min(0);
         f.add("delay", &EventZone::delay).units(nos::Unit::Seconds).clamp_min(0);
         f.add("once", &EventZone::once);
+        f.add("enabled", &EventZone::enabled);
+        f.add("needs_item", &EventZone::needs_item);
+        f.add("needs_flag", &EventZone::needs_flag);
+        f.add("unless_flag", &EventZone::unless_flag);
+        f.add("needs_count", &EventZone::needs_count);
+        f.add("needs_count_at_least", &EventZone::needs_count_at_least);
+        f.add("unless_seen", &EventZone::unless_seen);
+        f.add("set_flag", &EventZone::set_flag);
+        f.add("add_to_count", &EventZone::add_to_count);
+        f.add("add_to_count_by", &EventZone::add_to_count_by);
+    }
+
+    static void answers(nos::EventList& e) {
+        e.add("enable", "Lets it fire again once its conditions are met (a Gate's Open)");
+        e.add("disable", "It doesn't fire until it's enabled again (a Gate's Close)");
     }
 
     void on_overlap_begin(nos::Entity other) override;
+    void on_overlap_end(nos::Entity other) override;
+    void on_event(const std::string& name, nos::Entity from) override;
     void on_end() override;
 
 private:
+    /// Waits while the player is inside until its conditions are met, then fires
+    /// after its delay; one wait at a time.
+    void wait_to_fire();
+    /// Whether everything it's set to wait for is so now.
+    bool conditions_met();
+    /// The player sees `what`: drawn in a view lately and nothing between the
+    /// player's view and it.
+    bool is_seen(nos::Entity what);
     /// Does all it's set to, `delay` seconds after the player walked in.
     void fire();
     /// Shows `text` at the bottom of the screen for `text_seconds`.
@@ -76,6 +132,10 @@ private:
     void throw_at_player();
 
     bool done = false;
+    /// The player is in its volume.
+    bool inside = false;
+    /// A wait_to_fire is under way.
+    bool waiting = false;
     /// The screen root of the line, while it's shown (removed with it).
     nos::Entity text_screen;
 };

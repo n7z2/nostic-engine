@@ -115,6 +115,13 @@ groups! {
     /// The player's screen settings, kept per player, like Unreal's
     /// `UGameUserSettings` (`GEngine->GetGameUserSettings()`).
     settings -> SettingsGroup;
+    /// The game's own flags and counts by name, kept across levels until play
+    /// stops, like variables of Unreal's `UGameInstance` (Gameplay Tags for flags).
+    game -> GameGroup;
+    /// The game's flags and counts saved in slots of the player's save folder
+    /// and read back, like Unreal's `UGameplayStatics::SaveGameToSlot` with a
+    /// `USaveGame`.
+    saves -> SavesGroup;
 }
 
 impl InputGroup<'_, '_> {

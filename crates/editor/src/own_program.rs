@@ -119,7 +119,8 @@ fn start(world: &mut World, start_at: Option<Transform>) {
 
 /// What's handed over: the level as Save Level would write it now, and settings the
 /// game saves kept apart from the player's own (beside the editor's files for the
-/// project; Unreal: in the project's `Saved/`, not where a finished game's go).
+/// project; Unreal: in the project's `Saved/`, not where a finished game's go), and
+/// the editor's Play's save folder in place of the player's.
 fn run_of(world: &mut World, start_at: Option<Transform>) -> StandaloneRun {
     let name = world.resource::<CurrentLevel>().name.clone();
     let project = project_dir();
@@ -129,6 +130,8 @@ fn run_of(world: &mut World, start_at: Option<Transform>) -> StandaloneRun {
         data: world.get_resource::<EditorState>().map(|state| state.data.unsaved_texts()).unwrap_or_default(),
         start_at,
         user_settings: Some(project.join(".editor").join("PlayedSettings.ron")),
+        // The editor's Play's saves (`EditorSaveGames`), not the player's.
+        save_folder: world.get_resource::<nos_engine::saves::SaveFolder>().and_then(|f| f.0.clone()),
         project,
         more_args: Vec::new(),
     }
@@ -224,6 +227,13 @@ mod tests {
         assert_eq!(moved.transform.translation[0], 2.5);
         assert_eq!(run.start_at, Some(at));
         assert!(run.user_settings.unwrap().starts_with(run.project.join(".editor")));
+        assert_eq!(run.save_folder, None, "a test editor has no save folder: none given");
+        app.insert_resource(nos_engine::saves::SaveFolder(Some("editor saves".into())));
+        let run_again = run_of(app.world_mut(), None);
+        assert_eq!(run_again.save_folder, Some("editor saves".into()), "the editor's Play's, never the player's");
+        let args = run_again.args(&file);
+        let given = args.iter().position(|a| a == nos_engine::saves::SAVE_FOLDER_FLAG).expect("--save-folder");
+        assert_eq!(args[given + 1], "editor saves");
 
         menu::run(app.world_mut(), MenuCommand::Play);
         app.update();

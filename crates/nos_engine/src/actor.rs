@@ -31,6 +31,7 @@ mod event_call;
 mod hot_reload;
 mod field_info;
 mod field_list;
+mod game_values;
 mod forces;
 pub mod group;
 mod hits;
@@ -83,6 +84,7 @@ impl Plugin for ActorPlugin {
         attach::build(app);
         event_call::build(app);
         app.add_plugins(data::DataPlugin);
+        game_values::build(app);
         hits::build(app);
         light::build(app);
         overlaps::build(app);

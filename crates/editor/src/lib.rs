@@ -80,6 +80,13 @@ fn editor_settings() -> nos_engine::settings::UserSettings {
     nos_engine::settings::UserSettings::for_editor(&project)
 }
 
+/// Where the game saves in the editor's Play: a folder of its own beside the
+/// players' saves (`EditorSaveGames`), so testing never touches them.
+fn editor_save_folder() -> nos_engine::saves::SaveFolder {
+    let project = nos_engine::project::ProjectSettings::load(&nos_engine::project::ProjectSettings::file());
+    nos_engine::saves::SaveFolder::for_editor(&project, &std::env::args().collect::<Vec<_>>())
+}
+
 /// The game's `assets/`, watched: a file saved while the editor runs is
 /// loaded again, so a screen effect's shader is checked and drawn again at
 /// once (Unreal recompiles a material the same way, in the editor only).
@@ -147,6 +154,7 @@ pub fn run<M>(game: impl Plugins<M>) {
         // The editor's own screen settings: the project's, never a player's file
         // (Unreal keeps the editor's apart too); Play's changes go at Stop.
         .insert_resource(editor_settings())
+        .insert_resource(editor_save_folder())
         .add_plugins((NosEnginePlugin::default(), DemoPlugin, screenshot::ScreenshotPlugin, history::HistoryPlugin, autosave::AutosavePlugin, thumbs::ThumbnailPlugin))
         // Light is baked while the editor goes on (a game waits for it).
         .insert_resource(nos_engine::bake::BakeSettings { in_background: true, ..default() })

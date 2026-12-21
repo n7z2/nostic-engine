@@ -50,6 +50,7 @@ pub mod player;
 pub mod prefab;
 pub mod project;
 pub mod render;
+pub mod saves;
 pub mod settings;
 pub mod shadows;
 pub mod sound;
@@ -95,7 +96,7 @@ impl Plugin for NosEnginePlugin {
             app.insert_resource(WinitSettings { focused_mode: UpdateMode::Continuous, unfocused_mode: UpdateMode::Continuous });
         }
         app.insert_state(self.start_mode).add_plugins((
-            (settings::SettingsPlugin, render::NosRenderPlugin, frame_timing::FrameTimingPlugin),
+            (settings::SettingsPlugin, saves::SavesPlugin, render::NosRenderPlugin, frame_timing::FrameTimingPlugin),
             bake::BakePlugin,
             shadows::BlobShadowPlugin,
             video::VideoTexturePlugin,

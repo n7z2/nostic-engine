@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Inventory.h"
+
 namespace {
 
 /// Part of the way from `a` to `b` (0 to 1): place and size along a line, the
@@ -22,12 +24,60 @@ nos::Transform blend(const nos::Transform& a, const nos::Transform& b, float t) 
 }  // namespace
 
 void EventZone::on_overlap_begin(nos::Entity other) {
-    if (other != world.player_pawn() || (once && done)) {
-        return;
+    if (other != world.player_pawn()) return;
+    inside = true;
+    wait_to_fire();
+}
+
+void EventZone::on_overlap_end(nos::Entity other) {
+    if (other == world.player_pawn()) inside = false;
+}
+
+void EventZone::on_event(const std::string& name, nos::Entity) {
+    if (name == "enable") {
+        enabled = true;
+        if (inside) wait_to_fire();
+    } else if (name == "disable") {
+        enabled = false;
     }
-    done = true;
-    // Waits, then does it: a routine of its own, gone if the zone is removed.
-    routines.start(nos::Routine().wait(delay).then([this] { fire(); }));
+}
+
+void EventZone::wait_to_fire() {
+    if (waiting || (once && done)) return;
+    waiting = true;
+    // Routines of its own, gone if the zone is removed: asked once a frame while
+    // the player is inside, then the delay, then until `unless_seen` isn't seen.
+    routines.start(nos::Routine().wait_until([this] { return !inside || conditions_met(); }).then([this] {
+        waiting = false;
+        if (!inside || (once && done)) return;
+        done = true;
+        routines.start(nos::Routine()
+                           .wait(delay)
+                           .wait_until([this] { return !unless_seen || !is_seen(unless_seen); })
+                           .then([this] { fire(); }));
+    }));
+}
+
+bool EventZone::conditions_met() {
+    if (!enabled) return false;
+    if (!needs_flag.empty() && !game.flag(needs_flag)) return false;
+    if (!unless_flag.empty() && game.flag(unless_flag)) return false;
+    if (!needs_count.empty() && game.count(needs_count) < needs_count_at_least) return false;
+    if (needs_item) {
+        const Inventory* inventory = components.get<Inventory>(world.first_with_tag("Inventory"));
+        if (!inventory || !inventory->has(needs_item)) return false;
+    }
+    return !unless_seen || !is_seen(unless_seen);
+}
+
+bool EventZone::is_seen(nos::Entity what) {
+    // In a view lately (a camera's picture on a screen counts too), then nothing
+    // in the way from where the player looks.
+    if (!rendering.was_drawn_of(what)) return false;
+    std::optional<nos::Vec3> at = transform.location_of(what);
+    if (!at) return false;
+    std::optional<nos::Hit> hit = physics.cast_ray(camera.view_point().translation, *at, {world.player_pawn()});
+    return !hit || hit->object == what;
 }
 
 void EventZone::on_end() {
@@ -35,6 +85,9 @@ void EventZone::on_end() {
 }
 
 void EventZone::fire() {
+    // First, so what it tells (a SaveSlot's save) has them.
+    if (!set_flag.empty()) game.set_flag(set_flag, true);
+    if (!add_to_count.empty()) game.add_to_count(add_to_count, add_to_count_by);
     // An object the level doesn't have is none (the engine warns as play starts).
     for (const nos::EventCall& call : tell) {
         if (call.object && !call.event.empty()) events.send(call.object, call.event);

@@ -291,6 +291,8 @@ void Inventory::take() {
         kept.push_back(thing);
         chosen = kept.size() - 1;
         sound.play(take_sound);
+        const Pickup* pickup = components.get<Pickup>(looked_at);
+        if (pickup && !pickup->taken_flag.empty()) game.set_flag(pickup->taken_flag);
     }
     show(Screen::None);
 }

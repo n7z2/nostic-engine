@@ -11,6 +11,7 @@ use nos_engine::{
 };
 
 mod clips;
+mod conditions;
 mod items;
 
 /// A test app with the Apartment's classes and its project settings (its keys:
@@ -561,9 +562,9 @@ fn a_zone_entered_again_and_again_leaves_no_screens_behind() {
     assert_eq!(screens(&mut app), 0, "and on Stop");
 }
 
-/// The Apartment's kitchen as saved: walking in turns its ceiling light off (its
-/// baked neon stays), the buzz stops, the tube looks dark, a stool slides behind
-/// the player, a line says so.
+/// The Apartment's kitchen as saved: walking in once the tape has been picked up
+/// turns its ceiling light off (its baked neon stays), the buzz stops, the tube looks
+/// dark, a stool slides behind the player, a line says so.
 #[test]
 fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     let mut level = Level::load(&level_path("Apartment")).unwrap();
@@ -585,6 +586,10 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     // In.
     let player = object_named(&mut app, "Player");
     app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(-2.0, 0.0, -3.0);
+    run(&mut app, 1.5);
+    assert!(app.world().get::<LightHidden>(light).is_none(), "not before the tape");
+    // As the tape's Pickup does, picked up (conditions.rs).
+    app.world_mut().resource_mut::<nos_engine::saves::GameValues>().set_flag("tape taken", true);
     run(&mut app, 0.5);
     assert!(app.world().get::<LightHidden>(light).is_none(), "waits its delay");
     run(&mut app, 1.0);
@@ -617,7 +622,7 @@ fn apartment_event_zones_have_volumes() {
     let level = Level::load(&level_path("Apartment")).unwrap();
     let zones: Vec<&LevelObjectData> =
         level.objects.iter().filter(|o| o.actor.as_ref().is_some_and(|a| a.class == "EventZone")).collect();
-    assert_eq!(zones.len(), 3);
+    assert_eq!(zones.len(), 8);
     for zone in zones {
         let volume = zone.volume.as_ref().unwrap_or_else(|| panic!("{} has no volume", zone.name));
         assert_eq!(volume.triggered_by, "Only Characters", "{}: only the player and characters", zone.name);
@@ -2467,7 +2472,7 @@ fn apartment_keypad_and_zones_name_objects_of_the_level() {
             let text = |call: &serde_json::Value, key: &str| call[key].as_str().unwrap_or_default().to_owned();
             calls.as_array().unwrap().iter().map(|call| (text(call, "object"), text(call, "event"))).collect::<Vec<_>>()
         }).collect();
-    assert_eq!(calls.len(), 7, "{calls:?}");
+    assert_eq!(calls.len(), 11, "{calls:?}");
     let mut app = app(&level.objects.iter().filter(|o| calls.iter().any(|(name, _)| *name == o.name)).cloned().collect::<Vec<_>>());
     for (object, event) in &calls {
         assert!(level.objects.iter().any(|o| o.name == *object), "{object} is in the level");

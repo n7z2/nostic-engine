@@ -8,8 +8,8 @@ use nos_engine::{
     widget::{ModelView, WidgetEvent, WidgetPlugin, WidgetSays},
 };
 
-const KEY: &str = "Items/Bedroom Key.data.ron";
-const TAPE: &str = "Items/Video Tape.data.ron";
+pub(super) const KEY: &str = "Items/Bedroom Key.data.ron";
+pub(super) const TAPE: &str = "Items/Video Tape.data.ron";
 
 fn inventory() -> LevelObjectData {
     LevelObjectData::new("Inventory", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("Inventory", &[]))
@@ -17,7 +17,7 @@ fn inventory() -> LevelObjectData {
 
 /// A small box 1.5 m ahead of the eyes that is the item of the file `item`; `nth` one
 /// behind the other.
-fn thing(name: &str, item: &str, nth: usize) -> LevelObjectData {
+pub(super) fn thing(name: &str, item: &str, nth: usize) -> LevelObjectData {
     let at = Transform::from_xyz(0.0, 1.6, -1.2 - nth as f32 * 0.08);
     let mut thing = solid(Shape::Cuboid { size: [0.2, 0.2, 0.04] }, at);
     thing.name = name.into();
@@ -27,7 +27,7 @@ fn thing(name: &str, item: &str, nth: usize) -> LevelObjectData {
 
 /// A test app with widgets, and with what shows and hides a level's objects as play
 /// starts and stops.
-fn items_app() -> App {
+pub(super) fn items_app() -> App {
     let mut app = game_app((GamePlugin, WidgetPlugin, nos_engine::level::LevelPlugin));
     app.init_asset::<bevy::gltf::Gltf>();
     app.world_mut().spawn(player_camera());
@@ -35,7 +35,7 @@ fn items_app() -> App {
 }
 
 /// The player at the origin with Hands and an Inventory, looking at `objects`.
-fn play(objects: &[LevelObjectData]) -> App {
+pub(super) fn play(objects: &[LevelObjectData]) -> App {
     put_in(items_app(), objects)
 }
 
@@ -105,7 +105,7 @@ fn model_in(app: &mut App, view: &str) -> Option<String> {
     look.visible.then(|| app.world().get::<ModelView>(model).map(|v| v.model.clone()).unwrap_or_default())
 }
 
-fn look(app: &mut App, pitch: f32, yaw: f32) {
+pub(super) fn look(app: &mut App, pitch: f32, yaw: f32) {
     let mut query = app.world_mut().query_filtered::<&mut Pawn, With<PlayerController>>();
     let mut pawn = query.single_mut(app.world_mut()).unwrap();
     (pawn.pitch, pawn.yaw) = (pitch, yaw);
@@ -113,7 +113,7 @@ fn look(app: &mut App, pitch: f32, yaw: f32) {
 }
 
 /// Takes what's looked at: E to look at it, E to take it.
-fn take(app: &mut App) {
+pub(super) fn take(app: &mut App) {
     tap(app, KeyCode::KeyE);
     assert!(screen(app, "Look"), "looked at first");
     tap(app, KeyCode::KeyE);

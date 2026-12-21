@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 56
+#define NOS_API_VERSION 57
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -978,6 +978,28 @@ struct NosApi {
        library as the asking one. Good until the event that asks ends. Unreal:
        FindComponentByClass, Cast. */
     const void* (*components_get)(void*, NosEntity of, const struct NosClass** its_class);
+
+    /* The game's flags and counts by name, NUL-ended UTF-8 (other text is no
+       name: nothing is set, and it's off or 0), kept across levels until play
+       stops. A flag is off and a count 0 unless set. Unreal: a UGameInstance's
+       variables, Gameplay Tags for flags. */
+    void (*game_set_flag)(void*, const char* name, bool on);
+    bool (*game_flag)(void*, const char* name);
+    void (*game_set_count)(void*, const char* name, int32_t value);
+    int32_t (*game_count)(void*, const char* name);
+    /* Adds `amount` (less than 0 takes away), kept within an int32; gives the count now. */
+    int32_t (*game_add_to_count)(void*, const char* name, int32_t amount);
+    /* Every flag off and every count 0. */
+    void (*game_clear)(void*);
+    /* The flags and counts saved in a slot of the player's save folder, a name of
+       1 to 64 English letters, digits, spaces, _ and -; each gives whether it was done.
+       Save writes the slot whole or not at all; load puts the slot's in place of
+       the game's now. Unreal: UGameplayStatics::SaveGameToSlot, LoadGameFromSlot,
+       DoesSaveGameExist, DeleteGameInSlot. */
+    bool (*saves_save)(void*, const char* slot);
+    bool (*saves_load)(void*, const char* slot);
+    bool (*saves_exists)(void*, const char* slot);
+    bool (*saves_remove)(void*, const char* slot);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

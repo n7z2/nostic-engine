@@ -2543,6 +2543,45 @@ private:
     static UVec2 cpp(NosUVec2 v) { return {v.x, v.y}; }
 };
 
+/// `game`: the game's own flags and counts by name ("tape taken"), kept across
+/// levels until play stops, saved with `saves`. A flag is off and a count 0
+/// unless set; capitals count; an empty name is none. Unreal: a UGameInstance's
+/// variables, Gameplay Tags for flags.
+class GameGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Unreal: FGameplayTagContainer::AddTag / RemoveTag.
+    void set_flag(const std::string& name, bool on = true) { api().game_set_flag(ctx(), name.c_str(), on); }
+    /// Unreal: FGameplayTagContainer::HasTagExact.
+    bool flag(const std::string& name) const { return api().game_flag(ctx(), name.c_str()); }
+    /// Unreal: an int32 of the UGameInstance.
+    void set_count(const std::string& name, int value) { api().game_set_count(ctx(), name.c_str(), value); }
+    int count(const std::string& name) const { return api().game_count(ctx(), name.c_str()); }
+    /// Adds `amount` (less than 0 takes away), kept within an int; gives the count now.
+    int add_to_count(const std::string& name, int amount = 1) { return api().game_add_to_count(ctx(), name.c_str(), amount); }
+    /// Every flag off and every count 0, as play starts: a new game.
+    void clear() { api().game_clear(ctx()); }
+};
+
+/// `saves`: the game's flags and counts saved in a slot, a file of the player's
+/// save folder (in the editor's Play a folder of its own), and read back. A
+/// slot's name is 1 to 64 English letters, digits, spaces, _ and -. Only the flags and
+/// counts for now. Unreal: UGameplayStatics' save game functions.
+class SavesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Written whole or not at all, over what the slot held; false if it couldn't
+    /// be (the log says why). Unreal: SaveGameToSlot.
+    bool save(const std::string& slot) { return api().saves_save(ctx(), slot.c_str()); }
+    /// The slot's in place of the game's now; false (and they stay) if there's no
+    /// such save or it can't be read. Unreal: LoadGameFromSlot.
+    bool load(const std::string& slot) { return api().saves_load(ctx(), slot.c_str()); }
+    /// Unreal: DoesSaveGameExist.
+    bool exists(const std::string& slot) const { return api().saves_exists(ctx(), slot.c_str()); }
+    /// True if there was a save and it's gone. Unreal: DeleteGameInSlot.
+    bool remove(const std::string& slot) { return api().saves_remove(ctx(), slot.c_str()); }
+};
+
 // --- Classes to build on -------------------------------------------------------
 
 /// A class of game object, like Unreal's AActor: override the events it needs
@@ -2623,6 +2662,8 @@ protected:
     TimersGroup timers{link_};
     RoutinesGroup routines{link_};
     SettingsGroup settings{link_};
+    GameGroup game{link_};
+    SavesGroup saves{link_};
 };
 
 /// An actor that can be told where to go and look, like Unreal's APawn. A

@@ -198,6 +198,8 @@ void Hands::pick_up(nos::Entity thing) {
     offset.translation = nos::Vec3(0.0f, -hold_below, -hold_distance) - grip_from(thing, *seen_from);
     transform.attach_to(thing, view, "", offset, {nos::AttachRule::Snap, nos::AttachRule::Keep, nos::AttachRule::Keep});
     sound.play(pick_up_sound);
+    const Pickup* pickup = components.get<Pickup>(thing);
+    if (pickup && !pickup->taken_flag.empty()) game.set_flag(pickup->taken_flag);
 }
 
 void Hands::put_down() {

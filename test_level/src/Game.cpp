@@ -15,6 +15,7 @@
 #include "Pickup.h"
 #include "PlayerCharacter.h"
 #include "RoomSwitch.h"
+#include "SaveSlot.h"
 #include "ScreenOptions.h"
 #include "Stalker.h"
 // The /// comments above their fields, read by the engine's header tool when
@@ -36,6 +37,7 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Pickup),
     NOS_CLASS(PlayerCharacter),
     NOS_CLASS(RoomSwitch),
+    NOS_CLASS(SaveSlot),
     NOS_CLASS(ScreenOptions),
     NOS_CLASS(Stalker),
     NOS_DATA(Item)
