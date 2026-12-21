@@ -645,7 +645,7 @@ fn facts(panel: &mut Panel, one: &OpenModel) {
 }
 
 /// 12,345.
-fn grouped(number: usize) -> String {
+pub(crate) fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (nth, digit) in digits.chars().enumerate() {
@@ -662,8 +662,9 @@ fn metres(length: f32) -> String {
     if length >= 0.1 || length == 0.0 { format!("{length:.2}") } else { format!("{length:.4}") }
 }
 
-fn bytes(size: u64) -> String {
+pub(crate) fn bytes(size: u64) -> String {
     match size as f64 / 1024.0 {
+        _ if size < 1024 => format!("{size} bytes"),
         kb if kb < 1000.0 => format!("{kb:.0} KB"),
         kb => format!("{:.1} MB", kb / 1024.0),
     }

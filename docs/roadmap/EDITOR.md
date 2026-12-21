@@ -1193,7 +1193,8 @@ Assets come finished from Blender and other tools (see "Left to Blender").
 - [x] Model window (Unreal's Static Mesh Editor): turn around the model, see its
       collision, triangles, materials of each part, sockets to attach things to (the
       Model tab: item 36 part 2a)
-- [ ] Texture window: the picture at full size, its settings, how much memory it takes
+- [x] Texture window: the picture at full size, its settings, how much memory it takes (the
+      Texture tab: item 36 part 3a)
 - [ ] Sound window: play, loop points, volume, its group
 - [x] Animation window: the clips in a model, play them, events on frames (the Model tab:
       item 36 part 2b)
@@ -1245,9 +1246,20 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
         with a walk clip is in the game, its own class can play the step on an event
       - In the Apartment: a clock on the living room's wall, heard on its pendulum's frames,
         and the tape held by a point "Grip" at its middle
-- [ ] **Part 3: the texture window and the sound window.** The picture at full size and
-      pixel by pixel, its smaller copies and its memory; the sound played from any place in
-      it, its wave, loop points, memory. Both with the same settings rows as part 1's tab
+- [x] **Part 3a: the texture window.** The **Texture** tab beside the Viewport, several open,
+      opened by a double click in Assets: the picture as the engine prepared it with its
+      settings, fit or at its own size (1:1), zoomed by the wheel to the pixel, always blocky,
+      moved by a drag; its mipmaps one by one; red, green, blue and opacity, one alone in grey;
+      what's see-through on squares. The same settings rows and undo as part 1's tab, the
+      picture following once the file is read again; its size as imported and as used,
+      mipmaps, memory on the graphics card, file, kind; what uses it. Its picture is made on
+      another thread: a 4096 one costs one frame of about 33 ms to show another copy, 14 ms
+      otherwise, nothing while hidden (the engine's own preparing of a 4096 file holds a frame
+      longer, under Later). Keys, focus and undo as the Model tab's
+- [ ] **Part 3b: the sound window.** The sound played from any place in it, its wave, loop
+      points, memory, with the same settings rows as part 1's tab (loop points: the engine
+      plays a seamless loop only whole now, so they'd be a new building block, as Unreal's
+      Sound Wave loop region)
 
 ## 8. Prefabs
 Unreal's Blueprints are code and objects together; here code is C++ (rule 11) and a
@@ -1977,6 +1989,14 @@ a game needs them:
 - [ ] The "Baking lighting" toast: a Cancel link that stops the bake, and the
       bake started only by hand while a setting says so (Unreal's lighting
       build notification's Cancel; left out of roadmap item 32 part 2)
+- [ ] The Texture tab (item 36 part 3a): fill the tab, a background of one colour, the
+      picture smoothed when it's smaller than its size, a texture packed for the graphics card
+      (`.ktx2`) shown (now only said), two copies side by side, what uses it brought up to date
+      while it's open (now as it was opened); an open texture that isn't shown letting go of
+      its picture (each keeps it in memory and on the graphics card while it's open)
+- [ ] Preparing a big texture holds that frame (its mipmaps made at once): a 4096 one about
+      200 ms, as a level loads it or the Texture tab opens one not loaded yet. Made over a few
+      frames on a thread instead (found measuring item 36 part 3a)
 - [ ] Model tab, clips: Space and the arrows for play and a frame on (Unreal's), zooming
       and scrolling the timeline, several tracks with names, an event that lasts a while
       (Unreal's Notify States), an event told by how much its clip weighs in a blend, the

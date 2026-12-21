@@ -607,6 +607,9 @@ pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
         if keeps != EditorTab::Model {
             state.models.lose_keys();
         }
+        if keeps != EditorTab::Texture {
+            state.textures.lose_keys();
+        }
     }
 }
 

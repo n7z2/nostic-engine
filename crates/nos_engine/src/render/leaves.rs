@@ -523,6 +523,7 @@ mod tests {
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
             .init_resource::<NosRenderSettings>()
             .init_resource::<super::super::mipmap::PreparedTextures>()
+            .init_resource::<super::super::texture_facts::TextureFiles>()
             .add_systems(Update, (super::super::mipmap::prepare_textures, keep_full).chain());
         let server = app.world().resource::<AssetServer>().clone();
         let texture = server.load::<Image>("blades.png");

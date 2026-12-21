@@ -5,6 +5,60 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-20: Session 154, the Texture tab (item 36 part 3a)
+
+Part 3 was too big for one review, so it's two: 3a, the texture window, is done; 3b, the sound window with loop points
+(a new building block in the engine's sound, as Unreal's Sound Wave loop region), is next ([Editor](roadmap/EDITOR.md) 7).
+
+**Done**
+- A double click on a texture in Assets (or its menu's Open) opens it in the **Texture** tab, in the Viewport's stack, several
+  at once (Unreal's Texture Editor). The picture as the engine prepared it with its import settings: fit (F) or 1:1, zoomed by
+  the wheel where the mouse is, to the pixel, always blocky; moved by a drag. Full Size or one mipmap at a time, stretched to
+  its size; R, G, B and A, one alone in grey; what's see-through on squares
+- Beside it the same settings rows as the Import Settings tab, with the same undo; a change counts at once and the picture
+  follows once the engine has read the file again. About: as imported, as used (after Largest Side), mipmaps, memory on the
+  graphics card, file, kind, see-through. Used By: what used it as it was opened
+- For tools, in the engine: `render::texture_facts` (`TextureFiles`, `TextureFacts`, `level_pixels`): a texture's size before
+  Largest Side is kept as it's prepared, with a number that goes up each time it's prepared again. Not game code: no C API
+- Its picture is copied on the main thread and made on another; while hidden nothing is drawn or made. Keys as the Model
+  tab's: F is its own while it was clicked last, not the level's nor, while playing with the mouse free, the game's;
+  Edit > Delete, Duplicate and the like are greyed then, not done to the level behind it
+- Small byte counts are said in bytes (the Model tab's File too), not "0 KB"
+- Nothing in the Apartment changes: the tab is a tool, and no texture of it needs another setting
+
+**Tests**: `cargo.exe build` finished; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` all ok: editor 466 passed (9 of the Texture tab),
+nos_engine 538 passed and 1 ignored (2 of `texture_facts`), the Apartment's classes 103, editor_speed 2 (31.23 s), every
+other file ok, nothing failed (the run after the review's fixes)
+
+**Fixed after its review**
+- Assets' right-click menu has Open for a texture too (tested)
+- A copy chosen while another was being made showed the old one under its name and wasn't made: the picture now says
+  which copy it is, and the chosen one is made next (tested)
+- The bar: the copy dropdown as wide as its longest choice, the zoom apart from the path, Fit and 1:1 (and R G B A)
+  buttons when they're off too; a texture let go of is forgotten by `TextureFiles` (tested); a Later line for open
+  textures that keep their picture while not shown
+
+**Checked by eye** (hidden, in `target/s128/i36p3`, on a copy of the Apartment)
+- After the review: the bar with the 4096 one ("Full Size  4096 × 4096" whole) and with Mipmap 2 and A off (A and 1:1
+  buttons when off, the zoom apart from the path)
+- The red wallpaper fit, with its settings, About and Used By; its mipmap 3 (62 × 62) blocky; with Largest Side 64 in its
+  settings file (500 × 500 as imported, 62 × 62 as used, 5 mipmaps); its Largest Side dropdown open with radio buttons
+- A 64 × 32 picture with see-through and half see-through squares at 1500 %, each pixel a block, the squares behind it
+- A 4096 × 4096 one (85.3 MB with its mipmaps): frames of 14 ms shown and still (14.5 ms with no tab), 14.2 ms hidden behind
+  the Viewport; another copy or channels shown cost one frame of 33 ms (72 ms before it was made on another thread). Opening
+  one not loaded yet holds one frame 220 to 245 ms, of which 175 to 200 ms is the engine preparing its mipmaps, as for any
+  level that loads it (under Later)
+
+**Unverified**
+- With hands: the wheel, dragging, the R G B A buttons and choosing a setting in a run (a hidden run's second click didn't
+  reach the dropdown's list; a change and the picture following are tested); a texture changed on disk while open (tested)
+- A `.ktx2` packed for the graphics card: said, not shown (under Later); the tab floated in a window of its own
+
+**Next**: item 36 part 3b, the sound window: its wave, played from any place, loop points
+
+---
+
 ## 2026-12-20: Session 153, clips on a timeline with events on their frames (item 36 part 2b: part 2 done)
 
 **Done**

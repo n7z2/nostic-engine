@@ -313,7 +313,7 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
 /// The settings of the asset `path` in every tab that shows them.
 fn shown_of<'a>(state: &'a mut EditorState, path: &'a str) -> impl Iterator<Item = &'a mut Shown> {
     let here = state.import_settings.shown.as_mut().filter(move |shown| shown.path == path);
-    here.into_iter().chain(state.models.settings_of(path))
+    here.into_iter().chain(state.models.settings_of(path)).chain(state.textures.settings_of(path))
 }
 
 /// Changes the settings of the asset `path`, as a step called `label` for Undo. Nothing
@@ -570,7 +570,7 @@ pub(crate) fn model_rows(panel: &mut Panel, model: &mut ModelImport, project: &P
     });
 }
 
-fn texture_rows(panel: &mut Panel, texture: &mut TextureImport, project: &ProjectRendering, path: &str) {
+pub(crate) fn texture_rows(panel: &mut Panel, texture: &mut TextureImport, project: &ProjectRendering, path: &str) {
     panel.section("Texture", "up close blocky smooth mipmaps largest side size holds colour data normal map", |ui, _| {
         grid(ui, "import texture", |ui| {
             let can_shrink = !path.to_ascii_lowercase().ends_with(".ktx2");

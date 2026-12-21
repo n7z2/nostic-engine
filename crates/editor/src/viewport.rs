@@ -518,7 +518,7 @@ pub fn viewport_shortcuts(
     mut settings: ResMut<ViewportSettings>,
     state: Res<EditorState>,
 ) {
-    if state.models.with_keys().is_some() || mouse.pressed(MouseButton::Right) || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c)) {
+    if state.asset_tab_has_keys() || mouse.pressed(MouseButton::Right) || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c)) {
         return;
     }
     let keymap = &preferences.shortcuts;

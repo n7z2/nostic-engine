@@ -75,6 +75,8 @@ pub struct EditorState {
     pub import_settings: crate::import_settings::ImportSettingsTab,
     /// The models open in the Model tab.
     pub models: crate::model_tab::OpenModels,
+    /// The textures open in the Texture tab.
+    pub textures: crate::texture_tab::OpenTextures,
     /// Files being imported into `assets/`.
     pub importing: crate::import::Importing,
     /// Notifications in the bottom right corner, as Unreal's toasts (`toast`).
@@ -132,12 +134,19 @@ impl EditorState {
         self.data.lose_keys();
         self.import_settings.lose_keys();
         self.models.lose_keys();
+        self.textures.lose_keys();
+    }
+
+    /// An asset's own tab (Model, Texture) has the keys: the level's shortcuts don't act
+    /// behind it.
+    pub fn asset_tab_has_keys(&self) -> bool {
+        self.models.with_keys().is_some() || self.textures.with_keys().is_some()
     }
 
     /// The asset whose import settings Undo and Redo are for, while a tab that shows them
-    /// has the keys: Import Settings, or Model.
+    /// has the keys: Import Settings, Model or Texture.
     pub fn settings_with_keys(&self) -> Option<&str> {
-        self.import_settings.with_keys().or(self.models.with_keys())
+        self.import_settings.with_keys().or(self.models.with_keys()).or(self.textures.with_keys())
     }
 
     /// What Undo and Redo would do to them then.
@@ -202,6 +211,7 @@ pub fn leave_level(
         history.look_now = true; // also what's still being typed
         commands.queue(crate::import_settings::keep_typed);
         commands.queue(crate::model_tab::keep_typed);
+        commands.queue(crate::texture_tab::keep_typed);
     }
     if !(leaving.saving && naming) {
         leaving.age += 1;

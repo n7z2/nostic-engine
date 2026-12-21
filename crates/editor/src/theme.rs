@@ -54,6 +54,8 @@ pub const BG_SECTION: Color32 = Color32::from_rgb(19, 19, 18);
 
 /// The squares behind a see-through colour.
 pub const CHECKER: [Color32; 2] = [Color32::from_gray(200), Color32::from_gray(120)];
+/// The squares behind a see-through picture (the Texture tab), dark as the panels.
+pub const PICTURE_SQUARES: [Color32; 2] = [Color32::from_gray(66), Color32::from_gray(48)];
 
 /// Shapes the editor draws in the viewport over the level (helpers, bounds,
 /// the grid), in Bevy's colours.

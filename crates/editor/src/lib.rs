@@ -58,6 +58,7 @@ mod shortcuts;
 mod sound_ui;
 mod start_here;
 mod status_bar;
+mod texture_tab;
 mod theme;
 mod thumbs;
 mod toast;

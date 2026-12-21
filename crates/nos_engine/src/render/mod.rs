@@ -29,6 +29,7 @@ pub mod picture;
 pub mod post_process_volume;
 pub mod screen_effect;
 pub mod sky;
+pub mod texture_facts;
 pub mod texture_layers;
 pub mod time_of_day;
 pub mod volumetric_fog;
@@ -109,6 +110,7 @@ impl Plugin for NosRenderPlugin {
         })
         .init_resource::<NosEnvironment>()
         .init_resource::<mipmap::PreparedTextures>()
+        .init_resource::<texture_facts::TextureFiles>()
         .insert_resource(switches)
         .register_type::<NosPointLight>()
         .register_type::<NosSpotLight>()

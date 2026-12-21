@@ -9,7 +9,7 @@ use bevy::{
     tasks::{ComputeTaskPool, TaskPool},
 };
 
-use super::NosRenderSettings;
+use super::{texture_facts::TextureFiles, NosRenderSettings};
 use crate::import::{self, ImportSettings, Mipmaps, ModelImports, TextureFilter, TextureHolds, TextureQuality, MODEL_EXTENSIONS};
 
 /// Runs once each time a texture is loaded: also again, when its file or its
@@ -26,6 +26,7 @@ pub(super) fn prepare_textures(
     mut prepared: Local<HashSet<AssetId<Image>>>,
     mut done: ResMut<PreparedTextures>,
     models: Option<Res<ModelImports>>,
+    mut files: ResMut<TextureFiles>,
 ) {
     done.0.clear();
     let mut pictures: Vec<(AssetId<Image>, AssetPath<'static>, Image)> = Vec::new();
@@ -39,6 +40,7 @@ pub(super) fn prepare_textures(
             AssetEvent::LoadedWithDependencies { id } if prepared.contains(id) => *id,
             AssetEvent::Removed { id } => {
                 prepared.remove(id);
+                files.forget(*id);
                 continue;
             }
             _ => continue,
@@ -51,6 +53,8 @@ pub(super) fn prepare_textures(
         let Some(image) = images.get_mut(id) else { continue };
         pictures.push((id, path, std::mem::take(image)));
     }
+    // (Before Largest Side.)
+    let sizes: Vec<UVec2> = pictures.iter().map(|(_, _, image)| image.size()).collect();
     let pool = ComputeTaskPool::get_or_init(TaskPool::default);
     pool.scope(|scope| {
         for (_, path, image) in &mut pictures {
@@ -61,10 +65,11 @@ pub(super) fn prepare_textures(
             });
         }
     });
-    for (id, _, image) in pictures {
+    for ((id, _, image), as_read) in pictures.into_iter().zip(sizes) {
         if let Some(slot) = images.get_mut(id) {
             *slot = image;
             done.0.push(id);
+            files.prepared(id, as_read);
         }
     }
 }
@@ -73,7 +78,7 @@ pub(super) fn prepare_textures(
 #[cfg(test)]
 pub(crate) fn prepare_for_tests(app: &mut App) {
     let all = (prepare_textures, super::texture_layers::build_layers, super::leaves::keep_full);
-    app.init_asset::<super::NosMaterial>().init_resource::<PreparedTextures>().add_systems(Update, all.chain());
+    app.init_asset::<super::NosMaterial>().init_resource::<PreparedTextures>().init_resource::<TextureFiles>().add_systems(Update, all.chain());
 }
 
 /// The textures [`prepare_textures`] prepared this frame. Their `Modified`
@@ -338,6 +343,7 @@ mod tests {
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
             .init_resource::<NosRenderSettings>()
             .init_resource::<PreparedTextures>()
+            .init_resource::<TextureFiles>()
             .add_systems(Update, prepare_textures);
         let server = app.world().resource::<AssetServer>().clone();
         let handles: Vec<Handle<Image>> = (0..sizes.len()).map(|i| server.load(format!("{i}.png"))).collect();
@@ -366,6 +372,25 @@ mod tests {
     }
 
     #[test]
+    fn a_texture_let_go_of_is_forgotten_by_tools() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_resource::<NosRenderSettings>()
+            .init_resource::<PreparedTextures>()
+            .init_resource::<TextureFiles>()
+            .add_systems(Update, prepare_textures);
+        let image = Image::new_fill(Extent3d { width: 2, height: 2, depth_or_array_layers: 1 }, TextureDimension::D2, &[9, 9, 9, 255], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+        let id = app.world_mut().resource_mut::<Assets<Image>>().add(image).id();
+        app.world_mut().resource_mut::<TextureFiles>().prepared(id, UVec2::splat(2));
+        app.update();
+        assert!(app.world().resource::<TextureFiles>().of(id).is_some());
+        app.world_mut().resource_mut::<Assets<Image>>().remove(id);
+        (0..2).for_each(|_| app.update());
+        assert_eq!(app.world().resource::<TextureFiles>().of(id), None);
+    }
+
+    #[test]
     fn a_texture_loaded_again_is_prepared_again() {
         use bevy::image::{CompressedImageFormats, ImageLoader};
         let folder = std::env::temp_dir().join(format!("nos_mipmap_{}", std::process::id()));
@@ -384,6 +409,7 @@ mod tests {
             .register_asset_loader(ImageLoader::new(CompressedImageFormats::NONE))
             .init_resource::<NosRenderSettings>()
             .init_resource::<PreparedTextures>()
+            .init_resource::<TextureFiles>()
             .add_systems(Update, prepare_textures);
         let server = app.world().resource::<AssetServer>().clone();
         let texture = server.load::<Image>("grass.png");
@@ -409,6 +435,9 @@ mod tests {
         write(200);
         server.reload("grass.png");
         assert_eq!(shown_once(200), (3, [true, false]), "loaded again");
+        // Tools are told it was prepared twice, and how big its file is.
+        let file = app.world().resource::<TextureFiles>().of(&texture).unwrap();
+        assert_eq!((file.as_read, file.prepared), (UVec2::splat(4), 2));
 
         // Loaded twice within two frames, both events come at once; and for one
         // that's prepared already they change nothing.

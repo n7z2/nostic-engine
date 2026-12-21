@@ -134,8 +134,8 @@ pub fn editor_shortcuts(
     if mouse.pressed(MouseButton::Right) {
         return; // flying: the keys are the camera's (Preferences > Shortcuts > Flying)
     }
-    if state.leaving.is_some() || state.content.has_keys() || state.models.with_keys().is_some() {
-        return; // the question about saving is open, or the keys are Assets' or the Model tab's
+    if state.leaving.is_some() || state.content.has_keys() || state.asset_tab_has_keys() {
+        return; // the question about saving is open, or the keys are Assets' or the Model or Texture tab's
     }
     let selected = state.selected.all().to_vec();
     if selected.is_empty() {
@@ -255,16 +255,21 @@ fn editor_keys_in_play(world: &mut World) {
     let selected = state.selected.all().len();
     let data = state.data.now();
     let import = (state.settings_with_keys().is_some(), state.settings_steps());
-    let model = state.models.with_keys().is_some() && !typing && !menu_open;
+    let own_keys = match (state.models.with_keys(), state.textures.with_keys()) {
+        (Some(_), _) => &crate::model_tab::KEYS[..],
+        (_, Some(_)) => &crate::texture_tab::KEYS[..],
+        _ => &[],
+    };
+    let own_keys = if typing || menu_open { &[] } else { own_keys };
     let keymap = world.get_resource::<Preferences>().map(|p| p.shortcuts.clone()).unwrap_or_default();
     let Some(keys) = world.get_resource::<ButtonInput<KeyCode>>() else { return };
     let free_mouse = keymap.chords(Command::FreeMouse).into_iter().find(|c| c.pressed(keys));
     let detached = is_view_detached(world);
     // The Data File tab's (and Import Settings'), once it's clicked while playing: the mouse is free then.
     let clicked = panels && !detached && !is_mouse_captured(world);
-    // The Model tab's own keys, which it reads from egui (`model_tab`).
-    let keys_of_model: Vec<KeyCode> = match model && clicked {
-        true => crate::model_tab::KEYS.into_iter().flat_map(|command| keymap.chords(command)).filter(|chord| chord.pressed(keys)).map(|chord| chord.key).collect(),
+    // The Model or Texture tab's own keys, which it reads from egui (`model_tab`, `texture_tab`).
+    let keys_of_model: Vec<KeyCode> = match clicked {
+        true => own_keys.iter().flat_map(|command| keymap.chords(*command)).filter(|chord| chord.pressed(keys)).map(|chord| chord.key).collect(),
         false => Vec::new(),
     };
     let data = if clicked { data } else { default() };

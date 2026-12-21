@@ -625,7 +625,7 @@ pub fn gizmo_hotkeys(
     use crate::shortcuts::Command;
     if mouse.pressed(MouseButton::Right)
         || contexts.try_ctx_mut().is_none_or(|c| crate::colour_picker::holds_keys(c))
-        || state.models.with_keys().is_some()
+        || state.asset_tab_has_keys()
     {
         return; // (The Model tab reads its own.)
     }
