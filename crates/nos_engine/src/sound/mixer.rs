@@ -17,7 +17,7 @@ use kira::{
     AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Tween,
 };
 
-use super::{streamed, zone::Acoustics, update_voices, SoundFile, SoundVolumes, Voice};
+use super::{streamed, zone::Acoustics, update_voices, SoundData, SoundFile, SoundVolumes, Voice};
 use crate::project::{ProjectSettings, ProjectSound};
 
 /// More than this at once can't be told apart.
@@ -240,14 +240,17 @@ pub(super) fn mix<B: Backend>(
                     data = data.start_position(f64::from(voice.age)).fade_in_tween(smooth());
                 }
                 if voice.sound.seamless() {
-                    data = data.loop_region(..);
+                    data = match file.loop_region() {
+                        Some(region) => data.loop_region(region.start..region.end),
+                        None => data.loop_region(..),
+                    };
                 }
                 data
             }};
         }
-        let sound = match file {
-            SoundFile::Decoded(data) => track.play(set_up!(data)).ok().map(Sounding::Decoded),
-            SoundFile::Packed { bytes, .. } => streamed(bytes).ok().and_then(|data| track.play(set_up!(data)).ok()).map(Sounding::Streamed),
+        let sound = match &file.data {
+            SoundData::Decoded(data) => track.play(set_up!(data)).ok().map(Sounding::Decoded),
+            SoundData::Packed { bytes, .. } => streamed(bytes).ok().and_then(|data| track.play(set_up!(data)).ok()).map(Sounding::Streamed),
         };
         if let Some(sound) = sound {
             mixer.playing.insert(

@@ -3344,10 +3344,11 @@ fn cpp_tooltips_come_from_the_comments_in_the_headers() {
 }
 
 /// The import settings kept beside the Apartment's assets can be read, belong to a file
-/// that's there and say something; its wind outside is unpacked as it plays.
+/// that's there and say something; its wind outside is unpacked as it plays; its neon
+/// signs' buzz loops a part after its quieter start, and before it fades at its end.
 #[test]
 fn the_apartments_import_settings_are_good() {
-    use nos_engine::import::{asset_of_settings, ImportSettings, SoundDecoding, SoundImport};
+    use nos_engine::import::{asset_of_settings, ImportSettings, LoopRegion, SoundDecoding, SoundImport};
     fn walk(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             match entry.path().is_dir() {
@@ -3363,5 +3364,10 @@ fn the_apartments_import_settings_are_good() {
         assert!(!ImportSettings::load(asset).unwrap_or_else(|why| panic!("{}: {why}", asset.display())).is_usual(), "{}", asset.display());
     }
     let wind = assets.iter().find(|asset| asset.ends_with("night_wind.wav")).expect("the wind's");
-    assert_eq!(ImportSettings::load(wind), Ok(ImportSettings::Sound(SoundImport { decoding: SoundDecoding::WhilePlaying })));
+    assert_eq!(ImportSettings::load(wind), Ok(ImportSettings::Sound(SoundImport { decoding: SoundDecoding::WhilePlaying, ..Default::default() })));
+    let buzz = assets.iter().find(|asset| asset.ends_with("neon_buzz.wav")).expect("the neon's");
+    let Ok(ImportSettings::Sound(SoundImport { loop_region: Some(LoopRegion { start, end }), .. })) = ImportSettings::load(buzz) else { panic!("no loop region") };
+    // (One channel of 16 bits at 44.1 kHz, after its 44 bytes of header.)
+    let seconds = (std::fs::metadata(buzz).unwrap().len() - 44) as f64 / 2.0 / 44_100.0;
+    assert!(start > 0.2 && end < seconds - 0.03, "{start} to {end} of {seconds} s");
 }

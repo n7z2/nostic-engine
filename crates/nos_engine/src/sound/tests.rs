@@ -45,7 +45,7 @@ fn add_file(app: &mut App, path: &str, seconds: f32, hertz: f32) {
         slice: None,
     };
     let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load(path.to_owned());
-    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, SoundFile::Decoded(data));
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, SoundFile::from(SoundData::Decoded(data)));
     // Keep it, or the asset is dropped again.
     app.world_mut().spawn(KeepLoaded(handle));
 }
@@ -70,8 +70,8 @@ fn voices(app: &mut App) -> Vec<Heard> {
     app.world_mut().query::<&Voice>().iter(app.world()).map(|v| v.heard).collect()
 }
 
-/// Volume of the left and right speaker over the next `frames` frames.
-fn record(app: &mut App, frames: usize) -> (f32, f32) {
+/// What the speakers get over the next `frames` frames, left and right by turns.
+fn speakers(app: &mut App, frames: usize) -> Vec<f32> {
     let mut samples = Vec::new();
     for _ in 0..frames {
         app.update();
@@ -82,6 +82,12 @@ fn record(app: &mut App, frames: usize) -> (f32, f32) {
         renderer.process(&mut out, 2);
         samples.extend(out);
     }
+    samples
+}
+
+/// Volume of the left and right speaker over the next `frames` frames.
+fn record(app: &mut App, frames: usize) -> (f32, f32) {
+    let samples = speakers(app, frames);
     let loudness = |side: usize| {
         let channel: Vec<f32> = samples.iter().skip(side).step_by(2).copied().collect();
         (channel.iter().map(|s| s * s).sum::<f32>() / channel.len() as f32).sqrt()
@@ -543,16 +549,34 @@ fn stop_in_a_pause_and_the_switch_changed_in_one() {
     assert!(voices(&mut app).is_empty());
 }
 
+/// Import settings that only say when it's unpacked.
+fn unpacked(decoding: SoundDecoding) -> SoundImport {
+    SoundImport { decoding, ..default() }
+}
+
 /// A tone as a .wav file's bytes.
 fn wav(seconds: f32, hertz: f32, loud: f32) -> Vec<u8> {
-    let samples: Vec<u8> = (0..(seconds * RATE as f32) as usize)
-        .flat_map(|i| (((i as f32 / RATE as f32 * hertz * std::f32::consts::TAU).sin() * loud * 32767.0) as i16).to_le_bytes())
-        .collect();
+    wav_of(&tone(0..(seconds * RATE as f32) as usize, hertz, loud))
+}
+
+/// The samples `nths` of a tone that starts at the file's start.
+fn tone(nths: std::ops::Range<usize>, hertz: f32, loud: f32) -> Vec<f32> {
+    nths.map(|i| (i as f32 / RATE as f32 * hertz * std::f32::consts::TAU).sin() * loud).collect()
+}
+
+/// These samples of one channel as a .wav file's bytes.
+fn wav_of(samples: &[f32]) -> Vec<u8> {
+    wav_at(RATE, samples)
+}
+
+/// These samples of one channel at `rate` a second as a .wav file's bytes.
+fn wav_at(rate: u32, samples: &[f32]) -> Vec<u8> {
+    let samples: Vec<u8> = samples.iter().flat_map(|sample| ((sample * 32767.0) as i16).to_le_bytes()).collect();
     let mut file = b"RIFF".to_vec();
     file.extend((36 + samples.len() as u32).to_le_bytes());
     file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    file.extend(RATE.to_le_bytes());
-    file.extend((RATE * 2).to_le_bytes());
+    file.extend(rate.to_le_bytes());
+    file.extend((rate * 2).to_le_bytes());
     file.extend(b"\x02\0\x10\0data");
     file.extend((samples.len() as u32).to_le_bytes());
     file.extend(samples);
@@ -562,13 +586,13 @@ fn wav(seconds: f32, hertz: f32, loud: f32) -> Vec<u8> {
 /// Unpacked as it plays, a sound is the same to hear and to see, and loops as well.
 #[test]
 fn a_sound_unpacked_while_it_plays_sounds_the_same() {
-    let read = |decoding| SoundFile::read(wav(1.0, 440.0, 0.5), decoding).unwrap();
+    let read = |decoding| SoundFile::read(wav(1.0, 440.0, 0.5), &unpacked(decoding)).unwrap();
     let (whole, packed) = (read(SoundDecoding::WhenLoaded), read(SoundDecoding::WhilePlaying));
-    assert!(matches!(whole, SoundFile::Decoded(_)) && matches!(packed, SoundFile::Packed { .. }));
+    assert!(matches!(whole.data, SoundData::Decoded(_)) && matches!(packed.data, SoundData::Packed { .. }));
     assert!((packed.seconds() - 1.0).abs() < 0.01 && (whole.seconds() - packed.seconds()).abs() < 0.01);
     let (a, b) = (whole.peaks(8), packed.peaks(8));
     assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.01 && *a > 0.4), "{a:?} {b:?}");
-    assert!(SoundFile::read(b"not a sound".to_vec(), SoundDecoding::WhilePlaying).is_err());
+    assert!(SoundFile::read(b"not a sound".to_vec(), &unpacked(SoundDecoding::WhilePlaying)).is_err());
 
     let loudness = |file: SoundFile| {
         let mut app = listening();
@@ -607,7 +631,7 @@ fn a_sound_whose_file_changes_goes_on_in_the_new_one() {
     let age = |app: &mut App| app.world_mut().query::<&Voice>().iter(app.world()).next().unwrap().age;
     let was = age(&mut app);
     let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("long.wav");
-    let quiet = SoundFile::read(wav(9.0, 440.0, 0.05), SoundDecoding::WhenLoaded).unwrap();
+    let quiet = SoundFile::read(wav(9.0, 440.0, 0.05), &default()).unwrap();
     app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, quiet);
     record(&mut app, 5);
     assert!(age(&mut app) > was, "not from its start");
@@ -653,10 +677,160 @@ fn an_mp3_is_as_long_as_it_is() {
                 let title = b"ID3\x03\0\0\0\0\x02\0".iter().copied().chain([0; 256]);
                 file = title.chain(file).collect();
             }
-            let sound = SoundFile::read(file.clone(), SoundDecoding::WhilePlaying).unwrap();
-            let is_packed = matches!(sound, SoundFile::Packed { .. });
+            let sound = SoundFile::read(file.clone(), &unpacked(SoundDecoding::WhilePlaying)).unwrap();
+            let is_packed = matches!(sound.data, SoundData::Packed { .. });
             assert!((sound.seconds() - long).abs() < 0.2, "{} s, not {long}: counted {counted}, title {tagged}", sound.seconds());
             assert_eq!(is_packed, packed, "counted {counted}, title {tagged}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Loop regions
+// ---------------------------------------------------------------------------
+
+/// 0.3 s: quiet, then a click at 0.1 s and quiet to 0.2 s, then a tone to its end.
+fn click_then_tone() -> Vec<u8> {
+    let mut samples = vec![0.0; 8820];
+    samples[4410] = 0.9;
+    samples.extend(tone(8820..13_230, 440.0, 0.5));
+    wav_of(&samples)
+}
+
+fn region(start: f64, end: f64) -> Option<LoopRegion> {
+    Some(LoopRegion { start, end })
+}
+
+/// The file `sound.wav` read with `settings`, looping on its own in a level: what the left
+/// speaker gets over `frames` frames (each 735 samples), and the app for more.
+fn looped(file: Vec<u8>, settings: SoundImport, frames: usize) -> (Vec<f32>, App) {
+    let mut app = listening();
+    with_speakers(&mut app);
+    let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("sound.wav");
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, SoundFile::read(file, &settings).unwrap());
+    app.world_mut().spawn(KeepLoaded(handle));
+    place(&mut app, SoundSource { fade: 0.0, attenuation: None, ..SoundSource::ambient("sound.wav") }, Vec3::ZERO);
+    let left = left_of(&mut app, frames);
+    (left, app)
+}
+
+/// The left speaker's samples over `frames` frames, at the speed they're heard (another
+/// thread unpacks one that's streamed).
+fn left_of(app: &mut App, frames: usize) -> Vec<f32> {
+    let mut left = Vec::new();
+    for _ in 0..frames {
+        left.extend(speakers(app, 1).into_iter().step_by(2));
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    left
+}
+
+/// Where the clicks are heard: the samples louder than three quarters of the loudest, alone.
+fn clicks(left: &[f32]) -> Vec<usize> {
+    let loudest = left.iter().fold(0.0f32, |most, sample| most.max(sample.abs()));
+    (1..left.len() - 1).filter(|&nth| left[nth].abs() > loudest * 0.75 && left[nth].abs() >= left[nth - 1].abs() && left[nth].abs() > left[nth + 1].abs()).collect()
+}
+
+fn gaps(clicks: &[usize]) -> Vec<usize> {
+    clicks.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// Played once to its region's end, then the region over and over, to the sample, whether
+/// it's unpacked as it's loaded or as it plays; what's after the region is never heard.
+#[test]
+fn a_loop_goes_round_its_region_to_the_sample() {
+    for decoding in [SoundDecoding::WhenLoaded, SoundDecoding::WhilePlaying] {
+        let settings = SoundImport { decoding, loop_region: region(0.1, 0.2) };
+        let (left, mut app) = looped(click_then_tone(), settings, 60);
+        let clicks = clicks(&left);
+        assert!(clicks.len() >= 8, "{decoding:?}: {clicks:?}");
+        assert!(clicks[0] >= 4410 && clicks[0] < 4410 + 800, "{decoding:?}: after its quiet start once: {clicks:?}");
+        assert!(gaps(&clicks).iter().all(|gap| *gap == 4410), "{decoding:?}: the region's 4410 samples each time: {:?}", gaps(&clicks));
+        let loudest = left[clicks[0]].abs();
+        let tone = left.iter().enumerate().filter(|(nth, sample)| sample.abs() > loudest * 0.1 && !clicks.iter().any(|click| click.abs_diff(*nth) < 16)).count();
+        assert_eq!(tone, 0, "{decoding:?}: nothing after its region");
+        let age = app.world_mut().query::<&Voice>().single(app.world()).unwrap().age;
+        assert!((0.1..0.2).contains(&age), "{decoding:?}: the voice goes round it as well: {age}");
+    }
+}
+
+/// A region past its end ends at its end; one that starts at or after its end, none: all of
+/// it loops. Without a region it loops whole, as before.
+#[test]
+fn a_region_is_cut_at_the_sounds_end() {
+    let whole = SoundFile::read(click_then_tone(), &default()).unwrap();
+    assert_eq!(whole.loop_region(), None);
+    let read = |loop_region| SoundFile::read(click_then_tone(), &SoundImport { loop_region, ..default() }).unwrap().loop_region();
+    assert_eq!(read(region(0.1, 10.0)), region(0.1, 0.3), "longer than the sound");
+    assert_eq!(read(region(0.3, 0.5)), None);
+    assert_eq!(read(region(1.0, 2.0)), None);
+    assert_eq!(read(region(0.29995, 0.5)), region(0.29995, 0.3), "two samples");
+    // At 200 samples a second both ends of a millisecond are on one sample: a loop that
+    // would never end.
+    let slow = |loop_region| SoundFile::read(wav_at(200, &[0.1; 100]), &SoundImport { loop_region, ..default() }).unwrap().loop_region();
+    assert_eq!(slow(region(0.0, 0.001)), None);
+    assert_eq!(slow(region(0.1, 0.1024)), None);
+    assert_eq!(slow(region(0.1, 0.103)), region(0.1, 0.103), "one sample");
+    let streamed = SoundFile::read(wav_at(200, &[0.1; 100]), &SoundImport { loop_region: region(0.0, 0.001), ..unpacked(SoundDecoding::WhilePlaying) }).unwrap();
+    assert!(matches!(streamed.data, SoundData::Packed { .. }) && streamed.rate() == 200 && streamed.loop_region().is_none());
+    for (settings, gap) in [(region(0.1, 10.0), 8820), (region(0.5, 0.8), 13_230), (None, 13_230)] {
+        let (left, _) = looped(click_then_tone(), SoundImport { loop_region: settings, ..default() }, 90);
+        let gaps = gaps(&clicks(&left));
+        assert!(!gaps.is_empty() && gaps.iter().all(|each| *each == gap), "{settings:?}: {gaps:?}, not {gap}");
+    }
+}
+
+/// Round a region of whole waves nothing jumps: no click where it starts again. (One that
+/// isn't, jumps.)
+#[test]
+fn a_seamless_region_has_no_click() {
+    // 500 Hz: 50 whole waves in 0.1 s.
+    let file = || wav_of(&tone(0..13_230, 500.0, 0.5));
+    let jump = |left: &[f32]| left.windows(2).skip(2000).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
+    let (left, _) = looped(file(), SoundImport { loop_region: region(0.1, 0.2), ..default() }, 60);
+    let (plain, _) = looped(file(), SoundImport { loop_region: region(0.0, 0.3), ..default() }, 20);
+    let usual = jump(&plain[..12_000]);
+    assert!(usual > 0.01 && jump(&left) < usual * 1.1, "a jump of {} where the wave itself goes by {usual}", jump(&left));
+    let (clicking, _) = looped(file(), SoundImport { loop_region: region(0.1, 0.2023), ..default() }, 60);
+    assert!(jump(&clicking) > usual * 2.0, "a region of 1.15 waves too many jumps: {} {usual}", jump(&clicking));
+}
+
+/// Its file read again with a region it's already past (its settings changed while it
+/// plays): it goes on in the region, at the same place in it, the tone after it not heard
+/// again.
+#[test]
+fn a_region_given_while_it_plays_past_it_goes_on_in_it() {
+    let (_, mut app) = looped(click_then_tone(), default(), 15);
+    let age = |app: &mut App| app.world_mut().query::<&Voice>().single(app.world()).unwrap().age;
+    assert!((0.2..0.3).contains(&age(&mut app)), "in its tone: {}", age(&mut app));
+    let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("sound.wav");
+    let with_region = SoundFile::read(click_then_tone(), &SoundImport { loop_region: region(0.1, 0.2), ..default() }).unwrap();
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, with_region);
+    left_of(&mut app, 6); // the old one fades out
+    assert!((0.1..0.2).contains(&age(&mut app)), "{}", age(&mut app));
+    let left = left_of(&mut app, 40);
+    let clicks = clicks(&left);
+    assert!(clicks.len() >= 5 && gaps(&clicks).iter().all(|gap| *gap == 4410), "{clicks:?}");
+    let loudest = left[clicks[0]].abs();
+    assert!(left.iter().enumerate().all(|(nth, sample)| sample.abs() < loudest * 0.1 || clicks.iter().any(|click| click.abs_diff(nth) < 16)));
+}
+
+/// A sound that doesn't loop, or repeats with a pause, is heard whole each time.
+#[test]
+fn a_region_is_only_for_a_loop() {
+    let mut app = listening();
+    let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("sound.wav");
+    let file = SoundFile::read(click_then_tone(), &SoundImport { loop_region: region(0.1, 0.2), ..default() }).unwrap();
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, file);
+    app.world_mut().spawn(KeepLoaded(handle));
+    let once = place(&mut app, SoundSource { looping: false, ..SoundSource::ambient("sound.wav") }, Vec3::ZERO);
+    let paused = place(&mut app, SoundSource { pause: [0.5, 0.5], ..SoundSource::ambient("sound.wav") }, Vec3::ZERO);
+    let ages = |app: &mut App| -> Vec<(SoundPlace, f32)> { app.world_mut().query::<&Voice>().iter(app.world()).map(|voice| (voice.place, voice.age)).collect() };
+    run(&mut app, 0.25);
+    let now = ages(&mut app);
+    assert!(now.iter().any(|(place, age)| *place == SoundPlace::On(once) && *age > 0.2), "{now:?}");
+    run(&mut app, 0.5);
+    let now = ages(&mut app);
+    assert!(now.iter().all(|(place, _)| *place == SoundPlace::On(paused)), "once: over");
+    assert!(now.iter().any(|(_, age)| *age > 0.2), "the one with a pause played whole: {now:?}");
 }

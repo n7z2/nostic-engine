@@ -176,3 +176,80 @@ fn whats_typed_is_kept_when_the_tab_goes() {
     desk.draw(vec![egui::Event::Text("lamp".into())], &mut beside);
     assert_eq!(file(&desk, "Meshes/sofa.glb").as_deref(), Some("(scale:3.0,)"), "while it's typed elsewhere");
 }
+
+/// `path` shown, as a sound of `seconds` read from its file.
+fn sound_of(desk: &mut Desk, path: &str, seconds: f64) {
+    let samples = (seconds * 1000.0) as u32 * 2;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + samples).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(1000u32.to_le_bytes());
+    wav.extend(2000u32.to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(samples.to_le_bytes());
+    wav.extend(vec![0; samples as usize]);
+    let sound = SoundFile::read(wav, &default()).unwrap();
+    desk.app.init_resource::<Assets<SoundFile>>();
+    let handle = desk.app.world_mut().resource_mut::<Assets<SoundFile>>().add(sound);
+    desk.state().import_settings.sound = Some((path.to_owned(), handle));
+    show_settings(desk, path);
+}
+
+/// A sound's loop region: turned on once its length is known, its end typed, kept in its
+/// file and undone; Unpacked changed beside it is a step of its own.
+#[test]
+fn a_sounds_loop_region_is_set_by_numbers() {
+    let mut desk = desk("settings_loop");
+    show_settings(&mut desk, "Meshes/hum.ogg");
+    let drawn = desk.draw(vec![], draw);
+    let rect = |what: &str| drawn.iter().find(|(text, _)| text == what).unwrap_or_else(|| panic!("no {what}")).1;
+    assert!(drawn.iter().any(|(text, _)| text == "Loop Start") && drawn.iter().any(|(text, _)| text == "Loop End"));
+    // Its box, at the start of the row's other half: not while its length isn't known.
+    let on = egui::pos2(rect("When Loaded").min.x, rect("Loop Region").center().y);
+    let tick = |desk: &mut Desk| {
+        desk.press(on, true, draw);
+        desk.press(on, false, draw);
+        desk.draw(vec![], draw);
+    };
+    tick(&mut desk);
+    assert_eq!(file(&desk, "Meshes/hum.ogg"), None, "its length isn't known");
+    sound_of(&mut desk, "Meshes/hum.ogg", 2.0);
+    tick(&mut desk);
+    assert_eq!(file(&desk, "Meshes/hum.ogg").as_deref(), Some("(loop_region:Some((start:0.0,end:2.0,)),)"));
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Edit Loop Region"));
+    desk.click("2.0 s", draw);
+    desk.draw(vec![egui::Event::Text("0.5".into())], draw);
+    desk.press(egui::pos2(690.0, 790.0), true, draw);
+    desk.press(egui::pos2(690.0, 790.0), false, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(file(&desk, "Meshes/hum.ogg").as_deref(), Some("(loop_region:Some((start:0.0,end:0.5,)),)"));
+    choose(&mut desk, "When Loaded", "While It Plays");
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Edit Unpacked"));
+    let root = desk.root.clone();
+    for _ in 0..2 {
+        undo_or_redo_in(desk.app.world_mut(), &root, false);
+    }
+    assert_eq!(file(&desk, "Meshes/hum.ogg").as_deref(), Some("(loop_region:Some((start:0.0,end:2.0,)),)"));
+    undo_or_redo_in(desk.app.world_mut(), &root, false);
+    assert_eq!(file(&desk, "Meshes/hum.ogg"), None);
+}
+
+/// A region in its file that its boxes' ranges wouldn't allow (past its end, shorter than
+/// they go, starting after its end) is shown as it is: looking at it changes nothing.
+#[test]
+fn a_region_out_of_range_is_left_as_it_is() {
+    let mut desk = desk("settings_loop_range");
+    for (nth, region) in ["(start: 0.0, end: 99.0)", "(start: 0.5, end: 0.5005)", "(start: 5.0, end: 6.0)"].into_iter().enumerate() {
+        let path = format!("Meshes/hum {nth}.ogg");
+        std::fs::write(desk.root.join(&path), "x").unwrap();
+        let text = format!("(loop_region: Some({region}))");
+        std::fs::write(settings_file(&desk.root.join(&path)), &text).unwrap();
+        sound_of(&mut desk, &path, 2.0);
+        for _ in 0..3 {
+            desk.draw(vec![], draw);
+        }
+        assert!(says(&mut desk, "Loop End"), "{region}: shown");
+        assert_eq!(std::fs::read_to_string(settings_file(&desk.root.join(&path))).unwrap(), text, "{region}: not written");
+        assert_eq!(desk.state().settings_steps(), (None, None), "{region}: no step");
+    }
+}

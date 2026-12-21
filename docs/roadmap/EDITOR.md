@@ -1256,10 +1256,40 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
       another thread: a 4096 one costs one frame of about 33 ms to show another copy, 14 ms
       otherwise, nothing while hidden (the engine's own preparing of a 4096 file holds a frame
       longer, under Later). Keys, focus and undo as the Model tab's
-- [ ] **Part 3b: the sound window.** The sound played from any place in it, its wave, loop
-      points, memory, with the same settings rows as part 1's tab (loop points: the engine
-      plays a seamless loop only whole now, so they'd be a new building block, as Unreal's
-      Sound Wave loop region)
+- [ ] **Part 3b: the sound window**, in two (too big for one review: the engine's loop
+      region and the tab are each a part of their own):
+      - [x] **3b-1: loop regions, in the engine.** A loop region (start and end, in seconds)
+        kept in the sound's `<file>.import.ron` (`SoundImport::loop_region`, `LoopRegion`), as
+        Unreal's Sound Wave loop region and Godot's Loop Begin / End. Wherever a sound loops
+        on its own (Looping, without a pause between repeats: placed sounds, game code's
+        `play_with`), it's played once to the region's end, then the region over and over, to
+        the sample (kira's loop region, in the mixer, decoded or streamed); the voice's place
+        goes round it the same way, so one that comes back within earshot or whose file is
+        read again goes on at the same place in it. Played once, or repeating with a pause
+        (each repeat a new start), it's heard whole; without a region, all as before. A
+        region past the sound's end ends at its end; one that starts at or after it is left
+        out (said in the log), as is one whose ends fall on one sample at the file's rate (a
+        loop that would never end); one that ends before it starts can't be read. Game code needs
+        nothing new: the loop comes with the file (the C API stays 55). Set by numbers in the
+        Import Settings tab (Loop Region, Loop Start, Loop End), with its undo; turned on only
+        once the sound's length is known; a region from the file outside the boxes' ranges is
+        shown as it is and never rewritten by looking at it. In the Apartment: the neon buzz,
+        whose quieter start and fading end came round every 0.94 s, loops its steady middle
+        (0.217 to 0.886 s, at matching crossings), for the neon sign and the kitchen's ceiling
+        tube and the prefabs that use it
+      - [ ] **3b-2: the Sound tab.** In the Viewport's stack as the Texture tab, opened by a
+        double click or Open in Assets: its wave drawn per channel (made on another thread,
+        so a 10-minute sound doesn't hold the editor up: measured), fitted, zoomed and moved
+        in time; played and stopped from any place clicked or scrubbed, with a marker that
+        moves, looping round the region or once, through the editor's own output (never
+        heard in tests and hidden runs, stopped when the tab closes, is hidden or Play
+        starts, never while playing); the loop region dragged on the wave; length,
+        channels, rate, size on disk and in memory as it's unpacked; the same settings rows
+        and undo; Used By; keys, focus and Edit's level commands as the Texture tab's. Needs
+        from the engine, for tools: its wave per channel at any zoom, its channels and rate
+        (read from its file's header), a voice started at a time (Unreal's
+        `UAudioComponent::Play(StartTime)`, for game code too if a game needs it) and where
+        a voice is
 
 ## 8. Prefabs
 Unreal's Blueprints are code and objects together; here code is C++ (rule 11) and a
@@ -2002,5 +2032,12 @@ a game needs them:
       (Unreal's Notify States), an event told by how much its clip weighs in a blend, the
       names already used offered as one is typed, several events chosen at once (left out
       of roadmap item 36 part 2b)
+- [ ] The Import Settings tab reads a whole sound to know its length for its loop region
+      (about 230 MB unpacked for 10 minutes of stereo at 48 kHz, while it's shown): the
+      length read from its file's header instead, as part 3b-2 reads channels and rate (found
+      in the review of item 36 part 3b-1)
+- [ ] The loop region tests of a sound unpacked while it plays give kira's decoder thread
+      4 ms a frame to keep up: on a very busy machine they could fail; waiting for what it has
+      unpacked instead needs a look into kira (found in the review of item 36 part 3b-1)
 - [ ] Clips and their events in a file with several animated roots: only the last root's
       player is used (found in roadmap item 36 part 2b, as it was before)

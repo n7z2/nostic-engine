@@ -42,6 +42,42 @@ fn only_what_differs_is_written_and_nothing_means_no_file() {
     assert_eq!(ImportSettings::load(&sofa), Ok(ImportSettings::Model(default())));
 }
 
+/// A sound's loop region, kept in its settings file and read again when that changes.
+#[test]
+fn a_sounds_loop_region_is_kept_and_read_again() {
+    use crate::sound::{SoundFile, SoundLoader};
+    let folder = Folder::new("sound_loop");
+    let hum = folder.0.join("hum.wav");
+    let region = |start, end| Some(LoopRegion { start, end });
+    let settings = SoundImport { loop_region: region(0.25, 0.75), ..default() };
+    ImportSettings::Sound(settings.clone()).save(&hum).unwrap();
+    assert_eq!(std::fs::read_to_string(settings_file(&hum)).unwrap().split_whitespace().collect::<String>(), "(loop_region:Some((start:0.25,end:0.75,)),)");
+    assert_eq!(ImportSettings::load(&hum), Ok(ImportSettings::Sound(settings)));
+    // Half a second of a quiet tone: 22050 samples of one channel, 16 bits.
+    let samples = vec![0u8; 44_100];
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + samples.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    file.extend(44_100u32.to_le_bytes());
+    file.extend(88_200u32.to_le_bytes());
+    file.extend(b"\x02\0\x10\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    std::fs::write(&hum, file).unwrap();
+    let mut app = folder.app_with(|app: &mut App| {
+        app.init_asset::<SoundFile>().register_asset_loader(SoundLoader);
+    });
+    let sound = server(&app).load::<SoundFile>("hum.wav");
+    let read = |app: &mut App, why: &str, wanted: Option<LoopRegion>| until(app, why, |app| app.world().resource::<Assets<SoundFile>>().get(&sound).filter(|file| file.loop_region() == wanted).map(drop));
+    read(&mut app, "not read with its region, cut at its end", region(0.25, 0.5));
+    look_around(&mut app);
+    folder.settings("hum.wav", "(loop_region: Some((start: 0.1, end: 0.2)))");
+    read(&mut app, "its settings weren't read again", region(0.1, 0.2));
+    look_around(&mut app);
+    std::fs::remove_file(settings_file(&hum)).unwrap();
+    read(&mut app, "without settings: all of it loops", None);
+}
+
 #[test]
 fn what_cant_be_read_is_said() {
     let read = |asset: &str, text: &str| ImportSettings::from_text(asset, text);
@@ -61,6 +97,9 @@ fn what_cant_be_read_is_said() {
     assert_eq!(read("a.glb", "(\n    scale: 0.01,\n    collision: Hull,\n)"), Ok(ImportSettings::Model(before)));
     let before = ModelImport { points: vec![ModelPoint { name: "Grip".into(), on: "Hand".into(), ..default() }], ..default() };
     assert_eq!(read("a.glb", "(\n    points: [(\n        name: \"Grip\",\n        on: \"Hand\",\n    )],\n)"), Ok(ImportSettings::Model(before)));
+    for region in ["(start: 0.5, end: 0.5)", "(start: -1.0, end: 2.0)", "(start: 0.0, end: inf)", "(start: 1.0)"] {
+        assert!(read("a.wav", &format!("(loop_region: Some({region}))")).is_err(), "{region}");
+    }
     assert!(read("a.level.ron", "()").is_err());
     let kinds = ["a.png", "B.JPG", "c.gltf", "d.ogg", "e.wgsl", "f.data.ron", "g"].map(|name| ImportSettings::usual(name).is_some());
     assert_eq!(kinds, [true, true, true, true, false, false, false]);

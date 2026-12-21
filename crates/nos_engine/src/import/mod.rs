@@ -336,6 +336,45 @@ pub enum TextureHolds {
 pub struct SoundImport {
     #[serde(skip_serializing_if = "is_usual")]
     pub decoding: SoundDecoding,
+    /// The part a loop plays over and over: the sound is played once from its start to
+    /// the region's end, then the region again and again without a gap. None: all of it
+    /// loops. Only where it loops (an object's or game code's sound that loops, without
+    /// a pause between repeats); played once, it's heard whole. Unreal: a Sound Wave's
+    /// loop region (`FSoundWaveCuePoint` with `bIsLoopRegion`); Godot: an
+    /// AudioStreamWAV's Loop Begin and Loop End.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_region: Option<LoopRegion>,
+}
+
+/// From where to where in a sound a loop goes round, in seconds from its start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopRegion {
+    pub start: f64,
+    /// Not heard itself: the sound goes on at `start` here. Past the sound's end, the end.
+    pub end: f64,
+}
+
+impl LoopRegion {
+    /// As it's used in a sound `seconds` long of `rate` samples a second: cut at its end;
+    /// none if what's left isn't a sample long at that rate, each end rounded to a sample
+    /// as it's played (it starts at or after the sound's end, or both ends are on one
+    /// sample, a loop that would never end), so all of it loops then.
+    pub fn within(self, seconds: f64, rate: u32) -> Option<Self> {
+        let end = self.end.min(seconds);
+        let sample = |at: f64| (at * f64::from(rate)).round();
+        (self.start >= 0.0 && sample(end) > sample(self.start)).then_some(Self { start: self.start, end })
+    }
+
+    /// Where a sound `at` seconds into its file is once it went round the region as often
+    /// as it had to: the same within it as past its end. Before the region's end, `at`.
+    pub fn wrap(self, at: f64) -> f64 {
+        let length = self.end - self.start;
+        if at < self.end || length <= 0.0 {
+            return at;
+        }
+        self.start + (at - self.start) % length
+    }
 }
 
 /// When a sound's file is unpacked.
@@ -403,7 +442,15 @@ impl ImportSettings {
                 Self::Model(model)
             }
             Self::Texture(_) => Self::Texture(ron::from_str(text).map_err(said)?),
-            Self::Sound(_) => Self::Sound(ron::from_str(text).map_err(said)?),
+            Self::Sound(_) => {
+                let sound: SoundImport = ron::from_str(text).map_err(said)?;
+                if let Some(LoopRegion { start, end }) = sound.loop_region {
+                    if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start) {
+                        return Err(format!("loop_region: from {start} to {end} s isn't a part of a sound"));
+                    }
+                }
+                Self::Sound(sound)
+            }
         })
     }
 

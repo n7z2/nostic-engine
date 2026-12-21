@@ -32,7 +32,7 @@ use crate::{
     asset_root,
     character::{Character, CharacterMotion},
     detached_view::DetachedView,
-    import::{self, ImportSettings, SoundDecoding},
+    import::{self, ImportSettings, LoopRegion, SoundDecoding, SoundImport},
     pause::{not_paused, FrameClock},
     physics::ColliderOwner,
     player::PlayerCamera,
@@ -82,48 +82,80 @@ impl Plugin for SoundPlugin {
 // Files
 // ---------------------------------------------------------------------------
 
-/// A loaded sound file, unpacked as its import settings say ([`crate::import::SoundImport`]).
+/// A loaded sound file, unpacked as its import settings say ([`crate::import::SoundImport`]),
+/// with the part of it a loop goes round.
 #[derive(Asset, TypePath, Clone)]
-pub enum SoundFile {
+pub struct SoundFile {
+    pub data: SoundData,
+    /// Its import settings' loop region as it's used ([`LoopRegion::within`] its length).
+    loop_region: Option<LoopRegion>,
+}
+
+/// A sound file's sound.
+#[derive(Clone)]
+pub enum SoundData {
     /// All of it, ready to be heard.
     Decoded(StaticSoundData),
     /// As it is in its file, unpacked a little at a time as it plays. (Kept in memory
     /// and not read from the disk meanwhile, so its file can be replaced; packed it's
     /// small.)
-    Packed { bytes: Arc<[u8]>, seconds: f32 },
+    Packed { bytes: Arc<[u8]>, seconds: f64, rate: u32 },
 }
 
 /// A sound unpacked as it plays.
 pub(crate) type Streamed = StreamingSoundData<FromFileError>;
 
+impl From<SoundData> for SoundFile {
+    /// One that loops whole.
+    fn from(data: SoundData) -> Self {
+        Self { data, loop_region: None }
+    }
+}
+
 impl SoundFile {
     pub fn seconds(&self) -> f32 {
-        match self {
-            Self::Decoded(sound) => sound.duration().as_secs_f32(),
-            Self::Packed { seconds, .. } => *seconds,
+        self.length() as f32
+    }
+
+    /// How long it is, in seconds, to the sample.
+    pub fn length(&self) -> f64 {
+        match &self.data {
+            SoundData::Decoded(sound) => sound.duration().as_secs_f64(),
+            SoundData::Packed { seconds, .. } => *seconds,
         }
     }
 
-    /// A file's bytes as `decoding` says. What can't be streamed (its length isn't
-    /// known from its start, [`says_how_long`]) is unpacked whole.
-    fn read(bytes: Vec<u8>, decoding: SoundDecoding) -> Result<Self, FromFileError> {
-        if decoding == SoundDecoding::WhilePlaying && says_how_long(&bytes) {
-            let bytes: Arc<[u8]> = bytes.into();
-            return match streamed(&bytes) {
-                Ok(sound) => Ok(Self::Packed { seconds: sound.duration().as_secs_f32(), bytes }),
-                Err(_) => StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded),
-            };
+    /// Its samples a second.
+    pub fn rate(&self) -> u32 {
+        match &self.data {
+            SoundData::Decoded(sound) => sound.sample_rate,
+            SoundData::Packed { rate, .. } => *rate,
         }
-        StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded)
+    }
+
+    /// The part of it a loop goes round, as its import settings have it (cut at its end),
+    /// once it was played to its end; none if all of it loops.
+    pub fn loop_region(&self) -> Option<LoopRegion> {
+        self.loop_region
+    }
+
+    /// A file's bytes as its import `settings` say, as the engine loads it (for tools and
+    /// tests). What can't be streamed (its length isn't known from its start,
+    /// [`says_how_long`]) is unpacked whole.
+    pub fn read(bytes: Vec<u8>, settings: &SoundImport) -> Result<Self, FromFileError> {
+        let data = SoundData::read(bytes, settings.decoding)?;
+        let mut file = Self::from(data);
+        file.loop_region = settings.loop_region.and_then(|region| region.within(file.length(), file.rate()));
+        Ok(file)
     }
 
     /// The loudest sample in each of `count` equal parts, 0 to 1, for a picture. It
     /// unpacks all of a packed one: not for every frame.
     pub fn peaks(&self, count: usize) -> Vec<f32> {
         let unpacked;
-        let frames = match self {
-            Self::Decoded(sound) => &sound.frames,
-            Self::Packed { bytes, .. } => match StaticSoundData::from_cursor(Cursor::new(bytes.clone())) {
+        let frames = match &self.data {
+            SoundData::Decoded(sound) => &sound.frames,
+            SoundData::Packed { bytes, .. } => match StaticSoundData::from_cursor(Cursor::new(bytes.clone())) {
                 Ok(sound) => {
                     unpacked = sound.frames;
                     &unpacked
@@ -137,6 +169,24 @@ impl SoundFile {
                 frames[part].iter().fold(0.0f32, |p, f| p.max(f.left.abs()).max(f.right.abs()))
             })
             .collect()
+    }
+}
+
+impl SoundData {
+    fn read(bytes: Vec<u8>, decoding: SoundDecoding) -> Result<Self, FromFileError> {
+        if decoding == SoundDecoding::WhilePlaying && says_how_long(&bytes) {
+            let bytes: Arc<[u8]> = bytes.into();
+            return match streamed(&bytes) {
+                Ok(sound) => {
+                    let seconds = sound.duration().as_secs_f64();
+                    // (Its rate, as its length is worked out from it.)
+                    let rate = (sound.num_frames() as f64 / seconds.max(1e-9)).round() as u32;
+                    Ok(Self::Packed { seconds, rate, bytes })
+                }
+                Err(_) => StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded),
+            };
+        }
+        StaticSoundData::from_cursor(Cursor::new(bytes)).map(Self::Decoded)
     }
 }
 
@@ -165,7 +215,7 @@ fn streamed(bytes: &Arc<[u8]>) -> Result<Streamed, FromFileError> {
     StreamingSoundData::from_cursor(Cursor::new(bytes.clone()))
 }
 
-struct SoundLoader;
+pub(crate) struct SoundLoader;
 
 impl AssetLoader for SoundLoader {
     type Asset = SoundFile;
@@ -180,14 +230,18 @@ impl AssetLoader for SoundLoader {
     ) -> Result<SoundFile, Self::Error> {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
-        let decoding = match import::while_loading(context).await {
-            Some(ImportSettings::Sound(sound)) => sound.decoding,
+        let settings = match import::while_loading(context).await {
+            Some(ImportSettings::Sound(sound)) => sound,
             _ => default(),
         };
-        let sound = SoundFile::read(bytes, decoding).map_err(std::io::Error::other)?;
-        if decoding == SoundDecoding::WhilePlaying && matches!(sound, SoundFile::Decoded(_)) {
-            let file = context.asset_path();
+        let sound = SoundFile::read(bytes, &settings).map_err(std::io::Error::other)?;
+        let file = context.asset_path();
+        if settings.decoding == SoundDecoding::WhilePlaying && matches!(sound.data, SoundData::Decoded(_)) {
             warn!("{file} can't be unpacked while it plays, as it doesn't say how long it is: it's unpacked as it's loaded");
+        }
+        if let (Some(region), None) = (settings.loop_region, sound.loop_region) {
+            let seconds = sound.length();
+            warn!("{file}'s loop region, from {} s, isn't in it ({seconds:.3} s long): all of it loops", region.start);
         }
         Ok(sound)
     }
@@ -503,7 +557,8 @@ impl SoundSource {
         Self { sound: sound.into(), looping: true, fade: 0.5, ..default() }
     }
 
-    /// One file, over and over without a gap.
+    /// One file, over and over without a gap: round its loop region, if its import
+    /// settings have one.
     fn seamless(&self) -> bool {
         self.looping && self.pause[1] <= 0.0 && is_sound_file(&self.sound)
     }
@@ -802,7 +857,10 @@ fn update_voices(
         }
         voice.age += dt * voice.speed();
         let length = file.seconds().max(0.01);
-        if voice.age >= length {
+        // Round its loop region, where it has one, as the mixer has it go.
+        if let Some(region) = file.loop_region().filter(|_| voice.sound.seamless()) {
+            voice.age = region.wrap(f64::from(voice.age)) as f32;
+        } else if voice.age >= length {
             if voice.sound.seamless() {
                 voice.age %= length;
             } else if voice.sound.looping {

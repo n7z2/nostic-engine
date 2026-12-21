@@ -15,10 +15,11 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     import::{
-        reimport::{events_changed, points_changed, Reimports}, settings_file, ImportSettings, Mipmaps, ModelCollision, ModelImport, ModelImports, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
+        reimport::{events_changed, points_changed, Reimports}, settings_file, ImportSettings, LoopRegion, Mipmaps, ModelCollision, ModelImport, ModelImports, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
         TextureImport, UpAxis, LARGEST_CHOICES, SCALES,
     },
     project::{ProjectRendering, ProjectSettings},
+    sound::{is_sound_file, SoundFile},
 };
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -158,6 +159,8 @@ pub struct ImportSettingsTab {
     /// A setting is being dragged or typed into: that's of the asset shown, also if
     /// another was chosen meanwhile.
     busy: bool,
+    /// The sound shown, held so that its length is known (for its loop region).
+    sound: Option<(String, Handle<SoundFile>)>,
 }
 
 impl ImportSettingsTab {
@@ -253,7 +256,7 @@ pub fn keep_typed(world: &mut World) {
 fn not_drawn_in(world: &mut World, root: &Path) {
     let_go(world, root);
     let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
-    (tab.focused, tab.busy, tab.shown) = (false, false, None);
+    (tab.focused, tab.busy, tab.shown, tab.sound) = (false, false, None, None);
 }
 
 fn let_go(world: &mut World, root: &Path) {
@@ -466,6 +469,7 @@ fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Op
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let project = world.get_resource::<ProjectSettings>().map(|project| project.rendering.clone()).unwrap_or_default();
     let (readable, path) = (shown.unreadable.is_none(), shown.path.clone());
+    let length = sound_length(&mut tab.sound, &path, world);
     let before = shown.now.clone();
     let now = &mut shown.now;
     ui.add_enabled_ui(readable, |ui| ui.push_id(&path, |ui| {
@@ -473,7 +477,7 @@ fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Op
             match &mut *now {
                 ImportSettings::Model(model) => model_rows(panel, model, &project),
                 ImportSettings::Texture(texture) => texture_rows(panel, texture, &project, &path),
-                ImportSettings::Sound(sound) => sound_rows(panel, sound),
+                ImportSettings::Sound(sound) => sound_rows(panel, sound, length),
             }
             false
         });
@@ -517,7 +521,8 @@ pub(crate) fn what_changed(before: &ImportSettings, after: &ImportSettings) -> S
             all.extend(quality((a.filter, a.mipmaps, a.largest), (b.filter, b.mipmaps, b.largest)));
             all
         }
-        _ => vec![("Unpacked", true)],
+        (ImportSettings::Sound(a), ImportSettings::Sound(b)) => vec![("Unpacked", a.decoding != b.decoding), ("Loop Region", a.loop_region != b.loop_region)],
+        _ => vec![("Import Settings", true)],
     };
     let names: Vec<&str> = all.into_iter().filter(|(_, changed)| *changed).map(|(name, _)| name).collect();
     match names[..] {
@@ -605,15 +610,75 @@ fn quality_rows(ui: &mut egui::Ui, (filter, mipmaps, largest): (&mut TextureFilt
     });
 }
 
-fn sound_rows(panel: &mut Panel, sound: &mut SoundImport) {
-    panel.section("Sound", "unpacked loaded streamed stream memory", |ui, _| {
+/// How long the sound at `path` is, once it's read: held in `held` meanwhile.
+fn sound_length(held: &mut Option<(String, Handle<SoundFile>)>, path: &str, world: &World) -> Option<f64> {
+    if !is_sound_file(path) {
+        *held = None;
+        return None;
+    }
+    if held.as_ref().is_none_or(|(of, _)| of != path) {
+        *held = world.get_resource::<AssetServer>().map(|server| (path.to_owned(), server.load(path.to_owned())));
+    }
+    let (_, handle) = held.as_ref()?;
+    world.get_resource::<Assets<SoundFile>>()?.get(handle).map(SoundFile::length)
+}
+
+/// A sound's rows; `length` its own, in seconds, if it's known.
+pub(crate) fn sound_rows(panel: &mut Panel, sound: &mut SoundImport, length: Option<f64>) {
+    panel.section("Sound", "unpacked loaded streamed stream memory loop region start end", |ui, _| {
         grid(ui, "import sound", |ui| {
             let hint = "When Loaded: ready to play at once, about 20 MB a minute. While It Plays: only as big as its file, for music and long ambience. \
                         Whether it repeats is each object's own setting (Properties > Sound)";
             let choices = [(SoundDecoding::WhenLoaded, "When Loaded"), (SoundDecoding::WhilePlaying, "While It Plays")];
             list(ui, "Unpacked", hint, &mut sound.decoding, &choices);
+            loop_rows(ui, &mut sound.loop_region, length);
         });
     });
+}
+
+/// Loop Region, and its start and end in seconds. Only what's changed here is set right
+/// (a region from the file that's out of its range is shown as it is, and kept).
+fn loop_rows(ui: &mut egui::Ui, region: &mut Option<LoopRegion>, length: Option<f64>) {
+    // The least a region is by its numbers: the engine needs a sample.
+    const LEAST: f64 = 0.001;
+    let hint = "Only a part of it loops. Where it loops (Properties > Sound: Looping, without a pause between repeats), it's played once \
+                to the region's end, then from its start to its end over and over, without a gap; played once, it's heard whole. Off: all of it loops";
+    let mut on = region.is_some();
+    // Turned on, it's all of the sound: not until its length is known.
+    let can = on || length.is_some();
+    field(ui, "Loop Region", hint, &mut on, &false, |ui, on| {
+        drop(ui.add_enabled(can, egui::Checkbox::without_text(on)).on_disabled_hover_text("Its length isn't known yet: it's being read"));
+    });
+    match (on, region.is_some(), length) {
+        (true, false, Some(length)) => *region = Some(LoopRegion { start: 0.0, end: length }),
+        (false, true, _) => *region = None,
+        _ => {}
+    }
+    let on = region.is_some();
+    let before = region.unwrap_or(LoopRegion { start: 0.0, end: length.unwrap_or(0.0) });
+    let mut now = before;
+    let longest = length.unwrap_or(f64::MAX);
+    let hint = "Seconds from its start where the region starts: what's before it is heard once, as the loop begins";
+    field(ui, "Loop Start", hint, &mut now.start, &0.0, |ui, start| {
+        let range = 0.0..=(before.end - LEAST).max(0.0);
+        ui.add_enabled(on, number_field::number(ui, start, 0.001, range, " s").max_decimals(5).clamp_existing_to_range(false));
+    });
+    let hint = "Seconds from its start where it goes round to Loop Start again. Past its end: its end";
+    let all = length.unwrap_or(before.end);
+    field(ui, "Loop End", hint, &mut now.end, &all, |ui, end| {
+        let range = (before.start + LEAST)..=longest.max(before.start + LEAST);
+        ui.add_enabled(on, number_field::number(ui, end, 0.001, range, " s").max_decimals(5).clamp_existing_to_range(false));
+    });
+    if on && now != before {
+        // (What was changed, by its box or its reset arrow: the other end is moved if it must.)
+        now.start = now.start.max(0.0);
+        if now.start != before.start {
+            now.end = now.end.max(now.start + LEAST);
+        } else {
+            now.start = now.start.min((now.end - LEAST).max(0.0));
+        }
+        *region = Some(now);
+    }
 }
 
 /// A row with a dropdown of `choices`, its first what's usual.

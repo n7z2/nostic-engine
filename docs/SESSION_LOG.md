@@ -5,6 +5,62 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 155, loop regions (item 36 part 3b-1)
+
+Part 3b was too big for one review (a new building block in the engine's sound, and a whole tab), so it's two: 3b-1, loop
+regions in the engine, is done; 3b-2, the Sound tab, is next ([Editor](roadmap/EDITOR.md) 7).
+
+**Done**
+- A sound's import settings have a **loop region** (`loop_region: Some((start: 0.2, end: 0.9))` in `<file>.import.ron`,
+  seconds; `SoundImport::loop_region`, `LoopRegion`), as Unreal's Sound Wave loop region and Godot's Loop Begin / End
+- Wherever a sound loops on its own (Looping without a pause: placed sounds, game code's `play_with`): played once to the
+  region's end, then the region over and over, to the sample, decoded or streamed (kira's loop region in the mixer). The
+  voice's place goes round it the same way, so one that comes back within earshot, or whose file is read again with a new
+  region it's already past, goes on at the same place in it
+- Played once, or repeating with a pause (each repeat a new start), it's heard whole; without a region all is as before.
+  A region past the sound's end ends there; one that starts at or after it, or whose ends round to the same sample at the
+  file's rate, is left out, said in the log; one that ends before it starts can't be read (said, as other settings)
+- `SoundFile` is now `data` (`SoundData`: decoded or packed) and its region as used; `length()` to the sample
+- Game code needs nothing new: the loop comes with the file. The C API stays 55
+- Import Settings > Sound: **Loop Region** (on / off), **Loop Start**, **Loop End** in seconds, greyed while off, with the
+  same undo ("Edit Loop Region"); turned on, it's all of the sound (its length read from the sound)
+- The Apartment: the neon buzz (0.94 s), heard from the neon sign and the kitchen's ceiling tube (and the Ceiling Tube,
+  Neon Sign VHS, Neon Buzz and Tube Hum prefabs), has a loop region from 0.217 to 0.886 s, at two rising crossings of matching
+  shape, 198 of its 296 Hz waves long. Before, its quieter first fifth and fading last bit came round every 0.94 s, a beat
+  in the buzz; now the quiet start is heard once (under its fade-in) and then only its steady middle
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` all ok (the run after the review's fixes; its first try
+stopped at "invalid metadata files for crate `nos_engine`" and the like while compiling, and ran clean again unchanged):
+nos_engine 544 passed and 1 ignored (6 new: the region to the sample, decoded and streamed, the tone after it never heard;
+cut at the end, past it, two samples, both ends on one sample at 200 a second, decoded and streamed, longer than the sound,
+none; no click round whole waves and one where they aren't; a region given while it plays past it; once and with a pause
+heard whole; kept, cut and read again when its settings file changes; what can't be read), editor 468 (the rows: not
+turned on before the length is known, then turned on, typed, undone; three regions out of the boxes' ranges left as they
+are), the Apartment's classes 103 (the neon's region), editor_speed 2 (29.39 s), every other file ok, nothing failed
+
+**Fixed after its review**
+- Only looking at a sound in Import Settings could rewrite its settings file with an undo step: its boxes cut a region
+  from the file to their range on every frame (past its end, shorter than they go, starting after its end). Now they keep
+  it as it is, and only a value changed there is set right (tested with three such regions: nothing written, no step)
+- A millisecond's minimum didn't stop a loop that never ends: at a low rate both ends rounded to one sample. Now a region
+  is checked in samples at the file's own rate, rounded as it's played (tested at 200 samples a second, also streamed)
+- Loop Region can be turned on only once the sound's length is known (greyed, with why, until then), not to a guessed 1 s
+- Later lines: the tab reads the whole sound for its length; the streamed loop tests give its decoder 4 ms a frame
+
+**Checked by eye** (hidden, in `target/s128/i36p3b`, on a copy of the Apartment)
+- Import Settings of the neon buzz (again after the review's fixes, its file not rewritten): Unpacked, Loop Region on, Loop Start 0.21669 s, Loop End 0.88594 s, their reset arrows;
+  of the fridge hum: Loop Region off, Start 0.0 s and End 9.20438 s (its length) greyed
+
+**Unverified**
+- Nothing was heard: the seam, the region and the neon's buzz (in the neon sign and the ceiling tube) are tested on
+  what the mixer sends to the speakers; nobody listened to them. Ticking the box and typing in a run by hand (tested in the tab's own test)
+- Numbers are shown to 5 decimals (10 µs, under half a sample at 44.1 kHz); a value from a file keeps all of its own
+
+**Next**: item 36 part 3b-2, the Sound tab: its wave per channel, played from any place, the loop region dragged on it
+
+---
+
 ## 2026-12-20: Session 154, the Texture tab (item 36 part 3a)
 
 Part 3 was too big for one review, so it's two: 3a, the texture window, is done; 3b, the sound window with loop points
