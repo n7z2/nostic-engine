@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 57;
+pub const NOS_API_VERSION: u32 = 58;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -969,10 +969,6 @@ pub struct NosApi {
     pub sky_set_time_of_day: extern "C" fn(Ctx, f32) -> bool,
     /// Hours; -1 without one.
     pub sky_time_of_day: extern "C" fn(Ctx) -> f32,
-    pub sky_set_sun_shadows: extern "C" fn(Ctx, bool),
-    pub sky_sun_shadows: extern "C" fn(Ctx) -> bool,
-    pub sky_set_sun_fog_glow: extern "C" fn(Ctx, f32),
-    pub sky_sun_fog_glow: extern "C" fn(Ctx) -> f32,
     /// 0 to 10.
     pub sky_set_wind_strength: extern "C" fn(Ctx, f32),
     pub sky_wind_strength: extern "C" fn(Ctx) -> f32,
@@ -1868,18 +1864,6 @@ extern "C" fn api_sky_set_time_of_day(ctx: Ctx, hours: f32) -> bool {
 extern "C" fn api_sky_time_of_day(ctx: Ctx) -> f32 {
     with(ctx, |ctx| ctx.sky().time_of_day().unwrap_or(-1.0))
 }
-extern "C" fn api_sky_set_sun_shadows(ctx: Ctx, on: bool) {
-    with(ctx, |ctx| ctx.sky().set_sun_shadows(on))
-}
-extern "C" fn api_sky_sun_shadows(ctx: Ctx) -> bool {
-    with(ctx, |ctx| ctx.sky().sun_shadows())
-}
-extern "C" fn api_sky_set_sun_fog_glow(ctx: Ctx, share: f32) {
-    with(ctx, |ctx| ctx.sky().set_sun_fog_glow(share))
-}
-extern "C" fn api_sky_sun_fog_glow(ctx: Ctx) -> f32 {
-    with(ctx, |ctx| ctx.sky().sun_fog_glow())
-}
 extern "C" fn api_sky_set_wind_strength(ctx: Ctx, strength: f32) {
     with(ctx, |ctx| ctx.sky().set_wind_strength(strength))
 }
@@ -2415,10 +2399,6 @@ static API: NosApi = NosApi {
     light_tube_length: api_light_tube_length,
     sky_set_time_of_day: api_sky_set_time_of_day,
     sky_time_of_day: api_sky_time_of_day,
-    sky_set_sun_shadows: api_sky_set_sun_shadows,
-    sky_sun_shadows: api_sky_sun_shadows,
-    sky_set_sun_fog_glow: api_sky_set_sun_fog_glow,
-    sky_sun_fog_glow: api_sky_sun_fog_glow,
     sky_set_wind_strength: api_sky_set_wind_strength,
     sky_wind_strength: api_sky_wind_strength,
     sky_set_wind_direction: api_sky_set_wind_direction,
@@ -4017,7 +3997,7 @@ mod tests {
     }
 
     #[test]
-    fn the_skys_time_the_suns_shadows_and_the_wind_from_cpp() {
+    fn the_skys_time_the_wind_and_the_suns_light_from_cpp() {
         let mut app = test_app(60.0);
         let sky = LevelObjectData::new("Sky", Transform::IDENTITY, ObjectKind::Sky(default()));
         let thing = LevelObjectData::new("Thing", Transform::IDENTITY, ObjectKind::Empty);
@@ -4031,16 +4011,21 @@ mod tests {
         assert_eq!((API.sky_time_of_day)(ctx), -1.0, "none set");
         assert!((API.sky_set_time_of_day)(ctx, 18.5));
         assert_eq!((API.sky_time_of_day)(ctx), 18.5);
-        assert!((API.sky_sun_shadows)(ctx));
-        (API.sky_set_sun_shadows)(ctx, false);
-        assert!(!(API.sky_sun_shadows)(ctx));
-        (API.sky_set_sun_fog_glow)(ctx, 5.0);
-        assert_eq!((API.sky_sun_fog_glow)(ctx), 5.0);
         assert_eq!((API.sky_wind_strength)(ctx), 1.0);
         (API.sky_set_wind_strength)(ctx, 2.5);
         assert_eq!((API.sky_wind_strength)(ctx), 2.5);
         assert!((API.sky_set_wind_direction)(ctx, Vec3::NEG_Z.into()) && !(API.sky_set_wind_direction)(ctx, Vec3::ZERO.into()));
         assert!(Vec3::from((API.sky_wind_direction)(ctx)).abs_diff_eq(Vec3::NEG_Z, 1e-6));
+
+        // The sun is the level's Directional Light, a light as any other.
+        let sun = LevelObjectData::new("Sun", Transform::IDENTITY, ObjectKind::DirectionalLight(default()));
+        let sun = spawn_object(app.world_mut(), &sun).to_bits();
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.light_casts_shadows)(ctx, sun) && (API.light_set_cast_shadows)(ctx, sun, false) && !(API.light_casts_shadows)(ctx, sun));
+        assert!((API.light_set_fog_glow)(ctx, sun, 5.0) && (API.light_fog_glow)(ctx, sun) == 5.0);
+        assert!((API.light_set_intensity)(ctx, sun, 3.0) && (API.light_intensity)(ctx, sun) == 3.0);
+        assert!((API.light_set_visible)(ctx, sun, false) && !(API.light_is_visible)(ctx, sun));
     }
 
     #[test]

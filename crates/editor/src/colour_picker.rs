@@ -79,20 +79,15 @@ pub enum End {
 pub enum Owner {
     /// Details, showing this object.
     Object(Entity),
-    /// World Settings.
-    World,
 }
 
 /// What Cancel puts back: the colour of the objects edited (the one Details
-/// shows and the others selected, which take its changes) or of the world
-/// settings, as it was when the picker opened. Only the colour: what else was
+/// shows and the others selected, which take its changes), as it was when the
+/// picker opened. Only the colour: what else was
 /// changed meanwhile (moved with the gizmo, another field) stays.
 #[derive(Clone, Debug)]
 pub enum Restore {
     Objects(Vec<Picked>),
-    /// The world settings when it opened: their colours are put back (only
-    /// the picker changes those while it's open, as another swatch ends it).
-    World(Box<NosEnvironment>),
 }
 
 /// An object whose colour is being picked: as it was, and as the picker alone
@@ -113,43 +108,30 @@ impl Restore {
     /// The picker changed Details' object from `before` to `after` (and the
     /// others selected as Details does): that's what Cancel takes back.
     pub fn took(&mut self, before: &LevelObjectData, after: &LevelObjectData, in_proportion: bool) {
-        if let Restore::Objects(objects) = self {
-            for picked in objects {
-                crate::details::copy_changes_to(&mut picked.live, before, after, in_proportion);
-            }
+        let Restore::Objects(objects) = self;
+        for picked in objects {
+            crate::details::copy_changes_to(&mut picked.live, before, after, in_proportion);
         }
     }
 
     /// `data`, `entity`'s now, as it would be without the pick: only the
     /// colour taken back, what else changed kept.
     pub fn without_pick(&self, entity: Entity, data: &mut LevelObjectData) {
-        if let Restore::Objects(objects) = self {
-            if let Some(picked) = objects.iter().find(|p| p.entity == entity) {
-                crate::details::copy_changes_to(data, &picked.live, &picked.was, false);
-            }
-        }
-    }
-
-    /// The world settings as they would be without the pick.
-    pub fn world_without_pick(&self, environment: &mut NosEnvironment) {
-        if let Restore::World(was) = self {
-            crate::details::put_back_world_colours(environment, was);
+        let Restore::Objects(objects) = self;
+        if let Some(picked) = objects.iter().find(|p| p.entity == entity) {
+            crate::details::copy_changes_to(data, &picked.live, &picked.was, false);
         }
     }
 
     pub fn apply(self, world: &mut World) {
-        match &self {
-            Restore::Objects(objects) => {
-                for entity in objects.iter().map(|p| p.entity) {
-                    let Some(now) = world.get_entity(entity).ok().and_then(object_data) else { continue };
-                    let mut back = now.clone();
-                    self.without_pick(entity, &mut back);
-                    if back != now {
-                        crate::details::set_object(world, entity, &back);
-                    }
-                }
+        let Restore::Objects(objects) = &self;
+        for entity in objects.iter().map(|p| p.entity) {
+            let Some(now) = world.get_entity(entity).ok().and_then(object_data) else { continue };
+            let mut back = now.clone();
+            self.without_pick(entity, &mut back);
+            if back != now {
+                crate::details::set_object(world, entity, &back);
             }
-            Restore::World(_) => self.world_without_pick(&mut world.resource_mut::<NosEnvironment>()),
         }
     }
 }
@@ -1129,7 +1111,6 @@ pub fn end_if_done(pick: &mut Option<ColourPick>, main: Option<Entity>, playing:
     let same_mode = playing.iter().all(|now| *now == opened_playing);
     let owned = match on.owner {
         Some(Owner::Object(entity)) => main == Some(entity),
-        Some(Owner::World) => true,
         None => false,
     };
     if !same_mode || !owned || !on.shown || on.end == Some(End::Cancel) {
@@ -1287,19 +1268,12 @@ mod tests {
 
     #[test]
     fn it_ends_on_ok_cancel_and_by_itself_as_cancel() {
-        let world_owned = || {
-            let mut pick = ColourPick::new(egui::Id::new("x"), &[1.0; 3], false, egui::Pos2::ZERO);
-            pick.owner = Some(Owner::World);
-            pick.restore = Some(Restore::World(default()));
-            Some(pick)
-        };
         let lamp = Entity::from_raw(7);
         let object_owned = || {
-            let mut pick = world_owned();
-            let on = pick.as_mut().unwrap();
-            on.owner = Some(Owner::Object(lamp));
-            on.restore = Some(Restore::Objects(vec![]));
-            pick
+            let mut pick = ColourPick::new(egui::Id::new("x"), &[1.0; 3], false, egui::Pos2::ZERO);
+            pick.owner = Some(Owner::Object(lamp));
+            pick.restore = Some(Restore::Objects(vec![]));
+            Some(pick)
         };
 
         // Still going: shown is looked at again next frame.
@@ -1325,12 +1299,10 @@ mod tests {
         assert!(ended(object_owned(), Some(Entity::from_raw(8)), true, None), "another object shown");
         assert!(ended(object_owned(), None, true, None), "nothing selected");
         assert!(ended(object_owned(), Some(lamp), false, None), "Play");
-        assert!(ended(world_owned(), Some(lamp), false, Some(End::Ok)), "Play, even after OK in the same frame");
-        let mut unclaimed = world_owned();
+        assert!(ended(object_owned(), Some(lamp), false, Some(End::Ok)), "Play, even after OK in the same frame");
+        let mut unclaimed = object_owned();
         unclaimed.as_mut().unwrap().owner = None;
         ended(unclaimed, None, true, None);
-        let mut world = world_owned();
-        assert!(end_if_done(&mut world, Some(lamp), EDITING, 0).is_none() && world.is_some(), "World Settings' doesn't mind the selection");
     }
 
     #[test]
@@ -1352,12 +1324,12 @@ mod tests {
         // Stopped already: nothing put back, as the level is as it was.
         let mut pick = Some(ColourPick::new(egui::Id::new("x"), &[1.0; 3], false, egui::Pos2::ZERO));
         let on = pick.as_mut().unwrap();
-        (on.owner, on.restore, on.playing) = (Some(Owner::World), Some(Restore::World(default())), Some(true));
+        (on.owner, on.restore, on.playing) = (Some(Owner::Object(lamp)), Some(Restore::Objects(vec![])), Some(true));
         assert!(end_if_done(&mut pick, Some(lamp), [false, false], 0).is_none() && pick.is_none());
 
         // Opened while editing the frame Play is asked for: never kept.
         let mut pick = Some(ColourPick::new(egui::Id::new("x"), &[1.0; 3], false, egui::Pos2::ZERO));
-        pick.as_mut().unwrap().owner = Some(Owner::World);
+        pick.as_mut().unwrap().owner = Some(Owner::Object(lamp));
         end_if_done(&mut pick, None, [false, true], 0);
         assert!(pick.is_none());
     }

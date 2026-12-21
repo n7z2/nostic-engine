@@ -611,10 +611,10 @@ mod tests {
     fn a_new_level_gets_the_projects_colour_levels() {
         let rendering = ProjectRendering { new_level_color_levels: 63.0, new_level_dither: false, ..default() };
         let mut level = crate::level::Level::empty("Untitled");
-        let fog = level.environment.fog_end;
+        let wind = level.environment.wind;
         rendering.new_level_look(&mut level.environment);
         assert_eq!((level.environment.color_levels, level.environment.dither), (63.0, false));
-        assert_eq!(level.environment.fog_end, fog, "nothing else");
+        assert_eq!(level.environment.wind, wind, "nothing else");
     }
 
     #[test]

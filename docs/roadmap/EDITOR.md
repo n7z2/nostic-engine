@@ -1152,6 +1152,8 @@ with widget files, roadmap item 16 part 5: game code makes them.)
 - [ ] The sun, sky light, fog and look move into objects placed in the level, as
       Unreal 5's Directional Light, Sky Light, Exponential Height Fog and Post Process
       Volume ([World building](WORLD.md) 2 and 7); World Settings keeps the level-wide rules
+      (item 38 part 1: the sun, ambient light and fog are objects, Level Settings keeps the
+      Lighting method, volumetric fog, wind and picture; the look is part 3)
 - [ ] An Environment Light Mixer window: the sun, sky and fog of the level together
 
 ## 6. Content Browser
@@ -2086,3 +2088,9 @@ a game needs them:
       own fields, or the flags and counts named) (item 37 part 2)
 - [ ] An EventZone's conditions grouped under a heading in Properties: C++ fields have no
       categories yet (Unreal `UPROPERTY(Category=...)`) (item 37 part 2)
+- [ ] An Ambient Light whose colour is taken from the sky's (Unreal's Sky Light captures
+      the scene or a cubemap); now a colour and brightness (item 38 part 1)
+- [ ] A Directional Light's Warmth in kelvin, as point and spot lights have; a sun disc
+      size for soft shadows (Unreal: Source Angle) (item 38 part 1)
+- [ ] Height Fog from game code (Unreal `SetFogDensity`, `SetFogInscatteringColor`,
+      `SetStartDistance`); shown and hidden already works (item 38 part 1)

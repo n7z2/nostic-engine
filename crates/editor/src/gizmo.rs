@@ -529,8 +529,50 @@ fn only_lines(kind: &ObjectKind) -> bool {
             | ObjectKind::PostProcessVolume(_)
             | ObjectKind::Particles(_)
             | ObjectKind::Camera(_)
+            | ObjectKind::DirectionalLight(_)
+            | ObjectKind::AmbientLight(_)
+            | ObjectKind::HeightFog(_)
             | ObjectKind::Empty
     )
+}
+
+/// A world light's colour as its shape is drawn: the hue, as bright as the
+/// screen shows.
+fn hue_of(color: [f32; 3]) -> Color {
+    let most = color.into_iter().fold(0.05, f32::max);
+    Color::srgb(color[0] / most, color[1] / most, color[2] / most)
+}
+
+/// A Directional Light: a small sun, and an arrow the way it shines (longer
+/// selected), as an editor shows one.
+fn draw_sun(gizmos: &mut Gizmos<LightShapes>, global: &GlobalTransform, color: Color, selected: bool) {
+    let (_, rotation, at) = global.to_scale_rotation_translation();
+    let along = rotation * Vec3::NEG_Z;
+    gizmos.circle(Isometry3d::new(at, rotation), 0.2, color);
+    for i in 0..8 {
+        let around = Quat::from_axis_angle(along, i as f32 * std::f32::consts::FRAC_PI_4) * (rotation * Vec3::X);
+        gizmos.line(at + around * 0.28, at + around * 0.4, color);
+    }
+    let length = if selected { 3.0 } else { 1.0 };
+    gizmos.arrow(at, at + along * length, color);
+}
+
+/// An Ambient Light: a small ball with light going out all ways.
+fn draw_ambient(gizmos: &mut Gizmos<LightShapes>, at: Vec3, color: Color) {
+    gizmos.sphere(Isometry3d::from_translation(at), 0.15, color);
+    for axis in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+        gizmos.line(at + axis * 0.2, at + axis * 0.35, color);
+    }
+}
+
+/// A Height Fog: flat squares at its height, where it starts to thin out;
+/// wider ones selected.
+fn draw_fog(gizmos: &mut Gizmos<LightShapes>, at: Vec3, color: Color, selected: bool) {
+    let flat = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let sizes: &[f32] = if selected { &[0.5, 4.0, 12.0] } else { &[0.5] };
+    for size in sizes {
+        gizmos.rect(Isometry3d::new(at, flat), Vec2::splat(*size), color);
+    }
 }
 
 /// Where particles come from, and where objects without any shape are.
@@ -558,6 +600,18 @@ pub fn draw_markers(
                 (color, None)
             }
             ObjectKind::Empty if show.helpers => (theme::shape::EMPTY.with_alpha(alpha), None),
+            ObjectKind::DirectionalLight(sun) if show.lights => {
+                draw_sun(&mut gizmos, global, hue_of(sun.color).with_alpha(alpha), selected);
+                continue;
+            }
+            ObjectKind::AmbientLight(ambient) if show.lights => {
+                draw_ambient(&mut gizmos, global.translation(), hue_of(ambient.color).with_alpha(alpha));
+                continue;
+            }
+            ObjectKind::HeightFog(_) if show.volumes => {
+                draw_fog(&mut gizmos, global.translation(), theme::shape::HEIGHT_FOG.with_alpha(alpha), selected);
+                continue;
+            }
             ObjectKind::Camera(camera) if show.cameras => {
                 draw_view(&mut gizmos, global, camera, theme::shape::CAMERA.with_alpha(alpha), selected);
                 continue;

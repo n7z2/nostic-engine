@@ -37,6 +37,7 @@ pub mod light_groups;
 mod light_settings;
 mod warmth;
 pub mod wind;
+pub mod world_light;
 
 pub use light_groups::LightGroups;
 pub use light_settings::{
@@ -97,7 +98,7 @@ impl Plugin for NosRenderPlugin {
         let project = app.world().get_resource::<ProjectSettings>();
         let switches = project.map_or_else(default, |p| NosRenderSettings::from_project(&p.rendering));
 
-        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(MaterialPlugin::<NosMaterial> {
+        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, world_light::WorldLightPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(MaterialPlugin::<NosMaterial> {
             // Lit per vertex, shadows are baked into vertex colours or drawn as
             // blobs, and there are no Bevy lights, so no shadow maps are drawn;
             // per pixel, the real-time lights whose Shadows are on draw our
@@ -186,9 +187,12 @@ fn follow_project_rendering(project: Res<ProjectSettings>, mut settings: ResMut<
     settings.set_if_neq(NosRenderSettings::from_project(&project.rendering));
 }
 
-/// World lighting / fog / colour depth, as set and saved in the level. Think
-/// "World Settings" in Unreal. What draws with it reads
-/// [`time_of_day::EnvironmentNow`]: it as it is at the sky's time of day.
+/// The level's light, fog and colour depth: its sun, ambient light and fog as its
+/// Directional Light, Ambient Light and Height Fog objects give them
+/// ([`world_light`], written here each frame; not saved), the rest as Level
+/// Settings has them and the level saves them (Unreal: World Settings). What
+/// draws with it reads [`time_of_day::EnvironmentNow`]: it as it is at the sky's
+/// time of day.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct NosEnvironment {
     pub ambient_color: Color,
@@ -208,6 +212,17 @@ pub struct NosEnvironment {
     pub fog_color: Color,
     pub fog_start: f32,
     pub fog_end: f32,
+    /// Where the fog thins out from: its Height Fog's height.
+    pub fog_height: f32,
+    /// How fast it thins out above `fog_height`, a metre (and thickens below);
+    /// 0 for as thick at every height ([`world_light::NosHeightFog::thinning`]).
+    pub fog_thinning: f32,
+    /// How much of what's far it hides at most, 0 to 1
+    /// ([`world_light::NosHeightFog::strength`]).
+    pub fog_strength: f32,
+    /// `fog_color` is the Sky's horizon, at its time of day too
+    /// ([`world_light::NosHeightFog::colour_from_sky`]).
+    pub fog_colour_from_sky: bool,
     /// Levels per colour channel. 31 = RGB555 (16-bit), 0 = disabled.
     pub color_levels: f32,
     pub dither: bool,
@@ -236,6 +251,10 @@ impl Default for NosEnvironment {
             fog_color: Color::srgb(0.32, 0.36, 0.45),
             fog_start: 12.0,
             fog_end: 55.0,
+            fog_height: 0.0,
+            fog_thinning: 0.0,
+            fog_strength: 1.0,
+            fog_colour_from_sky: false,
             color_levels: 31.0,
             dither: true,
             lighting_method: None,
@@ -248,7 +267,15 @@ impl Default for NosEnvironment {
 /// Whether the level's fog is drawn: it's on, and neither the view mode nor the
 /// viewport's switches leave it out.
 pub(crate) fn fog_shown(env: &NosEnvironment, draw: Option<&draw_mode::DrawMode>, show: Option<&draw_mode::ShowFlags>) -> bool {
-    env.fog_enabled && draw.is_none_or(|d| d.shows_fog()) && show.is_none_or(|s| s.fog)
+    env.fog_enabled && env.fog_strength > 0.0 && draw.is_none_or(|d| d.shows_fog()) && show.is_none_or(|s| s.fog)
+}
+
+/// How far the eye sees when the fog drawn hides everything beyond its end, the
+/// same way at every height and fully: nothing further needs drawing into
+/// shadows or volumetric fog. `None` when something further can show.
+pub(crate) fn fog_wall(env: &NosEnvironment, draw: Option<&draw_mode::DrawMode>, show: Option<&draw_mode::ShowFlags>) -> Option<f32> {
+    let hides_all = env.fog_strength >= 1.0 && env.fog_thinning <= 0.0;
+    (hides_all && fog_shown(env, draw, show)).then_some(env.fog_end)
 }
 
 /// Is a light used at runtime, by the baker, or both
@@ -965,12 +992,13 @@ fn sync_material_uniforms(
         ambient: (linear_rgb(env.ambient_color) * env.ambient_intensity).extend(1.0),
         sun_dir: sun_dir.extend(spot_groups),
         sun_color: (linear_rgb(env.sun_color) * env.sun_intensity).extend(1.0),
-        fog_color: linear_vec4(env.fog_color),
+        // Its alpha: the height it thins out from.
+        fog_color: linear_rgb(env.fog_color).extend(env.fog_height),
         fog_params: Vec4::new(
             env.fog_start,
             env.fog_end,
-            if fog_shown { 1.0 } else { 0.0 },
-            0.0,
+            if fog_shown { env.fog_strength.clamp(0.0, 1.0) } else { 0.0 },
+            env.fog_thinning.max(0.0),
         ),
         point_pos,
         point_color,

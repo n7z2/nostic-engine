@@ -70,7 +70,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     ambient_occlusion::{AmbientOcclusion, DrawnWith},
     draw_mode::{DrawMode, ShowFlags},
-    fog_shown,
+    fog_wall,
     lighting::{per_pixel, ActiveLightingMethod},
     post_process_volume::{volumes_in_order, IgnorePostProcessVolumes, PostProcessVolume},
     screen_effect::{can_have_effects, ScreenEffectLabel},
@@ -516,7 +516,7 @@ fn update_pictures(
     let air_shown = draw.as_ref().is_none_or(|d| d.shows_fog()) && show.as_ref().is_none_or(|s| s.fog);
     let fogs = lit && air_shown && chosen.volumetric_fog_quality.is_on();
     // Where the distance fog hides everything.
-    let fog_end = fog_shown(&env, draw.as_deref(), show.as_deref()).then_some(env.fog_end);
+    let fog_end = fog_wall(&env, draw.as_deref(), show.as_deref());
     let any = on || occludes || fogs;
     let volumes = if any { volumes_in_order(&objects) } else { Vec::new() };
     for ((entity, mut camera, place, projection, parent, on_a_screen), (has_picture, has_bloom, has_occlusion, has_fog)) in &mut cameras {

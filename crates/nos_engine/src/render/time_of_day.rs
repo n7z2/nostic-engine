@@ -93,7 +93,7 @@ impl std::ops::Deref for EnvironmentNow<'_> {
     }
 }
 
-fn work_out_day(
+pub(crate) fn work_out_day(
     objects: Query<(&LevelObject, &InheritedVisibility)>,
     level: Res<NosEnvironment>,
     mut now: ResMut<DayNow>,
@@ -198,8 +198,9 @@ pub fn day_at(hours: f32, sky: &Sky, level: &NosEnvironment) -> Day {
         sun_direction: -to_light,
         sun_color: if is_moon { Color::srgb_from_array(MOONLIGHT_COLOR) } else { tinted(level.sun_color, low_sun) },
         sun_intensity: level.sun_intensity * if is_moon { MOONLIGHT * disc } else { ease(0.0, FULL_SUN, up) },
-        // As the horizon's changes: the level's own by day.
-        fog_color: tinted(level.fog_color, share(horizon, day.horizon)),
+        // As the horizon's changes: the level's own by day; the horizon's
+        // itself for a fog that takes its colour from the sky.
+        fog_color: if level.fog_colour_from_sky { Color::srgb_from_array(horizon) } else { tinted(level.fog_color, share(horizon, day.horizon)) },
         ..level.clone()
     };
     Day { environment, sky, disc, clouds }

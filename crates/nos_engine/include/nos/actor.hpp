@@ -1925,7 +1925,9 @@ private:
 
 /// `light`: a spot light added to an object, and any light's settings, placed
 /// in the level or added, until play stops. The setters give false if `of`
-/// isn't a light. Unreal: USpotLightComponent, ULightComponent's setters.
+/// isn't a light. The level's Directional Light and Ambient Light are lights
+/// too: shown, intensity and colour, and the Directional Light's shadows and fog
+/// glow. Unreal: USpotLightComponent, ULightComponent's setters.
 class LightGroup : public detail::Group {
 public:
     using Group::Group;
@@ -2063,10 +2065,10 @@ public:
     float tube_length(Entity of) const { return api().light_tube_length(ctx(), of.bits()); }
 };
 
-/// `sky`: the level's time of day, its sun's shadows, how much the sun shows in
-/// fog, and the wind, until play stops:
+/// `sky`: the level's time of day and the wind, until play stops:
 /// `sky.set_time_of_day(18.5f)`. Unreal: a directional light turned from code
-/// with the sky following it.
+/// with the sky following it. The sun itself is the level's Directional Light,
+/// a light for the `light` functions: `light.set_cast_shadows(sun, false)`.
 class SkyGroup : public detail::Group {
 public:
     using Group::Group;
@@ -2090,21 +2092,6 @@ public:
         }
         return hours;
     }
-    /// Whether things cast shadows in the sun's (or moon's) light (Level
-    /// Settings > Sun shadows): in real time when lit per pixel; lit per vertex,
-    /// baked shadows stay as baked and moving objects follow. Unreal:
-    /// SetCastShadows on the directional light.
-    void set_sun_shadows(bool on) { api().sky_set_sun_shadows(ctx(), on); }
-    /// Unreal: CastShadows of the directional light.
-    bool sun_shadows() const { return api().sky_sun_shadows(ctx()); }
-    /// How much the sun's (or moon's) light shows in volumetric fog, as a share
-    /// of what it'd be (0 for none, 1 as it is, at most 100; Level Settings > Sun
-    /// fog glow): stronger shafts through a window without lighting the level
-    /// more. Counts when lit per pixel, where there is such fog. Unreal:
-    /// SetVolumetricScatteringIntensity on the directional light.
-    void set_sun_fog_glow(float share) { api().sky_set_sun_fog_glow(ctx(), share); }
-    /// Unreal: VolumetricScatteringIntensity of the directional light.
-    float sun_fog_glow() const { return api().sky_sun_fog_glow(ctx()); }
     /// How hard the wind blows, 0 (still air) to 10 (Level Settings > Wind
     /// strength); 1 is an ordinary wind, 3 a storm. Grass, trees and whatever
     /// else is set to sway lean and swing as much more. Set it a little more each

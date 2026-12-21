@@ -2584,14 +2584,14 @@ fn from_midnight_until_24_is_a_whole_day() {
 /// clouds the Apartment had before it had a time of day, and stops before dawn.
 #[test]
 fn the_apartments_night_starts_as_it_looked_and_ends_before_dawn() {
-    use nos_engine::render::{sky::{Clouds, Sky}, time_of_day::{day_at, time_of}, NosEnvironment};
+    use nos_engine::render::{sky::{Clouds, Sky}, time_of_day::{day_at, time_of}, world_light::environment_of};
     let level = Level::load(&level_path("Apartment")).unwrap();
     let kind = |name: &str| &level.objects.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("no {name}")).kind;
     let (ObjectKind::Sky(sky), ObjectKind::Clouds(clouds)) = (kind("Night Sky"), kind("Clouds")) else { panic!() };
     let hours = time_of(sky).expect("its time of day");
     assert!((hours - (3.0 + 14.0 / 60.0)).abs() < 1e-3, "03:14: {hours}");
 
-    let env = NosEnvironment::from(&level.environment);
+    let env = environment_of(&level);
     let day = day_at(hours, sky, &env);
     let near = |a: [f32; 3], b: [f32; 3]| Vec3::from(a).distance(Vec3::from(b)) < 1e-3;
     let fog = day.environment.fog_color.to_srgba();
@@ -2629,7 +2629,8 @@ fn the_apartments_moonlight_shows_in_the_living_rooms_air() {
     let place = |name: &str| Transform::from(&object(name).transform);
 
     assert!(level.environment.picture.is_empty() && level.environment.lighting_method.is_none(), "nothing for the whole level");
-    assert!(level.environment.sun_fog_glow > 1.0, "the moon's shaft: {}", level.environment.sun_fog_glow);
+    let moon = nos_engine::render::world_light::environment_of(&level).sun_fog_glow;
+    assert!(moon > 1.0, "the moon's shaft: {moon}");
     let air = object("Effect Volume: Living");
     let ObjectKind::PostProcessVolume(volume) = &air.kind else { panic!("{:?}", air.kind) };
     assert!(volume.picture.volumetric_fog.is_some_and(|fog| fog > 0.0));

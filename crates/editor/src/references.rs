@@ -935,6 +935,9 @@ mod tests {
         let (mut pick, mut kinds, mut paths, mut all) = (0, BTreeSet::new(), 0, String::new());
         while pick < most.get() {
             let mut level: Level = serde::Deserialize::deserialize(Filled { pick, most: &most }).unwrap();
+            // An older level's Level Settings sun, ambient light and fog are read, never
+            // written: they become objects as it loads (`Level::from_ron`).
+            let _ = level.environment.old_world_light();
             let text = ron::ser::to_string_pretty(&level, default()).unwrap();
             // All there is is in the file.
             assert_eq!(format!("{:?}", ron::from_str::<Level>(&text).unwrap()), format!("{level:?}"));

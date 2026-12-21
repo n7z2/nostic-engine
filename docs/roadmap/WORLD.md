@@ -22,9 +22,10 @@ Unreal 5 lights a level with placed actors, not World Settings; we move to the s
 ([EDITOR.md](EDITOR.md) 5).
 - [x] Night, dusk, day and storm, all adjustable; stars, moon or sun, lightning
 - [x] A panorama picture as the sky
-- [ ] Directional Light: the sun or moon as an object you turn with the gizmo
-- [ ] Sky Light: the light from the sky, also baked
-- [ ] Height fog as an object: thicker lower down, its colour from the sky
+- [x] Directional Light: the sun or moon as an object you turn with the gizmo (item 38 part 1)
+- [x] Sky Light: the light from the sky, also baked (item 38 part 1: our **Ambient Light**,
+      a colour and brightness; taken from the sky's colours is Later in EDITOR.md)
+- [x] Height fog as an object: thicker lower down, its colour from the sky (item 38 part 1)
 - [ ] Skyboxes of six pictures
 - [x] Time of day: sky and light change together, set on the Sky or from game code (roadmap item 28 part 3b, [Rendering](RENDERING.md) 7)
 
@@ -75,6 +76,44 @@ They are made from the collision volumes of [GAME_CODE.md](GAME_CODE.md) 3.
       search, drag into the level
 - [ ] Quick Add (+) in the main toolbar with the same lists
 - [ ] Right-click in the viewport to add there
+
+### Roadmap item 38 in parts (planned 2026-12-21)
+Split where the systems part: the level's light, its rules, its look. Each part builds,
+passes the tests and keeps both lighting methods working.
+- [x] Part 1, the level's sun, light from all around and fog as objects placed in it,
+  as Unreal 5's Directional Light, Sky Light and Exponential Height Fog (done
+  2026-12-21). Decided:
+  - Named **Directional Light**, **Ambient Light** (Unreal's Sky Light also captures the
+    sky; ours is a colour and brightness, as Level Settings' Ambient was) and **Height
+    Fog**, in Create > Lights and Create > Sky and weather. The first shown of each, lowest
+    in the list, lights the whole level (`render::world_light`), written each frame into
+    the level's light that everything reads, so per vertex and per pixel, the bake and
+    moving objects all follow. None: no sun, no ambient light, no fog, and a black
+    background where there's no sky (Unreal's empty level is black)
+  - The sun shines along the object's forward (-Z), turned with the gizmo; a Sky with a
+    Time of day still turns it. The fog keeps the PS2's start / end, with Thinning (a
+    metre, above the object's height; thicker below) and Strength (at most how much it
+    hides), and Colour from sky (the Sky's horizon, at its time of day too)
+  - Older levels' Level Settings sun, ambient light and fog become these objects as the
+    level loads, first in its list, and are saved as objects from then on; one that gave
+    nothing (no sun, no ambient light, fog off with a black colour) makes none; fog off with
+    a colour becomes a Height Fog at Strength 0, keeping its background. New levels and the demo start
+    with the engine's own three
+  - Game code changes them with the `light` functions (shown, intensity, colour; the
+    sun's shadows and fog glow), put back on Stop; `sky.set_sun_shadows` / `sun_fog_glow`
+    are gone (C API 58), as Unreal sets those on the light
+  - The Apartment: its moonlight (through the living room window, turned by the night's
+    time) is a Directional Light, its fog a Height Fog, both under Outside; it has no
+    ambient light, as before. Its fog stays as thick at every height (Thinning 0), so the
+    rooms look as they did
+- [ ] Part 2, Level Settings for the level's rules (EDITOR.md 5, GAME_CODE.md 5): a Game
+  Mode section (which class is the player, which runs the HUD and the level's rules, a
+  default per project in Project Settings) and a World section (gravity, Kill Z with an
+  event for what falls below it, time dilation)
+- [ ] Part 3, the level's look in Effect Volumes, as Unreal 5 has no look in World
+  Settings: Level Settings' Picture (exposure to occlusion radius), volumetric fog,
+  colour levels and dither in an Effect Volume set to Everywhere, older levels' moved
+  into one as they load
 
 ## Outdoors from Blender (roadmap item 30)
 Terrain and plants are made in Blender, not with in-editor sculpting and foliage

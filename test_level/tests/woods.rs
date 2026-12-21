@@ -9,7 +9,7 @@ use nos_engine::{
     render::{
         leaves::{Leaves, LitAs},
         time_of_day::{day_at, time_of},
-        NosEnvironment,
+        world_light::environment_of,
     },
 };
 use serde_json::Value;
@@ -84,7 +84,7 @@ fn ways_to_the_moon(level: &Level) -> Vec<Vec3> {
     let start = time_of(sky).unwrap();
     let passing = level.objects.iter().filter_map(|o| o.actor.as_ref()).find(|a| a.class == "NightPassing").unwrap();
     let until: f32 = passing.fields["until"].clone().into_rust().unwrap();
-    let env = NosEnvironment::from(&level.environment);
+    let env = environment_of(level);
     (0..9).map(|i| -day_at(start + (until - start) * i as f32 / 8.0, sky, &env).environment.sun_direction).collect()
 }
 
@@ -135,7 +135,7 @@ fn the_window_shows_ground_below_the_horizon_and_rain_falls_on_it() {
     // Looking down from the window, anywhere it looks out to: no more black below
     // the horizon. Where it'd meet the lowest of the ground, so as far as it could be.
     let (middle, ..) = window(&level);
-    let fog_end = level.environment.fog_end;
+    let fog_end = environment_of(&level).fog_end;
     for turn in (-60..=60).step_by(5) {
         for down in [4.0f32, 10.0, 30.0] {
             let way = Quat::from_rotation_y((turn as f32).to_radians()) * Quat::from_rotation_x(down.to_radians()) * Vec3::Z;
@@ -182,7 +182,7 @@ fn the_woods_are_wet_grass_and_trees_lit_and_drawn_as_such() {
     assert_eq!(grass.len(), 1);
     assert_eq!((grass[0].mesh.as_str(), grass[0].leaves.clone()), ("Grass", full(LitAs::Ground)));
     assert!(grass[0].sway.as_ref().is_some_and(|sway| sway.distance > 0.0) && grass[0].together);
-    let fog_end = level.environment.fog_end;
+    let fog_end = environment_of(&level).fog_end;
     assert!(grass[0].hide.is_some_and(|hide| hide.gone <= fog_end), "thinned out by where the fog hides it");
     let trees = copies("Woods Trees");
     assert_eq!(trees.iter().map(|t| t.mesh.as_str()).collect::<Vec<_>>(), ["Alder", "Spruce"]);

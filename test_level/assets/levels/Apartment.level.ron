@@ -1,16 +1,6 @@
 (
     name: "Apartment",
     environment: (
-        ambient_color: (0.45, 0.5, 0.8),
-        ambient_intensity: 0.0,
-        sun_direction: (0.25, -0.75, -1.0),
-        sun_color: (0.5, 0.65, 1.0),
-        sun_intensity: 18.0,
-        sun_fog_glow: 6.0,
-        fog_enabled: true,
-        fog_color: (0.21, 0.23333, 0.28),
-        fog_start: 5.0,
-        fog_end: 22.0,
         color_levels: 31.0,
         dither: true,
     ),
@@ -2583,6 +2573,26 @@
                 scale: (1.0, 1.0, 1.0),
             ),
             kind: PostProcessVolume((size: (5.8, 2.7, 9.8), priority: 0.0, blend_radius: 0.4, blend_weight: 1.0, enabled: true, unbound: false, picture: (volumetric_fog: Some(0.01), fog_scattering: Some(-0.3), fog_distance: Some(10.0)))),
+        ),
+        (
+            name: "Moonlight",
+            folder: "Outside",
+            transform: (
+                translation: (-2.5, 4.0, 9.0),
+                rotation: (-0.30703, -0.11619, -0.037797, 0.943824),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: DirectionalLight((color: (0.5, 0.65, 1.0), intensity: 18.0, shadows: true, fog_glow: 6.0)),
+        ),
+        (
+            name: "Night Fog",
+            folder: "Outside",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: HeightFog((color: (0.21, 0.23333, 0.28), start: 5.0, end: 22.0)),
         ),
         (
             name: "Night Sky",

@@ -23,6 +23,7 @@ use nos_engine::{
         screen_effect::{EffectSetting, EffectShaders},
         time_of_day::DayNow,
         wind::{MOST_SWAY, MOST_SWAY_SPEED, MOST_WIND},
+        world_light::{NosAmbientLight, NosDirectionalLight, NosHeightFog, MOST_FOG_THINNING},
         FADE_CURVE, LEAST_FADE_CURVE, LEAST_WARMTH, LightGroups, MOST_BOUNCE, MOST_BULB_SIZE, MOST_FADE_CURVE, MOST_FOG_GLOW, MOST_GLOW_BRIGHTNESS,
         MOST_SHADOW_OFFSET, MOST_SHADOW_OFFSET_ON_SLOPES, MOST_SHINE, MOST_TUBE_LENGTH, MOST_WARMTH, SHADOW_OFFSET,
         SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES, WHITE_WARMTH,
@@ -225,21 +226,10 @@ pub fn world_settings_tab(ui: &mut egui::Ui, world: &mut World) {
     let environment = world.resource::<NosEnvironment>().clone();
     let mut edited = environment.clone();
     let project = world.get_resource::<ProjectSettings>().map_or_else(default, |p| p.rendering.lighting_method);
-    let timed = world.get_resource::<DayNow>().is_some_and(|day| day.0.is_some());
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| world_settings(ui, &mut edited, project, timed));
-    // A colour picker opened here puts these settings back on Cancel.
-    colour_picker::claim(ui.ctx(), colour_picker::Owner::World, || colour_picker::Restore::World(Box::new(environment.clone())));
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| world_settings(ui, &mut edited, project));
     if EnvironmentData::from(&environment) != EnvironmentData::from(&edited) {
         *world.resource_mut::<NosEnvironment>() = edited;
     }
-}
-
-/// The colours of World Settings (its swatches): what the colour picker's
-/// Cancel puts back there.
-pub(crate) fn put_back_world_colours(now: &mut NosEnvironment, was: &NosEnvironment) {
-    now.ambient_color = was.ambient_color;
-    now.sun_color = was.sun_color;
-    now.fog_color = was.fog_color;
 }
 
 /// The Details tab: the settings of what's selected (what was despawned is
@@ -1059,6 +1049,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.sway(object, world.get::<SwayProblem>(entity));
     panel.copies(object, world.get::<ModelCopies>(entity), world.get::<SwayProblem>(entity));
     panel.light(object);
+    panel.world_light(object, world.get_resource::<DayNow>().is_some_and(|day| day.0.is_some()));
     panel.sound(object, entity, commands);
     panel.sound_zone(object);
     panel.tv(object, commands);
@@ -1817,6 +1808,71 @@ impl Panel<'_, '_> {
                 "This is only the picture of it. The light it gives is the Sun in Level Settings: deselect everything."
             });
         });
+    }
+
+    /// A Directional Light's, Ambient Light's or Height Fog's settings; `timed`:
+    /// the level's Sky has a time of day, which turns the sun.
+    fn world_light(&mut self, object: &mut LevelObjectData, timed: bool) {
+        match &mut object.kind {
+            ObjectKind::DirectionalLight(sun) => {
+                let words = "sun moon directional light colour color intensity brightness shadows cast fog glow volumetric scattering";
+                self.section("Directional light", words, |ui, _| {
+                    let normal = NosDirectionalLight::default();
+                    grid(ui, "directional light", |ui| {
+                        field(ui, "Colour", "", &mut sun.color, &normal.color, |ui, c| rgb(ui, "sun_colour", c));
+                        field(ui, "Brightness", "", &mut sun.intensity, &normal.intensity, |ui, v| {
+                            ui.add(number(ui, v, 0.02, 0.0..=50.0, ""));
+                        });
+                        field(ui, "Shadows", SUN_SHADOWS_HINT, &mut sun.shadows, &normal.shadows, |ui, v| drop(ui.checkbox(v, "")));
+                        field(ui, "Fog glow", SUN_FOG_GLOW_HINT, &mut sun.fog_glow, &normal.fog_glow, |ui, v| {
+                            ui.add(number(ui, v, 0.02, 0.0..=MOST_FOG_GLOW, ""));
+                        });
+                    });
+                    let turned = if timed { "The Sky's Time of day turns it, from where its sun or moon is." } else { "It shines the way its arrow points: turn it with the gizmo (E)." };
+                    ui.small(format!("{turned} The first one shown lights the whole level; baked into static objects when lit per vertex."));
+                });
+            }
+            ObjectKind::AmbientLight(ambient) => {
+                self.section("Ambient light", "sky ambient light all around colour color intensity brightness", |ui, _| {
+                    let normal = NosAmbientLight::default();
+                    grid(ui, "ambient light", |ui| {
+                        field(ui, "Colour", "", &mut ambient.color, &normal.color, |ui, c| rgb(ui, "ambient_colour", c));
+                        field(ui, "Brightness", "", &mut ambient.intensity, &normal.intensity, |ui, v| {
+                            ui.add(number(ui, v, 0.01, 0.0..=2.0, ""));
+                        });
+                    });
+                    ui.small("The light from all around, on every side alike. The first one shown lights the whole level; baked into static objects when lit per vertex. For full control set it to 0 and place lights.");
+                });
+            }
+            ObjectKind::HeightFog(fog) => {
+                let words = "height fog exponential colour color start end distance thinning falloff strength opacity sky";
+                self.section("Height fog", words, |ui, _| {
+                    let normal = NosHeightFog::default();
+                    grid(ui, "height fog", |ui| {
+                        let hint = "Its colour is the Sky's horizon, at its time of day too, so far things fade into the sky";
+                        field(ui, "Colour from sky", hint, &mut fog.colour_from_sky, &normal.colour_from_sky, |ui, v| drop(ui.checkbox(v, "")));
+                        let own = !fog.colour_from_sky;
+                        field_where(ui, own, "Colour", "", &mut fog.color, &normal.color, |ui, c| rgb(ui, "fog_colour", c));
+                        let any = f32::NEG_INFINITY..=f32::INFINITY;
+                        field(ui, "Start", "How far from the eye things start to fade", &mut fog.start, &normal.start, |ui, v| {
+                            ui.add(number(ui, v, 0.2, any.clone(), " m"));
+                        });
+                        field(ui, "End", "How far from the eye they're gone, at its height", &mut fog.end, &normal.end, |ui, v| {
+                            ui.add(number(ui, v, 0.2, any.clone(), " m"));
+                        });
+                        let hint = "How fast it thins out above its height, a metre, and thickens below: 0 the same at every height, \
+                            0.2 half as thick 3.5 m higher. Its height is the object's: move it with the gizmo";
+                        field(ui, "Thinning", hint, &mut fog.thinning, &normal.thinning, |ui, v| {
+                            ui.add(number(ui, v, 0.005, 0.0..=MOST_FOG_THINNING, " /m").max_decimals(3));
+                        });
+                        let hint = "How much of what's far it hides at most: 1 all of it, 0.5 half, so far things still show through";
+                        field(ui, "Strength", hint, &mut fog.strength, &normal.strength, part);
+                    });
+                    ui.small("Far things fade to its colour; the background is it where there's no sky. The first one shown counts. Volumetric fog, air that light shows up in, is in Level Settings and Effect Volumes.");
+                });
+            }
+            _ => {}
+        }
     }
 
     fn clouds(&mut self, object: &mut LevelObjectData) {
@@ -3303,34 +3359,6 @@ fn class_field_menu(ui: &egui::Ui, label: &str, rect: egui::Rect, current: &Valu
     }
 }
 
-fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64, enabled: bool) -> bool {
-    let before = *v;
-    ui.label(label);
-    ui.horizontal(|ui| {
-        if !enabled {
-            ui.disable();
-        }
-        let mut axes = v.to_array();
-        xyz(ui, &mut axes, speed, f32::NEG_INFINITY..=f32::INFINITY, "");
-        *v = axes.into();
-    });
-    ui.end_row();
-    *v != before
-}
-
-/// A colour of World Settings, as in Details (`id` tells them apart).
-fn color_row(ui: &mut egui::Ui, label: &str, id: &str, color: &mut Color) {
-    let s = color.to_srgba();
-    let mut value = [s.red, s.green, s.blue];
-    ui.label(label);
-    let before = value;
-    rgb(ui, id, &mut value);
-    if value != before {
-        *color = Color::srgb(value[0], value[1], value[2]);
-    }
-    ui.end_row();
-}
-
 /// What finds [`Leaves`] in Search settings.
 const LEAF_WORDS: &str = "leaves leaf foliage grass plants trees bush crown light lit as ground normals both sides two-sided double \
     sided back faces curtain paper full far away cut out alpha coverage mipmaps thin";
@@ -3403,9 +3431,8 @@ fn world_row(ui: &mut egui::Ui, label: &str, widget: impl FnOnce(&mut egui::Ui))
 
 /// Level Settings' rows' names, all of them: the sections' grids share
 /// one names' column, the widest, so their values line up.
-const WORLD_ROWS: [&str; 26] = [
-    "Lighting method", "Ambient", "Ambient intensity", "Sun", "Sun intensity", "Sun direction", "Sun shadows", "Sun fog glow", "On", "Fog colour",
-    "Fog start / end", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
+const WORLD_ROWS: [&str; 16] = [
+    "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
     "Ambient occlusion", "Occlusion radius", "Volumetric fog", "Fog brightness", "Fog scattering", "Fog distance",
     "Wind strength", "Wind direction",
 ];
@@ -3583,11 +3610,10 @@ const SUN_SHADOWS_HINT: &str = "Things cast shadows in the sun's light: in real 
 const SUN_FOG_GLOW_HINT: &str = "How much the sun's or moon's light shows in volumetric fog, when lit per pixel: 1 as \
      bright as it is, 0 not at all, more for stronger shafts through a window without lighting the level more";
 
-/// Level Settings' rows in sections, as Properties'.
-/// Level Settings; `project` is the project's Lighting Method, which the
-/// level's follows unless it has its own; `timed`: the level's sky has a time
-/// of day, which moves the sun.
-fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, project: LightingMethod, timed: bool) {
+/// Level Settings' rows in sections, as Properties'; `project` is the project's
+/// Lighting Method, which the level's follows unless it has its own. The sun, the
+/// light from all around and the fog are objects of the level, as in Unreal 5.
+fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, project: LightingMethod) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let widest = WORLD_ROWS.iter().map(|row| ui.painter().layout_no_wrap((*row).to_owned(), font.clone(), theme::TEXT).size().x);
     let names = widest.fold(NAME_COLUMN, f32::max);
@@ -3597,46 +3623,12 @@ fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, project: Lighting
             ui.label("Lighting method").on_hover_text(hint);
             lighting_method_list(ui, "level lighting method", &mut env.lighting_method, Some(project));
             ui.end_row();
-            color_row(ui, "Ambient", "world_ambient", &mut env.ambient_color);
-            world_row(ui, "Ambient intensity", |ui| drop(ui.add(number_field::slider(ui, &mut env.ambient_intensity, 0.0..=2.0, ""))));
-
-            color_row(ui, "Sun", "world_sun", &mut env.sun_color);
-            world_row(ui, "Sun intensity", |ui| drop(ui.add(number_field::slider(ui, &mut env.sun_intensity, 0.0..=3.0, ""))));
-            let mut dir = env.sun_direction;
-            if vec3_row(ui, "Sun direction", &mut dir, 0.01, !timed) {
-                env.sun_direction = dir;
-            }
-            ui.label("Sun shadows").on_hover_text(SUN_SHADOWS_HINT);
-            ui.checkbox(&mut env.sun_shadows, "").on_hover_text(SUN_SHADOWS_HINT);
-            ui.end_row();
-            let name = ui.label("Sun fog glow");
-            number_field::with_name_drag(ui, &name, "Sun fog glow", SUN_FOG_GLOW_HINT, |ui| {
-                ui.add(number(ui, &mut env.sun_fog_glow, 0.02, 0.0..=MOST_FOG_GLOW, ""));
-            });
-            ui.end_row();
         });
-        ui.small("Sun and ambient light everything at once. For full control set both to 0 and place lights.");
-        ui.small("Changes affect baked meshes after a re-bake.");
-        if timed {
-            ui.small("The Sky's Time of day moves the sun. Its light, the ambient light and the fog are set here as at noon.");
-        }
+        ui.small("The sun, the light from all around and the fog are objects in the level: Create > Lights > Directional Light and Ambient Light, Create > Sky and weather > Height Fog.");
     });
-    theme::section(ui, "Fog", |ui| {
-        world_grid(ui, "world fog", names, |ui| {
-            ui.label("On");
-            ui.checkbox(&mut env.fog_enabled, "");
-            ui.end_row();
-            color_row(ui, "Fog colour", "world_fog", &mut env.fog_color);
-            world_row(ui, "Fog start / end", |ui| {
-                ui.horizontal(|ui| {
-                    let any = f32::NEG_INFINITY..=f32::INFINITY;
-                    ui.add(number(ui, &mut env.fog_start, 0.2, any.clone(), " m"));
-                    ui.add(number(ui, &mut env.fog_end, 0.2, any, " m"));
-                });
-            });
-            world_picture_rows(ui, &mut env.picture, &FOG_ROWS);
-        });
-        ui.small("On, colour and start / end: a colour far things fade to. Volumetric fog, air that light shows up in, goes without it and counts when lit per pixel; Effect Volumes change it.");
+    theme::section(ui, "Volumetric fog", |ui| {
+        world_grid(ui, "world fog", names, |ui| world_picture_rows(ui, &mut env.picture, &FOG_ROWS));
+        ui.small("Air that light shows up in, when lit per pixel; Effect Volumes change it. The fog far things fade to is a Height Fog object.");
     });
     theme::section(ui, "Wind", |ui| {
         world_grid(ui, "world wind", names, |ui| {
@@ -5161,7 +5153,7 @@ mod tests {
         }
         let data = |app: &App, e| object_data(app.world().entity(e)).unwrap();
         let (lamp_before, sofa_before) = (data(&app, lamp), data(&app, sofa));
-        let fog = app.world().resource::<NosEnvironment>().fog_color;
+        let levels = app.world().resource::<NosEnvironment>().color_levels;
 
         let mut changed = lamp_before.clone();
         changed.transform = (&Transform::from_xyz(1.0, 2.0, 3.0)).into();
@@ -5171,18 +5163,18 @@ mod tests {
         // A model's file: refused, as the object would be made anew.
         set_object(app.world_mut(), sofa, &LevelObjectData { kind: model("Meshes/chair.glb"), ..sofa_before.clone() });
         assert!(app.world().get_entity(sofa).is_ok() && !app.world().resource::<EditorState>().toasts.is_empty());
-        app.world_mut().resource_mut::<NosEnvironment>().fog_color = Color::srgb(1.0, 0.0, 1.0);
+        app.world_mut().resource_mut::<NosEnvironment>().color_levels = 7.0;
         app.update();
 
         nos_engine::testing::stop(&mut app);
         assert_eq!((data(&app, lamp), data(&app, sofa)), (lamp_before, sofa_before));
-        assert_eq!(app.world().resource::<NosEnvironment>().fog_color, fog);
+        assert_eq!(app.world().resource::<NosEnvironment>().color_levels, levels);
         assert_eq!(*app.world().get::<Transform>(shade).unwrap(), Transform::from_xyz(0.0, 0.5, 0.0));
         // Changed while editing, they stay.
         set_part_transform(app.world_mut(), shade, Transform::from_xyz(3.0, 0.0, 0.0));
-        app.world_mut().resource_mut::<NosEnvironment>().fog_color = Color::WHITE;
+        app.world_mut().resource_mut::<NosEnvironment>().color_levels = 9.0;
         app.update();
-        assert_eq!(app.world().resource::<NosEnvironment>().fog_color, Color::WHITE);
+        assert_eq!(app.world().resource::<NosEnvironment>().color_levels, 9.0);
         assert_eq!(app.world().get::<Transform>(shade).unwrap().translation.x, 3.0);
     }
 

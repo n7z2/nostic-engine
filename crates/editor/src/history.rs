@@ -288,6 +288,8 @@ fn changes_baked_light(change: &Change<Option<LevelObjectData>>) -> bool {
     let baked = |object: &LevelObjectData| {
         let lamp = match object.kind {
             ObjectKind::PointLight { mode, .. } | ObjectKind::SpotLight { mode, .. } => mode != LightMobility::Dynamic,
+            // Baked into static objects per vertex.
+            ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) => true,
             _ => false,
         };
         lamp || object.static_geometry
@@ -399,10 +401,7 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
             objects.insert(id, data);
         }
     }
-    let mut environment = world.resource::<NosEnvironment>().clone();
-    if let Some(picked) = &picked {
-        picked.world_without_pick(&mut environment);
-    }
+    let environment = world.resource::<NosEnvironment>().clone();
     Snapshot {
         objects,
         environment: (&environment).into(),
@@ -523,7 +522,7 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
     };
 
     if let Some(change) = &step.environment {
-        *world.resource_mut::<NosEnvironment>() = change.target(request).into();
+        change.target(request).put_into(&mut world.resource_mut::<NosEnvironment>());
     }
 
     if let Some(change) = &step.folders {
@@ -839,13 +838,18 @@ mod tests {
         update_history(&mut world);
         world.entity_mut(e).insert((StaticGeometry, BlobShadow::default()));
         update_history(&mut world);
-        let fog = world.resource::<NosEnvironment>().fog_end;
-        world.resource_mut::<NosEnvironment>().fog_end = fog + 10.0;
+        let levels = world.resource::<NosEnvironment>().color_levels;
+        world.resource_mut::<NosEnvironment>().color_levels = levels - 10.0;
+        update_history(&mut world);
+        // What the level's objects give it isn't a Level Settings edit.
+        world.resource_mut::<NosEnvironment>().fog_end += 3.0;
+        let placed = world.resource::<NosEnvironment>().fog_end;
         update_history(&mut world);
         assert_eq!(steps(&world), (3, 0));
 
         undo(&mut world);
-        assert_eq!(world.resource::<NosEnvironment>().fog_end, fog);
+        assert_eq!(world.resource::<NosEnvironment>().color_levels, levels);
+        assert_eq!(world.resource::<NosEnvironment>().fog_end, placed, "kept");
         undo(&mut world);
         undo(&mut world);
         assert_eq!(objects(&mut world), vec![data]);

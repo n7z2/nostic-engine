@@ -5,6 +5,81 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 159, the sun, ambient light and fog as objects (item 38 part 1 of 3)
+
+**Done**
+- Split item 38 in 3 (WORLD.md, "Roadmap item 38 in parts"): 1 the level's light as placed objects, 2 Level
+  Settings' rules (game mode, gravity, Kill Z), 3 the level's look in Effect Volumes (post-process volumes already
+  exist: Effect Volume, item 20)
+- Engine, `render::world_light`: **Directional Light** (colour, brightness, shadows, fog glow; shines along its -Z),
+  **Ambient Light** (colour, brightness) and **Height Fog** (colour or Colour from sky, start, end, Thinning above its
+  height, Strength), as Unreal's `ADirectionalLight`, `ASkyLight`, `AExponentialHeightFog`. The first shown of each
+  (lowest in the list) is written each frame into `NosEnvironment`, which the bake, both lighting methods, moving
+  objects and the time of day read; none: no sun, ambient or fog. The fog's height and thinning in
+  `nos_vertex_lit.wgsl` (the fog along the eye's ray averaged over height), per vertex and per pixel; shadow cascades
+  and volumetric fog only stop at the fog's end when it hides fully at every height
+- Older levels: Level Settings' sun, ambient light and fog become these objects as they load (`Level::from_ron`,
+  also an older editor autosave), never written again; a new level and the demo start with the engine's three. A
+  fog that was off with a colour (that colour was the background and the Sky's haze: LayersTest, ScatterTest,
+  WindTest's sky blue) becomes a Height Fog at Strength 0, drawing no fog but keeping both
+- A Sky's haze over the horizon only with a Height Fog in effect (shown, at any strength): without one it faded to
+  black, a dark band (the review's finding)
+- Game code: the sun and ambient light are lights for `light.set_visible` / `set_intensity` / `set_colour` (and
+  `turn_on` / `turn_off` / `toggle`), the sun's shadows and fog glow with `light.set_cast_shadows` / `set_fog_glow`,
+  all put back on Stop; `sky.set_sun_shadows` / `sun_fog_glow` removed (C API 58, pinned in cpp_parity)
+- Editor: Create > Lights > Directional Light, Ambient Light; Create > Sky and weather > Height Fog (the same as a
+  new level's, as thick at every height); their Properties sections, Scene icons, viewport markers (a sun with its
+  arrow, a small ring, flat squares at the fog's height); Level Settings keeps Lighting method, Volumetric fog, Wind
+  and Picture, and the colour picker's Level Settings owner is gone with its colours
+- The Apartment: its moonlight is a Directional Light "Moonlight" (outside the living room window, the night's time
+  still turns it) and its fog a Height Fog "Night Fog", both under Outside; no ambient light, as before; the fog as
+  thick at every height, so it looks as it did
+- Decided myself: the names (Directional Light as Unity and Godot also say; Ambient Light for Sky Light, which here
+  captures nothing; Height Fog); the fog keeps start / end (the PS2's) with Thinning and Strength instead of Unreal's
+  density; a sun made from an old level is turned and tilted, never rolled. Later lines in EDITOR.md: the Ambient
+  Light's colour from the sky, the sun's warmth and disc size, Height Fog from game code
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`, no warnings);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes):
+nos_engine 568 passed and 1 ignored (new: the first shown sun, ambient light and fog light the level and go with
+them, a fog's colour from the sky, a level's light is its objects, an older level's made into objects and one with
+its fog off keeping its background by a fog at Strength 0, the sun and ambient light as lights until Stop, the haze
+only with a Height Fog), `height_fog.rs` 1 (drawn on the graphics card per pixel and per vertex: thinner above,
+thicker below, at most its strength), cpp_parity 3 (pinned at 58), every other engine file ok; editor 477 (new: an
+older autosave's sun comes back as an object; the keep test also changes the three; the colour picker's test without
+Level Settings' owner), the Apartment's classes 115, editor_speed 2, game_library 11, every other file ok. Rounds:
+the first full run (before the review) all passed too, Windows awake (Kernel-Power 507 at 13:30 after a short standby
+from 13:23), and editor_speed alone 3 times after it passed each round (36.4 s, 33.4 s, 36.4 s); in the final run
+Windows went to standby at 14:45 (506, no 507 since), near its end, and editor_speed passed in it
+
+**Checked by eye** (`target/s128/i38p1`, on a copy of the project)
+- `moonlight.png`: Moonlight selected, Properties > Directional Light (Colour, Brightness 18, Shadows, Fog glow 6),
+  the sun marker and its arrow through the window; `night_fog.png`: Height Fog section (Colour from sky, Colour,
+  Start 5 m, End 22 m, Thinning 0 /m, Strength), its squares at the origin; `ambient_light.png`: an Ambient Light
+  added to the copy, its section and marker, the house lit by it; `level_settings_alone.png`: Level Settings with
+  Light (Lighting method and where the sun, ambient light and fog went), Volumetric fog, Wind, Picture
+- `room_per-pixel.png`: the moon through the living room window onto the floor with the window bar's shadow and the
+  fog glowing in it; `room_per-vertex.png`: the room per vertex, lit as before (no sharp patch: per vertex the sun's
+  shadows are baked at corners); `game_living_room.png`: the game (`nos_game`) with the rebuilt library, the same
+  moonlight
+- `fog_compare.png`: the woods from outside, Thinning 0 (top) and 0.3 (bottom, on the copy): thinner at eye height,
+  the house shows through the trees
+- First tries: the moon's rotation showed a 4.6° roll (`Quat::from_rotation_arc`), now turned and tilted only:
+  `moonlight.png` taken again after the review (`crop_moonlight.png`: Rotation -36.04°, -14.04°, 0.0°)
+- `layers_test.png`: LayersTest as saved before (fog off, sky blue): its Directional Light, Ambient Light and Height
+  Fog made first in its list, the sky-blue background kept, no fog over the ground
+
+**Unverified**
+- The Create menu's submenus (Lights, Sky and weather): they open on hover, which the screenshot flags can't do
+  (`crop_create_*.png` show the menu only); the items are in the tests (`one_of_each`)
+- By hand: turning the Directional Light with the gizmo and seeing the level's light follow, Colour from sky at
+  dusk, a level without any of them (a black background where there's no sky, as Unreal's)
+
+**Next**
+- Item 38 part 2: Level Settings' rules (game mode, gravity, Kill Z)
+
+---
+
 ## 2026-12-21: Session 158, conditions, flags and counts, saves (item 37 part 2: item 37 done)
 
 **Done**

@@ -99,6 +99,9 @@ pub fn look_of(kind: &ObjectKind, has_actor: bool) -> (&'static str, egui::Color
     match kind {
         ObjectKind::PointLight { .. } => (icons::LIGHTBULB, kind::LIGHT),
         ObjectKind::SpotLight { .. } => (icons::FLASHLIGHT, kind::LIGHT),
+        ObjectKind::DirectionalLight(_) => (icons::SUN, kind::LIGHT),
+        ObjectKind::AmbientLight(_) => (icons::SUN_DIM, kind::LIGHT),
+        ObjectKind::HeightFog(_) => (icons::CLOUD_FOG, kind::SKY),
         ObjectKind::Sound(_) => (icons::SPEAKER_HIGH, kind::SOUND),
         ObjectKind::SoundZone(_) => (icons::WAVES, kind::SOUND),
         ObjectKind::Sky(_) => (icons::MOON, kind::SKY),
@@ -120,9 +123,9 @@ pub fn look_of(kind: &ObjectKind, has_actor: bool) -> (&'static str, egui::Color
 /// The folder "Sort loose objects" chooses.
 pub fn group_of(data: &LevelObjectData) -> &'static str {
     match &data.kind {
-        ObjectKind::PointLight { .. } | ObjectKind::SpotLight { .. } => "Lights",
+        ObjectKind::PointLight { .. } | ObjectKind::SpotLight { .. } | ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) => "Lights",
         ObjectKind::Sound(_) | ObjectKind::SoundZone(_) => "Sounds",
-        ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) | ObjectKind::PostProcessVolume(_) => {
+        ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::HeightFog(_) | ObjectKind::Particles(_) | ObjectKind::PostProcessVolume(_) => {
             "Sky and effects"
         }
         ObjectKind::Player | ObjectKind::Mannequin => "Characters",

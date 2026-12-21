@@ -39,8 +39,10 @@ struct NosMaterial {
     // xyz: unit vector pointing TOWARDS the sun, w: the spot light's Light groups
     sun_dir: vec4<f32>,
     sun_color: vec4<f32>,
+    // rgb: the fog's colour, a: the height it thins out from
     fog_color: vec4<f32>,
-    // x: start, y: end, z: enabled (0/1)
+    // x: start, y: end, z: how much it hides at most, 0 for no fog, w: how fast
+    // it thins out higher up, a metre (0 as thick at every height)
     fog_params: vec4<f32>,
     // xy: how often the texture repeats, zw: how far it moves per second
     tiling: vec4<f32>,

@@ -117,17 +117,24 @@ fn groups() -> Vec<Group> {
     if let ObjectKind::PointLight { mode, .. } = &mut flicker.object.kind {
         *mode = LightMobility::Dynamic;
     }
+    // As a new level's (`default_world_light`): turned to shine down at a slant.
+    let new_level = nos_engine::level::default_world_light();
+    let mut sun = item("Directional Light", 4.0, new_level[0].kind.clone(), "The sun or moon, on the whole level: turn it with the gizmo. The first one counts");
+    sun.object.transform.rotation = new_level[0].transform.rotation;
     let lights = vec![
         item("Point Light", 2.0, lamp(0.0), "Shines all around, like a bulb"),
         item("Tube Light", 2.0, lamp(1.2), "Light bars and neon"),
         spot,
         flicker,
+        sun,
+        item("Ambient Light", 4.0, new_level[1].kind.clone(), "The light from all around, on the whole level. The first one counts"),
     ];
 
     let sky = |name, sky| item(name, 0.0, ObjectKind::Sky(sky), "One per level; the first one counts");
     let clouds = |name, clouds| item(name, 0.0, ObjectKind::Clouds(clouds), "With a real height and thickness");
     let effect = |name, height, particles, hint| item(name, height, ObjectKind::Particles(particles), hint);
     let skies = vec![
+        item("Height Fog", 0.0, new_level[2].kind.clone(), "Far things fade to its colour, thicker below its height. The first one counts"),
         sky("Night Sky", Sky::night()),
         sky("Dusk Sky", Sky::dusk()),
         sky("Day Sky", Sky::day()),

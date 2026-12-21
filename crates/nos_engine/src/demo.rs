@@ -87,7 +87,8 @@ fn primitive(shape: Shape, color: [f32; 3]) -> ObjectKind {
 
 /// The demo level as data.
 pub fn demo_level() -> Level {
-    let mut objects = vec![LevelObjectData::new(
+    let mut objects = crate::level::default_world_light();
+    objects.push(LevelObjectData::new(
         "Ground",
         Transform::IDENTITY,
         ObjectKind::Primitive {
@@ -102,7 +103,7 @@ pub fn demo_level() -> Level {
             glow_brightness: 1.0,
         },
     )
-    .with_static()];
+    .with_static());
 
     let stone = [0.7, 0.68, 0.62];
     let brick = [0.65, 0.4, 0.32];

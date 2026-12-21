@@ -68,7 +68,10 @@ pub struct Autosave {
 impl Autosave {
     fn new(file: PathBuf) -> Self {
         let found = std::fs::read_to_string(&file).ok().and_then(|text| {
-            let copy = ron::from_str(&text).map_err(|e| error!("{}: {e}", file.display())).ok()?;
+            let mut copy: Copy = ron::from_str(&text).map_err(|e| error!("{}: {e}", file.display())).ok()?;
+            // One kept before the sun, ambient light and fog were objects, as `Level::load` does.
+            let old = copy.level.environment.old_world_light();
+            copy.level.objects.splice(0..0, old);
             let age = file.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok());
             Some((copy, age.map_or_else(String::new, |age| ago(age.as_secs()))))
         });
@@ -254,6 +257,19 @@ mod tests {
         }
         keep(app.world_mut(), false);
         assert!(!file.exists());
+    }
+
+    /// A copy kept before the level's sun was an object brings it back as one.
+    #[test]
+    fn an_older_copys_sun_comes_back_as_an_object() {
+        let file = std::env::temp_dir().join(format!("nos_autosave_old_{}.ron", std::process::id()));
+        let old = "(name: \"Old\", path: None, level: (name: \"Old\", environment: (sun_intensity: 2.0), objects: []))";
+        std::fs::write(&file, old).unwrap();
+        let found = Autosave::new(file.clone()).found;
+        std::fs::remove_file(&file).unwrap();
+        let objects = found.expect("read").0.level.objects;
+        assert_eq!(objects.len(), 1);
+        assert!(matches!(objects[0].kind, ObjectKind::DirectionalLight(sun) if sun.intensity == 2.0), "{objects:?}");
     }
 
     #[test]

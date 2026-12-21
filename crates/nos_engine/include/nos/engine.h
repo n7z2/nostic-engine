@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 57
+#define NOS_API_VERSION 58
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -651,6 +651,8 @@ struct NosApi {
        Unreal: AddComponentByClass with a USpotLightComponent. */
     bool (*light_add_spot_light)(void*, NosEntity of);
     /* The setters last until play stops and give false if `of` isn't a light.
+       The level's Directional Light and Ambient Light are lights too: shown,
+       intensity and colour, and the Directional Light's shadows and fog glow.
        Off or on again, keeping its settings. Unreal: SetVisibility. */
     bool (*light_set_visible)(void*, NosEntity of, bool visible);
     bool (*light_is_visible)(void*, NosEntity of);
@@ -756,17 +758,6 @@ struct NosApi {
     bool (*sky_set_time_of_day)(void*, float hours);
     /* -1 if the sky has none, or there's no Sky. */
     float (*sky_time_of_day)(void*);
-    /* Whether things cast shadows in the sun's (or moon's) light, until play
-       stops (Level Settings > Sun shadows): in real time when lit per pixel;
-       lit per vertex, baked shadows stay as baked. Unreal: SetCastShadows on
-       the directional light. */
-    void (*sky_set_sun_shadows)(void*, bool on);
-    bool (*sky_sun_shadows)(void*);
-    /* How much the sun's (or moon's) light shows in volumetric fog, as
-       light_set_fog_glow, until play stops (Level Settings > Sun fog glow).
-       Unreal: SetVolumetricScatteringIntensity on the directional light. */
-    void (*sky_set_sun_fog_glow)(void*, float share);
-    float (*sky_sun_fog_glow)(void*);
     /* How hard the wind blows, 0 (still air) to 10, until play stops (Level
        Settings > Wind strength): 1 is an ordinary wind, 3 a storm. What's set to
        sway leans and swings as much more. Unreal: SetStrength on a wind

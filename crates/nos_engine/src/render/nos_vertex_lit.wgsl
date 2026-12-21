@@ -131,8 +131,10 @@ struct NosMaterial {
     // xyz: unit vector pointing TOWARDS the sun, w: the spot light's Light groups
     sun_dir: vec4<f32>,
     sun_color: vec4<f32>,
+    // rgb: the fog's colour, a: the height it thins out from
     fog_color: vec4<f32>,
-    // x: start, y: end, z: enabled (0/1)
+    // x: start, y: end, z: how much it hides at most, 0 for no fog, w: how fast
+    // it thins out higher up, a metre (0 as thick at every height)
     fog_params: vec4<f32>,
     // xy: how often the texture repeats, zw: how far it moves per second
     tiling: vec4<f32>,
@@ -324,6 +326,36 @@ fn light_at_corner(vcol: vec4<f32>, n: vec3<f32>, at: vec3<f32>, instance_index:
 }
 #endif
 
+// How thick the fog is on the way from a height `a` to `b`, as a share of its
+// thickness at its own height: thinner above it, thicker below (the average of
+// e^(-thinning * metres above it) along the way). 1 with no thinning.
+fn fog_thickness(a: f32, b: f32) -> f32 {
+    let thinning = material.fog_params.w;
+    if thinning <= 0.0 {
+        return 1.0;
+    }
+    // At most e^8 times as thick far below it.
+    let at_a = clamp(thinning * (a - material.fog_color.a), -8.0, 80.0);
+    let at_b = clamp(thinning * (b - material.fog_color.a), -8.0, 80.0);
+    if abs(at_a - at_b) < 1e-4 {
+        return exp(-at_a);
+    }
+    return (exp(-at_b) - exp(-at_a)) / (at_a - at_b);
+}
+
+// How much the fog hides of what's at `at`, 0 to 1: from its start to its end
+// away from the eye, as thick as it is on the way there, at most its strength.
+fn distance_fog(at: vec3<f32>) -> f32 {
+    let strength = material.fog_params.z;
+    if strength <= 0.0 {
+        return 0.0;
+    }
+    let d = distance(at, view.world_position);
+    let span = max(material.fog_params.y - material.fog_params.x, 0.001);
+    let by_distance = clamp((d - material.fog_params.x) / span, 0.0, 1.0);
+    return clamp(by_distance * fog_thickness(view.world_position.y, at.y), 0.0, 1.0) * min(strength, 1.0);
+}
+
 @vertex
 #ifdef NOS_PAINTED
 fn vertex(vertex: Vertex, @location(8) painted: vec4<f32>) -> NosVertexOutput {
@@ -479,13 +511,8 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
 #endif
 #endif
 
-    // Per-vertex linear fog.
-    out.fog = 0.0;
-    if material.fog_params.z > 0.5 {
-        let d = distance(world_position.xyz, view.world_position);
-        let span = max(material.fog_params.y - material.fog_params.x, 0.001);
-        out.fog = clamp((d - material.fog_params.x) / span, 0.0, 1.0);
-    }
+    // Per-vertex fog.
+    out.fog = distance_fog(world_position.xyz);
     return out;
 }
 
@@ -1053,11 +1080,7 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
             shaded = complexity_color(lights_here(in));
         }
     }
-    if material.fog_params.z > 0.5 {
-        let d = distance(in.world_position, view.world_position);
-        let span = max(material.fog_params.y - material.fog_params.x, 0.001);
-        fog = clamp((d - material.fog_params.x) / span, 0.0, 1.0);
-    }
+    fog = distance_fog(in.world_position);
 #endif
     color = vec4<f32>(shaded, color.a * light.a);
 

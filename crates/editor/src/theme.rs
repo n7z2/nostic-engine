@@ -64,6 +64,7 @@ pub mod shape {
     pub const PARTICLES: Color = Color::srgb(0.93, 0.67, 0.86);
     pub const SOUND_ZONE: Color = Color::srgb(0.3, 0.78, 0.67);
     pub const EFFECT_VOLUME: Color = PARTICLES;
+    pub const HEIGHT_FOG: Color = Color::srgb(0.72, 0.78, 0.88);
     pub const EMPTY: Color = Color::srgb(0.77, 0.53, 0.94);
     pub const CAMERA: Color = Color::srgb(0.85, 0.85, 0.9);
     pub const SOUND: Color = Color::srgb(0.3, 0.9, 1.0);

@@ -30,7 +30,7 @@ use crate::{
     bake::{clear_static, BakeCountdown, LightingBuild, StaticGeometry},
     look::{Look, MadeOf},
     particles::Particles,
-    render::{picture::PictureSettings, post_process_volume::PostProcessVolume, sky::{Clouds, Sky}, wind::Wind},
+    render::{picture::PictureSettings, post_process_volume::PostProcessVolume, sky::{Clouds, Sky}, wind::Wind, world_light::{NosAmbientLight, NosDirectionalLight, NosHeightFog}},
     demo::{checker_image, DemoFlicker, DemoOrbit},
     physics::{own_parts, CollisionReady, PhysicsProp},
     player::PlayerController,
@@ -81,11 +81,8 @@ pub struct Level {
 
 impl Level {
     pub fn empty(name: &str) -> Self {
-        Self {
-            name: name.into(),
-            environment: EnvironmentData::default(),
-            folders: Vec::new(),
-            objects: vec![LevelObjectData::new(
+        let mut objects = default_world_light();
+        objects.push(LevelObjectData::new(
                 "Ground",
                 Transform::IDENTITY,
                 ObjectKind::Primitive {
@@ -100,13 +97,24 @@ impl Level {
                     glow_brightness: 1.0,
                 },
             )
-            .with_static()],
-        }
+            .with_static());
+        Self { name: name.into(), environment: EnvironmentData::default(), folders: Vec::new(), objects }
     }
 
+    /// Reads a level file. One saved before the level's sun, ambient light and
+    /// fog were objects has them made into objects, first in its list
+    /// ([`EnvironmentData::old_world_light`]).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        ron::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::from_ron(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// [`Level::load`] from a level file's text.
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        let mut level: Level = ron::from_str(text).map_err(|e| e.to_string())?;
+        let old = level.environment.old_world_light();
+        level.objects.splice(0..0, old);
+        Ok(level)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -132,24 +140,38 @@ pub fn write_safely(path: &Path, text: &str) -> Result<(), String> {
     written.map_err(error)
 }
 
+/// Level Settings, as a level file has them. Its sun, ambient light and fog are
+/// objects ([`crate::render::world_light`]): files from before have them here,
+/// read and made into those objects as the level loads ([`Self::old_world_light`]),
+/// never written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentData {
-    pub ambient_color: [f32; 3],
-    pub ambient_intensity: f32,
-    pub sun_direction: [f32; 3],
-    pub sun_color: [f32; 3],
-    pub sun_intensity: f32,
-    /// Whether the sun casts shadows; on in older files, written only when off.
-    #[serde(default = "default_true", skip_serializing_if = "is_on")]
-    pub sun_shadows: bool,
-    /// How much its light shows in volumetric fog; not written at 1.
-    #[serde(default = "default_one", skip_serializing_if = "is_one")]
-    pub sun_fog_glow: f32,
-    pub fog_enabled: bool,
-    pub fog_color: [f32; 3],
-    pub fog_start: f32,
-    pub fog_end: f32,
+    // An older file's sun, ambient light and fog.
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub ambient_color: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub ambient_intensity: Option<f32>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub sun_direction: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub sun_color: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub sun_intensity: Option<f32>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub sun_shadows: Option<bool>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub sun_fog_glow: Option<f32>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub fog_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub fog_color: Option<[f32; 3]>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub fog_start: Option<f32>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub fog_end: Option<f32>,
+    #[serde(default = "usual_color_levels")]
     pub color_levels: f32,
+    #[serde(default = "default_true")]
     pub dither: bool,
     /// The level's own Lighting Method; none (and in older files) follows the
     /// project's.
@@ -168,8 +190,77 @@ pub struct EnvironmentData {
     // player's view, before roadmap item 16 part 5): skipped.
 }
 
-fn is_on(switch: &bool) -> bool {
-    *switch
+/// An older file's setting that's there, as it was written (without `Some`).
+fn some<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(read: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(read).map(Some)
+}
+
+fn usual_color_levels() -> f32 {
+    NosEnvironment::default().color_levels
+}
+
+impl EnvironmentData {
+    /// Puts these Level Settings into `env`, keeping the sun, ambient light and
+    /// fog its objects give it: an undo of a change to Level Settings.
+    pub fn put_into(&self, env: &mut NosEnvironment) {
+        let own = NosEnvironment::from(self);
+        let kept = env.clone();
+        *env = NosEnvironment { color_levels: own.color_levels, dither: own.dither, lighting_method: own.lighting_method, picture: own.picture, wind: own.wind, ..kept };
+    }
+
+    /// An older file's sun, ambient light and fog as the objects that give them
+    /// now, taken out of it: a Directional Light if its sun shone, an Ambient
+    /// Light if there was ambient light, a Height Fog if its fog was on (as
+    /// thick at every height, as it was), or at Strength 0 if it was off with a
+    /// colour (the background and the sky's haze). None from a file saved since.
+    pub fn old_world_light(&mut self) -> Vec<LevelObjectData> {
+        let old = std::mem::replace(self, Self { color_levels: self.color_levels, dither: self.dither, lighting_method: self.lighting_method, picture: self.picture, wind: self.wind, ..Self::from(&NosEnvironment::default()) });
+        let mut objects = Vec::new();
+        let (sun, ambient, fog) = (NosDirectionalLight::default(), NosAmbientLight::default(), NosHeightFog::default());
+        if old.sun_intensity.is_some_and(|i| i > 0.0) {
+            let light = NosDirectionalLight {
+                color: old.sun_color.unwrap_or(sun.color),
+                intensity: old.sun_intensity.unwrap_or(sun.intensity),
+                shadows: old.sun_shadows.unwrap_or(true),
+                fog_glow: old.sun_fog_glow.unwrap_or(1.0),
+            };
+            let along = old.sun_direction.map(Vec3::from_array).unwrap_or(NosEnvironment::default().sun_direction);
+            objects.push(LevelObjectData::new("Directional Light", sun_placed(along), ObjectKind::DirectionalLight(light)));
+        }
+        if old.ambient_intensity.is_some_and(|i| i > 0.0) {
+            let light = NosAmbientLight { color: old.ambient_color.unwrap_or(ambient.color), intensity: old.ambient_intensity.unwrap_or(ambient.intensity) };
+            objects.push(LevelObjectData::new("Ambient Light", Transform::from_xyz(1.0, 4.0, 0.0), ObjectKind::AmbientLight(light)));
+        }
+        // Its fog's colour was the background where there's no sky and what a Sky's
+        // haze fades to, with the fog off too: kept by a fog that hides nothing.
+        let background = old.fog_color.filter(|c| *c != [0.0; 3]);
+        if old.fog_enabled == Some(true) || background.is_some() {
+            let (start, end) = (old.fog_start.unwrap_or(fog.start), old.fog_end.unwrap_or(fog.end));
+            let strength = if old.fog_enabled == Some(true) { 1.0 } else { 0.0 };
+            let fog = NosHeightFog { color: old.fog_color.unwrap_or(fog.color), start, end, strength, ..fog };
+            objects.push(LevelObjectData::new("Height Fog", Transform::IDENTITY, ObjectKind::HeightFog(fog)));
+        }
+        objects
+    }
+}
+
+/// A Directional Light above the middle of the level, shining `along`.
+fn sun_placed(along: Vec3) -> Transform {
+    let along = along.try_normalize().unwrap_or(Vec3::NEG_Y);
+    // Turned and tilted only, never rolled, as one turns it by hand.
+    let (turn, tilt) = (f32::atan2(-along.x, -along.z), along.y.clamp(-1.0, 1.0).asin());
+    Transform::from_xyz(0.0, 4.0, 0.0).with_rotation(Quat::from_euler(EulerRot::YXZ, turn, tilt, 0.0))
+}
+
+/// What lights a new level: the engine's own sun, ambient light and fog, as
+/// Unreal's new levels have a Directional Light, Sky Light and Exponential
+/// Height Fog.
+pub fn default_world_light() -> Vec<LevelObjectData> {
+    vec![
+        LevelObjectData::new("Directional Light", sun_placed(NosEnvironment::default().sun_direction), ObjectKind::DirectionalLight(default())),
+        LevelObjectData::new("Ambient Light", Transform::from_xyz(1.0, 4.0, 0.0), ObjectKind::AmbientLight(default())),
+        LevelObjectData::new("Height Fog", Transform::IDENTITY, ObjectKind::HeightFog(default())),
+    ]
 }
 
 fn srgb3(c: Color) -> [f32; 3] {
@@ -182,19 +273,20 @@ fn from_srgb3(c: [f32; 3]) -> Color {
 }
 
 impl From<&NosEnvironment> for EnvironmentData {
+    /// Level Settings: the sun, ambient light and fog are the objects'.
     fn from(e: &NosEnvironment) -> Self {
         Self {
-            ambient_color: srgb3(e.ambient_color),
-            ambient_intensity: e.ambient_intensity,
-            sun_direction: e.sun_direction.to_array(),
-            sun_color: srgb3(e.sun_color),
-            sun_intensity: e.sun_intensity,
-            sun_shadows: e.sun_shadows,
-            sun_fog_glow: e.sun_fog_glow,
-            fog_enabled: e.fog_enabled,
-            fog_color: srgb3(e.fog_color),
-            fog_start: e.fog_start,
-            fog_end: e.fog_end,
+            ambient_color: None,
+            ambient_intensity: None,
+            sun_direction: None,
+            sun_color: None,
+            sun_intensity: None,
+            sun_shadows: None,
+            sun_fog_glow: None,
+            fog_enabled: None,
+            fog_color: None,
+            fog_start: None,
+            fog_end: None,
             color_levels: e.color_levels,
             dither: e.dither,
             lighting_method: e.lighting_method,
@@ -205,19 +297,26 @@ impl From<&NosEnvironment> for EnvironmentData {
 }
 
 impl From<&EnvironmentData> for NosEnvironment {
+    /// Without a sun, ambient light or fog until its objects give them
+    /// ([`crate::render::world_light`]), unless it still has an older file's.
     fn from(d: &EnvironmentData) -> Self {
+        let usual = NosEnvironment::default();
         Self {
-            ambient_color: from_srgb3(d.ambient_color),
-            ambient_intensity: d.ambient_intensity,
-            sun_direction: Vec3::from_array(d.sun_direction),
-            sun_color: from_srgb3(d.sun_color),
-            sun_intensity: d.sun_intensity,
-            sun_shadows: d.sun_shadows,
-            sun_fog_glow: clamp_fog_glow(d.sun_fog_glow),
-            fog_enabled: d.fog_enabled,
-            fog_color: from_srgb3(d.fog_color),
-            fog_start: d.fog_start,
-            fog_end: d.fog_end,
+            ambient_color: d.ambient_color.map_or(usual.ambient_color, from_srgb3),
+            ambient_intensity: d.ambient_intensity.unwrap_or(0.0),
+            sun_direction: d.sun_direction.map_or(usual.sun_direction, Vec3::from_array),
+            sun_color: d.sun_color.map_or(usual.sun_color, from_srgb3),
+            sun_intensity: d.sun_intensity.unwrap_or(0.0),
+            sun_shadows: d.sun_shadows.unwrap_or(true),
+            sun_fog_glow: clamp_fog_glow(d.sun_fog_glow.unwrap_or(1.0)),
+            fog_enabled: d.fog_enabled.unwrap_or(false),
+            fog_color: d.fog_color.map_or(Color::BLACK, from_srgb3),
+            fog_start: d.fog_start.unwrap_or(usual.fog_start),
+            fog_end: d.fog_end.unwrap_or(usual.fog_end),
+            fog_height: 0.0,
+            fog_thinning: 0.0,
+            fog_strength: 1.0,
+            fog_colour_from_sky: false,
             color_levels: d.color_levels,
             dither: d.dither,
             lighting_method: d.lighting_method,
@@ -617,6 +716,14 @@ pub enum ObjectKind {
         #[serde(default, skip_serializing_if = "LightGroups::is_default")]
         groups: LightGroups,
     },
+    /// The sun or moon, shining along the object's forward direction (-Z) on
+    /// the whole level; the first shown counts ([`crate::render::world_light`]).
+    DirectionalLight(NosDirectionalLight),
+    /// The light from all around, on the whole level; the first shown counts.
+    AmbientLight(NosAmbientLight),
+    /// The level's fog, thinning out above the object's height; the first shown
+    /// counts.
+    HeightFog(NosHeightFog),
     /// A TV; `video` is a path relative to `assets/` or `None` for the test pattern.
     /// With `camera`, it shows what the Camera object of that name sees instead.
     Tv {
@@ -1225,9 +1332,10 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
         ObjectKind::Mannequin => {
             build_mannequin(world, id, Color::srgb(0.6, 0.6, 0.65));
         }
-        // `render::sky`, `particles`, `sound::zone` and `render::post_process_volume` look at the kind.
+        // `render::sky`, `render::world_light`, `particles`, `sound::zone` and `render::post_process_volume` look at the kind.
         // `widget::world` builds its panel.
         ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
+        ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) | ObjectKind::HeightFog(_) => {}
     }
 
     let mut entity = world.entity_mut(id);
@@ -1491,13 +1599,16 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     let both_sounds =
         matches!((&current.kind, &data.kind), (ObjectKind::Sound(_), ObjectKind::Sound(_)));
     // Other systems follow changes of these: `look`, `render::sky`, `particles`,
-    // `render::post_process_volume`.
+    // `render::post_process_volume`, `render::world_light`.
     let follows = matches!(
         (&current.kind, &data.kind),
         (ObjectKind::Primitive { .. }, ObjectKind::Primitive { .. })
             | (ObjectKind::SoundZone(_), ObjectKind::SoundZone(_))
             | (ObjectKind::PostProcessVolume(_), ObjectKind::PostProcessVolume(_))
             | (ObjectKind::Sky(_), ObjectKind::Sky(_))
+            | (ObjectKind::DirectionalLight(_), ObjectKind::DirectionalLight(_))
+            | (ObjectKind::AmbientLight(_), ObjectKind::AmbientLight(_))
+            | (ObjectKind::HeightFog(_), ObjectKind::HeightFog(_))
             | (ObjectKind::Clouds(_), ObjectKind::Clouds(_))
             | (ObjectKind::Particles(_), ObjectKind::Particles(_))
             | (ObjectKind::Camera(_), ObjectKind::Camera(_))
@@ -1776,9 +1887,12 @@ mod tests {
         std::fs::write(&path, old).unwrap();
         let level = Level::load(&path);
         let _ = std::fs::remove_file(&path);
-        let level = level.unwrap();
-        assert_eq!(level.environment.ambient_intensity, 0.5);
+        let mut level = level.unwrap();
+        assert_eq!(crate::render::world_light::environment_of(&level).ambient_intensity, 0.5);
         assert!(level.environment.dither);
+        // Its sun and ambient light, made into objects first in the list.
+        let names: Vec<_> = level.objects.drain(..2).map(|o| o.name).collect();
+        assert_eq!(names, ["Directional Light", "Ambient Light"]);
         let panel = crate::widget::PlacedWidget { lines: 120, ..default() };
         assert_eq!(level.objects[0].kind, ObjectKind::Panel(panel));
         assert_eq!(level.objects[0].transform.translation, [1.0, 0.0, 0.0]);
@@ -2027,34 +2141,77 @@ mod tests {
     }
 
     #[test]
-    fn a_level_keeps_its_own_lighting_method_and_sun() {
+    fn a_level_keeps_its_own_lighting_method_and_picture() {
         // Written before levels had one: the project's.
-        let old = "(ambient_color: (0.4, 0.4, 0.4), ambient_intensity: 0.0, sun_direction: (0.0, -1.0, 0.0), \
-                   sun_color: (1.0, 1.0, 1.0), sun_intensity: 0.0, fog_enabled: true, fog_color: (0.0, 0.0, 0.0), \
-                   fog_start: 5.0, fog_end: 20.0, color_levels: 31.0, dither: true)";
+        let old = "(color_levels: 31.0, dither: true)";
         let data: EnvironmentData = ron::from_str(old).unwrap();
         assert_eq!(data.lighting_method, None);
         assert!(!ron::to_string(&data).unwrap().contains("lighting_method"), "not written when it follows the project");
-
-        // The sun's shadows, the same way.
-        assert!(data.sun_shadows);
-        assert!(!ron::to_string(&data).unwrap().contains("sun_shadows"), "not written when on");
-
-        assert_eq!(data.sun_fog_glow, 1.0);
-        assert!(!ron::to_string(&data).unwrap().contains("sun_fog_glow"), "not written at 1");
 
         // Its picture's settings, each only when set.
         assert!(data.picture.is_empty() && !ron::to_string(&data).unwrap().contains("picture"), "not written when nothing is set");
 
         let picture = PictureSettings { exposure: Some(0.5), ..default() };
-        let own = EnvironmentData { lighting_method: Some(LightingMethod::PerPixel), sun_shadows: false, sun_fog_glow: 4.0, picture, ..data };
+        let own = EnvironmentData { lighting_method: Some(LightingMethod::PerPixel), picture, ..data };
         assert!(ron::to_string(&own).unwrap().contains("picture:(exposure:Some(0.5))"));
         let env = NosEnvironment::from(&own);
         assert_eq!(env.picture, picture);
         assert_eq!(env.lighting_method, Some(LightingMethod::PerPixel));
-        assert!(!env.sun_shadows && env.sun_fog_glow == 4.0);
+        assert_eq!((env.sun_intensity, env.ambient_intensity, env.fog_enabled), (0.0, 0.0, false), "no sun, ambient light or fog of its own");
         let text = ron::to_string(&EnvironmentData::from(&env)).unwrap();
         assert_eq!(ron::from_str::<EnvironmentData>(&text).unwrap(), own, "{text}");
+        assert!(!text.contains("sun") && !text.contains("ambient") && !text.contains("fog"), "the objects': {text}");
+    }
+
+    /// A file from before the sun, ambient light and fog were objects: they're
+    /// made into them, first in the list, and saved as objects from then on.
+    #[test]
+    fn an_older_levels_sun_ambient_light_and_fog_become_objects() {
+        use crate::render::world_light::environment_of;
+        let old = "(name: \"Old\", environment: (ambient_color: (0.4, 0.5, 0.6), ambient_intensity: 0.2, \
+                   sun_direction: (0.0, -1.0, 0.0), sun_color: (1.0, 0.5, 0.25), sun_intensity: 2.0, sun_shadows: false, \
+                   sun_fog_glow: 4.0, fog_enabled: true, fog_color: (0.1, 0.2, 0.3), fog_start: 5.0, fog_end: 20.0, \
+                   color_levels: 15.0, dither: false), objects: [(name: \"Box\", transform: (translation: (0.0, 0.0, 0.0), \
+                   rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)), kind: Empty)])";
+        let level = Level::from_ron(old).unwrap();
+        let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["Directional Light", "Ambient Light", "Height Fog", "Box"]);
+        let ObjectKind::DirectionalLight(sun) = level.objects[0].kind else { panic!() };
+        assert_eq!(sun, NosDirectionalLight { color: [1.0, 0.5, 0.25], intensity: 2.0, shadows: false, fog_glow: 4.0 });
+        let ObjectKind::HeightFog(fog) = level.objects[2].kind else { panic!() };
+        assert_eq!((fog.color, fog.start, fog.end, fog.thinning, fog.strength), ([0.1, 0.2, 0.3], 5.0, 20.0, 0.0, 1.0), "as it was");
+        let env = environment_of(&level);
+        assert!(env.sun_direction.distance(Vec3::NEG_Y) < 1e-5, "from where it shone: {}", env.sun_direction);
+        assert_eq!((env.sun_intensity, env.sun_shadows, env.sun_fog_glow, env.ambient_intensity), (2.0, false, 4.0, 0.2));
+        assert_eq!((env.fog_enabled, env.fog_start, env.fog_end, env.color_levels, env.dither), (true, 5.0, 20.0, 15.0, false));
+        let text = ron::to_string(&level).unwrap();
+        assert!(!text.contains("sun_intensity") && text.contains("DirectionalLight"), "{text}");
+        assert_eq!(Level::from_ron(&text).unwrap().objects.len(), 4, "made once");
+
+        // A sun that gave no light, no ambient light and fog off: its fog's colour
+        // still the background (and a Sky's haze), kept by a fog that hides nothing.
+        let dark = old.replace("sun_intensity: 2.0", "sun_intensity: 0.0").replace("ambient_intensity: 0.2", "ambient_intensity: 0.0");
+        let dark = dark.replace("fog_enabled: true", "fog_enabled: false");
+        let level = Level::from_ron(&dark).unwrap();
+        let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["Height Fog", "Box"]);
+        let ObjectKind::HeightFog(fog) = level.objects[0].kind else { panic!() };
+        assert_eq!((fog.color, fog.strength), ([0.1, 0.2, 0.3], 0.0));
+        let env = environment_of(&level);
+        assert_eq!(env.fog_color.to_srgba().to_f32_array_no_alpha().map(|c| (c * 100.0).round()), [10.0, 20.0, 30.0], "the background");
+        assert!(!crate::render::fog_shown(&env, None, None), "no fog drawn");
+        // Black too: nothing made.
+        let level = Level::from_ron(&dark.replace("fog_color: (0.1, 0.2, 0.3)", "fog_color: (0.0, 0.0, 0.0)")).unwrap();
+        assert_eq!(level.objects.len(), 1);
+        // A new level has the engine's own.
+        let new = Level::empty("New");
+        let kinds = new.objects.iter().take(3).map(|o| std::mem::discriminant(&o.kind)).collect::<Vec<_>>();
+        let lights = [ObjectKind::DirectionalLight(default()), ObjectKind::AmbientLight(default()), ObjectKind::HeightFog(default())];
+        assert_eq!(kinds, lights.iter().map(std::mem::discriminant).collect::<Vec<_>>());
+        let env = environment_of(&new);
+        let usual = NosEnvironment::default();
+        assert!(env.sun_direction.distance(usual.sun_direction.normalize()) < 1e-5);
+        assert_eq!((env.sun_intensity, env.ambient_intensity, env.fog_end), (usual.sun_intensity, usual.ambient_intensity, usual.fog_end));
     }
 
     #[test]

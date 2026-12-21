@@ -1,16 +1,16 @@
-//! The sky, its sun and the wind from game code: the time of day
-//! ([`crate::render::time_of_day`]), whether the sun casts shadows and how much
-//! it shows in fog, how hard the wind blows and where to
-//! ([`crate::render::wind`]), until play stops. Like Unreal's directional light turned from code with the sky
-//! following it. How fast time goes by is the game's: it sets the time as
-//! often as it wants (rule 13).
+//! The sky and the wind from game code: the time of day
+//! ([`crate::render::time_of_day`]), how hard the wind blows and where to
+//! ([`crate::render::wind`]), until play stops. Like Unreal's directional light
+//! turned from code with the sky following it. How fast time goes by is the
+//! game's: it sets the time as often as it wants (rule 13). The sun itself is
+//! the level's Directional Light, changed with the `light` functions.
 
 use bevy::prelude::*;
 
 use super::{group::SkyGroup, StopSet};
 use crate::{
     level::{LevelObject, ObjectKind},
-    render::{clamp_fog_glow, sky::Sky, time_of_day::{time_of, within_a_day}, wind::{clamp_wind, Wind}, NosEnvironment},
+    render::{sky::Sky, time_of_day::{time_of, within_a_day}, wind::{clamp_wind, Wind}, NosEnvironment},
     EngineMode,
 };
 
@@ -18,27 +18,24 @@ pub(super) fn build(app: &mut App) {
     app.add_systems(OnExit(EngineMode::Playing), put_back.in_set(StopSet::Cleanup));
 }
 
-/// Level Settings' Sun shadows, Sun fog glow and Wind as they were before game
-/// code changed one. Taken away with the level it belongs to (`level::replace_level`).
+/// Level Settings' Wind as it was before game code changed it. Taken away with
+/// the level it belongs to (`level::replace_level`).
 #[derive(Resource)]
 pub(crate) struct BeforeGame {
-    sun_shadows: bool,
-    sun_fog_glow: f32,
     wind: Wind,
 }
 
 /// The skies' time goes back with their objects (`restore_level`).
 fn put_back(mut commands: Commands, before: Option<Res<BeforeGame>>, mut env: ResMut<NosEnvironment>) {
     if let Some(before) = before {
-        (env.sun_shadows, env.sun_fog_glow, env.wind) = (before.sun_shadows, before.sun_fog_glow, before.wind);
+        env.wind = before.wind;
         commands.remove_resource::<BeforeGame>();
     }
 }
 
-/// The level's light and wind, to change its sun or wind until play stops.
+/// The level's settings, to change its wind until play stops.
 fn change(world: &mut World) -> Mut<'_, NosEnvironment> {
-    let env = world.resource::<NosEnvironment>();
-    let before = BeforeGame { sun_shadows: env.sun_shadows, sun_fog_glow: env.sun_fog_glow, wind: env.wind };
+    let before = BeforeGame { wind: world.resource::<NosEnvironment>().wind };
     if !world.contains_resource::<BeforeGame>() {
         world.insert_resource(before);
     }
@@ -91,43 +88,6 @@ impl SkyGroup<'_, '_> {
             hidden = hidden.or(Some(sky));
         }
         hidden.and_then(time_of)
-    }
-
-    /// Whether things cast shadows in the sun's (or moon's) light, until play
-    /// stops: Level Settings' Sun shadows, on unless the level says otherwise.
-    /// Lit per pixel they're drawn in real time; lit per vertex, the shadows
-    /// baked into static objects stay as baked and moving objects follow.
-    /// Unreal: `ULightComponent::SetCastShadows` on the directional light.
-    pub fn set_sun_shadows(self, on: bool) {
-        let world = &mut *self.ctx.ecs;
-        if world.resource::<NosEnvironment>().sun_shadows != on {
-            change(world).sun_shadows = on;
-        }
-    }
-
-    /// Unreal: `ULightComponent::CastShadows` of the directional light.
-    pub fn sun_shadows(self) -> bool {
-        self.ctx.ecs.resource::<NosEnvironment>().sun_shadows
-    }
-
-    /// How much the sun's (or moon's) light shows in volumetric fog, as a share
-    /// of what it'd be (0 for none, 1 as it is, at most 100), until play stops:
-    /// Level Settings' Sun fog glow. Stronger shafts through a window without
-    /// lighting the level more. Counts when lit per pixel, where there is such
-    /// fog. Unreal: `ULightComponent::SetVolumetricScatteringIntensity` on the
-    /// directional light.
-    pub fn set_sun_fog_glow(self, share: f32) {
-        let share = clamp_fog_glow(share);
-        let world = &mut *self.ctx.ecs;
-        if world.resource::<NosEnvironment>().sun_fog_glow != share {
-            change(world).sun_fog_glow = share;
-        }
-    }
-
-    /// Unreal: `ULightComponent::VolumetricScatteringIntensity` of the
-    /// directional light.
-    pub fn sun_fog_glow(self) -> f32 {
-        self.ctx.ecs.resource::<NosEnvironment>().sun_fog_glow
     }
 
     /// How hard the wind blows, 0 (still air) to 10, until play stops: Level
@@ -218,27 +178,8 @@ mod tests {
     }
 
     #[test]
-    fn the_suns_shadows_and_fog_glow_are_changed_and_put_back_on_stop() {
-        let mut app = test_app(60.0);
+    fn the_wind_is_changed_and_put_back_on_stop() {
         let thing = LevelObjectData::new("Thing", Transform::IDENTITY, ObjectKind::Empty);
-        let id = spawn_object(app.world_mut(), &thing);
-        run(&mut app, 0.1);
-        let mut ctx = ActorContext { ecs: app.world_mut(), entity: id };
-        assert!(ctx.sky().sun_shadows());
-        ctx.sky().set_sun_shadows(false);
-        ctx.sky().set_sun_shadows(true);
-        ctx.sky().set_sun_shadows(false);
-        assert!(!ctx.sky().sun_shadows());
-        assert_eq!(ctx.sky().sun_fog_glow(), 1.0);
-        for (set, kept) in [(6.0, 6.0), (-1.0, 0.0), (f32::NAN, 0.0), (1000.0, 100.0)] {
-            ctx.sky().set_sun_fog_glow(set);
-            assert_eq!(ctx.sky().sun_fog_glow(), kept, "{set}");
-        }
-        stop(&mut app);
-        let env = app.world().resource::<NosEnvironment>();
-        assert!(env.sun_shadows && env.sun_fog_glow == 1.0, "as the level says");
-
-        // So is the wind.
         let mut app = test_app(60.0);
         let id = spawn_object(app.world_mut(), &thing);
         let level = Wind { strength: 0.5, direction: 180.0 };
@@ -262,13 +203,13 @@ mod tests {
         let mut app = test_app(60.0);
         let id = spawn_object(app.world_mut(), &thing);
         run(&mut app, 0.1);
-        ActorContext { ecs: app.world_mut(), entity: id }.sky().set_sun_shadows(false);
+        ActorContext { ecs: app.world_mut(), entity: id }.sky().set_wind_strength(4.0);
         let mut next = crate::level::Level::empty("Next");
-        next.environment.sun_shadows = false;
+        next.environment.wind.strength = 2.0;
         app.init_resource::<crate::level::CurrentLevel>();
         app.init_resource::<crate::bake::BakeCountdown>();
         replace_level(app.world_mut(), &next);
         stop(&mut app);
-        assert!(!app.world().resource::<NosEnvironment>().sun_shadows);
+        assert_eq!(app.world().resource::<NosEnvironment>().wind.strength, 2.0);
     }
 }

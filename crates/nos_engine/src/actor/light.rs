@@ -2,7 +2,11 @@
 //! of every light (placed in the level or added) changed while playing, like
 //! Unreal's `USpotLightComponent` added to an actor and `ULightComponent`'s
 //! setters. A flashlight, a lamp that flickers, a room's lights going out are
-//! built from these (rule 13). Guide: `docs/manual/ActorContext.md`, "light".
+//! built from these (rule 13). The level's Directional Light and Ambient Light
+//! are lights too: switched, made brighter or another colour the same way, and
+//! the Directional Light's shadows and fog glow (Unreal: the same
+//! `ULightComponent` setters on a directional or sky light). Guide:
+//! `docs/manual/ActorContext.md`, "light".
 
 use bevy::prelude::*;
 
@@ -13,6 +17,7 @@ use crate::{
         clamp_bounce, clamp_bulb_size, clamp_fade_curve, clamp_fog_glow, clamp_shadow_offset, clamp_shadow_offset_on_slopes, clamp_shine, clamp_warmth, LightGroups, LightHidden,
         NosPointLight, NosSpotLight, MOST_TUBE_LENGTH, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES,
     },
+    level::{LevelObject, ObjectKind},
     EngineMode,
 };
 
@@ -47,7 +52,34 @@ enum AnyLight<'a> {
 
 /// Whether `of` is a light, placed or added by game code.
 pub(super) fn is_light(world: &World, of: Entity) -> bool {
-    world.get::<NosSpotLight>(of).is_some() || world.get::<NosPointLight>(of).is_some()
+    world.get::<NosSpotLight>(of).is_some() || world.get::<NosPointLight>(of).is_some() || is_world_light(world, of)
+}
+
+/// Whether `of` is a Directional Light or an Ambient Light: their settings are
+/// in their object's kind ([`crate::render::world_light`]), put back as play
+/// stops with the object.
+fn is_world_light(world: &World, of: Entity) -> bool {
+    world.get::<LevelObject>(of).is_some_and(|o| matches!(o.0, ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_)))
+}
+
+/// Changes a Directional or Ambient Light's settings with `change`, the object
+/// marked changed only if they are. False if `of` isn't one.
+fn change_world_light(world: &mut World, of: Entity, change: impl FnOnce(&mut ObjectKind)) -> bool {
+    if !is_world_light(world, of) {
+        return false;
+    }
+    let mut object = world.get_mut::<LevelObject>(of).expect("a world light");
+    let mut kind = object.0.clone();
+    change(&mut kind);
+    if kind != object.0 {
+        object.0 = kind;
+    }
+    true
+}
+
+/// What `read` says of a Directional or Ambient Light; `None` if `of` isn't one.
+fn read_world_light<R>(world: &World, of: Entity, read: impl FnOnce(&ObjectKind) -> R) -> Option<R> {
+    is_world_light(world, of).then(|| read(&world.get::<LevelObject>(of).expect("a world light").0))
 }
 
 /// [`LightGroup::set_visible`], for the engine's own events (`turn_on`,
@@ -71,6 +103,13 @@ pub(super) fn is_on(world: &World, of: Entity) -> bool {
 }
 
 impl LightGroup<'_, '_> {
+    /// `of` if it's a Directional Light; an Ambient Light, which shines from
+    /// nowhere, isn't.
+    fn sun(&self, of: Entity) -> Option<Entity> {
+        let object = self.ctx.ecs.get::<LevelObject>(of)?;
+        matches!(object.0, ObjectKind::DirectionalLight(_)).then_some(of)
+    }
+
     fn with<R>(self, of: Entity, f: impl FnOnce(AnyLight) -> R) -> Option<R> {
         let mut entity = self.ctx.ecs.get_entity_mut(of).ok()?;
         if entity.contains::<NosSpotLight>() {
@@ -87,19 +126,21 @@ impl LightGroup<'_, '_> {
     /// lit per vertex and many. False if `of` is gone or already a light.
     /// Unreal: `AActor::AddComponentByClass` with a `USpotLightComponent`.
     pub fn add_spot_light(self, of: Entity) -> bool {
+        if is_light(self.ctx.ecs, of) {
+            return false;
+        }
         let Ok(mut entity) = self.ctx.ecs.get_entity_mut(of) else {
             return false;
         };
-        if entity.contains::<NosSpotLight>() || entity.contains::<NosPointLight>() {
-            return false;
-        }
         entity.insert((NosSpotLight::default(), SpotLightFromPlay));
         true
     }
 
     /// Switches a light off (`false`) or on again, keeping its settings, until
-    /// play stops. A baked light's light stays in the walls. False if `of`
-    /// isn't a light. Unreal: `USceneComponent::SetVisibility` on the light.
+    /// play stops: a lamp, a Directional Light (the next shown one, if any,
+    /// shines instead) or an Ambient Light. A baked light's light stays in the
+    /// walls. False if `of` isn't a light. Unreal: `USceneComponent::SetVisibility`
+    /// on the light.
     pub fn set_visible(self, of: Entity, visible: bool) -> bool {
         turn_on(self.ctx.ecs, of, visible)
     }
@@ -111,10 +152,19 @@ impl LightGroup<'_, '_> {
     }
 
     /// How bright it is (0 or more), until play stops; a light that flickers
-    /// flickers around it. False if `of` isn't a light. Unreal:
-    /// `ULightComponent::SetIntensity`.
+    /// flickers around it. A Directional Light's or Ambient Light's too: the
+    /// sun's or the light from all around, on the whole level (lit per vertex,
+    /// what's baked into static objects stays). False if `of` isn't a light.
+    /// Unreal: `ULightComponent::SetIntensity`, `USkyLightComponent::SetIntensity`.
     pub fn set_intensity(self, of: Entity, intensity: f32) -> bool {
         let intensity = intensity.max(0.0);
+        if change_world_light(self.ctx.ecs, of, |kind| match kind {
+            ObjectKind::DirectionalLight(l) => l.intensity = intensity,
+            ObjectKind::AmbientLight(l) => l.intensity = intensity,
+            _ => {}
+        }) {
+            return true;
+        }
         if let Some(mut flicker) = self.ctx.ecs.get_mut::<DemoFlicker>(of) {
             flicker.base_intensity = intensity;
         }
@@ -131,6 +181,14 @@ impl LightGroup<'_, '_> {
         if let Some(flicker) = self.ctx.ecs.get::<DemoFlicker>(of) {
             return flicker.base_intensity;
         }
+        let world = read_world_light(self.ctx.ecs, of, |kind| match kind {
+            ObjectKind::DirectionalLight(l) => l.intensity,
+            ObjectKind::AmbientLight(l) => l.intensity,
+            _ => 0.0,
+        });
+        if let Some(intensity) = world {
+            return intensity;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(l) => l.intensity,
             AnyLight::Spot(l) => l.intensity,
@@ -138,10 +196,20 @@ impl LightGroup<'_, '_> {
         .unwrap_or(0.0)
     }
 
-    /// Its colour (alpha left out), until play stops. False if `of` isn't a
-    /// light. Unreal: `ULightComponent::SetLightColor`.
+    /// Its colour (alpha left out), until play stops; a Directional Light's or
+    /// Ambient Light's too. False if `of` isn't a light. Unreal:
+    /// `ULightComponent::SetLightColor`.
     pub fn set_colour(self, of: Entity, colour: Color) -> bool {
         let colour = colour.with_alpha(1.0);
+        let srgb = colour.to_srgba();
+        let srgb = [srgb.red, srgb.green, srgb.blue];
+        if change_world_light(self.ctx.ecs, of, |kind| match kind {
+            ObjectKind::DirectionalLight(l) => l.color = srgb,
+            ObjectKind::AmbientLight(l) => l.color = srgb,
+            _ => {}
+        }) {
+            return true;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.color = colour,
             AnyLight::Spot(mut l) => l.color = colour,
@@ -151,6 +219,14 @@ impl LightGroup<'_, '_> {
 
     /// Transparent black if it isn't a light. Unreal: `ULightComponent::GetLightColor`.
     pub fn colour(self, of: Entity) -> Color {
+        let world = read_world_light(self.ctx.ecs, of, |kind| match kind {
+            ObjectKind::DirectionalLight(l) => Color::srgb_from_array(l.color),
+            ObjectKind::AmbientLight(l) => Color::srgb_from_array(l.color),
+            _ => Color::NONE,
+        });
+        if let Some(colour) = world {
+            return colour;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(l) => l.color,
             AnyLight::Spot(l) => l.color,
@@ -213,9 +289,17 @@ impl LightGroup<'_, '_> {
     /// Lit per pixel they're drawn in real time, as the project's Shadow
     /// Quality says (a tube light's from its middle); lit per vertex, a baked light's
     /// shadows stay in the walls as they were baked and dynamic lights cast
-    /// none. False if `of` isn't a light. Unreal:
-    /// `ULightComponent::SetCastShadows`.
+    /// none. A Directional Light's too (lit per vertex, moving objects follow);
+    /// not an Ambient Light's, which has none. False if `of` isn't a light that
+    /// can cast them. Unreal: `ULightComponent::SetCastShadows`.
     pub fn set_cast_shadows(self, of: Entity, on: bool) -> bool {
+        if let Some(sun) = self.sun(of) {
+            return change_world_light(self.ctx.ecs, sun, |kind| {
+                if let ObjectKind::DirectionalLight(l) = kind {
+                    l.shadows = on;
+                }
+            });
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.shadows = on,
             AnyLight::Spot(mut l) => l.shadows = on,
@@ -225,6 +309,9 @@ impl LightGroup<'_, '_> {
 
     /// False if it isn't a light. Unreal: `ULightComponent::CastShadows`.
     pub fn casts_shadows(self, of: Entity) -> bool {
+        if let Some(shadows) = read_world_light(self.ctx.ecs, of, |kind| matches!(kind, ObjectKind::DirectionalLight(l) if l.shadows)) {
+            return shadows;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(l) => l.shadows,
             AnyLight::Spot(l) => l.shadows,
@@ -235,10 +322,19 @@ impl LightGroup<'_, '_> {
     /// How much its light shows in volumetric fog, as a share of what it'd be (0
     /// for none, 1 as it is, at most 100), until play stops: a stronger shaft or
     /// glow without lighting the room more. Counts when lit per pixel, where
-    /// there is such fog. False if `of` isn't a light. Unreal:
+    /// there is such fog. A Directional Light's too: stronger shafts through a
+    /// window without lighting the level more. False if `of` isn't a light
+    /// shining from somewhere (an Ambient Light isn't). Unreal:
     /// `ULightComponent::SetVolumetricScatteringIntensity`.
     pub fn set_fog_glow(self, of: Entity, share: f32) -> bool {
         let share = clamp_fog_glow(share);
+        if let Some(sun) = self.sun(of) {
+            return change_world_light(self.ctx.ecs, sun, |kind| {
+                if let ObjectKind::DirectionalLight(l) = kind {
+                    l.fog_glow = share;
+                }
+            });
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.fog_glow = share,
             AnyLight::Spot(mut l) => l.fog_glow = share,
@@ -249,6 +345,9 @@ impl LightGroup<'_, '_> {
     /// 0 if it isn't a light. Unreal:
     /// `ULightComponent::VolumetricScatteringIntensity`.
     pub fn fog_glow(self, of: Entity) -> f32 {
+        if let Some(share) = read_world_light(self.ctx.ecs, of, |kind| if let ObjectKind::DirectionalLight(l) = kind { l.fog_glow } else { 0.0 }) {
+            return share;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(l) => l.fog_glow,
             AnyLight::Spot(l) => l.fog_glow,
@@ -565,6 +664,41 @@ mod tests {
     fn spot_query(app: &mut App) -> Vec<Entity> {
         let mut query = app.world_mut().query_filtered::<Entity, With<NosSpotLight>>();
         query.iter(app.world()).collect()
+    }
+
+    /// The level's sun and ambient light answer the light functions that fit
+    /// them, and are as placed again when play stops.
+    #[test]
+    fn the_sun_and_the_ambient_light_are_lights_until_play_stops() {
+        use crate::render::world_light::{NosAmbientLight, NosDirectionalLight};
+        let mut app = test_app(60.0);
+        let sun = spawn_object(app.world_mut(), &LevelObjectData::new("Sun", Transform::IDENTITY, ObjectKind::DirectionalLight(NosDirectionalLight::default())));
+        let ambient = spawn_object(app.world_mut(), &LevelObjectData::new("Sky", Transform::IDENTITY, ObjectKind::AmbientLight(NosAmbientLight::default())));
+        run(&mut app, 0.1);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: sun };
+        assert!(ctx.light().is_visible(sun) && ctx.light().is_visible(ambient));
+        assert_eq!((ctx.light().intensity(sun), ctx.light().intensity(ambient)), (0.9, 0.35));
+        assert!(ctx.light().set_intensity(sun, 4.0) && ctx.light().set_intensity(ambient, -1.0));
+        assert_eq!((ctx.light().intensity(sun), ctx.light().intensity(ambient)), (4.0, 0.0));
+        assert!(ctx.light().set_colour(ambient, Color::srgba(0.0, 0.5, 1.0, 0.2)));
+        assert_eq!(ctx.light().colour(ambient), Color::srgb(0.0, 0.5, 1.0));
+        assert!(ctx.light().casts_shadows(sun) && !ctx.light().casts_shadows(ambient));
+        assert!(ctx.light().set_cast_shadows(sun, false) && !ctx.light().casts_shadows(sun));
+        assert!(!ctx.light().set_cast_shadows(ambient, true), "it has no shadows");
+        assert!(ctx.light().set_fog_glow(sun, 500.0) && !ctx.light().set_fog_glow(ambient, 2.0));
+        assert_eq!((ctx.light().fog_glow(sun), ctx.light().fog_glow(ambient)), (100.0, 0.0));
+        assert!(!ctx.light().set_range(sun, 5.0) && ctx.light().range(sun) == 0.0, "nothing a lamp has alone");
+        assert!(!ctx.light().add_spot_light(sun), "it's a light already");
+        assert!(ctx.light().set_visible(sun, false) && !ctx.light().is_visible(sun));
+        let ObjectKind::DirectionalLight(now) = &app.world().get::<LevelObject>(sun).unwrap().0 else { panic!() };
+        assert_eq!((now.intensity, now.shadows, now.fog_glow), (4.0, false, 100.0), "in its object, which the level's light follows");
+
+        stop(&mut app);
+        let ObjectKind::DirectionalLight(back) = &app.world().get::<LevelObject>(sun).unwrap().0 else { panic!() };
+        assert_eq!(*back, NosDirectionalLight::default(), "as placed");
+        let ObjectKind::AmbientLight(back) = &app.world().get::<LevelObject>(ambient).unwrap().0 else { panic!() };
+        assert_eq!(*back, NosAmbientLight::default());
+        assert!(app.world().get::<LightHidden>(sun).is_none(), "shown again");
     }
 
     #[test]

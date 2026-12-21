@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     clamp_bulb_size, clamp_shadow_offset, clamp_shadow_offset_on_slopes,
     draw_mode::{DrawMode, ShowFlags},
-    fog_shown,
+    fog_wall,
     time_of_day::EnvironmentNow,
     LightHidden, NosEnvironment, NosMaterial, NosPointLight, NosSpotLight, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET,
     SPOT_SHADOW_OFFSET_ON_SLOPES,
@@ -655,7 +655,7 @@ fn light_per_pixel(
         };
         (light, sun_transform(env.sun_direction))
     });
-    let cascades = sun_cascades(quality, fog_shown(&env, draw.as_deref(), show.as_deref()).then_some(env.fog_end));
+    let cascades = sun_cascades(quality, fog_wall(&env, draw.as_deref(), show.as_deref()));
     let mut have = suns.iter_mut();
     match (have.next(), sun) {
         (Some((_, mut light, mut transform, mut now)), Some((wanted, place))) => {

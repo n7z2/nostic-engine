@@ -78,7 +78,7 @@ pub struct Sky {
     pub disc_height: f32,
     /// Degrees around; 0 is towards -Z.
     pub disc_direction: f32,
-    /// How much of the level's fog covers the horizon.
+    /// How much of the level's fog covers the horizon; none without a Height Fog.
     pub haze: f32,
     /// Flashes per minute.
     pub lightning: f32,
@@ -308,7 +308,9 @@ fn build_uniform(
         ground: color(sky.ground).extend(0.0),
         disc_dir: sky.disc_dir().extend(if sky.disc_size > 0.0 { size } else { 2.0 }),
         disc_color: color(sky.disc_color).extend(sky.disc_glow.clamp(0.0, 1.0)),
-        haze: fog.extend(sky.haze.clamp(0.0, 1.0)),
+        // Only with a Height Fog in the level (shown, even at no strength): without
+        // one there's no fog's colour to cover the horizon with.
+        haze: fog.extend(if env.fog_enabled { sky.haze.clamp(0.0, 1.0) } else { 0.0 }),
         extra: Vec4::new(
             sky.stars.clamp(0.0, 1.0),
             lightning(time, sky.lightning),
@@ -426,6 +428,19 @@ mod tests {
         assert!((60..600).contains(&bright), "{bright}");
         assert!(frames.clone().all(|b| (0.0..=1.0).contains(&b)));
         assert_eq!(lightning(5.0, 0.0), 0.0);
+    }
+
+    /// The horizon fades to the Height Fog's colour, there even when it draws no
+    /// fog; with none there's nothing to fade to, not black.
+    #[test]
+    fn the_horizon_fades_to_the_fog_only_with_a_height_fog() {
+        let sky = Sky { haze: 0.4, ..Sky::night() };
+        let mut env = NosEnvironment { fog_enabled: true, fog_strength: 0.0, fog_color: Color::srgb(0.7, 0.8, 0.88), ..default() };
+        let haze = build_uniform(Some(&sky), None, &env, None, 0.0).haze;
+        assert_eq!(haze.w, 0.4);
+        assert!(haze.truncate().distance(linear_rgb(env.fog_color)) < 1e-6);
+        (env.fog_enabled, env.fog_color) = (false, Color::BLACK);
+        assert_eq!(build_uniform(Some(&sky), None, &env, None, 0.0).haze.w, 0.0, "no dark band");
     }
 
     #[test]

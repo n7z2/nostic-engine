@@ -434,6 +434,9 @@ pub(crate) mod tests {
             match &mut data.kind {
                 ObjectKind::Primitive { color, .. } => *color = [0.1, 0.2, 0.3, 1.0],
                 ObjectKind::PointLight { intensity, .. } | ObjectKind::SpotLight { intensity, .. } => *intensity += 1.0,
+                ObjectKind::DirectionalLight(sun) => sun.intensity += 1.0,
+                ObjectKind::AmbientLight(ambient) => ambient.intensity += 1.0,
+                ObjectKind::HeightFog(fog) => fog.end += 1.0,
                 ObjectKind::Tv { video, .. } => *video = Some("Videos/other.mp4".into()),
                 ObjectKind::Sound(sound) => sound.volume *= 0.5,
                 _ => {}
@@ -443,13 +446,20 @@ pub(crate) mod tests {
             changed.push(data);
         }
         app.update();
-        // Every second one is kept.
+        // Every second one is kept, as it is then: the Player has fallen a little
+        // in that frame.
+        let now: Vec<_> = objects.iter().map(|id| of(&app, *id)).collect();
+        for (now, changed) in now.iter().zip(&changed) {
+            if changed.kind != ObjectKind::Player {
+                assert_eq!(now, changed);
+            }
+        }
         let kept: Vec<Entity> = objects.iter().copied().step_by(2).collect();
         keep(app.world_mut(), &kept);
         stop(&mut app);
         app.update();
         for (i, id) in objects.iter().enumerate() {
-            let expected = if i % 2 == 0 { &changed[i] } else { &before[i] };
+            let expected = if i % 2 == 0 { &now[i] } else { &before[i] };
             assert_eq!(of(&app, *id), *expected);
         }
         undo_or_redo(&mut app, MenuCommand::Undo);
@@ -765,8 +775,9 @@ pub(crate) mod tests {
     fn a_colour_being_picked_as_play_stops_goes() {
         let mut app = editor_with_panels("Lamp");
         let before = level_before(&mut app);
-        for swatch in ["light_colour", "world_fog"] {
-            app.world_mut().resource_mut::<Panels>().level_settings = swatch == "world_fog";
+        // Level Settings has no colours since the sun, ambient light and fog
+        // are objects: a light's and a Height Fog's.
+        for swatch in ["light_colour"] {
             app.update();
             open_picker(&mut app, swatch);
             pick(&mut app, RED);
