@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 59;
+pub const NOS_API_VERSION: u32 = 60;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -719,6 +719,9 @@ pub struct NosApi {
     pub world_time_scale: extern "C" fn(Ctx) -> f32,
     pub world_find: extern "C" fn(Ctx, Text) -> u64,
     pub world_player_pawn: extern "C" fn(Ctx) -> u64,
+    /// The objects made for Level Settings > Game's rules and HUD classes; 0 for none.
+    pub world_game_rules: extern "C" fn(Ctx) -> u64,
+    pub world_hud: extern "C" fn(Ctx) -> u64,
     pub world_despawn: extern "C" fn(Ctx, u64),
     /// Puts up to `max` of them in `out`; gives how many there are in all.
     pub world_all_with_tag: extern "C" fn(Ctx, Text, *mut u64, u32) -> u32,
@@ -1203,6 +1206,12 @@ extern "C" fn api_world_find(ctx: Ctx, name: Text) -> u64 {
 }
 extern "C" fn api_world_player_pawn(ctx: Ctx) -> u64 {
     with(ctx, |ctx| bits(ctx.world().player_pawn()))
+}
+extern "C" fn api_world_game_rules(ctx: Ctx) -> u64 {
+    with(ctx, |ctx| bits(ctx.world().game_rules()))
+}
+extern "C" fn api_world_hud(ctx: Ctx) -> u64 {
+    with(ctx, |ctx| bits(ctx.world().hud()))
 }
 extern "C" fn api_world_despawn(ctx: Ctx, what: u64) {
     with(ctx, |ctx| entity(what).map(|e| ctx.world().despawn(e)));
@@ -2244,6 +2253,8 @@ static API: NosApi = NosApi {
     world_time_scale: api_world_time_scale,
     world_find: api_world_find,
     world_player_pawn: api_world_player_pawn,
+    world_game_rules: api_world_game_rules,
+    world_hud: api_world_hud,
     world_despawn: api_world_despawn,
     world_all_with_tag: api_world_all_with_tag,
     world_spawn: api_world_spawn,

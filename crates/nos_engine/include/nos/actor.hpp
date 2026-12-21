@@ -1641,6 +1641,14 @@ public:
     Entity find(const std::string& name) { return Entity(api().world_find(ctx(), name.c_str())); }
     /// The character the player controls. Unreal: GetPlayerPawn.
     Entity player_pawn() { return Entity(api().world_player_pawn(ctx())); }
+    /// The object running the level's rules: made with Level Settings > Game >
+    /// Rules class (else the project's) as play started; none without one.
+    /// Unreal: UGameplayStatics::GetGameMode.
+    Entity game_rules() { return Entity(api().world_game_rules(ctx())); }
+    /// The object showing what's on the screen over the view: made with Level
+    /// Settings > Game > HUD class (else the project's) as play started; none
+    /// without one. Unreal: APlayerController::GetHUD.
+    Entity hud() { return Entity(api().world_hud(ctx())); }
     /// Adds an object to the level until play stops; its class's on_begin
     /// runs next frame. Nothing if its class isn't known. Unreal:
     /// UWorld::SpawnActor (SpawnActorDeferred for the fields).

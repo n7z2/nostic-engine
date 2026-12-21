@@ -281,8 +281,9 @@ does, notes) are written by the game from these, never added to the engine.
       `GameAndWidgets`, `Widgets`, `input.set_mouse_cursor_visible`,
       `input.release_held_keys`, item 16 part 4b-2)
 ## 5. Player and camera
-- [ ] Game mode as Unreal's: a class per level (chosen in World Settings) that holds
-      the rules, which class is the player and which shows the HUD
+- [x] Game mode as Unreal's: a class per level (chosen in World Settings) that holds
+      the rules, which class is the player and which shows the HUD (item 38 part 2b:
+      Level Settings > Game, `world.game_rules`, `world.hud`, C API 60)
 - [ ] `ctx.freeze_player(bool)`, `ctx.teleport(e, at)`
 - [ ] The view arm traces collision (Unreal's spring arm `ProbeChannel`) instead of
       the meshes drawn, so objects without collision and meshes attached in front of

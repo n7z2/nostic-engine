@@ -44,7 +44,6 @@ use crate::{
     shadows::Effect,
     sound::{self, SoundPlace, SoundSource},
     teleport::ObjectHeld,
-    world_rules::WorldRules,
     EngineMode,
 };
 
@@ -112,11 +111,6 @@ pub struct ColliderOwner(pub Entity);
 /// stops. On the object's root; all its colliders are turned off.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct NotSolid;
-
-/// Falling this far below its start, or where it was put since ([`crate::teleport`]),
-/// puts an object (or the player) back at its start, in a level without a kill
-/// height (Level Settings > World: [`crate::world_rules`]).
-pub const FALL_LIMIT: f32 = 50.0;
 
 /// Makes a level object move physically while playing: it falls, tumbles and
 /// can be pushed. Goes on the object's root.
@@ -444,9 +438,6 @@ pub struct PropBody {
     pub source: Entity,
     /// Where the object was when play started.
     pub start: Transform,
-    /// How high it was then, or where it was put since ([`crate::teleport`]):
-    /// [`FALL_LIMIT`] below it, it's out of the level.
-    pub(crate) falls_from: f32,
     /// The object's scale its shape was made with.
     pub(crate) scale: Vec3,
 }
@@ -457,7 +448,6 @@ pub struct PropBody {
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct NewBody {
     start: Transform,
-    falls_from: f32,
     /// It still hangs until something touches it ([`PhysicsProp::waits`]).
     waits: bool,
     velocity: Vec3,
@@ -481,7 +471,6 @@ pub(crate) fn fit_body(world: &mut World, object: Entity) {
     }
     let new = NewBody {
         start: prop.start,
-        falls_from: prop.falls_from,
         waits: old.contains::<Waiting>(),
         velocity: old.get::<LinearVelocity>().map_or(Vec3::ZERO, |v| v.0),
         spin: old.get::<AngularVelocity>().map_or(Vec3::ZERO, |v| v.0),
@@ -498,10 +487,9 @@ pub(crate) fn put_before_its_body(world: &mut World, object: Entity, from: Trans
     if !of.contains::<PhysicsProp>() || of.contains::<PropState>() || of.contains::<ChildOf>() {
         return;
     }
-    let (Some(at), Some(prop)) = (of.get::<Transform>(), of.get::<PhysicsProp>()) else { return };
-    let first = NewBody { start: from, falls_from: 0.0, waits: prop.waits, velocity: prop.start_speed.into(), spin: Vec3::ZERO };
+    let Some(prop) = of.get::<PhysicsProp>() else { return };
+    let first = NewBody { start: from, waits: prop.waits, velocity: prop.start_speed.into(), spin: Vec3::ZERO };
     let mut new = of.get::<NewBody>().copied().unwrap_or(first);
-    new.falls_from = at.translation.y;
     if !keep_velocity {
         (new.velocity, new.spin) = (Vec3::ZERO, Vec3::ZERO);
         of.remove::<EarlyPushes>();
@@ -537,7 +525,6 @@ fn take_body(world: &mut World, object: Entity) -> Option<NewBody> {
     };
     let mut left = of.get::<NewBody>().copied().unwrap_or(NewBody {
         start: now,
-        falls_from: now.translation.y,
         waits,
         velocity: Vec3::ZERO,
         spin: Vec3::ZERO,
@@ -567,15 +554,6 @@ pub(crate) fn take_along(world: &mut World, object: Entity) {
     if let Some(mut body) = take_body(world, object) {
         body.waits = false; // touched, if it hung until then
         world.entity_mut(object).insert(body);
-    }
-}
-
-/// `object` was let go of where it is: if it's set to, physics moves it again, from
-/// standing still.
-pub(crate) fn let_go(world: &mut World, object: Entity) {
-    let Some(at) = world.get::<Transform>(object).map(|t| t.translation.y) else { return };
-    if let Some(mut body) = world.get_mut::<NewBody>(object) {
-        body.falls_from = at;
     }
 }
 
@@ -625,15 +603,14 @@ pub(crate) fn set_simulating(world: &mut World, object: Entity, on: bool) -> Res
     can_simulate(world, object)?;
     let now = of.get::<Transform>().copied().unwrap_or_default();
     let mut of = world.entity_mut(object);
-    let (prop, mut body) = match of.take::<PhysicsOff>() {
+    let (prop, body) = match of.take::<PhysicsOff>() {
         Some(off) => (off.prop, off.body),
         None => {
             let prop = PhysicsProp::default();
-            let body = NewBody { start: now, falls_from: 0.0, waits: prop.waits, velocity: Vec3::ZERO, spin: Vec3::ZERO };
+            let body = NewBody { start: now, waits: prop.waits, velocity: Vec3::ZERO, spin: Vec3::ZERO };
             (prop, body)
         }
     };
-    body.falls_from = now.translation.y;
     of.insert((prop, body, PhysicsSwitched));
     Ok(())
 }
@@ -1256,7 +1233,6 @@ fn build_props(
             PropBody {
                 source,
                 start: again.map_or(*start, |a| a.start),
-                falls_from: again.map_or(start.translation.y, |a| a.falls_from),
                 scale: start.scale,
             },
             ColliderOwner(source),
@@ -1316,24 +1292,14 @@ fn build_props(
 /// Copies the simulated movement to the visible objects.
 pub(crate) fn move_props(
     mut commands: Commands,
-    mut bodies: Query<
-        (Entity, &mut PropBody, &mut Transform, &mut LinearVelocity, &mut AngularVelocity),
-    >,
+    bodies: Query<(Entity, &PropBody, &Transform)>,
     mut sources: Query<&mut Transform, Without<PropBody>>,
-    rules: Option<Res<WorldRules>>,
 ) {
-    let fall_limit = rules.is_none_or(|r| r.kill_height.is_none());
-    for (entity, mut prop, mut body, mut linear, mut angular) in &mut bodies {
+    for (entity, prop, body) in &bodies {
         let Ok(mut source) = sources.get_mut(prop.source) else {
             commands.entity(entity).despawn();
             continue;
         };
-        if fall_limit && body.translation.y < prop.falls_from - FALL_LIMIT {
-            prop.falls_from = prop.start.translation.y;
-            *body = prop.start.with_scale(Vec3::ONE);
-            *linear = LinearVelocity::ZERO;
-            *angular = AngularVelocity::ZERO;
-        }
         let moved = body.with_scale(source.scale);
         source.set_if_neq(moved);
     }

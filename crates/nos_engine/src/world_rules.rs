@@ -59,8 +59,10 @@ pub struct WorldRules {
     pub gravity: Option<f32>,
     /// Characters and physics objects that fall below this height (metres) are
     /// out of the level: their class is told ([`Actor::on_fell_out_of_level`],
-    /// removed unless it does something else). None: nothing is. Unreal:
-    /// `KillZ` (with `bEnableWorldBoundsChecks`).
+    /// removed unless it does something else). None: nothing is, and what falls
+    /// off the level falls on (Unreal with `bEnableWorldBoundsChecks` off): the
+    /// engine puts nothing back by itself. Unreal: `KillZ` (with
+    /// `bEnableWorldBoundsChecks`).
     ///
     /// [`Actor::on_fell_out_of_level`]: crate::actor::Actor::on_fell_out_of_level
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +101,16 @@ impl WorldRules {
     /// Nothing set: as a level that doesn't say, written as nothing.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Kept within what each can be, as a level is read and opened (a file
+    /// written by hand can say anything): the time scale as
+    /// [`Self::time_scale_in_use`], a gravity or kill height that isn't a
+    /// finite number none. So what Level Settings shows equals what's kept,
+    /// and nothing is changed by being shown.
+    pub fn cleaned(self) -> Self {
+        let finite = |value: Option<f32>| value.filter(|v| v.is_finite());
+        Self { gravity: finite(self.gravity), kill_height: finite(self.kill_height), time_scale: self.time_scale_in_use() }
     }
 }
 
@@ -236,8 +248,9 @@ mod tests {
     #[test]
     fn a_level_with_a_wrong_time_scale_or_gravity_still_plays() {
         let level = crate::level::Level::from_ron("(name: \"Odd\", world: (time_scale: -1.0, gravity: Some(-3.0)), objects: [])").unwrap();
-        assert_eq!(level.world.time_scale, -1.0, "read as written");
-        for (scale, gravity) in [(level.world.time_scale, f32::NAN), (f32::INFINITY, f32::INFINITY), (f32::NAN, f32::NEG_INFINITY)] {
+        assert_eq!(level.world.time_scale, LEAST_TIME_SCALE, "kept within what it can be as it's read");
+        // Wrong values that are in effect another way (game code can't set them).
+        for (scale, gravity) in [(-1.0, f32::NAN), (f32::INFINITY, f32::INFINITY), (f32::NAN, f32::NEG_INFINITY)] {
             let mut app = test_app(60.0);
             app.insert_resource(WorldRules { time_scale: scale, gravity: Some(gravity), ..level.world });
             let player = spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::from_xyz(0.0, 20.0, 0.0), ObjectKind::Player));
@@ -254,6 +267,48 @@ mod tests {
             assert_eq!(ctx.world().gravity(), STANDARD_GRAVITY);
             assert_eq!(ctx.world().time_scale(), want);
         }
+    }
+
+    /// A level file's World values that aren't numbers, or are out of bounds,
+    /// are made good once as it's read and as it's opened, so they equal
+    /// themselves from then on (NaN never does: Level Settings would see a
+    /// change in every frame).
+    #[test]
+    fn a_levels_world_values_are_made_good_as_it_loads() {
+        let text = "(name: \"Odd\", world: (time_scale: NaN, gravity: Some(inf), kill_height: Some(NaN)), objects: [])";
+        let level = crate::level::Level::from_ron(text).unwrap();
+        assert_eq!(level.world, WorldRules::default(), "time scale 1, no gravity or kill height of its own");
+        let text = "(name: \"Odd\", world: (time_scale: 50.0, gravity: Some(-2.0), kill_height: Some(-inf)), objects: [])";
+        let level = crate::level::Level::from_ron(text).unwrap();
+        assert_eq!(level.world, WorldRules { gravity: Some(-2.0), kill_height: None, time_scale: MOST_TIME_SCALE });
+
+        // One made in code, opened.
+        let mut app = test_app(60.0);
+        app.init_resource::<crate::level::CurrentLevel>().init_resource::<crate::bake::BakeCountdown>();
+        let mut level = crate::level::Level::empty("Odd");
+        level.world = WorldRules { gravity: Some(f32::NAN), kill_height: Some(f32::NAN), time_scale: f32::NAN };
+        crate::level::replace_level(app.world_mut(), &level);
+        let rules = *app.world().resource::<WorldRules>();
+        assert_eq!(rules, WorldRules::default());
+        assert_eq!(rules, rules.cleaned(), "stays as it is");
+    }
+
+    /// Without a kill height nothing is out of the level: what falls off it
+    /// falls on, neither put back nor removed (the engine puts nothing back by
+    /// itself, rule 13).
+    #[test]
+    fn without_a_kill_height_what_falls_off_falls_on() {
+        let mut app = app();
+        let ball = spawn_object(app.world_mut(), &ball(Vec3::new(0.0, 1.0, 0.0)).with_actor(ActorData::new("Faller")));
+        let player = spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::from_xyz(4.0, 1.0, 0.0), ObjectKind::Player));
+        run(&mut app, 5.0);
+        // 5 s of falling: 120 m on Earth, more than twice that for a character.
+        for (e, deeper) in [(ball, -100.0), (player, -200.0)] {
+            let at = height(&mut app, e);
+            assert!(at < deeper, "falls on: {at}");
+            assert!(app.world().get::<bevy::ecs::entity_disabling::Disabled>(e).is_none(), "not removed");
+        }
+        assert_eq!(app.world().get::<Faller>(ball).unwrap().fell, 0, "not told");
     }
 
     #[test]

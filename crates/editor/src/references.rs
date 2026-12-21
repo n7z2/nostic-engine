@@ -271,9 +271,9 @@ fn quoted(text: &str) -> Vec<Quoted<'_>> {
 /// What a level or prefab says in quotes that is no asset's path, also in a list
 /// or a `Some(...)`. All else [`LevelObjectData::asset_paths_mut`] gives; a test
 /// compares the two for every text a level can have.
-const NAMES: [&str; 13] = [
-    "autoplay", "camera", "class", "folder", "folders", "group", "mesh", "name", "only_tag", "tags", "triggered_by", "values",
-    "vectors",
+const NAMES: [&str; 16] = [
+    "autoplay", "camera", "class", "folder", "folders", "group", "hud_class", "mesh", "name", "only_tag", "player_class",
+    "rules_class", "tags", "triggered_by", "values", "vectors",
 ];
 
 /// The texts of `text`, a `.ron` file's, that are the path `path`, or that of

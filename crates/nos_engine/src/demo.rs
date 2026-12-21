@@ -230,6 +230,7 @@ pub fn demo_level() -> Level {
         name: "Demo".into(),
         environment: EnvironmentData::default(),
         world: default(),
+        game: default(),
         folders: Vec::new(),
         objects,
     }

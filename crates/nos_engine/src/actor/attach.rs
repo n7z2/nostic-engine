@@ -21,7 +21,7 @@ use crate::{
     character::{Character, Pawn},
     import::{ModelImport, ModelImports, ModelPoint},
     level::{LevelObject, ObjectKind},
-    physics::{has_parts, let_go, move_props, own_parts, take_along},
+    physics::{has_parts, move_props, own_parts, take_along},
     player::{PlayerCamera, PlayerController, PlayerViewArm},
     EngineMode,
 };
@@ -419,7 +419,6 @@ pub(crate) fn detach(world: &mut World, child: Entity) -> bool {
     if entity.get::<Visibility>() == Some(&Visibility::Visible) {
         entity.insert(Visibility::Inherited);
     }
-    let_go(world, child);
     true
 }
 

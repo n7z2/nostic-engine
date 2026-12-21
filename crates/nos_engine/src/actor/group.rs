@@ -1066,6 +1066,24 @@ impl WorldGroup<'_, '_> {
         query.iter(world).next()
     }
 
+    /// The object running the level's rules: made with Level Settings > Game >
+    /// Rules class (else the project's) as play started; none without one.
+    /// Unreal: `UGameplayStatics::GetGameMode`.
+    pub fn game_rules(self) -> Option<Entity> {
+        let world = &mut *self.ctx.ecs;
+        let mut query = world.query_filtered::<Entity, With<super::game_classes::GameRulesObject>>();
+        query.iter(world).next()
+    }
+
+    /// The object showing what's on the screen over the view: made with Level
+    /// Settings > Game > HUD class (else the project's) as play started; none
+    /// without one. Unreal: `APlayerController::GetHUD`.
+    pub fn hud(self) -> Option<Entity> {
+        let world = &mut *self.ctx.ecs;
+        let mut query = world.query_filtered::<Entity, With<super::game_classes::HudObject>>();
+        query.iter(world).next()
+    }
+
     /// Adds an object to the level until play stops; its class's `on_begin`
     /// runs next frame. Nothing (and a warning) if it names a class there's
     /// none of. Unreal: `UWorld::SpawnActor` (null for a class it can't make).

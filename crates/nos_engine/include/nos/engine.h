@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 59
+#define NOS_API_VERSION 60
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -358,6 +358,11 @@ struct NosApi {
     float (*world_time_scale)(void*);
     NosEntity (*world_find)(void*, const char* name);
     NosEntity (*world_player_pawn)(void*);
+    /* The objects made for Level Settings > Game's rules and HUD classes (else
+       the project's) as play started; 0 for none. Unreal:
+       UGameplayStatics::GetGameMode, APlayerController::GetHUD. */
+    NosEntity (*world_game_rules)(void*);
+    NosEntity (*world_hud)(void*);
     /* What's attached to it is let go of where it is. */
     void (*world_despawn)(void*, NosEntity what);
     /* Puts up to `max` objects with the tag in `out`, in the Outliner's order;

@@ -24,6 +24,7 @@ use nos_engine::{
     prelude::*,
     world_rules::WorldRules,
 };
+use nos_engine::actor::game_classes::GameClasses;
 
 use crate::ui::EditorState;
 
@@ -92,6 +93,8 @@ struct Step {
     environment: Option<Change<EnvironmentData>>,
     /// Level Settings > World.
     world: Option<Change<WorldRules>>,
+    /// Level Settings > Game.
+    game: Option<Change<GameClasses>>,
     folders: Option<Change<LevelFolders>>,
     /// The light is baked again after it's undone or redone.
     bakes: bool,
@@ -101,6 +104,7 @@ struct Snapshot {
     objects: BTreeMap<HistoryId, LevelObjectData>,
     environment: EnvironmentData,
     world: WorldRules,
+    game: GameClasses,
     folders: LevelFolders,
 }
 
@@ -144,7 +148,7 @@ impl EditorHistory {
     #[cfg(test)]
     pub fn add_step(&mut self, label: &str) {
         self.next_step += 1;
-        self.undo.push(Step { id: self.next_step, label: label.into(), objects: Vec::new(), environment: None, world: None, folders: None, bakes: false });
+        self.undo.push(Step { id: self.next_step, label: label.into(), objects: Vec::new(), environment: None, world: None, game: None, folders: None, bakes: false });
     }
 
     /// What the next undo / redo would affect, e.g. "Move TV".
@@ -410,6 +414,7 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
         objects,
         environment: (&environment).into(),
         world: world.get_resource::<WorldRules>().copied().unwrap_or_default(),
+        game: world.get_resource::<GameClasses>().cloned().unwrap_or_default(),
         folders,
     }
 }
@@ -452,13 +457,14 @@ fn record_changes(world: &mut World, history: &mut EditorHistory, label: Option<
         after: now.environment.clone(),
     });
     let rules = (old.world != now.world).then(|| Change { before: old.world, after: now.world });
+    let game = (old.game != now.game).then(|| Change { before: old.game, after: now.game.clone() });
     let folders = (old.folders != now.folders).then(|| Change {
         before: old.folders,
         after: now.folders.clone(),
     });
     history.baseline = Some(now);
 
-    if objects.is_empty() && environment.is_none() && rules.is_none() && folders.is_none() {
+    if objects.is_empty() && environment.is_none() && rules.is_none() && game.is_none() && folders.is_none() {
         return false;
     }
     let label = match (label, &folders) {
@@ -475,6 +481,7 @@ fn record_changes(world: &mut World, history: &mut EditorHistory, label: Option<
         objects,
         environment,
         world: rules,
+        game,
         folders,
         bakes: false,
     });
@@ -533,6 +540,9 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
     }
     if let Some(change) = &step.world {
         world.insert_resource(*change.target(request));
+    }
+    if let Some(change) = &step.game {
+        world.insert_resource(change.target(request).clone());
     }
 
     if let Some(change) = &step.folders {
@@ -885,6 +895,47 @@ mod tests {
         redo(&mut world);
         redo(&mut world);
         assert_eq!(world.resource::<WorldRules>().time_scale, 0.5);
+    }
+
+    #[test]
+    fn level_settings_game_classes_are_undone_and_redone() {
+        let mut world = test_world();
+        update_history(&mut world);
+        let hud = GameClasses { hud_class: Some("Hud".into()), ..default() };
+        world.insert_resource(hud.clone());
+        update_history(&mut world);
+        world.resource_mut::<GameClasses>().player_class = Some(String::new());
+        update_history(&mut world);
+        assert_eq!(steps(&world), (2, 0));
+        assert_eq!(world.resource::<EditorHistory>().undo.last().unwrap().label, "Level Settings");
+
+        undo(&mut world);
+        assert_eq!(*world.resource::<GameClasses>(), hud);
+        undo(&mut world);
+        assert!(world.resource::<GameClasses>().is_default());
+        redo(&mut world);
+        redo(&mut world);
+        assert_eq!(world.resource::<GameClasses>().player_class.as_deref(), Some(""));
+    }
+
+    /// A level whose World values aren't numbers is opened with them made good,
+    /// so Level Settings shown frame after frame changes nothing (NaN never
+    /// equals itself: it would be a step each frame).
+    #[test]
+    fn a_level_with_world_values_that_arent_numbers_adds_no_steps() {
+        use nos_engine::{level::{replace_level, Level}, world_rules::WorldRules};
+        let mut world = test_world();
+        let mut level = Level { objects: Vec::new(), ..Level::empty("Odd") };
+        level.world = WorldRules { gravity: Some(f32::NAN), kill_height: Some(f32::NAN), time_scale: f32::NAN };
+        replace_level(&mut world, &level);
+        update_history(&mut world);
+        for _ in 0..3 {
+            let rules = world.get_resource::<WorldRules>().copied().unwrap_or_default();
+            let edited = rules;
+            assert!(edited == rules, "as Level Settings compares what it shows: {rules:?}");
+            update_history(&mut world);
+        }
+        assert_eq!(steps(&world), (0, 0));
     }
 
     /// The colour picker on a lamp's colour, as the editor runs it: the row

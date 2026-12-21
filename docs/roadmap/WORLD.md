@@ -118,12 +118,15 @@ passes the tests and keeps both lighting methods working.
     and Godot say; told once per fall, for characters and physics objects not attached to
     anything. The Apartment's kill height is 10 m under it; its PlayerCharacter puts
     itself back where it began
-  - [ ] 2b, the Game Mode section: which class is the player, which runs the HUD and the
-    level's rules, a default per project in Project Settings; and the engine's own
-    put-back 50 m under where a thing started (`FALL_LIMIT`, kept for a level without a
-    kill height, off with one) goes, as a mechanic of its own (rule 13)
-    Also: clean a level's World values once as it loads (a hand-written `time_scale: NaN`
-    makes Level Settings add an undo step each frame, as NaN never equals itself)
+  - [x] 2b, the Game Mode section (done 2026-12-21): Level Settings > Game's Rules, Player
+    and HUD class, each the level's own when ticked, else Project Settings > Levels >
+    Default Classes; as play starts the rules and HUD classes are made on objects of their
+    own (`world.game_rules`, `world.hud`, C API 60) and a Player without a class gets the
+    player class. The engine's put-back 50 m under the start (`FALL_LIMIT`) is gone: without
+    a kill height what falls off falls on. A level's World values are made good once as it
+    loads. The Apartment's PlayerCharacter and Hands are its Game classes. Decided:
+    **Game** for the section and **Rules class** for the game mode itself; a Player with
+    its own class keeps it, as an Unreal pawn placed in the level
 - [ ] Part 3, the level's look in Effect Volumes, as Unreal 5 has no look in World
   Settings: Level Settings' Picture (exposure to occlusion radius), volumetric fog,
   colour levels and dither in an Effect Volume set to Everywhere, older levels' moved

@@ -47,7 +47,7 @@ pub fn teleport(world: &mut World, object: Entity, mut to: Transform, keep_veloc
     world.entity_mut(object).insert(to);
     set_attached_place(world, object, to);
     if let Some(mut motion) = world.get_mut::<CharacterMotion>(object) {
-        motion.put_at(to.translation, keep_velocity);
+        motion.was_put(keep_velocity);
     }
     if let Some(body) = body_of(world, object) {
         put_body(world, object, body, keep_velocity);
@@ -77,10 +77,8 @@ pub fn set_object_held(world: &mut World, object: Entity, held: bool) {
     } else if world.get_entity_mut(object).ok().and_then(|mut o| o.take::<ObjectHeld>()).is_none() {
         return;
     }
-    if let Some(at) = world.get::<Transform>(object).map(|t| t.translation) {
-        if let Some(mut motion) = world.get_mut::<CharacterMotion>(object) {
-            motion.put_at(at, false);
-        }
+    if let Some(mut motion) = world.get_mut::<CharacterMotion>(object) {
+        motion.was_put(false);
     }
     if let Some(mut pawn) = world.get_mut::<Pawn>(object) {
         pawn.jump = false; // asked for while it was held
@@ -121,9 +119,6 @@ fn put_body(world: &mut World, object: Entity, body: Entity, keep_velocity: bool
     // and where it is. (Made anew, as what it remembers of them is its own.)
     entity.remove_with_requires::<TransformInterpolation>();
     entity.insert((TransformInterpolation, at.with_scale(Vec3::ONE), Position(at.translation), Rotation(at.rotation)));
-    if let Some(mut prop) = entity.get_mut::<PropBody>() {
-        prop.falls_from = at.translation.y;
-    }
     if !keep_velocity {
         stand_still(world, body);
     }
@@ -273,7 +268,8 @@ mod tests {
         assert!(place(&app, other).x < 7.85, "{}", place(&app, other));
     }
 
-    /// Far below where it started isn't out of the level for what was put there.
+    /// Far below where it started isn't out of the level: it stays where it was
+    /// put, and from there falls on.
     #[test]
     fn it_can_be_put_far_below_its_start() {
         let mut app = game();
@@ -287,10 +283,10 @@ mod tests {
         run(&mut app, 1.0);
         assert!((place(&app, thing).y + 79.5).abs() < 0.1, "{}", place(&app, thing));
         assert!((place(&app, person).y + 80.0).abs() < 0.1, "{}", place(&app, person));
-        // Out of the level from there, it's back at its start.
+        // Off the cellar it falls on: nothing puts it back by itself.
         go(&mut app, thing, Vec3::new(100.0, -79.0, 5.0), false);
         run(&mut app, 4.0);
-        assert!(place(&app, thing).distance(Vec3::new(0.0, 0.5, 5.0)) < 0.1, "{}", place(&app, thing));
+        assert!(place(&app, thing).y < -120.0 && place(&app, thing).x > 99.0, "{}", place(&app, thing));
     }
 
     #[test]
@@ -401,14 +397,20 @@ mod tests {
             assert_eq!(sideways > 3.0, keep_velocity, "{sideways}");
             assert!((8.0..9.0).contains(&place(&app, thing).y));
 
-            // Put beside the floor before its body is made: out of the level, it's
-            // back where it really started.
+            // Put beside the floor before its body is made: its body starts there
+            // and falls on, and Stop puts it back where it really started.
             let thing = crate_at(&mut app, Vec3::new(0.0, 0.5, 6.0));
             go(&mut app, thing, Vec3::new(100.0, 0.0, 0.0), keep_velocity);
             app.update();
             assert!(place(&app, thing).x > 99.0);
-            run(&mut app, 4.0);
-            assert!(place(&app, thing).distance(Vec3::new(0.0, 0.5, 6.0)) < 0.1, "{keep_velocity}: {}", place(&app, thing));
+            run(&mut app, 2.0);
+            assert!(place(&app, thing).y < -10.0 && place(&app, thing).x > 99.0, "{keep_velocity}: {}", place(&app, thing));
+            let body = app.world().get::<PropState>(thing).and_then(|state| match state {
+                PropState::Simulated(body) => Some(*body),
+                _ => None,
+            });
+            let start = body.and_then(|body| app.world().get::<PropBody>(body)).map(|prop| prop.start.translation);
+            assert_eq!(start, Some(Vec3::new(0.0, 0.5, 6.0)), "{keep_velocity}");
         }
     }
 

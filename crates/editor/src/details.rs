@@ -31,6 +31,7 @@ use nos_engine::{
     volume::TriggerFilter,
     world_rules::{WorldRules, LEAST_TIME_SCALE, MOST_TIME_SCALE, STANDARD_GRAVITY},
 };
+use nos_engine::actor::game_classes::{GameClass, GameClasses};
 use ron::{Number, Value};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -228,13 +229,22 @@ pub fn world_settings_tab(ui: &mut egui::Ui, world: &mut World) {
     let mut edited = environment.clone();
     let rules = world.get_resource::<WorldRules>().copied().unwrap_or_default();
     let mut edited_rules = rules;
-    let project = world.get_resource::<ProjectSettings>().map_or_else(default, |p| p.rendering.lighting_method);
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| world_settings(ui, &mut edited, &mut edited_rules, project));
+    let game = world.get_resource::<GameClasses>().cloned().unwrap_or_default();
+    let mut edited_game = game.clone();
+    let project = world.get_resource::<ProjectSettings>().cloned().unwrap_or_default();
+    let classes: Vec<String> = world.get_resource::<ActorRegistry>().map(|r| r.0.keys().cloned().collect()).unwrap_or_default();
+    let choices = GameChoices { project: &project, classes: &classes, playing: is_playing(world) };
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        world_settings(ui, &mut edited, &mut edited_rules, &mut edited_game, &choices);
+    });
     if EnvironmentData::from(&environment) != EnvironmentData::from(&edited) {
         *world.resource_mut::<NosEnvironment>() = edited;
     }
     if edited_rules != rules {
         world.insert_resource(edited_rules);
+    }
+    if edited_game != game {
+        world.insert_resource(edited_game);
     }
 }
 
@@ -3437,8 +3447,8 @@ fn world_row(ui: &mut egui::Ui, label: &str, widget: impl FnOnce(&mut egui::Ui))
 
 /// Level Settings' rows' names, all of them: the sections' grids share
 /// one names' column, the widest, so their values line up.
-const WORLD_ROWS: [&str; 19] = [
-    "Gravity", "Kill height", "Time scale", "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
+const WORLD_ROWS: [&str; 22] = [
+    "Rules class", "Player class", "HUD class", "Gravity", "Kill height", "Time scale", "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
     "Ambient occlusion", "Occlusion radius", "Volumetric fog", "Fog brightness", "Fog scattering", "Fog distance",
     "Wind strength", "Wind direction",
 ];
@@ -3650,6 +3660,88 @@ fn own_value_row(ui: &mut egui::Ui, name: &str, hint: &str, value: &mut Option<f
     ui.end_row();
 }
 
+/// What Level Settings > Game's rows say about themselves.
+const RULES_CLASS_HINT: &str = "The class that holds this level's rules: made on an object of its own as play starts, \
+     there until play stops (game code finds it with world.game_rules). Not ticked: the project's (Project Settings > \
+     Levels).";
+const PLAYER_CLASS_HINT: &str = "The class of the level's Player when it has none of its own in Properties (a Player \
+     with its own keeps it). Not ticked: the project's (Project Settings > Levels).";
+const HUD_CLASS_HINT: &str = "The class that shows what's on the screen over the view: made on an object of its own as \
+     play starts, there until play stops (game code finds it with world.hud). Not ticked: the project's (Project \
+     Settings > Levels).";
+
+/// The name and tooltip of each row of Level Settings > Game.
+pub(crate) fn game_class_row(which: GameClass) -> (&'static str, &'static str) {
+    match which {
+        GameClass::Rules => ("Rules class", RULES_CLASS_HINT),
+        GameClass::Player => ("Player class", PLAYER_CLASS_HINT),
+        GameClass::Hud => ("HUD class", HUD_CLASS_HINT),
+    }
+}
+
+/// A dropdown of the game's classes, None (an empty name) first, one chosen
+/// with its radio button. A name there's no class of (renamed, or not built)
+/// is shown as it is, in the warning colour.
+pub(crate) fn class_list(ui: &mut egui::Ui, id: impl std::hash::Hash, chosen: &mut String, classes: &[String]) {
+    let missing = !chosen.is_empty() && !classes.contains(chosen);
+    let shown = match chosen.as_str() {
+        "" => egui::RichText::new("None"),
+        name if missing => egui::RichText::new(name).color(theme::WARNING),
+        name => egui::RichText::new(name),
+    };
+    let list = egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
+        for name in std::iter::once("").chain(classes.iter().map(String::as_str)) {
+            let label = if name.is_empty() { "None" } else { name };
+            if ui.radio(chosen == name, label).clicked() {
+                *chosen = name.to_owned();
+            }
+        }
+    });
+    if missing {
+        list.response.on_hover_text("There's no class of this name: was it renamed, or not built?");
+    }
+}
+
+/// What Level Settings > Game chooses from: the project's classes, and
+/// whether the game is playing (they're chosen as play starts).
+pub(crate) struct GameChoices<'a> {
+    project: &'a ProjectSettings,
+    classes: &'a [String],
+    playing: bool,
+}
+
+/// Level Settings' Game section: the classes the level's game runs with, each
+/// the level's own when ticked, else the project's shown greyed.
+fn game_classes_section(ui: &mut egui::Ui, game: &mut GameClasses, choices: &GameChoices, names: f32) {
+    theme::section(ui, "Game", |ui| {
+        ui.add_enabled_ui(!choices.playing, |ui| {
+            world_grid(ui, "game classes", names, |ui| {
+                for which in GameClass::ALL {
+                    let (name, hint) = game_class_row(which);
+                    let project = choices.project.levels.default_class(which);
+                    ui.label(name).on_hover_text(hint);
+                    ui.horizontal(|ui| {
+                        let own = game.own_mut(which);
+                        let mut on = own.is_some();
+                        if ui.checkbox(&mut on, "").on_hover_text(hint).changed() {
+                            *own = on.then(|| project.to_owned());
+                        }
+                        match own {
+                            Some(class) => class_list(ui, ("level game class", name), class, choices.classes),
+                            None => {
+                                let shown = if project.is_empty() { "None" } else { project };
+                                ui.add_enabled(false, egui::Label::new(shown)).on_disabled_hover_text(hint);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+        ui.small("Chosen when Play starts.");
+    });
+}
+
 /// Level Settings' World section: the level's rules for everything in it.
 fn world_rules_section(ui: &mut egui::Ui, rules: &mut WorldRules, names: f32) {
     theme::section(ui, "World", |ui| {
@@ -3665,13 +3757,16 @@ fn world_rules_section(ui: &mut egui::Ui, rules: &mut WorldRules, names: f32) {
     });
 }
 
-/// Level Settings' rows in sections, as Properties'; `project` is the project's
-/// Lighting Method, which the level's follows unless it has its own. The sun, the
-/// light from all around and the fog are objects of the level, as in Unreal 5.
-fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut WorldRules, project: LightingMethod) {
+/// Level Settings' rows in sections, as Properties'; `choices` has the project's
+/// settings (its Lighting Method, which the level's follows unless it has its
+/// own, and its default classes) and the game's classes. The sun, the light from
+/// all around and the fog are objects of the level, as in Unreal 5.
+fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut WorldRules, game: &mut GameClasses, choices: &GameChoices) {
+    let project = choices.project.rendering.lighting_method;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let widest = WORLD_ROWS.iter().map(|row| ui.painter().layout_no_wrap((*row).to_owned(), font.clone(), theme::TEXT).size().x);
     let names = widest.fold(NAME_COLUMN, f32::max);
+    game_classes_section(ui, game, choices, names);
     world_rules_section(ui, rules, names);
     theme::section(ui, "Light", |ui| {
         world_grid(ui, "world light", names, |ui| {
@@ -5742,6 +5837,52 @@ mod tests {
             copy_changes_to(&mut other, &before, &picture(set), false);
             assert_eq!(other, picture(set), "{setting:?}");
         }
+    }
+
+    /// Level Settings drawn once in a headless egui: its texts.
+    fn level_settings_texts(game: &mut GameClasses, project: &ProjectSettings, playing: bool) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let (mut env, mut rules) = (NosEnvironment::default(), WorldRules::default());
+        let classes = ["Hero".to_owned(), "Screen".to_owned()];
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let choices = GameChoices { project, classes: &classes, playing };
+                    world_settings(ui, &mut env, &mut rules, game, &choices);
+                });
+            });
+            texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+        texts
+    }
+
+    /// Level Settings > Game, first: each class the level's own (its list) or
+    /// the project's, shown greyed; drawing it changes nothing.
+    #[test]
+    fn level_settings_game_shows_the_levels_own_or_the_projects_classes() {
+        let mut project = ProjectSettings::default();
+        project.levels.player_class = "Hero".into();
+        let mut game = GameClasses { hud_class: Some("Screen".into()), ..default() };
+        let texts = level_settings_texts(&mut game, &project, false);
+        let at = |text: &str| texts.iter().position(|t| t == text).unwrap_or_else(|| panic!("{text} in {texts:?}"));
+        assert!(at("GAME") < at("WORLD"), "{texts:?}");
+        assert!(at("Rules class") < at("Player class") && at("Player class") < at("HUD class"));
+        assert!(at("Hero") > at("Player class"), "the project's player class");
+        assert!(at("Screen") > at("HUD class"), "the level's own");
+        assert!(at("None") > at("Rules class"), "no rules class anywhere");
+        assert_eq!(game, GameClasses { hud_class: Some("Screen".into()), ..default() });
+        // While playing it's greyed, as it was when play started.
+        let texts = level_settings_texts(&mut game, &project, true);
+        assert!(texts.iter().any(|t| t == "Chosen when Play starts."), "{texts:?}");
     }
 
     #[test]

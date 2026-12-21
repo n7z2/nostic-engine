@@ -4,9 +4,10 @@
 #include "Placing.h"
 
 /// The player's hands: what E does with what the player looks at, chosen by its
-/// tags. Put it on an object of its own (the Apartment's "Hands", an Empty
-/// next to the Player): it works for whoever world.player_pawn() is, while the
-/// Player's own class is PlayerCharacter. Makes its own widget over the view from code:
+/// tags. The Apartment's HUD class (Level Settings > Game), so the engine makes it on
+/// an object of its own as play starts (it could also be put on one in the level): it
+/// works for whoever world.player_pawn() is, while the player's class is
+/// PlayerCharacter. Makes its own widget over the view from code:
 /// a crosshair in the middle and "[E] ..." under it (the text element "Prompt"), all
 /// hidden while a screen has the game paused.
 ///

@@ -21,7 +21,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::{sky::BeforeGame, ActorData, ActorRegistry, AttachedInPlay},
+    actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, AttachedInPlay},
     cctv::{CameraFeed, SecurityCamera},
     character::Character,
     copies::{CopyChoices, CopySettings, HideBeyond},
@@ -78,6 +78,10 @@ pub struct Level {
     /// only when it has any of its own.
     #[serde(default, skip_serializing_if = "WorldRules::is_default")]
     pub world: WorldRules,
+    /// Level Settings > Game: the classes its game runs with, where it has its
+    /// own (else the project's); written only when it has any.
+    #[serde(default, skip_serializing_if = "GameClasses::is_default")]
+    pub game: GameClasses,
     /// Folders in the editor's list, so empty ones are kept. "A/B" is B in A.
     #[serde(default)]
     pub folders: Vec<String>,
@@ -103,7 +107,7 @@ impl Level {
                 },
             )
             .with_static());
-        Self { name: name.into(), environment: EnvironmentData::default(), world: WorldRules::default(), folders: Vec::new(), objects }
+        Self { name: name.into(), environment: EnvironmentData::default(), world: WorldRules::default(), game: GameClasses::default(), folders: Vec::new(), objects }
     }
 
     /// Reads a level file. One saved before the level's sun, ambient light and
@@ -114,9 +118,12 @@ impl Level {
         Self::from_ron(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// [`Level::load`] from a level file's text.
+    /// [`Level::load`] from a level file's text. Its World values are kept
+    /// within what they can be ([`WorldRules::cleaned`]): a file written by
+    /// hand can say anything.
     pub fn from_ron(text: &str) -> Result<Self, String> {
         let mut level: Level = ron::from_str(text).map_err(|e| e.to_string())?;
+        level.world = level.world.cleaned();
         let old = level.environment.old_world_light();
         level.objects.splice(0..0, old);
         Ok(level)
@@ -1484,7 +1491,8 @@ pub fn replace_level(world: &mut World, level: &Level) {
         }
     }
     *world.resource_mut::<NosEnvironment>() = (&level.environment).into();
-    world.insert_resource(level.world);
+    world.insert_resource(level.world.cleaned());
+    world.insert_resource(level.game.clone());
     // What game code switched belonged to the level before.
     world.remove_resource::<BeforeGame>();
     world.remove_resource::<RulesBeforePlay>();
@@ -1722,6 +1730,7 @@ pub fn collect_level(world: &mut World, name: &str) -> Level {
         name: name.into(),
         environment,
         world: world.get_resource::<WorldRules>().copied().unwrap_or_default(),
+        game: world.get_resource::<GameClasses>().cloned().unwrap_or_default(),
         folders: world.get_resource::<LevelFolders>().cloned().unwrap_or_default().0,
         objects: ids
             .into_iter()

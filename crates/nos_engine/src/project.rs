@@ -341,6 +341,41 @@ pub struct ProjectLevels {
     /// `--level file` comes first); empty: the start level. Unreal: Editor
     /// Startup Map.
     pub editor_start_level: String,
+    /// The classes a level's game runs with when its Level Settings > Game
+    /// doesn't choose its own ([`GameClasses`](crate::actor::game_classes::GameClasses)):
+    /// the one that holds its rules, a Player object's without one of its
+    /// own, the one that shows what's over the view. Empty for none. Unreal:
+    /// Maps & Modes' Default GameMode, with its Default Pawn Class and HUD Class.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rules_class: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub player_class: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hud_class: String,
+}
+
+impl ProjectLevels {
+    /// The project's class for `which` when a level chooses none of its own;
+    /// empty for none.
+    pub fn default_class(&self, which: crate::actor::game_classes::GameClass) -> &str {
+        use crate::actor::game_classes::GameClass;
+        match which {
+            GameClass::Rules => &self.rules_class,
+            GameClass::Player => &self.player_class,
+            GameClass::Hud => &self.hud_class,
+        }
+    }
+
+    /// [`Self::default_class`], to change: Project Settings > Levels > Default
+    /// Classes.
+    pub fn default_class_mut(&mut self, which: crate::actor::game_classes::GameClass) -> &mut String {
+        use crate::actor::game_classes::GameClass;
+        match which {
+            GameClass::Rules => &mut self.rules_class,
+            GameClass::Player => &mut self.player_class,
+            GameClass::Hud => &mut self.hud_class,
+        }
+    }
 }
 
 /// Project Settings > Screen: what a player starts with, until they choose
@@ -617,6 +652,19 @@ mod tests {
         assert_eq!(level.environment.wind, wind, "nothing else");
     }
 
+    /// A project without default classes reads and writes as before.
+    #[test]
+    fn default_game_classes_are_written_only_when_chosen() {
+        let old = ProjectSettings::from_ron("(levels: (start_level: \"levels/Hall.level.ron\"))").unwrap();
+        assert_eq!((old.levels.rules_class.as_str(), old.levels.player_class.as_str(), old.levels.hud_class.as_str()), ("", "", ""));
+        let text = ron::to_string(&old.levels).unwrap();
+        assert!(!text.contains("class"), "{text}");
+        let mut game = old.clone();
+        game.levels.player_class = "Hero".into();
+        let back = ProjectSettings::from_ron(&ron::to_string(&game).unwrap()).unwrap();
+        assert_eq!(back.levels.default_class(crate::actor::game_classes::GameClass::Player), "Hero");
+    }
+
     #[test]
     fn start_levels_are_files_in_assets() {
         let none = ProjectSettings::default();
@@ -628,7 +676,7 @@ mod tests {
         assert_eq!(game.editor_start_level(), Some(hall), "the editor's is the game's without one");
 
         let both = ProjectSettings {
-            levels: ProjectLevels { start_level: "levels/Hall.level.ron".into(), editor_start_level: " levels/Test.level.ron ".into() },
+            levels: ProjectLevels { start_level: "levels/Hall.level.ron".into(), editor_start_level: " levels/Test.level.ron ".into(), ..default() },
             ..default()
         };
         assert_eq!(both.editor_start_level(), Some(crate::asset_root().join("levels/Test.level.ron")));
@@ -638,7 +686,7 @@ mod tests {
     fn saved_settings_read_back_the_same() {
         let settings = ProjectSettings {
             description: ProjectDescription { name: "Hall \"One\"".into() },
-            levels: ProjectLevels { start_level: "levels/Hall.level.ron".into(), editor_start_level: String::new() },
+            levels: ProjectLevels { start_level: "levels/Hall.level.ron".into(), editor_start_level: String::new(), ..default() },
             input: ProjectInput {
                 contexts: vec![
                     ProjectInputContext {

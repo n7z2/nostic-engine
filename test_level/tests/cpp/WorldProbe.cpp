@@ -10,6 +10,10 @@
 // over the next 60 ticks (a second), "SlowSeconds" if on_tick got half a second.
 // Faller says nothing about falling out of the level: the engine's own
 // (actor.hpp's) removes it.
+// GameProbe, made for Level Settings > Game's rules or HUD class, tags itself in
+// its on_begin "IsRules" if world.game_rules() is itself, "IsHud" if world.hud()
+// is, "BothFound" if each finds an object, and "PlayerFound" if there's a
+// player pawn.
 #include <nos/actor.hpp>
 
 #include <cmath>
@@ -52,8 +56,20 @@ public:
     static constexpr bool ticks = false;
 };
 
+class GameProbe : public nos::Actor {
+public:
+    static constexpr bool ticks = false;
+
+    void on_begin() override {
+        if (world.game_rules() == self) tags.add(self, "IsRules");
+        if (world.hud() == self) tags.add(self, "IsHud");
+        if (world.game_rules() && world.hud()) tags.add(self, "BothFound");
+        if (world.player_pawn()) tags.add(self, "PlayerFound");
+    }
+};
+
 extern "C" const NosClass* const* world_probe_test_classes(uint32_t* count) {
-    static const NosClass* const list[] = {NOS_CLASS(WorldProbe), NOS_CLASS(Faller)};
-    *count = 2;
+    static const NosClass* const list[] = {NOS_CLASS(WorldProbe), NOS_CLASS(Faller), NOS_CLASS(GameProbe)};
+    *count = 3;
     return list;
 }

@@ -24,7 +24,7 @@ pub use place::{place_to_stand, NoPlace};
 
 use crate::{
     actor::{PlaySet, StopSet},
-    physics::{Carriers, CharacterHitsFromPhysics, ColliderOwner, CollisionReady, PropBody, SolidHit, FALL_LIMIT},
+    physics::{Carriers, CharacterHitsFromPhysics, ColliderOwner, CollisionReady, PropBody, SolidHit},
     teleport::ObjectHeld,
     world_rules::{WorldRules, STANDARD_GRAVITY},
     EngineMode,
@@ -146,22 +146,18 @@ pub struct CharacterMotion {
     /// The colliders its movement ran into lately, with when (`Time`'s
     /// seconds): a hit is told once, not every frame it walks into a wall.
     touching: Vec<(Entity, f32)>,
-    /// How high it started, or was put since: [`FALL_LIMIT`] below it, it's out
-    /// of the level.
-    falls_from: f32,
 }
 
 impl CharacterMotion {
-    /// It was put at `at` by something else than its own movement
-    /// ([`crate::teleport`]): it goes on there as where play starts, lifted
-    /// out of what it was put into.
-    pub(crate) fn put_at(&mut self, at: Vec3, keep_velocity: bool) {
+    /// It was put somewhere by something else than its own movement
+    /// ([`crate::teleport`]): it goes on from there, lifted out of what it was
+    /// put into.
+    pub(crate) fn was_put(&mut self, keep_velocity: bool) {
         if !keep_velocity {
             self.velocity = Vec3::ZERO;
         }
         (self.grounded, self.placed) = (false, false);
         self.touching.clear();
-        self.falls_from = at.y;
     }
 }
 
@@ -196,7 +192,6 @@ fn begin_motion(
             placed: false,
             body,
             touching: Vec::new(),
-            falls_from: transform.translation.y,
         });
     }
 }
@@ -314,8 +309,6 @@ pub(crate) fn move_characters(
 ) {
     let from_physics = std::mem::take(&mut from_physics.0);
     let gravity = rules.as_ref().map_or(STANDARD_GRAVITY, |r| r.gravity());
-    // A level with a kill height says what's out of it ([`crate::world_rules`]).
-    let fall_limit = rules.is_none_or(|r| r.kill_height.is_none());
     if !ready.is_ready() {
         return;
     }
@@ -349,14 +342,6 @@ pub(crate) fn move_characters(
             touched.extend(step_touched);
         }
         tell_hits(&mut motion, touched, &from_physics, time.elapsed_secs(), &mut hits);
-
-        // Fell out of a level without a kill height.
-        if fall_limit && transform.translation.y < motion.falls_from - FALL_LIMIT {
-            transform.translation = motion.start.translation;
-            motion.falls_from = motion.start.translation.y;
-            motion.velocity = Vec3::ZERO;
-            motion.placed = false;
-        }
 
         if !p.face_movement {
             transform.rotation = Quat::from_rotation_y(pawn.yaw);

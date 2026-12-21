@@ -6,7 +6,8 @@
 //! writes its `Config/Default*.ini`; the game reads that file when it starts.
 //!
 //! The game's own sections: Description (its name), Levels (the level the game
-//! opens first, and the editor), Input (its keys: `project_input`), Collision
+//! opens first, and the editor; the classes a level's game runs with when its
+//! Level Settings > Game chooses none), Input (its keys: `project_input`), Collision
 //! (the trigger filters volumes choose from: `project_collision`), Rendering
 //! (the screen's defaults, the PS2 switches: `project_rendering`) and Sound (its
 //! sound groups: `project_sound`). A search box over the list keeps the
@@ -17,7 +18,10 @@
 
 use bevy::{ecs::system::InMut, prelude::*};
 use bevy_egui::egui;
-use nos_engine::project::{ProjectDescription, ProjectLevels, ProjectSettings};
+use nos_engine::{
+    actor::{game_classes::GameClass, ActorRegistry},
+    project::{ProjectDescription, ProjectLevels, ProjectSettings},
+};
 
 use crate::{
     asset_picker::{asset_picker_text, Choice, Library},
@@ -72,7 +76,7 @@ impl Section {
     fn about(self) -> &'static str {
         match self {
             Self::Description => "What the game is called.",
-            Self::Levels => "Which level opens first, in the game and in the editor.",
+            Self::Levels => "Which level opens first, in the game and in the editor, and the classes a level's game runs with.",
             Self::Input => {
                 "The keys the game ships with: sets of them (contexts) that game code turns on and off, each \
                  action's keys. Game code reads an action by its name; players can still change its keys."
@@ -90,7 +94,7 @@ impl Section {
     fn rows(self) -> &'static [&'static str] {
         match self {
             Self::Description => &["Game", "Name"],
-            Self::Levels => &["Start Levels", "Start Level", "Editor Start Level"],
+            Self::Levels => &["Start Levels", "Start Level", "Editor Start Level", "Default Classes", "Rules Class", "Player Class", "HUD Class"],
             Self::Input => &["Add Context", "Name", "Priority", "On at Start", "Actions", "Add Action", "Value"],
             Self::Collision => &["Trigger Filters", "Add Filter", "Characters", "Physics Objects", "Movable Objects", "Ignore", "Overlap"],
             Self::Rendering => &[
@@ -175,8 +179,10 @@ pub fn ui_project_settings(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     mut window_focus: EventReader<bevy::window::WindowFocused>,
+    registry: Option<Res<ActorRegistry>>,
 ) {
     let levels = state.content.files_of(ContentKind::Level);
+    let classes: Vec<String> = registry.map(|r| r.0.keys().cloned().collect()).unwrap_or_default();
     let in_browser = state.content.selected().map(str::to_owned);
     let pictures = thumbs.as_deref_mut().zip(images.as_deref());
     let library = Library::new(in_browser, pictures);
@@ -197,7 +203,7 @@ pub fn ui_project_settings(
     let shown = shown_section(section, &search);
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, ..default() })).show_inside(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match shown {
-            Some(section) => page(ui, section, &mut edited, &levels, &library, &mut commands, &mut capture),
+            Some(section) => page(ui, section, &mut edited, Choices { levels: &levels, classes: &classes, library: &library }, &mut commands, &mut capture),
             None => {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(format!("No settings match \"{}\".", search.trim())).color(theme::TEXT_DIM));
@@ -258,13 +264,19 @@ fn section_list(ui: &mut egui::Ui, section: &mut Section) {
     });
 }
 
+/// What the window's pickers choose from: the game's levels and classes.
+struct Choices<'a, 'w> {
+    levels: &'a [String],
+    classes: &'a [String],
+    library: &'a Library<'w>,
+}
+
 /// The chosen section: its title, what it's for, where it's saved, its settings.
 fn page(
     ui: &mut egui::Ui,
     section: Section,
     project: &mut ProjectSettings,
-    levels: &[String],
-    library: &Library,
+    choices: Choices,
     commands: &mut Commands,
     capture: &mut KeyCapture,
 ) {
@@ -279,7 +291,10 @@ fn page(
     ui.add_space(6.0);
     match section {
         Section::Description => description(ui, &mut project.description),
-        Section::Levels => start_levels(ui, &mut project.levels, levels, library, commands),
+        Section::Levels => {
+            start_levels(ui, &mut project.levels, choices.levels, choices.library, commands);
+            default_classes(ui, &mut project.levels, choices.classes);
+        }
         Section::Input => project_input::input_page(ui, &mut project.input, capture),
         Section::Collision => project_collision::collision_page(ui, &mut project.collision),
         Section::Rendering => project_rendering::rendering_page(ui, &mut project.rendering, &mut project.screen),
@@ -333,6 +348,26 @@ fn start_levels(ui: &mut egui::Ui, levels: &mut ProjectLevels, files: &[String],
                     asset_picker_text(ui, "project editor start level", path, choice, library, commands);
                 },
             );
+        });
+    });
+}
+
+/// Levels' Default Classes: those a level's game runs with when its Level
+/// Settings > Game doesn't choose its own (Unreal: Maps & Modes' Default
+/// GameMode, with its Default Pawn Class and HUD Class).
+fn default_classes(ui: &mut egui::Ui, levels: &mut ProjectLevels, classes: &[String]) {
+    theme::section(ui, "Default Classes", |ui| {
+        rows(ui, "project game classes", |ui| {
+            for (which, name, hint) in [
+                (GameClass::Rules, "Rules Class", "The class that holds a level's rules, made on an object of its own as play starts."),
+                (GameClass::Player, "Player Class", "The class of a level's Player when it has none of its own."),
+                (GameClass::Hud, "HUD Class", "The class that shows what's on the screen over the view, made on an object of its own as play starts."),
+            ] {
+                let hint = format!("{hint} For each level that doesn't choose its own in Level Settings > Game.");
+                setting(ui, name, &hint, levels.default_class_mut(which), &String::new(), |ui, class| {
+                    crate::details::class_list(ui, ("project game class", name), class, classes);
+                });
+            }
         });
     });
 }
@@ -454,7 +489,8 @@ mod tests {
         let library = Library::default();
         for _ in 0..2 {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| page(ui, section, project, files, &library, &mut commands, &mut KeyCapture::default()));
+                let choices = Choices { levels: files, classes: &["Hero".to_owned()], library: &library };
+                egui::CentralPanel::default().show(ctx, |ui| page(ui, section, project, choices, &mut commands, &mut KeyCapture::default()));
             });
             texts = output
                 .shapes
@@ -478,10 +514,14 @@ mod tests {
 
         project.levels.start_level = "levels/Hall.level.ron".into();
         let texts = draw(Section::Levels, &mut project, &files);
-        for row in ["Start Level", "Editor Start Level", "Hall", "Same as Start Level"] {
+        for row in ["Start Level", "Editor Start Level", "Hall", "Same as Start Level", "DEFAULT CLASSES", "Rules Class", "Player Class", "HUD Class"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
         assert_eq!(project.levels.start_level, "levels/Hall.level.ron", "drawing changes nothing");
+        assert_eq!(texts.iter().filter(|t| *t == "None").count(), 3, "no default classes: {texts:?}");
+        project.levels.player_class = "Hero".into();
+        let texts = draw(Section::Levels, &mut project, &files);
+        assert!(texts.iter().any(|t| t == "Hero"), "{texts:?}");
 
         project.input.contexts.push(nos_engine::project::ProjectInputContext { name: "Walking".into(), ..default() });
         let texts = draw(Section::Input, &mut project, &files);

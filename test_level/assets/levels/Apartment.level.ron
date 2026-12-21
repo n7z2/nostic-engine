@@ -7,6 +7,10 @@
     world: (
         kill_height: Some(-10.0),
     ),
+    game: (
+        player_class: Some("PlayerCharacter"),
+        hud_class: Some("Hands"),
+    ),
     folders: [],
     objects: [
         (
@@ -2054,28 +2058,7 @@
             flicker: false,
             physics: None,
             footsteps: "",
-            actor: Some((
-                class: "PlayerCharacter",
-            )),
-        ),
-        (
-            name: "Hands",
-            folder: "Characters",
-            transform: (
-                translation: (-3.2, 0.0, 4.1),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-            kind: Empty,
-            static_geometry: false,
-            blob_shadow: None,
-            orbit: None,
-            flicker: false,
-            physics: None,
-            footsteps: "",
-            actor: Some((
-                class: "Hands",
-            )),
+            actor: None,
         ),
         (
             name: "Inventory",

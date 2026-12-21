@@ -466,6 +466,23 @@ pub(crate) mod tests {
         assert!(objects.iter().zip(&before).all(|(id, before)| of(&app, *id) == *before));
     }
 
+    /// A Player given Level Settings > Game's player class as play started keeps no
+    /// class of its own: it still follows Level Settings and the project after Stop.
+    #[test]
+    fn keeping_a_player_keeps_no_class_the_level_gave_it() {
+        use nos_engine::actor::{game_classes::GameClasses, ActorData};
+        let mut app = editor();
+        app.world_mut().insert_resource(GameClasses { player_class: Some("Busy".into()), ..default() });
+        play(&mut app);
+        let player = find(&mut app, "Player");
+        assert_eq!(app.world().get::<ActorData>(player).map(|a| a.class.as_str()), Some("Busy"), "given as play started");
+        edit(&mut app, "Player", |o| o.transform.translation[0] = 3.0);
+        assert_eq!(keep_these(&mut app, &["Player"]).0, "Kept Player");
+        stop(&mut app);
+        let kept = data(&mut app, "Player");
+        assert_eq!((kept.transform.translation[0], kept.actor), (3.0, None));
+    }
+
     /// What the game does to objects: attached, dimmed, made, destroyed.
     #[test]
     fn what_the_game_did_is_kept_but_for_what_only_runs() {

@@ -2,7 +2,9 @@
 #include <nos/actor.hpp>
 
 /// The player's controls: looking, walking, running, jumping and the first /
-/// third person view. Put it on the Player. It reads these input actions, whose
+/// third person view. The Apartment's player class (Level Settings > Game), so the
+/// level's Player is one; it can also be put on a Player in Properties. It reads
+/// these input actions, whose
 /// keys are the project's (Project Settings > Input, `project.ron`: the mapping
 /// context "Player"), so they can change without this code changing:
 ///

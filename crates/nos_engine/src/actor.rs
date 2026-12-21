@@ -33,6 +33,7 @@ mod field_info;
 mod field_list;
 mod game_values;
 mod forces;
+pub mod game_classes;
 pub mod group;
 mod hits;
 mod light;
@@ -85,6 +86,7 @@ impl Plugin for ActorPlugin {
         event_call::build(app);
         app.add_plugins(data::DataPlugin);
         game_values::build(app);
+        game_classes::build(app);
         hits::build(app);
         light::build(app);
         overlaps::build(app);
@@ -125,7 +127,7 @@ impl Plugin for ActorPlugin {
             .add_systems(OnEnter(EngineMode::Playing), start_play_clock)
             .add_systems(
                 Update,
-                (remember_level, create_actors, deliver_events).chain().in_set(PlaySet::Begin),
+                (remember_level, game_classes::start_game_classes, create_actors, deliver_events).chain().in_set(PlaySet::Begin),
             )
             .add_systems(
                 OnExit(EngineMode::Playing),
@@ -535,12 +537,17 @@ pub fn before_play(world: &World, object: Entity) -> Option<&LevelObjectData> {
 
 /// `object` as the level would keep it, as it is now: its place is the one in the
 /// world also while it's attached to another (the level has no attached objects).
-/// What only runs (speeds, timers, its class's own values) isn't in it. Nothing if
-/// it isn't an object. For tools (the editor's Keep Changes).
+/// What only runs (speeds, timers, its class's own values) isn't in it, nor a class
+/// the level's game gave it as play started (Level Settings > Game's player class:
+/// its class is the one it had before). Nothing if it isn't an object. For tools
+/// (the editor's Keep Changes).
 pub fn object_as_placed(world: &World, object: Entity) -> Option<LevelObjectData> {
     let mut data = object_data(world.get_entity(object).ok()?)?;
     if world.get::<ChildOf>(object).is_some() {
         data.transform = (&looking::world_transform(world, object)).into();
+    }
+    if world.get::<game_classes::ClassFromGame>(object).is_some() {
+        data.actor = world.get::<BeforePlay>(object).and_then(|before| before.0.actor.clone());
     }
     Some(data)
 }

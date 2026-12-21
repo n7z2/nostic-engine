@@ -39,7 +39,8 @@ fn player(at: Vec3) -> LevelObjectData {
         .with_actor(actor("PlayerCharacter", &[]))
 }
 
-/// The Hands class that does what E does, on an object of its own as in the Apartment.
+/// The Hands class that does what E does, on an object of its own as the Apartment's
+/// HUD class is made.
 fn hands() -> LevelObjectData {
     LevelObjectData::new("Hands", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("Hands", &[]))
 }
@@ -1914,6 +1915,68 @@ fn cpp_classes_change_the_levels_rules_and_fall_out_of_it() {
     stop(&mut app);
     assert!(!removed(&app), "back on Stop");
     assert_eq!(*app.world().resource::<WorldRules>(), WorldRules { kill_height: Some(-5.0), ..default() });
+}
+
+/// The objects made for Level Settings > Game's rules and HUD classes, found from
+/// C++ (world.game_rules, world.hud), the player given its class, all as play
+/// started and gone on Stop.
+#[test]
+fn cpp_classes_find_the_levels_rules_and_hud() {
+    use nos_engine::actor::game_classes::GameClasses;
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(world_probe_test_classes);
+    let probe = Some("GameProbe".to_owned());
+    app.insert_resource(GameClasses { rules_class: probe.clone(), hud_class: probe, player_class: Some("PlayerCharacter".into()) });
+    spawn_object(app.world_mut(), &floor());
+    let player = spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::IDENTITY, ObjectKind::Player));
+    run(&mut app, 0.2);
+    let probes = |app: &mut App| {
+        let mut query = app.world_mut().query::<(&Name, &nos_engine::level::Tags)>();
+        let mut found: Vec<Vec<String>> = query.iter(app.world()).filter(|(n, _)| n.as_str() == "GameProbe").map(|(_, t)| {
+            let mut tags = t.0.clone();
+            tags.sort();
+            tags
+        }).collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        probes(&mut app),
+        [vec!["BothFound", "IsHud", "PlayerFound"], vec!["BothFound", "IsRules", "PlayerFound"]]
+    );
+    let class = |app: &App| app.world().get::<ActorData>(player).map(|a| a.class.clone());
+    assert_eq!(class(&app).as_deref(), Some("PlayerCharacter"));
+
+    stop(&mut app);
+    assert!(probes(&mut app).is_empty(), "gone on Stop");
+    assert_eq!(class(&app), None, "the Player as placed");
+}
+
+/// The Apartment's player and HUD are its Level Settings > Game classes
+/// (PlayerCharacter, Hands), not placed: as play starts its Player is a
+/// PlayerCharacter and Hands' crosshair and prompt are over the view.
+#[test]
+fn the_apartments_player_and_hud_are_its_game_classes() {
+    use nos_engine::actor::game_classes::GameClasses;
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let want = GameClasses { player_class: Some("PlayerCharacter".into()), hud_class: Some("Hands".into()), rules_class: None };
+    assert_eq!(level.game, want);
+    let placed = |class: &str| level.objects.iter().any(|o| o.actor.as_ref().is_some_and(|a| a.class == class));
+    assert!(!placed("Hands") && !placed("PlayerCharacter"), "none placed");
+    let player = level.objects.iter().find(|o| matches!(o.kind, ObjectKind::Player)).expect("a Player").clone();
+    assert!(player.actor.is_none(), "the Player has no class of its own");
+
+    // Its Player on a floor, with the Apartment's Level Settings.
+    let mut app = game_app(GamePlugin);
+    app.world_mut().spawn(player_camera());
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &Level { objects: vec![floor(), player], ..level });
+    run(&mut app, 0.3);
+    let player = object_named(&mut app, "Player");
+    assert_eq!(app.world().get::<ActorData>(player).map(|a| a.class.as_str()), Some("PlayerCharacter"));
+    let hud = object_named(&mut app, "Hands");
+    assert_eq!(app.world().get::<ActorData>(hud).map(|a| a.class.as_str()), Some("Hands"));
+    assert_eq!(prompt(&mut app), "", "Hands made its widget: nothing to use here");
 }
 
 /// Held by the editor (its Pause) not even a class that ticks while the game is

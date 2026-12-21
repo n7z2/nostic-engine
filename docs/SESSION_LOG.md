@@ -5,6 +5,70 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 161, the level's game classes; no engine put-back (item 38 part 2b)
+
+**Done**
+- Engine, `actor::game_classes`: Level Settings > Game, a **Rules class**, **Player class** and **HUD class**, each
+  the level's own when ticked (empty: none), else the project's (Project Settings > Levels > Default Classes, in
+  `project.ron`'s `levels` only when set), saved as the level's `game` only when set (Unreal: World Settings'
+  GameMode Override, `DefaultPawnClass`, `HUDClass`, Maps & Modes' Default GameMode). As play starts (and as
+  another level opens while playing) the rules and HUD classes are made on objects of their own, named for the
+  class, gone on Stop; a Player object without a class gets the player class (one with its own keeps it, as a pawn
+  placed in an Unreal level); a class there's none of is left out with a warning
+- After the review: a player class the level gave isn't the Player's own, so Keep Changes on it while playing keeps
+  no class (it went on following Level Settings and the project before); Level Settings > Game says "Chosen when
+  Play starts." (greyed while playing); a Later line for the Apartment's rules class (putting the player back below
+  the kill height, Unreal's `RestartPlayer`, once it moves out of PlayerCharacter)
+- Game code: `world.game_rules()`, `world.hud()` (Unreal `UGameplayStatics::GetGameMode`, `APlayerController::GetHUD`),
+  Rust and C++ (C API 60, pinned)
+- The engine's own put-back 50 m under where a thing started (`FALL_LIMIT`) is gone (rule 13): without a kill height
+  what falls off the level falls on, as Unreal with `bEnableWorldBoundsChecks` off; what happens below a kill height
+  is the class's (`on_fell_out_of_level`)
+- A level's World values are made good once as it's read and opened (`WorldRules::cleaned`): a time scale within
+  bounds (1 if not a number), a gravity or kill height that isn't finite none; so a hand-written `NaN` no longer
+  makes Level Settings add an undo step each frame
+- Editor: Level Settings > Game first (a tick box and a dropdown of the game's classes with radio buttons; not
+  ticked, the project's greyed; greyed while playing, as they're chosen when Play starts), undone and redone;
+  Project Settings > Levels > Default Classes
+- The Apartment: its Player has no class of its own and its "Hands" object is gone; Level Settings > Game makes
+  PlayerCharacter the player class and Hands the HUD class (`Apartment.level.ron`; `project.ron` untouched). No
+  rules class yet (nothing of its own to put there without a new mechanic)
+- Decided myself: the names Game, Rules class, Player class, HUD class, Default Classes; no default kill height (an
+  unticked Kill height already says None, and a hidden one would be a second rule nobody sees); the player class only
+  goes on Player objects (none is made where a level has no Player: Later in EDITOR.md, with the classes' own fields
+  and a player controller class)
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes): nos_engine 580 passed and 1 ignored
+(new: classes made as play starts and gone on Stop, the level's own before the project's, another level's own
+while playing, what a level writes; World values made good as a level loads; without a kill height what falls off
+falls on; a given player class isn't the Player's as placed), cpp_parity 3 (pinned at 60), every other engine file ok;
+editor 482 (new: Level Settings > Game drawn and undone, a level whose World values aren't numbers adds no steps,
+Project Settings' Default Classes, Keep Changes on a Player given the player class keeps no class); the
+Apartment's classes 119 (new: C++ finding the rules and HUD objects, the Apartment's player and HUD from its Level
+Settings), editor_speed 2 (34.7 s; 31.5 s before the review), game_library 11, every other file ok
+
+**Checked by eye** (`target/s128/i38p2b`, on a copy of the project)
+- `level_settings.png`: Level Settings with GAME first: Rules class unticked, None greyed; Player class ticked,
+  PlayerCharacter; HUD class ticked, Hands; "Chosen as play starts." (now "Chosen when Play starts.", checked by its
+  test, not retaken); then WORLD as before
+- `crop_hud_class_list.png`: HUD class's dropdown open: None, then the classes with radio buttons
+- `project_settings_levels.png`: Project Settings > Levels: START LEVELS, then DEFAULT CLASSES with Rules / Player /
+  HUD Class, each None
+- `playing.png`: the editor's Play: first person in the living room (PlayerCharacter), Hands' crosshair in the
+  middle, and "Hands" in Scene while playing (the Characters folder down from 4 to 3)
+- `game.png`, `crop_game_crosshair.png`: `nos_game` with the rebuilt library (API 60): the living room and the
+  crosshair
+
+**Unverified**
+- By hand: ticking and choosing classes with the mouse, E on things in Play (the tests press it), walking off the
+  edge of a test level without a kill height (it falls on now; nothing in the Apartment to fall from)
+
+**Next**
+- Item 38 part 3: the level's look in Effect Volumes
+
+---
+
 ## 2026-12-21: Session 160, the level's rules: gravity, kill height, time scale (item 38 part 2a)
 
 **Done**
