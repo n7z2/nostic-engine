@@ -64,6 +64,9 @@ pub enum EditorTab {
     Model,
     /// The open textures, with their settings and copies (Unreal: the Texture Editor).
     Texture,
+    /// The open sounds, with their wave, settings and loop region (Unreal: the Sound Wave
+    /// editor).
+    Sound,
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
@@ -71,7 +74,7 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -81,12 +84,13 @@ impl EditorTab {
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
+        Self::Sound,
         Self::Timeline,
         Self::Messages,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 13] = [
+    pub const EVERY: [Self; 14] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -96,6 +100,7 @@ impl EditorTab {
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
+        Self::Sound,
         Self::Timeline,
         Self::Messages,
         Self::ProjectSettings,
@@ -117,6 +122,7 @@ impl EditorTab {
             Self::ImportSettings => "Import Settings",
             Self::Model => "Model",
             Self::Texture => "Texture",
+            Self::Sound => "Sound",
             Self::Messages => "Messages",
         }
     }
@@ -135,6 +141,7 @@ impl EditorTab {
             Self::ImportSettings => icons::SLIDERS,
             Self::Model => icons::CUBE,
             Self::Texture => icons::IMAGE,
+            Self::Sound => icons::WAVEFORM,
             Self::Messages => icons::LIST_BULLETS,
         }
     }
@@ -145,7 +152,7 @@ impl EditorTab {
         match self {
             Self::ProjectSettings => egui::vec2(760.0, 540.0),
             Self::Preferences => egui::vec2(720.0, 480.0),
-            Self::Model | Self::Texture => egui::vec2(900.0, 560.0),
+            Self::Model | Self::Texture | Self::Sound => egui::vec2(900.0, 560.0),
             _ => FLOAT_SIZE,
         }
     }
@@ -291,7 +298,7 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // A picture with its settings beside it needs the room.
-        EditorTab::Model | EditorTab::Texture => vec![Home::With(vec![EditorTab::Viewport])],
+        EditorTab::Model | EditorTab::Texture | EditorTab::Sound => vec![Home::With(vec![EditorTab::Viewport])],
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline]), under_viewport],
         _ => Vec::new(),
@@ -736,7 +743,7 @@ fn set_tab_menu_words(dock: &mut DockState<EditorTab>) {
 }
 
 /// Play starts, or something is put in the level: the Viewport comes before a tab in its
-/// stack that hides it (Model, Texture). One that was closed stays so.
+/// stack that hides it (Model, Texture, Sound). One that was closed stays so.
 pub fn viewport_to_front(mut state: ResMut<EditorState>, layout: Res<EditorLayout>) {
     if layout.is_hidden(EditorTab::Viewport) {
         state.open_tab = Some(EditorTab::Viewport);
@@ -765,6 +772,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     }
     if !shown.contains(&EditorTab::Texture) && opened != Some(EditorTab::Texture) {
         crate::texture_tab::not_drawn(world);
+    }
+    if !shown.contains(&EditorTab::Sound) && opened != Some(EditorTab::Sound) {
+        crate::sound_tab::not_drawn(world);
     }
     if !shown.contains(&EditorTab::Viewport) {
         if let Some(mut cursor) = world.get_resource_mut::<nos_engine::widget::PictureCursor>() {
@@ -818,6 +828,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::ImportSettings => crate::import_settings::import_settings_tab(ui, self.world),
             EditorTab::Model => crate::model_tab::model_tab(ui, self.world),
             EditorTab::Texture => crate::texture_tab::texture_tab(ui, self.world),
+            EditorTab::Sound => crate::sound_tab::sound_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
             EditorTab::Timeline => run_panel!(self.world, ui, crate::ui::ui_sequencer),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
@@ -1769,10 +1780,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Timeline", "Messages"]);
-        assert_eq!(EditorTab::EVERY[..11], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[11].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[12].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Timeline", "Messages"]);
+        assert_eq!(EditorTab::EVERY[..12], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[12].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[13].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.

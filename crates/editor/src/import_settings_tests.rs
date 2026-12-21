@@ -188,10 +188,8 @@ fn sound_of(desk: &mut Desk, path: &str, seconds: f64) {
     wav.extend(b"\x02\0\x10\0data");
     wav.extend(samples.to_le_bytes());
     wav.extend(vec![0; samples as usize]);
-    let sound = SoundFile::read(wav, &default()).unwrap();
-    desk.app.init_resource::<Assets<SoundFile>>();
-    let handle = desk.app.world_mut().resource_mut::<Assets<SoundFile>>().add(sound);
-    desk.state().import_settings.sound = Some((path.to_owned(), handle));
+    // (Its length from its header: then it's read again, as it's another file.)
+    std::fs::write(desk.root.join(path), wav).unwrap();
     show_settings(desk, path);
 }
 

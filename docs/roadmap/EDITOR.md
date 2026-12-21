@@ -1256,7 +1256,7 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
       another thread: a 4096 one costs one frame of about 33 ms to show another copy, 14 ms
       otherwise, nothing while hidden (the engine's own preparing of a 4096 file holds a frame
       longer, under Later). Keys, focus and undo as the Model tab's
-- [ ] **Part 3b: the sound window**, in two (too big for one review: the engine's loop
+- [x] **Part 3b: the sound window**, in two (too big for one review: the engine's loop
       region and the tab are each a part of their own):
       - [x] **3b-1: loop regions, in the engine.** A loop region (start and end, in seconds)
         kept in the sound's `<file>.import.ron` (`SoundImport::loop_region`, `LoopRegion`), as
@@ -1277,7 +1277,7 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
         whose quieter start and fading end came round every 0.94 s, loops its steady middle
         (0.217 to 0.886 s, at matching crossings), for the neon sign and the kitchen's ceiling
         tube and the prefabs that use it
-      - [ ] **3b-2: the Sound tab.** In the Viewport's stack as the Texture tab, opened by a
+      - [x] **3b-2: the Sound tab.** In the Viewport's stack as the Texture tab, opened by a
         double click or Open in Assets: its wave drawn per channel (made on another thread,
         so a 10-minute sound doesn't hold the editor up: measured), fitted, zoomed and moved
         in time; played and stopped from any place clicked or scrubbed, with a marker that
@@ -1289,7 +1289,16 @@ item: it's [Object settings](OBJECTS.md) 3, and no part below needs it.
         from the engine, for tools: its wave per channel at any zoom, its channels and rate
         (read from its file's header), a voice started at a time (Unreal's
         `UAudioComponent::Play(StartTime)`, for game code too if a game needs it) and where
-        a voice is
+        a voice is. Done: `sound::wave` (`SoundHeader`: channels, rate and length from the
+        header, memory as unpacked; `SoundWave`: made once on another thread, then any part's
+        lowest and highest sample per channel, quick at any zoom to the sample),
+        `sound::play_from` and `Voice::time`, for tools (game code: under Later). The loop
+        region's band under the numbers: its ends dragged there or on the wave, its middle
+        moves it, a new one dragged where it has none, one undo step each. A click or drag puts
+        the marker there; while it plays, the marker is played from once let go of. Import
+        Settings reads a sound's length from its header too. Measured on a 10-minute stereo
+        file at 48 kHz: the frame that opens it 35 ms, the others while its wave is made 13 ms
+        (21 ms at most), as before it was opened
 
 ## 8. Prefabs
 Unreal's Blueprints are code and objects together; here code is C++ (rule 11) and a
@@ -2032,12 +2041,28 @@ a game needs them:
       (Unreal's Notify States), an event told by how much its clip weighs in a blend, the
       names already used offered as one is typed, several events chosen at once (left out
       of roadmap item 36 part 2b)
-- [ ] The Import Settings tab reads a whole sound to know its length for its loop region
+- [x] The Import Settings tab reads a whole sound to know its length for its loop region
       (about 230 MB unpacked for 10 minutes of stereo at 48 kHz, while it's shown): the
       length read from its file's header instead, as part 3b-2 reads channels and rate (found
-      in the review of item 36 part 3b-1)
+      in the review of item 36 part 3b-1; done in part 3b-2: only an .mp3 that doesn't say how
+      long it is is still loaded whole, as the engine plays it then)
 - [ ] The loop region tests of a sound unpacked while it plays give kira's decoder thread
       4 ms a frame to keep up: on a very busy machine they could fail; waiting for what it has
       unpacked instead needs a look into kira (found in the review of item 36 part 3b-1)
 - [ ] Clips and their events in a file with several animated roots: only the last root's
       player is used (found in roadmap item 36 part 2b, as it was before)
+- [ ] The Sound tab (item 36 part 3b-2): Space to play and stop and Home / End (Unreal's), a
+      scroll bar under the wave, the wave zoomed in height and in decibels, the loop region's
+      ends snapped to where the wave crosses the middle, a part chosen to play only it, cue
+      points, played at another pitch or volume, heard while the marker is dragged (now from
+      where it's let go of), two sounds side by side
+- [ ] A long sound's wave keeps all of it unpacked while its Sound tab is open (about 230 MB
+      for 10 minutes of stereo at 48 kHz; for a moment while it's made more than twice that,
+      its file's bytes and kira's unpacking beside it): only the part zoomed in to read from
+      its file instead (found in item 36 part 3b-2)
+- [ ] The Sound tab's preview isn't dry: it plays in the project's Default Group, at that
+      group's volume, with the echo of the zone the editor's camera is in (Unreal's preview is
+      dry): a voice the groups and zones leave alone (found in the review of item 36 part 3b-2)
+- [ ] Game code: a sound started a time into its file (`sound::play_from`, Unreal's
+      `UAudioComponent::Play(StartTime)`), in Rust and C++, once a game needs it (for now the
+      Sound tab's, for tools; left out of item 36 part 3b-2)

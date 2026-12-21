@@ -63,7 +63,9 @@
 //!   "Walk,0.4"` shows it in that clip at 0.4 seconds (then `--model-choose` finds its
 //!   events too); for a texture, `--texture-mipmap 2` shows that smaller copy,
 //!   `--texture-zoom 800` zooms till a pixel of it takes 8 points and `--texture-channels
-//!   "rgb"` shows only those channels; `--import-settings "Meshes/sofa.glb"` shows that asset's import
+//!   "rgb"` shows only those channels; for a sound, `--sound-view "1.5,2.5"` shows those
+//!   seconds and `--sound-play 0.4` plays it from there (round its loop region; nothing is
+//!   heard in a hidden run, the marker moves); `--import-settings "Meshes/sofa.glb"` shows that asset's import
 //!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
 //!   files into the folder that's open (with a question where a name is taken; run it on
 //!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
@@ -295,6 +297,8 @@ struct AutoScreenshot {
     model: [Option<String>; 4],
     /// `--texture-mipmap`, `--texture-zoom` and `--texture-channels`.
     texture: [Option<String>; 3],
+    /// `--sound-view` and `--sound-play`.
+    sound: [Option<String>; 2],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -366,6 +370,7 @@ impl AutoScreenshot {
             open_asset: value_after("--open-asset"),
             model: ["--model-show", "--model-choose", "--model-try", "--model-clip"].map(value_after),
             texture: ["--texture-mipmap", "--texture-zoom", "--texture-channels"].map(value_after),
+            sound: ["--sound-view", "--sound-play"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -703,6 +708,15 @@ fn auto_screenshot(
         let [level, zoom, channels] = auto.texture.clone();
         let (level, zoom) = (level.and_then(|level| level.trim().parse().ok()), zoom.and_then(|zoom| zoom.trim().parse().ok()));
         commands.queue(move |world: &mut World| crate::texture_tab::set_up(world, level, zoom, channels.as_deref()));
+    }
+    if auto.elapsed == 150 && auto.sound.iter().any(Option::is_some) {
+        let [view, from] = auto.sound.clone();
+        let view = view.and_then(|view| {
+            let (start, end) = view.split_once(',')?;
+            Some((start.trim().parse().ok()?, end.trim().parse().ok()?))
+        });
+        let from = from.and_then(|from| from.trim().parse().ok());
+        commands.queue(move |world: &mut World| crate::sound_tab::set_up(world, view, from));
     }
     if auto.elapsed == 60 {
         if let Some(ctx) = contexts.try_ctx_mut().filter(|_| auto.scale_lock) {

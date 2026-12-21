@@ -135,7 +135,7 @@ pub fn editor_shortcuts(
         return; // flying: the keys are the camera's (Preferences > Shortcuts > Flying)
     }
     if state.leaving.is_some() || state.content.has_keys() || state.asset_tab_has_keys() {
-        return; // the question about saving is open, or the keys are Assets' or the Model or Texture tab's
+        return; // the question about saving is open, or the keys are Assets' or the Model, Texture or Sound tab's
     }
     let selected = state.selected.all().to_vec();
     if selected.is_empty() {
@@ -255,9 +255,10 @@ fn editor_keys_in_play(world: &mut World) {
     let selected = state.selected.all().len();
     let data = state.data.now();
     let import = (state.settings_with_keys().is_some(), state.settings_steps());
-    let own_keys = match (state.models.with_keys(), state.textures.with_keys()) {
-        (Some(_), _) => &crate::model_tab::KEYS[..],
-        (_, Some(_)) => &crate::texture_tab::KEYS[..],
+    let own_keys = match (state.models.with_keys(), state.textures.with_keys(), state.sounds.with_keys()) {
+        (Some(_), _, _) => &crate::model_tab::KEYS[..],
+        (_, Some(_), _) => &crate::texture_tab::KEYS[..],
+        (_, _, Some(_)) => &crate::sound_tab::KEYS[..],
         _ => &[],
     };
     let own_keys = if typing || menu_open { &[] } else { own_keys };
@@ -267,7 +268,7 @@ fn editor_keys_in_play(world: &mut World) {
     let detached = is_view_detached(world);
     // The Data File tab's (and Import Settings'), once it's clicked while playing: the mouse is free then.
     let clicked = panels && !detached && !is_mouse_captured(world);
-    // The Model or Texture tab's own keys, which it reads from egui (`model_tab`, `texture_tab`).
+    // The Model, Texture or Sound tab's own keys, which it reads from egui (`model_tab`, `texture_tab`, `sound_tab`).
     let keys_of_model: Vec<KeyCode> = match clicked {
         true => own_keys.iter().flat_map(|command| keymap.chords(*command)).filter(|chord| chord.pressed(keys)).map(|chord| chord.key).collect(),
         false => Vec::new(),

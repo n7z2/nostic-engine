@@ -8,8 +8,10 @@
 //! * [`Voice`]: a sound that is playing. Works without a sound card too, so
 //!   game code can be tested.
 //! * [`mixer`]: makes the loudest voices audible.
+//! * [`wave`]: what tools show of a sound file: its header, its wave.
 
 pub mod mixer;
+pub mod wave;
 pub mod zone;
 #[cfg(test)]
 mod tests;
@@ -607,6 +609,8 @@ pub struct Voice {
     file: Handle<SoundFile>,
     /// Seconds into the file.
     age: f32,
+    /// Where in its file it was started ([`play_from`]).
+    start: f32,
     /// Seconds until the next repeat.
     wait: f32,
     /// Goes up with every repeat.
@@ -651,10 +655,24 @@ impl Voice {
     pub fn place(&self) -> SoundPlace {
         self.place
     }
+
+    /// Where it is in its file now, in seconds: round its loop region the way it's heard.
+    /// For tools (the editor's Sound tab) and tests, as [`Voice::source`]. Unreal: what
+    /// `UAudioComponent::OnAudioPlaybackPercent` tells.
+    pub fn time(&self) -> f32 {
+        self.age
+    }
 }
 
 /// Starts a sound. `None` if there is no such file.
 pub fn play(world: &mut World, sound: SoundSource, place: SoundPlace) -> Option<Entity> {
+    play_from(world, sound, place, 0.0)
+}
+
+/// Starts a sound `seconds` into its file (past its end: none of it is heard, unless it
+/// loops), as [`play`]. For tools (the editor's Sound tab plays a sound from where it's
+/// clicked); game code doesn't have it yet. Unreal: `UAudioComponent::Play(StartTime)`.
+pub fn play_from(world: &mut World, sound: SoundSource, place: SoundPlace, seconds: f32) -> Option<Entity> {
     let mut picker = world.resource_mut::<SoundPicker>();
     let path = picker.file(&sound.sound)?;
     let [min, max] = sound.pause;
@@ -672,7 +690,8 @@ pub fn play(world: &mut World, sound: SoundSource, place: SoundPlace) -> Option<
         place,
         placed,
         last_place: Isometry3d::IDENTITY,
-        age: 0.0,
+        age: seconds.max(0.0),
+        start: seconds.max(0.0),
         wait,
         round: 0,
         vary_volume,
@@ -873,7 +892,7 @@ fn update_voices(
                 voice.wait = min + (max - min).max(0.0) * picker.random();
                 voice.vary_volume = picker.vary(voice.sound.vary_volume);
                 voice.vary_pitch = picker.vary(voice.sound.vary_pitch);
-                voice.age = 0.0;
+                (voice.age, voice.start) = (0.0, 0.0);
                 voice.round += 1;
             } else {
                 commands.entity(entity).despawn();

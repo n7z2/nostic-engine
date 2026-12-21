@@ -229,14 +229,15 @@ pub(super) fn mix<B: Backend>(
         let Ok(mut track) = group_track.add_sub_track(builder) else {
             continue;
         };
-        // Not from the beginning if it came back (or changed group) after a while.
+        // Not from the beginning if it came back (or changed group) after a while, or was
+        // started further on.
         macro_rules! set_up {
             ($data:expr) => {{
                 let mut data = $data
                     .volume(decibels(heard.gain))
                     .panning(heard.pan)
                     .playback_rate(f64::from(voice.speed()));
-                if voice.age > 0.1 {
+                if voice.age > 0.1 || voice.start > 0.0 {
                     data = data.start_position(f64::from(voice.age)).fade_in_tween(smooth());
                 }
                 if voice.sound.seamless() {

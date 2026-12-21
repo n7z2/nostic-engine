@@ -9,7 +9,7 @@
 //!   Model tab (`model_tab`), which has these rows too.
 //! - A settings file that can't be read is said and never written over by itself.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, time::SystemTime};
 
 use bevy::prelude::*;
 use bevy_egui::egui;
@@ -19,7 +19,7 @@ use nos_engine::{
         TextureImport, UpAxis, LARGEST_CHOICES, SCALES,
     },
     project::{ProjectRendering, ProjectSettings},
-    sound::{is_sound_file, SoundFile},
+    sound::{is_sound_file, wave::SoundHeader, SoundFile},
 };
 use serde::{de::DeserializeOwned, Serialize};
 
@@ -159,8 +159,8 @@ pub struct ImportSettingsTab {
     /// A setting is being dragged or typed into: that's of the asset shown, also if
     /// another was chosen meanwhile.
     busy: bool,
-    /// The sound shown, held so that its length is known (for its loop region).
-    sound: Option<(String, Handle<SoundFile>)>,
+    /// The sound shown's length, for its loop region.
+    sound: SoundLength,
 }
 
 impl ImportSettingsTab {
@@ -256,7 +256,7 @@ pub fn keep_typed(world: &mut World) {
 fn not_drawn_in(world: &mut World, root: &Path) {
     let_go(world, root);
     let tab = &mut world.resource_mut::<EditorState>().into_inner().import_settings;
-    (tab.focused, tab.busy, tab.shown, tab.sound) = (false, false, None, None);
+    (tab.focused, tab.busy, tab.shown, tab.sound) = (false, false, None, default());
 }
 
 fn let_go(world: &mut World, root: &Path) {
@@ -316,7 +316,7 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
 /// The settings of the asset `path` in every tab that shows them.
 fn shown_of<'a>(state: &'a mut EditorState, path: &'a str) -> impl Iterator<Item = &'a mut Shown> {
     let here = state.import_settings.shown.as_mut().filter(move |shown| shown.path == path);
-    here.into_iter().chain(state.models.settings_of(path)).chain(state.textures.settings_of(path))
+    here.into_iter().chain(state.models.settings_of(path)).chain(state.textures.settings_of(path)).chain(state.sounds.settings_of(path))
 }
 
 /// Changes the settings of the asset `path`, as a step called `label` for Undo. Nothing
@@ -398,7 +398,7 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
     let mut changed = None;
     if tab.shown.is_some() {
         act = header(ui, &tab, world);
-        changed = rows(ui, &mut tab, world);
+        changed = rows(ui, &mut tab, world, root);
     } else {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| ui.weak("Choose a model, a texture or a sound in Assets\nto see how its file is read."));
@@ -464,12 +464,12 @@ pub(crate) fn notices(ui: &mut egui::Ui, world: &World, shown: &Shown) -> bool {
 
 /// The rows. Gives what's changed once it's let go of: what it's called, and the settings
 /// then.
-fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World) -> Option<(String, ImportSettings)> {
+fn rows(ui: &mut egui::Ui, tab: &mut ImportSettingsTab, world: &mut World, root: &Path) -> Option<(String, ImportSettings)> {
     let shown = tab.shown.as_mut()?;
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let project = world.get_resource::<ProjectSettings>().map(|project| project.rendering.clone()).unwrap_or_default();
     let (readable, path) = (shown.unreadable.is_none(), shown.path.clone());
-    let length = sound_length(&mut tab.sound, &path, world);
+    let length = tab.sound.of(root, &path, world);
     let before = shown.now.clone();
     let now = &mut shown.now;
     ui.add_enabled_ui(readable, |ui| ui.push_id(&path, |ui| {
@@ -610,17 +610,38 @@ fn quality_rows(ui: &mut egui::Ui, (filter, mipmaps, largest): (&mut TextureFilt
     });
 }
 
-/// How long the sound at `path` is, once it's read: held in `held` meanwhile.
-fn sound_length(held: &mut Option<(String, Handle<SoundFile>)>, path: &str, world: &World) -> Option<f64> {
-    if !is_sound_file(path) {
-        *held = None;
-        return None;
+/// How long a sound is, from its file's header (`SoundHeader`), read again when its file
+/// changes. One whose file doesn't say (an .mp3 without the frame that says it) is loaded
+/// whole to know, as the engine plays it then.
+#[derive(Default)]
+pub(crate) struct SoundLength {
+    path: String,
+    /// Its file's size and when it was written, when its header was read.
+    stamp: Option<(u64, SystemTime)>,
+    header: Option<SoundHeader>,
+    held: Option<Handle<SoundFile>>,
+}
+
+impl SoundLength {
+    /// How long the sound at `path` in `root` is, in seconds, once that's known.
+    pub(crate) fn of(&mut self, root: &Path, path: &str, world: &World) -> Option<f64> {
+        if !is_sound_file(path) {
+            *self = default();
+            return None;
+        }
+        let full = root.join(path);
+        let stamp = std::fs::metadata(&full).ok().and_then(|about| Some((about.len(), about.modified().ok()?)));
+        if self.path != path || self.stamp != stamp {
+            *self = Self { path: path.to_owned(), stamp, header: SoundHeader::read(&full), held: None };
+        }
+        if let Some(length) = self.header.and_then(|header| header.length) {
+            return Some(length);
+        }
+        if self.held.is_none() {
+            self.held = world.get_resource::<AssetServer>().map(|server| server.load(path.to_owned()));
+        }
+        world.get_resource::<Assets<SoundFile>>()?.get(self.held.as_ref()?).map(SoundFile::length)
     }
-    if held.as_ref().is_none_or(|(of, _)| of != path) {
-        *held = world.get_resource::<AssetServer>().map(|server| (path.to_owned(), server.load(path.to_owned())));
-    }
-    let (_, handle) = held.as_ref()?;
-    world.get_resource::<Assets<SoundFile>>()?.get(handle).map(SoundFile::length)
 }
 
 /// A sound's rows; `length` its own, in seconds, if it's known.

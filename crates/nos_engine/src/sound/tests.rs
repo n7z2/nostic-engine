@@ -834,3 +834,123 @@ fn a_region_is_only_for_a_loop() {
     assert!(now.iter().all(|(place, _)| *place == SoundPlace::On(paused)), "once: over");
     assert!(now.iter().any(|(_, age)| *age > 0.2), "the one with a pause played whole: {now:?}");
 }
+
+// ---------------------------------------------------------------------------
+// For tools: a time to start at, the header, the wave
+// ---------------------------------------------------------------------------
+
+/// Played from a time, it's heard from there, and its voice says where it is.
+#[test]
+fn a_sound_plays_from_a_time() {
+    let mut app = listening();
+    with_speakers(&mut app);
+    let handle: Handle<SoundFile> = app.world().resource::<AssetServer>().load("sound.wav");
+    let file = SoundFile::read(click_then_tone(), &SoundImport { loop_region: region(0.1, 0.2), ..default() }).unwrap();
+    app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, file);
+    app.world_mut().spawn(KeepLoaded(handle));
+    let sound = |looping| SoundSource { looping, fade: 0.0, attenuation: None, ..SoundSource::ambient("sound.wav") };
+    // From the tone, after the click: the tone at once, the click never.
+    let voice = play_from(app.world_mut(), sound(false), SoundPlace::Everywhere, 0.15).unwrap();
+    let left = left_of(&mut app, 6);
+    assert!(left.iter().all(|sample| sample.abs() < 0.6), "no click");
+    assert!(left.iter().any(|sample| sample.abs() > 0.2), "the tone at once");
+    let time = app.world().get::<Voice>(voice).unwrap().time();
+    assert!((0.15..0.3).contains(&time), "{time}");
+    run(&mut app, 0.2);
+    assert!(app.world().get_entity(voice).is_err(), "once: over at its end");
+    left_of(&mut app, 6); // (what the speakers still had of it, faded out)
+    // Past its end: nothing.
+    let voice = play_from(app.world_mut(), sound(false), SoundPlace::Everywhere, 5.0).unwrap();
+    assert!(left_of(&mut app, 3).iter().all(|sample| sample.abs() < 0.01));
+    assert!(app.world().get_entity(voice).is_err());
+    // Looping, past its region: round it, as it's heard.
+    let voice = play_from(app.world_mut(), sound(true), SoundPlace::Everywhere, 0.25).unwrap();
+    let clicks = clicks(&left_of(&mut app, 30));
+    assert!(clicks.len() >= 3 && gaps(&clicks).iter().all(|gap| *gap == 4410), "{clicks:?}");
+    let time = app.world().get::<Voice>(voice).unwrap().time();
+    assert!((0.1..0.2).contains(&time), "{time}");
+}
+
+/// These samples of a left and a right channel at `rate` a second as a .wav file's bytes.
+fn stereo_wav(rate: u32, left: &[f32], right: &[f32]) -> Vec<u8> {
+    let samples: Vec<u8> = left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).flat_map(|sample| ((sample * 32767.0) as i16).to_le_bytes()).collect();
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + samples.len() as u32).to_le_bytes());
+    file.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    file.extend(rate.to_le_bytes());
+    file.extend((rate * 4).to_le_bytes());
+    file.extend(b"\x04\0\x10\0data");
+    file.extend((samples.len() as u32).to_le_bytes());
+    file.extend(samples);
+    file
+}
+
+#[test]
+fn a_header_says_channels_rate_and_length() {
+    use wave::SoundHeader;
+    let mono = SoundHeader::of_bytes(wav(1.0, 440.0, 0.5).into()).unwrap();
+    assert_eq!((mono.channels, mono.rate, mono.length), (1, RATE, Some(1.0)));
+    let right = vec![0.0; 11_025];
+    let stereo = stereo_wav(22_050, &tone(0..11_025, 440.0, 0.5), &right);
+    let folder = std::env::temp_dir().join(format!("nos_sound_header_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("stereo.wav"), &stereo).unwrap();
+    // Read from its file: its start only.
+    let read = SoundHeader::read(&folder.join("stereo.wav")).unwrap();
+    assert_eq!((read.channels, read.rate, read.length), (2, 22_050, Some(0.5)));
+    assert_eq!(read.memory(SoundDecoding::WhenLoaded, 9), Some(11_025 * 8), "two channels of 4 bytes");
+    assert_eq!(read.memory(SoundDecoding::WhilePlaying, 9), Some(9), "its file");
+    // An .mp3 says how long it is only in a first frame some programs write; with a title before it too.
+    let long = 400.0 * 1152.0 / 44_100.0;
+    let counted = SoundHeader::of_bytes(mp3(&[(128, 400)], true).into()).unwrap();
+    assert!(counted.rate == 44_100 && counted.length.is_some_and(|seconds| (seconds - long).abs() < 0.1), "{counted:?}");
+    let titled: Vec<u8> = b"ID3\x03\0\0\0\0\x02\0".iter().copied().chain([0; 256]).chain(mp3(&[(128, 400)], true)).collect();
+    std::fs::write(folder.join("titled.mp3"), &titled).unwrap();
+    assert!(SoundHeader::read(&folder.join("titled.mp3")).unwrap().length.is_some());
+    let guessed = SoundHeader::of_bytes(mp3(&[(128, 400)], false).into()).unwrap();
+    assert_eq!((guessed.length, guessed.memory(SoundDecoding::WhenLoaded, 9)), (None, None));
+    std::fs::write(folder.join("notes.wav"), "not a sound").unwrap();
+    assert!(SoundHeader::read(&folder.join("notes.wav")).is_none() && SoundHeader::read(&folder.join("gone.wav")).is_none());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Each channel's own, at any zoom: all of it, a part, to the sample.
+#[test]
+fn a_wave_is_shown_per_channel_at_any_zoom() {
+    use wave::SoundWave;
+    let left = tone(0..22_050, 441.0, 0.5);
+    let right: Vec<f32> = (0..22_050).map(|nth| if nth < 11_025 { 0.0 } else { 0.25 }).collect();
+    let wave = SoundWave::read(stereo_wav(22_050, &left, &right)).unwrap();
+    assert_eq!((wave.channels(), wave.rate(), wave.frames(), wave.length()), (2, 22_050, 22_050, 1.0));
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    assert!(near(wave.columns(0, 0.0, 1.0, 1)[0], [-0.5, 0.5]));
+    let right_half = wave.columns(1, 0.0, 1.0, 10);
+    // (Those beside where it changes may take in a little of each other.)
+    assert!(right_half[..4].iter().all(|part| near(*part, [0.0, 0.0])) && right_half[6..].iter().all(|part| near(*part, [0.25, 0.25])), "{right_half:?}");
+    // To the sample, and outside it.
+    let at = 1000.0 / 22_050.0;
+    let samples = wave.columns(0, at, at + 4.0 / 22_050.0, 4);
+    for (nth, part) in samples.iter().enumerate() {
+        assert!(near(*part, [left[1000 + nth]; 2]), "{nth}: {part:?} {}", left[1000 + nth]);
+    }
+    assert_eq!(wave.columns(0, -2.0, -1.0, 2), vec![[0.0; 2]; 2]);
+    assert_eq!(wave.columns(0, 2.0, 3.0, 1), vec![[0.0; 2]]);
+    // A mono one has one channel.
+    let mono = SoundWave::read(wav(0.5, 440.0, 0.5)).unwrap();
+    assert_eq!((mono.channels(), mono.memory_unpacked()), (1, 22_050 * 8));
+    assert!(SoundWave::read(b"not a sound".to_vec()).is_err());
+
+    // Long: one loud sample is found in its part at every zoom, from the parts made beforehand.
+    let mut frames = vec![Frame::ZERO; 10_000_000];
+    frames[7_654_321] = Frame::new(0.9, -0.7);
+    let wave = SoundWave::of(frames.into(), 48_000, 2);
+    let seconds = wave.length();
+    for count in [1, 7, 100, 1000, 100_000] {
+        let parts = wave.columns(0, 0.0, seconds, count);
+        let nth = (7_654_321.0 / 10_000_000.0 * count as f64) as usize;
+        assert_eq!(parts[nth][1], 0.9, "{count}");
+        let loud = parts.iter().filter(|part| part[1] > 0.0).count();
+        assert!(loud <= 2, "{count}: in its part, or its neighbour's: {loud}");
+        assert_eq!(wave.columns(1, 0.0, seconds, count)[nth][0], -0.7);
+    }
+}

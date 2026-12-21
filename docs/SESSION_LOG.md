@@ -5,6 +5,76 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 156, the Sound tab (item 36 part 3b-2: item 36 done)
+
+**Done**
+- A double click on a sound in Assets (or its menu's Open) opens it in the **Sound** tab, in the Viewport's stack, several
+  at once (Unreal's Sound Wave editor); Listen stays in the menu. Its wave, a lane per channel (L and R), made from its
+  file on another thread: fit (F), zoomed in time by the wheel where the mouse is, down to its samples, moved by a drag
+  with the right or middle button; seconds along the top
+- A click or drag puts the marker there; Play plays from it, round its loop region or once (the loop switch), with the
+  marker going along; moved while it plays, it's played from where it's let go of. Through the engine's mixer, so nothing
+  is heard where there's none (tests, hidden runs). Stopped when the tab closes or is hidden, when another sound is shown,
+  when Play starts; greyed while the game plays
+- The loop region on a band under the numbers: its ends dragged there or on the wave, its middle moves it, a new one
+  dragged where it has none; one undo step each, the Import Settings tab's, in the same file. Beside it the same settings
+  rows, About (length and samples, Mono / Stereo, rate, file, memory as it's unpacked) and Used By. Keys, focus and
+  Edit's level commands as the Texture tab's
+- Engine, for tools (no C API, it stays 55): `sound::wave`: `SoundHeader` (channels, rate, its length if its file says,
+  read from its start without unpacking it; memory as unpacked), `SoundWave` (made once, then the lowest and highest
+  sample of any part of it per channel, quick at any zoom); `sound::play_from` (Unreal's `UAudioComponent::Play(StartTime)`)
+  and `Voice::time`. Game code's own start time is under Later
+- Import Settings reads a sound's length from its header (was: the whole sound unpacked while shown); only an .mp3 that
+  doesn't say how long it is is still loaded, as the engine plays it then
+- Nothing in the Apartment changes: the tab is a tool
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` all ok (after its review, on the final code: the
+compiler crashed while building the tests twice, "invalid metadata files for crate `nos_engine`" (E0786) with
+internal compiler errors, once more after `debug/incremental` was deleted; `cargo.exe clean -p nos_engine -p editor` in
+`target/s128/t` and the same build, C++ and tests ran clean, the code unchanged: a damaged build folder, not the
+change): nos_engine 547 passed and 1
+ignored (3 new: played from a time, heard from there, once and round its region, its voice's time; a header's channels,
+rate and length, from bytes and from a file, an .mp3 that says and one that doesn't, memory; a wave per channel at any
+zoom, to the sample, outside it, mono, 10 million samples), editor 475 (7 of the Sound tab, one after the review: what it is and its lanes,
+mono and stereo; the wheel and F, the columns made only when the view changes; the region dragged new, by its end and
+whole, with undo; played from a click, stopped hidden, closed, at its end and when Play starts, not while playing; Edit's
+level commands; several open, moved, deleted, one that can't be read; a click on the region's ends or middle only
+moves the marker; and Open and Listen in a sound's menu), the
+Apartment's classes 103, editor_speed 2 (27.58 s), every other file ok, nothing failed
+
+**Fixed after its review**
+- A click near the loop region's end (5 points, at any height) set that end to where it was clicked and wrote its settings
+  file with an undo step; a click on its middle could nudge it (f64 rounding) and cut one that went past the sound's end.
+  Now what's grabbed moves from where it was by as much as the mouse moved, and only once the mouse went further than a
+  click (egui's): a click anywhere only moves the marker (tested: on an end, on the band, on the middle, 3 points off an
+  end; a dragged middle keeps its length)
+- Showing another sound from Assets stopped nothing: what the one before played went on unseen. Now it stops (tested)
+- The length is the unpacked wave's once it's made (a file's header may say otherwise); the loop switch while playing
+  goes on from where it plays and leaves the marker; "shown" with more decimals when zoomed in; the dim marker and the
+  region's tint stronger; the numbers along the top in one style (minutes for a sound of a minute or more); the time's
+  tooltip says it's the marker's; a DOCS_TODO line for the tab; Later lines: the preview isn't dry, a long wave's peak
+  memory
+- Retaken after it: `stereo.png` (the dim marker at 3 s and the playing one, the region's tint now plain) and
+  `samples.png` ("0.00120 s shown", the numbers to 0.0001 s)
+
+**Checked by eye** (hidden, in `target/s128/i36p3b2`, on a copy of the Apartment with two sounds made for it)
+- A stereo sound (the wind left, the rain right, 10.9 s) with a loop region from 2 to 7.5 s, played from 3 s: L and R
+  lanes, the region on its band and over the lanes, the dim marker where it was played from and the moving one at 4.48 s,
+  Play shown as Stop; Loop Region, Start, End and About (10.866 s, 479,202 samples, Stereo, 44,100 Hz, 1.8 MB, 3.7 MB)
+- Zoomed to 20 ms and to 1.2 ms: the wave a line, then each sample a step; the numbers to the tenth of a millisecond
+- 10 minutes of stereo at 48 kHz (110 MB): its wave made while the editor went on, frames of 13.4 ms (21 ms at most;
+  before it was opened 13 ms, 26 ms at most), the frame that opened it 35 ms; About says 10:00.000, 219.7 MB unpacked
+
+**Unverified**
+- Nothing was heard: no run played aloud; what's played and where its voice is are tested on what the mixer sends.
+  The mouse by hand: the wheel, dragging the region and the marker, the right button (each tested in the tab's tests)
+- A long sound's wave keeps all of it unpacked while open (under Later)
+
+**Next**: item 37, Events 1 and 2: more events, conditions
+
+---
+
 ## 2026-12-21: Session 155, loop regions (item 36 part 3b-1)
 
 Part 3b was too big for one review (a new building block in the engine's sound, and a whole tab), so it's two: 3b-1, loop

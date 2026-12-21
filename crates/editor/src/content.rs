@@ -242,7 +242,7 @@ enum Action {
     CopyText(String),
     /// Make a data asset of this kind in this folder, its name typed next.
     NewData { folder: String, kind: String },
-    /// Open a data file, a model or a texture in its tab ([`open_asset`]).
+    /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
     Open(String),
     /// Choose files to copy into this folder (`import`).
     Import(String),
@@ -722,11 +722,12 @@ fn show_on_disk(full: &Path) -> Result<(), String> {
     command.spawn().map(drop).map_err(|e| format!("Can't open the folder: {e}"))
 }
 
-/// Opens the data file, the model or the texture at `path` in its tab.
+/// Opens the data file, the model, the texture or the sound at `path` in its tab.
 pub fn open_asset(world: &mut World, path: &str) {
     match kind_of(path) {
         ContentKind::Model => crate::model_tab::open(world, path),
         ContentKind::Image => crate::texture_tab::open(world, path),
+        ContentKind::Sound => crate::sound_tab::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -742,6 +743,7 @@ pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &st
         crate::import_settings::follow_move(world, from, to);
         crate::model_tab::follow_move(world, from, to);
         crate::texture_tab::follow_move(world, from, to);
+        crate::sound_tab::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -864,6 +866,7 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
         crate::data_assets::close_deleted(world, path);
         crate::model_tab::close_deleted(world, path);
         crate::texture_tab::close_deleted(world, path);
+        crate::sound_tab::close_deleted(world, path);
         let files = world.resource::<EditorState>().content.files_in(path);
         crate::import::follow_delete(world, path, &files);
     }
@@ -1028,7 +1031,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
             ContentKind::Data => Some((kind.icon(), "Open", Action::Open(own()))),
-            ContentKind::Model | ContentKind::Image if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Model | ContentKind::Image | ContentKind::Sound if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
         let settings = ImportSettings::usual(path).map(|_| (icons::SLIDERS, "Import Settings", Action::ImportSettings(own())));
@@ -1656,9 +1659,8 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             None => Some(Action::Show(path.clone())),
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
-                            Some(ContentKind::Sound) => Some(Action::Listen(path.clone())),
                             Some(ContentKind::Data) => Some(Action::Open(path.clone())),
-                            Some(ContentKind::Model | ContentKind::Image) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
+                            Some(ContentKind::Model | ContentKind::Image | ContentKind::Sound) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
                         };
@@ -2585,6 +2587,15 @@ mod tests {
         let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
         for label in ["EDIT", "Open", "Import Settings", "Reimport"] {
             assert!(has(&texts, label), "{label} in a texture's menu: {texts:?}");
+        }
+        // And a sound, which it still can be listened to from.
+        std::fs::write(root.join("gltf/hum.wav"), "x").unwrap();
+        content.scan(&root);
+        content.show("gltf");
+        content.open_menu("gltf/hum.wav");
+        let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
+        for label in ["USE", "Listen", "EDIT", "Open", "Import Settings", "Reimport"] {
+            assert!(has(&texts, label), "{label} in a sound's menu: {texts:?}");
         }
 
         content.show("");

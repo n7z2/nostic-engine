@@ -326,9 +326,9 @@ impl MenuCommand {
             Duplicate | Delete | Rename if now.point.is_some() => None,
             Duplicate | Delete | Rename | HideSelected | DropToFloor if now.model_keys => Some("Choose a point or an event in the Model tab, or click in the level first"),
             KeepChanges if now.playing && now.model_keys => Some("Click in the level first"),
-            // Nor behind the Texture tab, which has nothing of its own for them.
-            Duplicate | Delete | Rename | HideSelected | DropToFloor if now.texture_keys => Some("Click in the level first"),
-            KeepChanges if now.playing && now.texture_keys => Some("Click in the level first"),
+            // Nor behind the Texture or Sound tab, which have nothing of their own for them.
+            Duplicate | Delete | Rename | HideSelected | DropToFloor if now.picture_or_sound_keys => Some("Click in the level first"),
+            KeepChanges if now.playing && now.picture_or_sound_keys => Some("Click in the level first"),
             Play | Simulate if now.playing => Some("Already playing"),
             Stop | Pause | Step | Detach | KeepChanges if !now.playing => Some("Not playing"),
             Step if !now.held => Some("Pause first: it then goes on a frame at a time"),
@@ -394,8 +394,8 @@ pub struct MenuContext {
     pub model_keys: bool,
     /// The point or event chosen in it then: Delete, Duplicate and Rename are for that.
     pub point: Option<String>,
-    /// ...or the Texture tab has them.
-    pub texture_keys: bool,
+    /// ...or the Texture or the Sound tab has them.
+    pub picture_or_sound_keys: bool,
     /// The level has unsaved changes.
     pub level_unsaved: bool,
     /// A menu or popup was open last frame: Esc and the keys were its.
@@ -446,7 +446,7 @@ impl MenuContext {
             import_keys,
             model_keys: state.models.with_keys().is_some(),
             point: state.models.point_with_keys(),
-            texture_keys: state.textures.with_keys().is_some(),
+            picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
@@ -752,8 +752,9 @@ pub fn run(world: &mut World, command: MenuCommand) {
     if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && world.resource::<EditorState>().models.with_keys().is_some() {
         return crate::model_tab::act_on_point(world, command);
     }
-    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && world.resource::<EditorState>().textures.with_keys().is_some() {
-        return; // not for the level behind the Texture tab
+    let state = world.resource::<EditorState>();
+    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some()) {
+        return; // not for the level behind the Texture or Sound tab
     }
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.

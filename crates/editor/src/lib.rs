@@ -55,6 +55,7 @@ mod references;
 mod screenshot;
 mod selection;
 mod shortcuts;
+mod sound_tab;
 mod sound_ui;
 mod start_here;
 mod status_bar;

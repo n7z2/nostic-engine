@@ -22,6 +22,9 @@ libloading = "0.8"
 avian3d = { workspace = true }
 # Mixer tracks, filters and reverb, which Bevy's own audio doesn't have.
 kira = { version = "0.12", default-features = false, features = ["cpal", "mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
+# What a sound file's header says (`sound::wave`), without unpacking it: the reader kira
+# unpacks with, with the same kinds of file.
+symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
 crossbeam-channel = "0.5"
 # Each system's time from Bevy's spans (`frame_timing`); Bevy's own logging uses it.
 tracing = "0.1"
