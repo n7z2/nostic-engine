@@ -19,8 +19,7 @@
                 class: "EventZone",
                 fields: {
                     "delay": 0.0,
-                    "event": "",
-                    "target": "",
+                    "tell": [],
                 },
             )),
             volume: Some((

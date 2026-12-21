@@ -101,9 +101,11 @@ pub(crate) fn add_kind(world: &mut World, name: String, kind: DataKind) {
     }
 }
 
-/// A kind of data has no field naming an object of the level: said, and left out.
+/// A kind of data has no field naming an object of the level (nor an event call,
+/// which names one): said, and left out.
 pub(crate) fn leave_out_objects(kind: &str, fields: &mut FieldList) {
-    for (name, _) in std::mem::take(&mut fields.objects) {
+    let calls = std::mem::take(&mut fields.calls).into_iter().map(|name| (name, String::new()));
+    for (name, _) in std::mem::take(&mut fields.objects).into_iter().chain(calls) {
         warn!("Data {kind}: \"{name}\" names an object of the level, which a data file can't; left out");
         fields.defaults.retain(|(n, _)| *n != name);
         fields.arrays.remove(&name);

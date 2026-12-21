@@ -338,7 +338,7 @@ fn locked_door_ignores_the_player_but_not_events() {
     let zone = LevelObjectData::new("Zone", Transform::from_xyz(0.0, 1.0, 3.0), ObjectKind::Empty)
         .with_actor(actor(
             "EventZone",
-            &[("target", "\"Door\""), ("event", "\"open\""), ("delay", "0.5")],
+            &[("tell", r#"[{"object": "Door", "event": "open"}]"#), ("delay", "0.5")],
         ))
         .with_volume(zone_volume());
     let objects = [floor(), player(Vec3::ZERO), hands(), door(&[("locked", "true")]), zone];
@@ -359,7 +359,7 @@ fn locked_door_ignores_the_player_but_not_events() {
 #[test]
 fn zone_tells_every_object_with_its_tag() {
     let zone = LevelObjectData::new("Zone", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty)
-        .with_actor(actor("EventZone", &[("tag", "\"Door\""), ("event", "\"open\"")]))
+        .with_actor(actor("EventZone", &[("tag", "\"Door\""), ("tag_event", "\"open\"")]))
         .with_volume(zone_volume());
     let tagged = |mut door: LevelObjectData, name: &str, x: f32, tag: &str| {
         door.name = name.into();
@@ -445,6 +445,160 @@ fn zone_throws_its_push_at_the_player() {
     assert!(at.x < 3.3 && at.z.abs() < 0.05, "{at}");
 }
 
+/// The level object called `name`.
+fn object_named(app: &mut App, name: &str) -> Entity {
+    let mut query = app.world_mut().query_filtered::<(Entity, &Name), With<LevelObject>>();
+    query.iter(app.world()).find(|(_, n)| n.as_str() == name).unwrap_or_else(|| panic!("no {name}")).0
+}
+
+/// Whether the object called `name` is hidden in the game.
+fn hidden(app: &mut App, name: &str) -> bool {
+    let found = object_named(app, name);
+    app.world().get::<HiddenInGame>(found).is_some()
+}
+
+/// A point light that lights in real time.
+fn lamp(name: &str) -> LevelObjectData {
+    let light = ObjectKind::PointLight {
+        color: [1.0; 3],
+        intensity: 1.0,
+        range: 4.0,
+        mode: nos_engine::render::LightMobility::Dynamic,
+        length: 0.0,
+        shadows: false,
+        fog_glow: 1.0,
+        fades_evenly: false,
+        fade_curve: nos_engine::render::FADE_CURVE,
+        shine: 1.0,
+        bounce: 1.0,
+        bulb_size: 0.0,
+        shadow_offset: nos_engine::render::SHADOW_OFFSET,
+        shadow_offset_on_slopes: nos_engine::render::SHADOW_OFFSET_ON_SLOPES,
+        shadows_in_fog: true,
+        warmth: nos_engine::render::WHITE_WARMTH,
+        colour_from_warmth: false,
+        groups: Default::default(),
+    };
+    LevelObjectData::new(name, Transform::from_xyz(0.0, 2.5, 0.0), light)
+}
+
+#[test]
+fn zone_tells_each_object_its_event_shows_a_line_and_moves_a_thing() {
+    let tell = r#"[{"object": "Door", "event": "open"}, {"object": "Lamp", "event": "turn_off"},
+        {"object": "Vase", "event": "hide"}, {"object": "Gone", "event": "open"}, {"object": "Lamp", "event": ""}]"#;
+    let fields = [
+        ("tell", tell),
+        ("text", r#""Behind you.""#),
+        ("text_seconds", "1.0"),
+        ("move", r#""Chair""#),
+        ("move_to", r#""Chair Goes Here""#),
+        ("move_seconds", "0.5"),
+    ];
+    let zone = LevelObjectData::new("Zone", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty)
+        .with_actor(actor("EventZone", &fields))
+        .with_volume(zone_volume());
+    let thing = |name: &str, at: Transform| LevelObjectData::new(name, at, ObjectKind::Empty);
+    let turned = Quat::from_rotation_y(90f32.to_radians());
+    let objects = [
+        floor(),
+        player(Vec3::ZERO),
+        door(&[]),
+        lamp("Lamp"),
+        thing("Vase", Transform::from_xyz(-2.0, 0.0, 0.0)),
+        thing("Chair", Transform::from_xyz(2.0, 0.0, 0.0)),
+        thing("Chair Goes Here", Transform::from_xyz(3.0, 0.0, 2.0).with_rotation(turned)),
+        zone,
+    ];
+    let mut app = app(&objects);
+    // The player stood in it from the start: 0.3 s gone (`app`).
+    let lamp = object_named(&mut app, "Lamp");
+    assert!(app.world().get::<LightHidden>(lamp).is_some(), "the lamp is off");
+    assert!(hidden(&mut app, "Vase"), "the vase hidden");
+    assert_eq!(text_of(&mut app, "Zone Text"), "Behind you.");
+    let halfway = transform_of(&mut app, "Chair").translation;
+    assert!(halfway.x > 2.0 && halfway.x < 3.0, "on its way: {halfway}");
+    run(&mut app, 0.6);
+    let chair = transform_of(&mut app, "Chair");
+    assert!(chair.translation.abs_diff_eq(Vec3::new(3.0, 0.0, 2.0), 0.001), "there: {}", chair.translation);
+    assert!(chair.rotation.abs_diff_eq(turned, 0.001), "turned as the place is");
+    assert!(position(&mut app, "Door").x > 0.2, "the door opens");
+    run(&mut app, 0.5);
+    assert!(element(&mut app, "Zone Text").is_none(), "the line is gone after its seconds");
+    stop(&mut app);
+    assert!(app.world().get::<LightHidden>(lamp).is_none(), "all put back on Stop");
+    assert_eq!(transform_of(&mut app, "Chair").translation, Vec3::new(2.0, 0.0, 0.0));
+}
+
+/// The screens a zone's lines are on.
+fn screens(app: &mut App) -> usize {
+    let mut query = app.world_mut().query_filtered::<(), With<nos_engine::widget::ScreenRoot>>();
+    query.iter(app.world()).count()
+}
+
+#[test]
+fn a_zone_entered_again_and_again_leaves_no_screens_behind() {
+    let fields = [("once", "false"), ("text", r#""Again.""#), ("text_seconds", "1.0")];
+    let zone = LevelObjectData::new("Zone", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty)
+        .with_actor(actor("EventZone", &fields))
+        .with_volume(zone_volume());
+    let mut app = app(&[floor(), player(Vec3::new(10.0, 0.0, 0.0)), zone]);
+    let before = screens(&mut app);
+    let player = object_named(&mut app, "Player");
+    for _ in 0..10 {
+        app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::ZERO;
+        run(&mut app, 0.1);
+        app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(10.0, 0.0, 0.0);
+        run(&mut app, 0.1);
+    }
+    assert_eq!(text_of(&mut app, "Zone Text"), "Again.", "shown each time");
+    assert_eq!(screens(&mut app), before + 1, "one line, on one screen");
+    run(&mut app, 1.1);
+    assert_eq!(screens(&mut app), before, "gone with its line");
+    app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::ZERO;
+    run(&mut app, 0.2);
+    assert_eq!(screens(&mut app), before + 1);
+    stop(&mut app);
+    assert_eq!(screens(&mut app), 0, "and on Stop");
+}
+
+/// The Apartment's kitchen as saved: walking in turns its ceiling light off (its
+/// baked neon stays), the buzz stops, the tube looks dark, a stool slides behind
+/// the player, a line says so.
+#[test]
+fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
+    let mut level = Level::load(&level_path("Apartment")).unwrap();
+    let mut app = app(&[]);
+    app.init_asset::<bevy::gltf::Gltf>();
+    for object in &mut level.objects {
+        if object.name == "Player" {
+            // In the living room, by the kitchen.
+            object.transform = (&Transform::from_xyz(-2.0, 0.0, 0.5)).into();
+        }
+    }
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    run(&mut app, 1.0);
+    let light = object_named(&mut app, "Ceiling Tube Light");
+    let stool = transform_of(&mut app, "Stool 2");
+    assert!(app.world().get::<LightHidden>(light).is_none(), "on while the player isn't in the kitchen");
+    assert!(hidden(&mut app, "Ceiling Tube (Off)"));
+    // In.
+    let player = object_named(&mut app, "Player");
+    app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(-2.0, 0.0, -3.0);
+    run(&mut app, 0.5);
+    assert!(app.world().get::<LightHidden>(light).is_none(), "waits its delay");
+    run(&mut app, 1.0);
+    assert!(app.world().get::<LightHidden>(light).is_some(), "the ceiling light is off");
+    assert!(hidden(&mut app, "Ceiling Tube"), "the glowing tube hidden");
+    assert!(!hidden(&mut app, "Ceiling Tube (Off)"), "a dark one shown");
+    assert_eq!(text_of(&mut app, "Zone Text"), "Something moved behind you.");
+    let moved = transform_of(&mut app, "Stool 2");
+    let place = transform_of(&mut app, "Stool 2 Moved Here");
+    assert!(moved.translation.distance(stool.translation) > 0.5 && moved.translation.abs_diff_eq(place.translation, 0.01), "{moved:?}");
+    run(&mut app, 3.0);
+    assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
+}
+
 #[test]
 fn apartment_doors_and_things_have_tags() {
     let level = Level::load(&level_path("Apartment")).unwrap();
@@ -463,7 +617,7 @@ fn apartment_event_zones_have_volumes() {
     let level = Level::load(&level_path("Apartment")).unwrap();
     let zones: Vec<&LevelObjectData> =
         level.objects.iter().filter(|o| o.actor.as_ref().is_some_and(|a| a.class == "EventZone")).collect();
-    assert_eq!(zones.len(), 2);
+    assert_eq!(zones.len(), 3);
     for zone in zones {
         let volume = zone.volume.as_ref().unwrap_or_else(|| panic!("{} has no volume", zone.name));
         assert_eq!(volume.triggered_by, "Only Characters", "{}: only the player and characters", zone.name);
@@ -2167,7 +2321,7 @@ fn cpp_object_fields_are_shown_and_given_the_objects_they_name() {
     assert_eq!(defaults[1], ("others", value("[]")));
     // The Apartment's classes that name an object.
     assert_eq!(registry.0["Keypad"].objects.get("door").map(String::as_str), Some("Door"));
-    assert_eq!(registry.0["EventZone"].objects.get("target").map(String::as_str), Some(""));
+    assert!(registry.0["EventZone"].calls.contains("tell"), "an EventZone tells objects events");
 
     // As the level gives them, by name: the class gets the objects.
     let tags_of = |app: &App, e: Entity| app.world().get::<nos_engine::level::Tags>(e).map(|t| t.0.clone()).unwrap_or_default();
@@ -2304,9 +2458,23 @@ fn apartment_keypad_and_zones_name_objects_of_the_level() {
     let doors = named("Keypad", "door");
     assert_eq!(doors, ["Bedroom Door"]);
     assert!(doors.iter().all(|d| has(d, "Door")), "a Keypad's door is a Door");
-    let targets = named("EventZone", "target");
-    assert_eq!(targets.len(), 2);
-    assert!(targets.iter().all(|t| level.objects.iter().any(|o| &o.name == t)), "{targets:?} are in the level");
+    // Each object a zone tells is in the level, and answers its event (its class
+    // says so, or it's the engine's own for what it is).
+    let zones = level.objects.iter().filter_map(|o| o.actor.as_ref()).filter(|a| a.class == "EventZone");
+    let calls: Vec<(String, String)> =
+        zones.flat_map(|a| a.fields.get("tell").cloned()).flat_map(|tell| {
+            let calls = serde_json::to_value(tell).unwrap();
+            let text = |call: &serde_json::Value, key: &str| call[key].as_str().unwrap_or_default().to_owned();
+            calls.as_array().unwrap().iter().map(|call| (text(call, "object"), text(call, "event"))).collect::<Vec<_>>()
+        }).collect();
+    assert_eq!(calls.len(), 7, "{calls:?}");
+    let mut app = app(&level.objects.iter().filter(|o| calls.iter().any(|(name, _)| *name == o.name)).cloned().collect::<Vec<_>>());
+    for (object, event) in &calls {
+        assert!(level.objects.iter().any(|o| o.name == *object), "{object} is in the level");
+        let found = object_named(&mut app, object);
+        let answered: Vec<String> = nos_engine::actor::answered_by(app.world(), found).into_iter().map(|e| e.name).collect();
+        assert!(answered.contains(event), "{object} answers {event}: {answered:?}");
+    }
 }
 
 /// A sky at `hours`, a light 2 m south of a window, and the NightPassing that

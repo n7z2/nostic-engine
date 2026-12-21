@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 55;
+pub const NOS_API_VERSION: u32 = 56;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -488,6 +488,10 @@ pub const NOS_OBJECT: u32 = 4;
 /// A data asset of a kind the game declares, a `nos::DataRef<T>`. Unreal: a
 /// `TObjectPtr<UItemData>` property.
 pub const NOS_DATA_REF: u32 = 5;
+/// Another object of the level and one of its events, a `nos::EventCall`: in a
+/// `NosValue`, `entity` and the event in `text`. Unity: a `UnityEvent`'s
+/// persistent call.
+pub const NOS_EVENT_CALL: u32 = 6;
 /// Added to one of the kinds above, an array of it: `NOS_ARRAY | NOS_FLOAT` is a
 /// `std::vector<float>`. Unreal: a `TArray<T>` property.
 pub const NOS_ARRAY: u32 = 16;
@@ -593,7 +597,8 @@ impl NosField {
 /// A field's value: `number` for floats and ints, `boolean`, `text`, or for
 /// `NOS_OBJECT` `entity` (0 for none; the engine also gives the object's name in
 /// `text`), or for `NOS_DATA_REF` `text`, its path, and `data`, its values (null
-/// for none; the engine gives them); for an array, its `count` elements at `items`, each a value of the
+/// for none; the engine gives them), or for `NOS_EVENT_CALL` `entity`, the object (0
+/// for none), and `text`, the event; for an array, its `count` elements at `items`, each a value of the
 /// element's kind.
 #[repr(C)]
 pub struct NosValue {
@@ -666,6 +671,18 @@ pub struct NosClass {
     /// object, where in the world, the way it pushed this one (length 1) and
     /// how hard, in newton-seconds (0 when a character's walking was stopped).
     pub on_hit: extern "C" fn(*mut c_void, *mut NosContext, u64, NosVec3, NosVec3, f32),
+    /// The events its `on_event` answers, `event_count` of them (null for none),
+    /// for an event call's dropdown in Properties.
+    pub events: *const NosEvent,
+    pub event_count: u32,
+}
+
+/// An event a class answers: its name, as `on_event` gets it, and what it does
+/// (null for nothing said). Unreal: a `UFUNCTION(BlueprintCallable)`.
+#[repr(C)]
+pub struct NosEvent {
+    pub name: *const c_char,
+    pub tooltip: *const c_char,
 }
 
 // SAFETY: class and field tables are constant data and functions, never
@@ -738,6 +755,9 @@ pub struct NosApi {
     /// Index, out, size: the key's name (as `tags_at`).
     pub input_key_just_pressed: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32,
     pub events_send: extern "C" fn(Ctx, u64, Text),
+    pub events_answered_count: extern "C" fn(Ctx, u64) -> u32,
+    /// Object, index, out, size: the event's name (as `tags_at`).
+    pub events_answered_at: extern "C" fn(Ctx, u64, u32, *mut c_char, u32) -> u32,
     pub sound_play: extern "C" fn(Ctx, Text) -> u64,
     pub sound_start: extern "C" fn(Ctx, u64),
     pub sound_fade_out: extern "C" fn(Ctx, u64, f32),
@@ -1280,6 +1300,13 @@ extern "C" fn api_input_key_just_pressed(ctx: Ctx, index: u32, out: *mut c_char,
 // events
 extern "C" fn api_events_send(ctx: Ctx, to: u64, name: Text) {
     with(ctx, |ctx| entity(to).map(|to| ctx.events().send(to, text(name))));
+}
+extern "C" fn api_events_answered_count(ctx: Ctx, of: u64) -> u32 {
+    with(ctx, |ctx| entity(of).map_or(0, |e| ctx.events().answered_by(e).len() as u32))
+}
+extern "C" fn api_events_answered_at(ctx: Ctx, of: u64, index: u32, out: *mut c_char, size: u32) -> u32 {
+    let name = with(ctx, |ctx| entity(of).and_then(|e| ctx.events().answered_by(e).into_iter().nth(index as usize)));
+    name.map_or(0, |name| put_text(&name, out, size))
 }
 
 // sound
@@ -2195,6 +2222,8 @@ static API: NosApi = NosApi {
     input_key_count_just_pressed: api_input_key_count_just_pressed,
     input_key_just_pressed: api_input_key_just_pressed,
     events_send: api_events_send,
+    events_answered_count: api_events_answered_count,
+    events_answered_at: api_events_answered_at,
     sound_play: api_sound_play,
     sound_start: api_sound_start,
     sound_fade_out: api_sound_fade_out,
@@ -2629,6 +2658,8 @@ fn value_of(kind: u32, value: &NosValue) -> Value {
         NOS_BOOL => Value::Bool(value.boolean),
         // C++ keeps the object, not its name: a class's default is none.
         NOS_OBJECT => Value::String(String::new()),
+        // The same: no object's name, but the event.
+        NOS_EVENT_CALL => super::event_call::saved("", text(value.text)),
         _ => Value::String(text(value.text).to_owned()),
     }
 }
@@ -2643,6 +2674,7 @@ fn array_kind(kind: u32) -> Option<super::FieldKind> {
         k if k == NOS_ARRAY | NOS_TEXT => Some(FieldKind::Text),
         k if k == NOS_ARRAY | NOS_OBJECT => Some(FieldKind::Object),
         k if k == NOS_ARRAY | NOS_DATA_REF => Some(FieldKind::Data),
+        k if k == NOS_ARRAY | NOS_EVENT_CALL => Some(FieldKind::EventCall),
         _ => None,
     }
 }
@@ -2707,6 +2739,13 @@ fn value_for(
             held.push(CString::new(found.name()).ok()?);
             out.text = held.last()?.as_ptr();
             out.entity = found.get().map_or(0, Entity::to_bits);
+        }
+        // Its object as the engine found it (or none), and the event's name.
+        (NOS_EVENT_CALL, Value::Map(_)) => {
+            let call: super::EventCall = value.clone().into_rust().ok()?;
+            held.push(CString::new(call.event).ok()?);
+            out.text = held.last()?.as_ptr();
+            out.entity = call.object.get().map_or(0, Entity::to_bits);
         }
         _ => return None,
     }
@@ -2849,6 +2888,11 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         .filter(|field| field.kind & !NOS_ARRAY == NOS_OBJECT)
         .map(|field| (text(field.name).to_owned(), text(field.object_class).to_owned()))
         .collect();
+    let calls = fields(table)
+        .iter()
+        .filter(|field| field.kind & !NOS_ARRAY == NOS_EVENT_CALL)
+        .map(|field| text(field.name).to_owned())
+        .collect();
     let mut data = std::collections::BTreeMap::new();
     for field in fields(table).iter().filter(|field| field.kind & !NOS_ARRAY == NOS_DATA_REF) {
         let (field_name, kind) = (text(field.name), field.data_kind().map_or("", |kind| text(kind.name)));
@@ -2863,7 +2907,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         .map(|field| (text(field.name).to_owned(), field.info(&name)))
         .filter(|(_, info)| *info != FieldInfo::NONE)
         .collect();
-    let mut list = super::FieldList { defaults, arrays, objects, data, info };
+    let mut list = super::FieldList { defaults, arrays, objects, data, calls, info };
     super::field_info::check(&name, &mut list);
     if table.data {
         super::data::leave_out_objects(&name, &mut list);
@@ -2872,6 +2916,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         return Ok(name);
     }
 
+    let events = class_events(table, &name);
     let insert = Arc::new(move |entity: &mut EntityWorldMut, data: &super::ActorData| {
         let table = class.get();
         match text(table.base) {
@@ -2921,9 +2966,28 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         entity.insert(CppActor(Arc::new(object)));
         Ok(())
     });
-    let actor = ActorClass { fields: list, insert, end: end_cpp_actor, call: call_cpp };
+    let actor = ActorClass { fields: list, events, insert, end: end_cpp_actor, call: call_cpp };
     super::add_class(world, name.clone(), actor);
     Ok(name)
+}
+
+/// The events a C++ class says it answers (`static void answers(nos::EventList&)`).
+fn class_events(table: &NosClass, class: &str) -> Vec<super::EventInfo> {
+    if table.events.is_null() || table.event_count == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the table says how many events it points to, alive with the library.
+    let events = unsafe { std::slice::from_raw_parts(table.events, table.event_count as usize) };
+    let mut list = super::EventList::default();
+    for event in events {
+        let name = text(event.name);
+        if name.is_empty() {
+            warn!("C++ class {class}: an event without a name, left out");
+            continue;
+        }
+        list.add(name, text(event.tooltip));
+    }
+    list.list
 }
 
 #[cfg(test)]
@@ -3107,6 +3171,8 @@ mod tests {
         on_changed,
         on_routine_step,
         on_hit,
+        events: std::ptr::null(),
+        event_count: 0,
     };
 
     /// The same class built on Pawn instead.
@@ -3367,6 +3433,78 @@ mod tests {
         let moved = app.world().get::<Transform>(g).unwrap().translation;
         assert!(moved.x > at.x && moved.z < at.z, "for one frame: {moved}");
         assert_eq!(*MOVE_ENDS.lock().unwrap(), [MoveEnd::Arrived as u32; 2], "AtGoal reports arriving too");
+    }
+
+    /// A C++ class's `static void answers(nos::EventList&)` as its library gives it:
+    /// one with a tooltip, a name longer than `actor.hpp`'s first buffer (64
+    /// bytes), one without a name (left out) and one of the engine's own.
+    struct Events([NosEvent; 4]);
+    unsafe impl Sync for Events {}
+    const LONG_EVENT: &CStr = c"open_the_trap_door_under_the_rug_slowly_while_the_lights_flicker_twice";
+    static EVENTS: Events = Events([
+        NosEvent { name: c"open".as_ptr(), tooltip: c"Opens it".as_ptr() },
+        NosEvent { name: LONG_EVENT.as_ptr(), tooltip: std::ptr::null() },
+        NosEvent { name: c"".as_ptr(), tooltip: std::ptr::null() },
+        NosEvent { name: c"hide".as_ptr(), tooltip: c"Goes to its hiding place".as_ptr() },
+    ]);
+    static TELLER_CLASS: NosClass =
+        NosClass { name: c"FakeTeller".as_ptr(), base: c"Actor".as_ptr(), events: EVENTS.0.as_ptr(), event_count: 4, ..CLASS };
+    struct Tellers([*const NosClass; 1]);
+    unsafe impl Sync for Tellers {}
+    static TELLERS: Tellers = Tellers([&TELLER_CLASS]);
+    unsafe extern "C" fn teller_game(count: *mut u32) -> *const *const NosClass {
+        unsafe { *count = 1 };
+        TELLERS.0.as_ptr()
+    }
+
+    #[test]
+    fn the_events_an_object_answers_are_read_from_and_given_through_the_c_table() {
+        let mut app = test_app(60.0);
+        app.add_cpp_game(teller_game);
+        let long = LONG_EVENT.to_str().unwrap();
+        assert!(long.len() >= 64, "past actor.hpp's first buffer");
+        // The class's, as its table says them; the one without a name left out.
+        let class = &app.world().resource::<ActorRegistry>().0["FakeTeller"];
+        let said: Vec<_> = class.events.iter().map(|e| (e.name.as_str(), e.tooltip.as_str())).collect();
+        assert_eq!(said, [("open", "Opens it"), (long, ""), ("hide", "Goes to its hiding place")]);
+
+        let lamp = LevelObjectData::new("Lamp", Transform::IDENTITY, ObjectKind::Empty);
+        let lamp = spawn_object(app.world_mut(), &lamp);
+        let teller = LevelObjectData::new("Teller", Transform::IDENTITY, ObjectKind::Empty);
+        let teller = spawn_object(app.world_mut(), &teller);
+        run(&mut app, 0.1);
+        // Its class named, not made: only what it says it answers is read.
+        app.world_mut().entity_mut(teller).insert(ActorData::new("FakeTeller"));
+        let gone = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(gone);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: lamp };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.light_add_spot_light)(ctx, lamp.to_bits()));
+        let names = |ctx: Ctx, of: Entity| -> Vec<String> {
+            let count = (API.events_answered_count)(ctx, of.to_bits());
+            (0..count)
+                .map(|i| {
+                    let mut out = [0 as c_char; 128];
+                    let length = (API.events_answered_at)(ctx, of.to_bits(), i, out.as_mut_ptr(), 128);
+                    let name = unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap().to_owned();
+                    assert_eq!(length as usize, name.len());
+                    name
+                })
+                .collect()
+        };
+        assert_eq!(names(ctx, lamp), ["turn_on", "turn_off", "toggle", "show", "hide"]);
+        assert_eq!(names(ctx, teller), ["open", long, "hide", "show"], "its own hide, then the engine's show");
+        assert_eq!((API.events_answered_count)(ctx, 0), 0, "nothing");
+        assert_eq!((API.events_answered_count)(ctx, gone.to_bits()), 0, "gone");
+        let mut out = [7 as c_char; 8];
+        assert_eq!((API.events_answered_at)(ctx, lamp.to_bits(), 5, out.as_mut_ptr(), 8), 0, "past the end");
+        assert_eq!((API.events_answered_at)(ctx, gone.to_bits(), 0, out.as_mut_ptr(), 8), 0);
+        assert_eq!(out[0], 7, "nothing written");
+        // A buffer too small (actor.hpp's first try): cut short, ended, the whole length given.
+        let length = (API.events_answered_at)(ctx, teller.to_bits(), 1, out.as_mut_ptr(), 8);
+        assert_eq!(length as usize, long.len());
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap(), &long[..7]);
+        assert_eq!((API.events_answered_at)(ctx, teller.to_bits(), 1, std::ptr::null_mut(), 0) as usize, long.len(), "only asked how long");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{display_name, set_part_transform, FieldKind, FieldList, StopSet},
+    actor::{answered_by, display_name, set_part_transform, EventCall, EventInfo, FieldKind, FieldList, StopSet},
     anim::SkeletonBakeJob,
     level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, TransformData},
     look::{SwayProblem, TextureLayersProblem},
@@ -30,11 +30,11 @@ use nos_engine::{
     volume::TriggerFilter,
 };
 use ron::{Number, Value};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     array_field::{self, Array},
-    asset_picker::{asset_picker, asset_picker_text, Choice, Library},
+    asset_picker::{asset_picker, asset_picker_text, dropdown_button, dropdown_menu, open_if_asked, Choice, Library, MISSING},
     colour_picker,
     object_picker::{object_picker, Candidate, ObjectChoice, PickerScene},
     content::{Content, ContentKind},
@@ -75,6 +75,9 @@ pub(crate) struct Files<'w> {
     /// Every object of the level, with its class ("" for none), for class
     /// fields that name an object.
     objects: Vec<(Candidate, String)>,
+    /// The events each object of the level answers, by its name, for the
+    /// dropdowns of event calls (only while the object shown has one).
+    events: BTreeMap<String, Vec<EventInfo>>,
     /// The Content Browser's selection and thumbnails, for asset pickers.
     pub library: Library<'w>,
     /// The level's selection and the eyedropper, for object pickers.
@@ -269,6 +272,9 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     files.scene = PickerScene { selected: alive.clone(), editing: main, picking, picked };
     files.cameras = level_objects(world, |kind| matches!(kind, ObjectKind::Camera(_)));
     files.objects = class_objects(world);
+    if main.is_some_and(|e| has_event_calls(world, e)) {
+        files.events = object_events(world);
+    }
     files.trigger_filters = trigger_filters(world.get_resource::<ProjectSettings>());
     files.sound_groups = world.get_resource::<ProjectSettings>().map(|p| p.sound.clone()).unwrap_or_default();
     files.lighting = world.get_resource::<ActiveLightingMethod>().map(|method| method.0).unwrap_or_default();
@@ -930,6 +936,25 @@ fn has_volumetric_fog(world: &mut World) -> bool {
     let level = world.get_resource::<NosEnvironment>().is_some_and(|env| set(env.picture.volumetric_fog));
     let volume = |kind: &ObjectKind| matches!(kind, ObjectKind::PostProcessVolume(volume) if volume.enabled && set(volume.picture.volumetric_fog));
     !off && (level || world.query::<&LevelObject>().iter(world).any(|object| volume(&object.0)))
+}
+
+/// Whether the class of `object` has a field that's an event call (or an array of
+/// them), so Properties needs the events of the level's objects.
+fn has_event_calls(world: &World, object: Entity) -> bool {
+    let Some(actor) = world.get::<ActorData>(object) else { return false };
+    world.get_resource::<ActorRegistry>().and_then(|classes| classes.0.get(&actor.class)).is_some_and(|class| !class.calls.is_empty())
+}
+
+/// The events each object of the level answers (`answered_by`), by its name: the
+/// first of a name, as an event call's object is found by it.
+fn object_events(world: &mut World) -> BTreeMap<String, Vec<EventInfo>> {
+    let mut objects = world.query_filtered::<(Entity, &Name), With<LevelObject>>();
+    let named: Vec<(Entity, String)> = objects.iter(world).map(|(e, name)| (e, name.as_str().to_owned())).collect();
+    let mut events = BTreeMap::new();
+    for (entity, name) in named {
+        events.entry(name).or_insert_with(|| answered_by(world, entity));
+    }
+    events
 }
 
 /// Every object of the level as object pickers choose them, with its class
@@ -2654,6 +2679,10 @@ fn field_rows(
                 class_object(ui, ClassObject { label, class: object_class }, values, default, files, commands);
                 continue;
             }
+            if class.calls.contains(name) {
+                class_event_call(ui, label, values, default, files, commands);
+                continue;
+            }
             let label = label.show(ui);
             // Its name drags a number, as on every row (`number_field`), and
             // shows the field's tooltip.
@@ -2994,6 +3023,150 @@ fn class_array(ui: &mut egui::Ui, field: ClassArray, value: &Value, default: &Va
         FieldKind::Object => typed_array(ui, row(&id, field.label, None), value, default, |ui, id, chosen: &mut Option<String>| {
             beside_resets(ui, |ui| files.class_object_picker(ui, &format!("{} {id:?}", class_array_id(name)), chosen, field.object_class, commands));
         }),
+        // Unity's UnityEvent: each element an object picker, and under it the
+        // dropdown of that object's events.
+        FieldKind::EventCall => {
+            let mut items = CallValue::list(value);
+            let defaults = CallValue::list(default);
+            let enabled = field.label.enabled;
+            let array = Array { default: &defaults, ..row(&id, field.label, CallValue::default()) };
+            // The elements' events by their place (`--properties-picker "event class.tell,0"`).
+            let mut index = 0;
+            let changed = array_field::array_with_children(
+                ui,
+                array,
+                &mut items,
+                |ui, id, call| {
+                    ui.push_id(id, |ui| {
+                        beside_resets(ui, |ui| call_object_picker(ui, &format!("{} {id:?}", class_array_id(name)), call, files, commands))
+                    });
+                },
+                |ui, id, call| {
+                    event_row(ui, id, &format!("event {},{index}", class_array_id(name)), call, files, enabled);
+                    index += 1;
+                },
+            );
+            changed.then(|| Value::Seq(items.into_iter().map(CallValue::value).collect()))
+        }
+    }
+}
+
+/// An event call as Properties edits it (Unity's persistent call: a target and one
+/// of its functions): the object's name, none for "", and the event.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct CallValue {
+    object: Option<String>,
+    event: String,
+}
+
+impl ElementValue for CallValue {
+    fn from_value(value: &Value) -> Option<Self> {
+        let (object, event) = EventCall::read(value)?;
+        Some(CallValue { object: (!object.is_empty()).then_some(object), event })
+    }
+    fn value(self) -> Value {
+        EventCall::saved(self.object.as_deref().unwrap_or(""), &self.event)
+    }
+}
+
+/// What the Event row says.
+const EVENT_HINT: &str = "What the object is told: the events its class answers, then those every light, sound or object does";
+
+/// The events of the object `call` names; none while it names none.
+fn events_of<'a>(call: &CallValue, files: &'a Files) -> &'a [EventInfo] {
+    call.object.as_ref().and_then(|object| files.events.get(object)).map_or(&[], Vec::as_slice)
+}
+
+/// An event call's object picker (over every object of the level). Choosing
+/// another object that doesn't answer the event chosen leaves none chosen, as
+/// Unity's "No Function". Gives true if it changed.
+fn call_object_picker(ui: &mut egui::Ui, id: &str, call: &mut CallValue, files: &Files, commands: &mut Commands) -> bool {
+    let changed = files.class_object_picker(ui, id, &mut call.object, "", commands);
+    if changed && !events_of(call, files).iter().any(|e| e.name == call.event) {
+        call.event.clear();
+    }
+    changed
+}
+
+/// The row under an event call's object: **Event**, indented, and a dropdown with a
+/// radio button for each event that object answers (`answered_by`), each with what
+/// it does. One it doesn't answer (written in the level, or the class changed) is
+/// shown in the warning colour until another is chosen. `picker` names the dropdown
+/// for `--properties-picker`. Gives true if it changed.
+fn event_row(ui: &mut egui::Ui, id: egui::Id, picker: &str, call: &mut CallValue, files: &Files, enabled: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(SETTING_INDENT);
+        ui.add_enabled(enabled, egui::Label::new("Event")).on_hover_text(EVENT_HINT).on_disabled_hover_text(EVENT_HINT);
+    });
+    let events = events_of(call, files);
+    let open = enabled && call.object.is_some();
+    let popup = id.with("event");
+    if open {
+        open_if_asked(ui, picker, popup);
+    }
+    let changed = greyed_unless(ui, open, |ui| event_dropdown(ui, popup, &mut call.event, events));
+    ui.end_row();
+    changed
+}
+
+/// The dropdown of an event call's event: `events` with a radio button each.
+fn event_dropdown(ui: &mut egui::Ui, popup: egui::Id, event: &mut String, events: &[EventInfo]) -> bool {
+    let chosen = events.iter().find(|e| e.name == *event);
+    let (text, colour) = match chosen {
+        _ if event.is_empty() => ("None".to_owned(), theme::TEXT_DIM),
+        Some(_) => (display_name(event, false), theme::TEXT),
+        None => (display_name(event, false), MISSING),
+    };
+    let hint = |e: &EventInfo| if e.tooltip.is_empty() { e.name.clone() } else { format!("{}: {}", e.name, e.tooltip) };
+    let button = dropdown_button(ui, popup, &text, colour, CLASS_TEXT_WIDTH);
+    let button = match chosen {
+        Some(e) => button.on_hover_text(hint(e)),
+        None if !event.is_empty() => button.on_hover_text(format!("{event}: the object doesn't answer this event")),
+        None => button,
+    };
+    let mut changed = false;
+    dropdown_menu(ui, popup, &button, |ui| {
+        ui.set_min_width(CLASS_TEXT_WIDTH);
+        if events.is_empty() {
+            ui.weak("It answers no events");
+        }
+        for each in events {
+            if ui.radio(*event == each.name, display_name(&each.name, false)).on_hover_text(hint(each)).clicked() {
+                changed = *event != each.name;
+                event.clone_from(&each.name);
+                ui.memory_mut(|m| m.close_popup());
+            }
+        }
+    });
+    changed
+}
+
+/// A class field that's one event call (`EventCall` in Rust, `nos::EventCall` in
+/// C++): an object picker on its row, its reset arrow and right-click menu, and the
+/// **Event** row under it. Kept in `values` only where it differs from the default.
+fn class_event_call(ui: &mut egui::Ui, label: ClassLabel, values: &mut BTreeMap<String, Value>, default: &Value, files: &Files, commands: &mut Commands) {
+    let ClassLabel { of, name, text, enabled, .. } = label;
+    let default_call = CallValue::from_value(default).unwrap_or_default();
+    let mut call = values.get(name).and_then(CallValue::from_value).unwrap_or_else(|| default_call.clone());
+    let before = call.clone();
+    let shown = label.show(ui);
+    let id = class_array_id(name);
+    greyed_unless(ui, enabled, |ui| ui.push_id(of.with(name), |ui| call_object_picker(ui, &id, &mut call, files, commands)));
+    if enabled && call != default_call && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+        call = default_call.clone();
+    }
+    ui.end_row();
+    let rect = row_rect(ui, shown.rect);
+    if let Some(pasted) = property_menu::row(ui, text, rect, &call, Some(&default_call), enabled) {
+        call = pasted;
+    }
+    event_row(ui, of.with((name, "event")), &format!("event {id}"), &mut call, files, enabled);
+    if call != before {
+        if call == default_call {
+            values.remove(name);
+        } else {
+            values.insert(name.to_owned(), call.value());
+        }
     }
 }
 
@@ -4749,6 +4922,68 @@ mod tests {
         let element = array_field::array_id("class.spares", egui::Id::new(Entity::PLACEHOLDER)).with(("element", 0usize));
         let texts = open(&format!("data spares {element:?}"));
         assert!(has(&texts, "Tape.data.ron") && !has(&texts, "Hall.data.ron"), "{texts:?}");
+    }
+
+    /// A class with event calls (Unity's `UnityEvent`): one, and a list.
+    #[derive(Component, Default, Serialize, serde::Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Teller {
+        one: EventCall,
+        tell: Vec<EventCall>,
+    }
+    impl Actor for Teller {}
+
+    #[test]
+    fn event_calls_offer_the_events_their_object_answers() {
+        use std::cell::RefCell;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_actor::<Teller>();
+        let classes = app.world().resource::<ActorRegistry>();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let candidate = |name: &str| {
+            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new())
+        };
+        let info = |name: &str, tooltip: &str| EventInfo { name: name.into(), tooltip: tooltip.into() };
+        let events = BTreeMap::from([
+            ("Door".to_owned(), vec![info("open", "Opens it"), info("close", ""), info("show", ""), info("hide", "")]),
+            ("Lamp".to_owned(), vec![info("turn_on", ""), info("turn_off", "Switches it off"), info("show", ""), info("hide", "")]),
+        ]);
+        let files = Files { objects: vec![candidate("Door"), candidate("Lamp")], events, ..default() };
+        let mut actor = ActorData::new("Teller");
+        actor.set("tell", r#"[{"object": "Door", "event": "close"}, {"object": "Lamp", "event": "explode"}]"#).unwrap();
+        let object = RefCell::new(cube().with_actor(actor));
+        let class = |panel: &mut Panel, commands: &mut Commands| panel.class(&mut object.borrow_mut(), Entity::PLACEHOLDER, classes, commands);
+        let open = |id: &str| {
+            crate::asset_picker::open_picker_of(&ctx, id);
+            panel_frame_input(&ctx, "", default(), &files, class);
+            panel_frame_input(&ctx, "", default(), &files, class).2
+        };
+        let has = |texts: &[(String, egui::Rect)], text: &str| texts.iter().any(|(t, _)| t == text);
+        let tell = || object.borrow().actor.as_ref().unwrap().fields.get("tell").cloned();
+
+        // The first's: what the Door answers, by the names Properties shows.
+        let shown = panel_frame_input(&ctx, "", default(), &files, class).2;
+        assert!(has(&shown, "Tell") && has(&shown, "Close") && has(&shown, "Explode"), "each element's event on a row of its own: {shown:?}");
+        assert_eq!(shown.iter().filter(|(t, _)| t == "Event").count(), 3, "under the single one and each of the list's");
+        let texts = open("event class.tell,0");
+        assert!(has(&texts, "Open") && has(&texts, "Hide") && !has(&texts, "Turn Off"), "{texts:?}");
+        let at = texts.iter().find(|(t, _)| t == "Open").unwrap().1.center();
+        click_in_panel(&ctx, &files, "", at, class);
+        let saved = |calls: &[(&str, &str)]| Some(Value::Seq(calls.iter().map(|(o, e)| EventCall::saved(o, e)).collect()));
+        assert_eq!(tell(), saved(&[("Door", "open"), ("Lamp", "explode")]), "chosen by its name as on_event gets it");
+
+        // The second's: the Lamp's; the event it doesn't answer is kept until another is chosen.
+        let texts = open("event class.tell,1");
+        assert!(has(&texts, "Turn On") && has(&texts, "Turn Off") && !has(&texts, "Close"), "{texts:?}");
+        let at = texts.iter().find(|(t, _)| t == "Turn Off").unwrap().1.center();
+        click_in_panel(&ctx, &files, "", at, class);
+        assert_eq!(tell(), saved(&[("Door", "open"), ("Lamp", "turn_off")]));
+
+        // The single one names no object: its dropdown stays shut and says None.
+        let texts = open("event class.one");
+        assert!(has(&texts, "None") && !has(&texts, "Hide") && !has(&texts, "Turn On"), "{texts:?}");
+        assert!(object.borrow().actor.as_ref().unwrap().fields.get("one").is_none(), "only what differs is kept");
     }
 
     #[test]

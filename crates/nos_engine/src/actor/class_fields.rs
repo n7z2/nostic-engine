@@ -57,7 +57,7 @@ pub struct FieldType {
 /// A type a class field can be, that Details shows with a box of its kind:
 /// `f32` (and `f64`), `i32` (and the other whole numbers: `i8` to `i64`,
 /// `u8` to `u64`, `isize`, `usize`), `bool`, `String`, [`ObjectRef<T>`],
-/// [`DataRef<T>`], and a `Vec` of any of them. Unreal: the property types of a `UPROPERTY`. Other
+/// [`DataRef<T>`], [`EventCall`](super::EventCall), and a `Vec` of any of them. Unreal: the property types of a `UPROPERTY`. Other
 /// types are shown by their default's value.
 pub trait FieldValue {
     fn field_type() -> FieldType;
@@ -161,6 +161,7 @@ pub(crate) fn kinds(class: &str, defaults: Vec<(String, Value)>, described: &[Cl
         match value.kind {
             FieldKind::Object => drop(list.objects.insert(name.clone(), value.object_class.clone())),
             FieldKind::Data => drop(list.data.insert(name.clone(), value.object_class.clone())),
+            FieldKind::EventCall => drop(list.calls.insert(name.clone())),
             _ => {}
         }
     }

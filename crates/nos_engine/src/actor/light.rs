@@ -45,6 +45,31 @@ enum AnyLight<'a> {
     Spot(Mut<'a, NosSpotLight>),
 }
 
+/// Whether `of` is a light, placed or added by game code.
+pub(super) fn is_light(world: &World, of: Entity) -> bool {
+    world.get::<NosSpotLight>(of).is_some() || world.get::<NosPointLight>(of).is_some()
+}
+
+/// [`LightGroup::set_visible`], for the engine's own events (`turn_on`,
+/// `turn_off`, `toggle`).
+pub(super) fn turn_on(world: &mut World, of: Entity, on: bool) -> bool {
+    if !is_light(world, of) {
+        return false;
+    }
+    let mut entity = world.entity_mut(of);
+    if on {
+        entity.remove::<LightHidden>();
+    } else {
+        entity.insert(LightHidden);
+    }
+    true
+}
+
+/// [`LightGroup::is_visible`].
+pub(super) fn is_on(world: &World, of: Entity) -> bool {
+    is_light(world, of) && world.get::<LightHidden>(of).is_none()
+}
+
 impl LightGroup<'_, '_> {
     fn with<R>(self, of: Entity, f: impl FnOnce(AnyLight) -> R) -> Option<R> {
         let mut entity = self.ctx.ecs.get_entity_mut(of).ok()?;
@@ -76,26 +101,13 @@ impl LightGroup<'_, '_> {
     /// play stops. A baked light's light stays in the walls. False if `of`
     /// isn't a light. Unreal: `USceneComponent::SetVisibility` on the light.
     pub fn set_visible(self, of: Entity, visible: bool) -> bool {
-        let Ok(mut entity) = self.ctx.ecs.get_entity_mut(of) else {
-            return false;
-        };
-        if !entity.contains::<NosSpotLight>() && !entity.contains::<NosPointLight>() {
-            return false;
-        }
-        if visible {
-            entity.remove::<LightHidden>();
-        } else {
-            entity.insert(LightHidden);
-        }
-        true
+        turn_on(self.ctx.ecs, of, visible)
     }
 
     /// Whether it gives light; false if it isn't a light. Unreal:
     /// `USceneComponent::IsVisible`.
     pub fn is_visible(self, of: Entity) -> bool {
-        let world = &*self.ctx.ecs;
-        let is_light = world.get::<NosSpotLight>(of).is_some() || world.get::<NosPointLight>(of).is_some();
-        is_light && world.get::<LightHidden>(of).is_none()
+        is_on(self.ctx.ecs, of)
     }
 
     /// How bright it is (0 or more), until play stops; a light that flickers

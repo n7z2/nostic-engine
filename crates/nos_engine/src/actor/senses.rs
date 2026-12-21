@@ -85,6 +85,25 @@ fn note_drawn(
     }
 }
 
+/// [`RenderingGroup::set_visible`], for the engine's own events (`show`, `hide`).
+pub(super) fn show(world: &mut World, of: Entity, visible: bool, with_attached: bool) -> bool {
+    if !is_there(world, of) {
+        return false;
+    }
+    let mut all = vec![of];
+    if with_attached {
+        all.extend(super::attach::all_attached_to(world, of));
+    }
+    for object in all {
+        let mut object = world.entity_mut(object);
+        if !object.contains::<LevelObject>() {
+            remember_part(&mut object);
+        }
+        set_shown(&mut object, visible);
+    }
+    true
+}
+
 impl RenderingGroup<'_, '_> {
     /// Shows or hides an object, until play stops (Hidden in game in its
     /// Properties). Hidden, it isn't drawn in any view and stops no light lit per
@@ -98,22 +117,7 @@ impl RenderingGroup<'_, '_> {
     /// `USceneComponent::SetHiddenInGame` with bPropagateToChildren; Unity:
     /// `Renderer.enabled`.
     pub fn set_visible(self, of: Entity, visible: bool, with_attached: bool) -> bool {
-        let world = &mut *self.ctx.ecs;
-        if !is_there(world, of) {
-            return false;
-        }
-        let mut all = vec![of];
-        if with_attached {
-            all.extend(super::attach::all_attached_to(world, of));
-        }
-        for object in all {
-            let mut object = world.entity_mut(object);
-            if !object.contains::<LevelObject>() {
-                remember_part(&mut object);
-            }
-            set_shown(&mut object, visible);
-        }
-        true
+        show(self.ctx.ecs, of, visible, with_attached)
     }
 
     /// Whether it's shown: not hidden by [`RenderingGroup::set_visible`] or Hidden

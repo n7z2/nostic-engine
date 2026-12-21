@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use self::zone::{update_acoustics, Acoustics};
 use crate::{
-    actor::{due_events, PlaySet, StopSet},
+    actor::{due_events, engine_answers, PlaySet, StopSet},
     asset_root,
     character::{Character, CharacterMotion},
     detached_view::DetachedView,
@@ -767,7 +767,8 @@ fn forget_started(mut commands: Commands, started: Query<Entity, With<Started>>)
 
 fn play_on_events(world: &mut World) {
     for (target, event) in due_events(world) {
-        if world.get::<SoundSource>(target).is_none() {
+        // Not one its class answers itself (`engine_answers`).
+        if world.get::<SoundSource>(target).is_none() || !engine_answers(world, target, &event) {
             continue;
         }
         match event.as_str() {

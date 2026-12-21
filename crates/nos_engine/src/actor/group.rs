@@ -343,6 +343,16 @@ impl EventsGroup<'_, '_> {
     pub fn send(self, to: Entity, name: &str) {
         self.ctx.send(to, name);
     }
+
+    /// The names of the events `object` answers: those its class says it does
+    /// ([`Actor::answers`](super::Actor::answers)), then the engine's own it answers
+    /// for what it is (`turn_on`, `turn_off`, `toggle` on a light; `play`, `stop` on
+    /// a sound; `show`, `hide` on any object of the level). None if it's gone. What
+    /// Properties offers for an [`EventCall`](super::EventCall). Unreal: a class's
+    /// functions (`UClass::FindFunctionByName`); Godot: `Object.get_method_list`.
+    pub fn answered_by(self, object: Entity) -> Vec<String> {
+        super::answered_by(self.ctx.ecs, object).into_iter().map(|event| event.name).collect()
+    }
 }
 
 impl SoundGroup<'_, '_> {

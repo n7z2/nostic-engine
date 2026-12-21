@@ -2066,3 +2066,13 @@ a game needs them:
 - [ ] Game code: a sound started a time into its file (`sound::play_from`, Unreal's
       `UAudioComponent::Play(StartTime)`), in Rust and C++, once a game needs it (for now the
       Sound tab's, for tools; left out of item 36 part 3b-2)
+- [ ] Event calls in Properties (item 37 part 1): an event typed by hand that the object
+      doesn't list (a class that doesn't say its events), a right-click menu of the Event row
+      itself (the element's row copies and pastes the whole call), a value passed with the
+      event (Unity's argument of a persistent call)
+- [ ] Game code: a thing moved to a place over a time with an easing, in the engine
+      (`transform.move_over(of, to, seconds, ease)`, Unreal's `MoveComponentTo`, Godot's Tween),
+      and Quat lerp / slerp in `actor.hpp`; the Apartment's `EventZone` then uses them in place
+      of its own blend (item 37 part 1)
+- [ ] The Event dropdown lists the events of the first object of the name chosen, so inside a
+      prefab's copy it may show another copy's object's (Play finds the right one) (item 37 part 1)

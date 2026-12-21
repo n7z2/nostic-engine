@@ -289,13 +289,16 @@ impl Fields {
 /// a number, an asset kind on something that isn't a text, an edit condition
 /// that isn't another true / false field of the class.
 pub(crate) fn check(class: &str, list: &mut FieldList) {
-    let FieldList { defaults, arrays, objects, data, info } = list;
+    let FieldList { defaults, arrays, objects, data, calls, info } = list;
     let kind_of = |name: &str| -> Option<FieldKind> {
         if objects.contains_key(name) {
             return Some(FieldKind::Object);
         }
         if data.contains_key(name) {
             return Some(FieldKind::Data);
+        }
+        if calls.contains(name) {
+            return Some(FieldKind::EventCall);
         }
         if let Some(kind) = arrays.get(name) {
             return Some(*kind);

@@ -5,6 +5,78 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 157, more events (item 37 part 1)
+
+**Done**
+- Engine: a field of a new kind, an **event call**: an object of the level and one of its events (Unity's `UnityEvent`
+  persistent calls). Rust `EventCall { object, event }` and `Vec<EventCall>`, C++ `nos::EventCall` and
+  `std::vector<nos::EventCall>` (`NOS_EVENT_CALL`, C API 56). Saved as `{"object": name, "event": name}`, found as the
+  actor is made, renamed with the object, kept within a prefab; a kind of data can't have one
+- The events a class answers, said with it: Rust `Actor::answers(e: &mut EventList)`, C++ `static void
+  answers(nos::EventList& e)` (not `events`, which would hide the member that sends them), a name and a tooltip each;
+  `events.answered_by(object)` in Rust and C++ gives them, then the engine's own
+- The engine's own events: `show` / `hide` on any object of the level (with what's attached), `turn_on` / `turn_off` /
+  `toggle` on a light, beside a sound's `play` / `stop`; done whatever the class does too, put back on Stop
+- Properties: an event call's row is an object picker; under it **Event**, a dropdown with a radio button per event that
+  object answers and its tooltip; one it doesn't answer in the warning colour; arrays as other arrays.
+  `--properties-picker "event class.tell,0"` opens one
+- The Apartment's `EventZone` (game code): **Tell** (several objects, each its own event) in place of one target and
+  event, `tag` with its own `tag_event`, `text` on screen for `text_seconds`, `move` to an Empty's place over
+  `move_seconds`. Door and Stalker say their events. The two zones moved to Tell
+- The Apartment, without new code: walking into the kitchen, after 0.8 s its ceiling tube light goes off, its buzz
+  stops, the tube is swapped for a dark one, a scrape plays, a stool slides into the passage behind the player and
+  "Something moved behind you." shows for 3.5 s, once. Stool 2 is now Movable. The kitchen's baked neon stays lit: only
+  its ceiling light goes off. The dark copy of the tube is a stopgap until game code can change a mesh's glow
+  (`set_material_value`, OBJECTS.md)
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 553 passed and 1 ignored
+(6 new: event call fields known, saved by name, given their objects, put back on Stop; what an object answers, class then
+engine; lights on, off, toggled and objects hidden by events; a prefab's calls name its own objects; none in a kind of
+data; name slots), cpp_parity 3 (pinned at 56), editor 476 (1 new: the Event dropdowns of a list and a single call),
+the Apartment's classes 105 (2 new: a zone telling several objects, its line and a thing moved; the kitchen as saved),
+every other file ok except editor_speed: 0 passed, 2 failed (a frame over its limit) with Windows in standby (Kernel-Power
+506 at 09:31, no 507 after it); the full run before the last change (the API pin) had it pass, 2 in 28.60 s
+
+**Checked by eye** (`target/s128/i37p1`, on a copy of the project)
+- `properties_tell_list.png`: Game Class with Tell's 5 rows, each object over its Event (Turn Off, Stop, ...), the
+  Sound: Kitchen Scrape's dropdown open with Play chosen, Stop, Show, Hide
+- `properties_event_dropdown.png`: the Ceiling Tube Light's dropdown: Turn On, Turn Off (chosen), Toggle, Show, Hide
+- `game_scare_turn0.png`: in the kitchen, the line at the bottom; `game_scare_turn180.png`: turned round, the dark tube
+  on the ceiling, the stool in the passage, the line. The kitchen's baked neon still lights it (only the Dynamic ceiling
+  light can go off), so the room doesn't go dark, only its ceiling light
+- First tries put the stool inside the breakfast bar and out of view: moved to the passage
+
+**Unverified**
+- Choosing an object and an event by hand with the mouse in the editor (tested in code: the dropdown's lists and clicks);
+  hearing the scrape and the buzz stop (the game runs silent here)
+- Properties' search doesn't find a class's rows by their names (only the section's words): as before, not this item's
+
+**Fixed after its review**
+- `events_answered_count` / `events_answered_at` tested through the C table, with a C++ class's table of events: a light's
+  five, nothing for none or a gone object or past the end, a name longer than `actor.hpp`'s first 64 bytes cut short in a
+  small buffer, ended, its whole length given; a nameless one left out
+- An event a class lists that is one of the engine's own names (a monster's `hide`) is the class's in place of the
+  engine's: the engine does nothing for it (lights, showing, sounds), as the dropdown shows; the class is told as ever.
+  Tests changed to it (`engine_answers`), said in the docs and DOCS_TODO
+- The zone made a new screen for each line and removed only the line: entered again and again (Once off) it left a
+  screen each time. Its line now has its screen, removed with it (after its seconds, for the next line, at Stop); tested
+  with 10 entries
+- Wording: the roadmap line and the test say the kitchen's ceiling light goes off, not the kitchen dark; the turn_off and
+  toggle tooltips say a Baked light's light on the walls stays. Later lines in EDITOR.md: an engine move over time with
+  easing (Unreal `MoveComponentTo`) and Quat lerp / slerp in `actor.hpp`; the Event dropdown in a prefab's copy
+- After the fixes, the full check on the final code: `cargo.exe build` finished with no warnings (a C++ warning on the way,
+  a local hiding the `screen` member, fixed); `Apartment.dll` built; nos_engine 554 passed and 1 ignored (1 more: the
+  C table's events), editor 476, the Apartment's classes 106 (1 more: 10 entries, one screen), cpp_parity 3, every
+  other file ok but editor_speed: 0 passed, 2 failed, Windows still in standby (Kernel-Power 506 at 09:31, no 507 by
+  10:16), so not run alone. `properties_tell_list.png` retaken on the final level: Move Seconds 0.5 s, [0]'s Event
+  dropdown open over its row with Turn Off chosen
+
+**Next**
+- Item 37 part 2: conditions (an item, after another event, unseen), story flags and counts, saves in slots
+
+---
+
 ## 2026-12-21: Session 156, the Sound tab (item 36 part 3b-2: item 36 done)
 
 **Done**

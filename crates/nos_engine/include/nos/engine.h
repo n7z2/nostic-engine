@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 55
+#define NOS_API_VERSION 56
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -239,10 +239,12 @@ typedef struct NosColour {
 
 /* A field's kind. NOS_OBJECT is another object of the level, a NosEntity (Unreal:
    a TObjectPtr<AActor> property). NOS_DATA_REF is a data asset of a kind the game
-   declares (Unreal: a TObjectPtr<UItemData> property). NOS_ARRAY added to one of the others is an
+   declares (Unreal: a TObjectPtr<UItemData> property). NOS_EVENT_CALL is another object
+   of the level and one of its events, a nos::EventCall (Unity: a UnityEvent's persistent
+   call). NOS_ARRAY added to one of the others is an
    array of it: NOS_ARRAY | NOS_FLOAT is a std::vector<float> (Unreal: a TArray<T>
    property). */
-enum { NOS_FLOAT = 0, NOS_INT = 1, NOS_BOOL = 2, NOS_TEXT = 3, NOS_OBJECT = 4, NOS_DATA_REF = 5, NOS_ARRAY = 16 };
+enum { NOS_FLOAT = 0, NOS_INT = 1, NOS_BOOL = 2, NOS_TEXT = 3, NOS_OBJECT = 4, NOS_DATA_REF = 5, NOS_EVENT_CALL = 6, NOS_ARRAY = 16 };
 
 /* NosField::units: the unit of a number, shown after it in Details (Unreal: the
    Units metadata, EUnit). */
@@ -302,7 +304,8 @@ typedef struct NosField {
 /* A field's value: `number` for floats and ints, `boolean`, `text`, or for
    NOS_OBJECT `entity` (0 for none; set_field also gives the object's name in
    `text`), or for NOS_DATA_REF `text`, its path in assets/, and for set_field
-   `data`, its values (NULL for none), alive until play stops; for an array, its `count` elements at `items`, each a value of the
+   `data`, its values (NULL for none), alive until play stops, or for NOS_EVENT_CALL
+   `entity`, the object (0 for none), and `text`, the event; for an array, its `count` elements at `items`, each a value of the
    element's kind (what get_field gives stays valid until the class's next call). */
 typedef struct NosValue {
     double number;
@@ -414,6 +417,12 @@ struct NosApi {
     uint32_t (*input_key_just_pressed)(void*, uint32_t index, char* out, uint32_t size);
 
     void (*events_send)(void*, NosEntity to, const char* name);
+    /* The events an object answers: its class's (NosClass::events), then the
+       engine's own for what it is (turn_on, turn_off, toggle; play, stop; show,
+       hide); 0 if it's gone. */
+    uint32_t (*events_answered_count)(void*, NosEntity of);
+    /* Object, index, out, size: the event's name (as tags_at). */
+    uint32_t (*events_answered_at)(void*, NosEntity of, uint32_t index, char* out, uint32_t size);
 
     NosEntity (*sound_play)(void*, const char* sound);
     void (*sound_start)(void*, NosEntity object);
@@ -971,6 +980,13 @@ struct NosApi {
     const void* (*components_get)(void*, NosEntity of, const struct NosClass** its_class);
 };
 
+/* An event a class answers: its name, as on_event gets it, and what it does (NULL
+   for nothing said). Unreal: a UFUNCTION(BlueprintCallable). */
+typedef struct NosEvent {
+    const char* name;
+    const char* tooltip;
+} NosEvent;
+
 /* A class, or (data) a kind of data: a struct of values, whose events are never
    called. */
 typedef struct NosClass {
@@ -1019,6 +1035,10 @@ typedef struct NosClass {
        (away from its surface, length 1) and how hard, in newton-seconds (0 when
        a character's walking was stopped: it's moved, not pushed). */
     void (*on_hit)(void* object, NosContext* ctx, NosEntity other, NosVec3 point, NosVec3 normal, float impulse);
+    /* The events its on_event answers, event_count of them (NULL for none), offered
+       in an event call's dropdown in Properties. */
+    const struct NosEvent* events;
+    uint32_t event_count;
 } NosClass;
 
 /* What a game's library (Binaries/<Name>.dll) gives the engine, by these names;

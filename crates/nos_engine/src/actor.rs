@@ -27,6 +27,7 @@ pub mod cpp;
 pub(crate) mod cpp_game;
 pub mod data;
 mod data_text;
+mod event_call;
 mod hot_reload;
 mod field_info;
 mod field_list;
@@ -48,6 +49,8 @@ pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 pub use nos_derive::ClassFields;
 pub use data::{read_data_again, DataAppExt, DataAsset, DataAssets, DataKind, DataPlugin, DataRef, DataRegistry, GameData, DATA_EXTENSION};
 pub use data_text::DataText;
+pub use event_call::{answered_by, EventCall, EventInfo, EventList};
+pub(crate) use event_call::engine_answers;
 pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use looking::{Bounds, Hit};
@@ -78,6 +81,7 @@ pub struct ActorPlugin;
 impl Plugin for ActorPlugin {
     fn build(&self, app: &mut App) {
         attach::build(app);
+        event_call::build(app);
         app.add_plugins(data::DataPlugin);
         hits::build(app);
         light::build(app);
@@ -212,6 +216,20 @@ pub trait Actor:
     /// ```
     fn fields(f: &mut Fields) {}
 
+    /// Says which events its `on_event` answers, each with what it does, so
+    /// Properties offers them in an [`EventCall`]'s dropdown (and
+    /// `ctx.events().answered_by` gives them). One of the engine's own names
+    /// (`hide`, `turn_off`, `play`...) listed here is the class's in place of the
+    /// engine's: the engine does nothing for it. Unreal: the class's
+    /// `UFUNCTION(BlueprintCallable)` functions; Godot: a script's methods.
+    ///
+    /// ```ignore
+    /// fn answers(e: &mut EventList) {
+    ///     e.add("open", "Opens it, unless it's locked");
+    /// }
+    /// ```
+    fn answers(e: &mut EventList) {}
+
     /// Once, when play starts or the actor is spawned. Unreal: `AActor::BeginPlay`.
     fn on_begin(&mut self, ctx: &mut ActorContext) {}
     /// Every frame; `dt` is the seconds since the last one. Not while the game
@@ -280,11 +298,18 @@ impl ActorData {
     }
 
     /// The names in its fields that name another object of the level (the
-    /// class's [`ActorClass::objects`]), also in arrays of them: what a rename
-    /// of that object changes.
+    /// class's [`ActorClass::objects`]), also in arrays of them, and the objects
+    /// of its event calls ([`FieldList::calls`]): what a rename of that object
+    /// changes.
     pub fn object_names_mut<'a>(&'a mut self, class: &'a ActorClass) -> impl Iterator<Item = &'a mut String> + 'a {
-        let fields = self.fields.iter_mut().filter(|(name, _)| class.objects.contains_key(*name));
-        fields.flat_map(|(_, value)| field_list::value_texts_mut(value))
+        self.fields.iter_mut().flat_map(|(name, value)| {
+            let call = class.calls.contains(name);
+            let slots = if call || class.objects.contains_key(name) { object_ref::name_slots(value, call) } else { Vec::new() };
+            slots.into_iter().filter_map(|slot| match slot {
+                Value::String(name) => Some(name),
+                _ => None,
+            })
+        })
     }
 
     fn create<T: Actor>(&self) -> Result<T, String> {
@@ -317,12 +342,19 @@ pub enum FieldKind {
     /// A data asset of `assets/`, saved by its file's path: [`DataRef`] in Rust,
     /// `nos::DataRef<T>` in C++ (Unreal: `TObjectPtr<UItemData>`).
     Data,
+    /// Another object of the level and one of its events, saved as
+    /// `{"object": name, "event": name}`: [`EventCall`] in Rust, `nos::EventCall`
+    /// in C++ (Unity: a `UnityEvent`'s persistent call).
+    EventCall,
 }
 
 /// An actor class: its fields ([`FieldList`], also reached as the class's own:
 /// `class.defaults`), and how to make and call one.
 pub struct ActorClass {
     pub fields: FieldList,
+    /// The events it says it answers ([`Actor::answers`], C++ `answers`), for an
+    /// event call's dropdown.
+    pub events: Vec<EventInfo>,
     insert: Inserter,
     end: fn(&mut World, Entity),
     /// Runs one of its events on an object of the class.
@@ -381,6 +413,11 @@ impl ActorAppExt for App {
         let name = class_name::<T>();
         let class = ActorClass {
             fields: FieldList::of_rust::<T>(&name, T::fields),
+            events: {
+                let mut events = EventList::default();
+                T::answers(&mut events);
+                events.list
+            },
             insert: Arc::new(|entity, data| {
                 entity.insert(data.create::<T>()?);
                 Ok(())

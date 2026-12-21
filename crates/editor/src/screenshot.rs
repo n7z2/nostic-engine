@@ -44,7 +44,8 @@
 //!   rows (section/name) for the run; `--properties-picker "texture"` opens that
 //!   asset picker's dropdown (`texture`, `model`, `video`, `sky_picture`,
 //!   `particle_picture`, `sound placed`, `sound hit`, `sound footsteps`; an
-//!   object picker's: `tv_camera`), `--properties-eyedropper "tv_camera"` turns
+//!   object picker's: `tv_camera`; an event call's event: `event class.<field>`, or
+//!   `event class.<field>,0` for one of a list), `--properties-eyedropper "tv_camera"` turns
 //!   on that object picker's Pick in the viewport; `--properties-colour
 //!   "light_colour"` opens that colour row's picker (`material_colour`,
 //!   `sky_above`, `particles_first`, `world_fog`..., the ids in `details`);

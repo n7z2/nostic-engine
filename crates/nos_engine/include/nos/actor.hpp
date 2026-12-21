@@ -283,6 +283,41 @@ inline Transform cpp(const NosTransform& t) {
 }
 }  // namespace detail
 
+/// A class field naming another object of the level and one of the events it
+/// answers (events.answered_by), both chosen in Properties: the object in an
+/// object picker, the event in a dropdown of that object's events. Saved by the
+/// object's name, as an Entity field is; `object` is none if the level has no
+/// object of that name. Send it with events.send(call.object, call.event). Unity:
+/// one of a UnityEvent's persistent calls; Godot: a signal's connection.
+struct EventCall {
+    /// The object to tell.
+    Entity object;
+    /// The name of the event, as its on_event gets it ("close").
+    std::string event;
+};
+
+/// The events a class's on_event answers, said in its
+///     static void answers(nos::EventList& e) { e.add("open", "Opens it, unless it's locked"); }
+/// (named `answers`, not `events`, which is the member that sends them)
+/// so Properties offers them in an EventCall's dropdown. One of the engine's own
+/// names (hide, turn_off, play...) listed here is the class's in place of the
+/// engine's: the engine does nothing for it. Unreal: the class's
+/// UFUNCTION(BlueprintCallable) functions; Godot: a script's methods. Names and
+/// tooltips must be string literals, as a field's name: the engine keeps them.
+class EventList {
+public:
+    /// It answers `name` (as on_event gets it), doing what `tooltip` says.
+    EventList& add(const char* name, const char* tooltip = nullptr) {
+        list_.push_back(NosEvent{name, tooltip});
+        return *this;
+    }
+    /// As the engine reads them.
+    const std::vector<NosEvent>& c() const { return list_; }
+
+private:
+    std::vector<NosEvent> list_;
+};
+
 /// What physics.cast_ray hit. Unreal: FHitResult.
 struct Hit {
     /// The level object hit, its root as in the Outliner. Its tags: tags.has.
@@ -1002,6 +1037,27 @@ public:
     using Group::Group;
     /// Calls `on_event` of another actor next frame, with this one as `from`.
     void send(Entity to, const std::string& name) { api().events_send(ctx(), to.bits(), name.c_str()); }
+    /// The names of the events `object` answers: those its class says it does
+    /// (`static void answers(nos::EventList&)`), then the engine's own it answers
+    /// for what it is (turn_on, turn_off, toggle on a light; play, stop on a
+    /// sound; show, hide on any object of the level). None if it's gone. What
+    /// Properties offers for an EventCall. Unreal: a class's functions
+    /// (UClass::FindFunctionByName); Godot: Object.get_method_list.
+    std::vector<std::string> answered_by(Entity object) const {
+        std::vector<std::string> names;
+        for (uint32_t i = 0, n = api().events_answered_count(ctx(), object.bits()); i < n; ++i) {
+            char small[64];
+            uint32_t length = api().events_answered_at(ctx(), object.bits(), i, small, sizeof(small));
+            std::string name(small, length < sizeof(small) ? length : sizeof(small) - 1);
+            if (length >= sizeof(small)) {
+                name.resize(length + 1);
+                api().events_answered_at(ctx(), object.bits(), i, name.data(), length + 1);
+                name.resize(length);
+            }
+            names.push_back(name);
+        }
+        return names;
+    }
 };
 
 /// `sound`: playing sounds. Unreal: UGameplayStatics' sound functions, UAudioComponent.
@@ -2754,6 +2810,21 @@ public:
         return member.info;
     }
 
+    /// Another object of the level and one of its events, chosen in Details: an
+    /// object picker, then a dropdown of the events that object answers. Saved by
+    /// the object's name and the event's. Unity: a UnityEvent's persistent call.
+    FieldInfo& add(const char* name, EventCall T::*m) {
+        static_assert(!std::is_base_of_v<GameData, T>, "a kind of data can't name an object: its file is of no one level");
+        push(name, NOS_EVENT_CALL).c = m;
+        return last();
+    }
+    /// An array of them, each its own object and event. Unity: a UnityEvent.
+    FieldInfo& add(const char* name, std::vector<EventCall> T::*m) {
+        static_assert(!std::is_base_of_v<GameData, T>, "a kind of data can't name an object: its file is of no one level");
+        push(name, NOS_ARRAY | NOS_EVENT_CALL).cs = m;
+        return last();
+    }
+
     /// A data asset of the kind D, chosen in Details among the files of that kind
     /// and saved by its path. B is T, or a class it derives from that has the
     /// member. Unreal: a UPROPERTY TObjectPtr<UItemData>.
@@ -2798,6 +2869,8 @@ public:
         std::vector<std::string> T::*ss = nullptr;
         Entity T::*e = nullptr;
         std::vector<Entity> T::*es = nullptr;
+        EventCall T::*c = nullptr;
+        std::vector<EventCall> T::*cs = nullptr;
         /// A DataRef of any kind, or an array of them.
         std::function<void(const T&, NosValue*, std::vector<NosValue>&)> get_data;
         std::function<void(T&, const NosValue*)> set_data;
@@ -2834,6 +2907,11 @@ template <class T, class = void>
 struct has_fields : std::false_type {};
 template <class T>
 struct has_fields<T, std::void_t<decltype(T::fields(std::declval<Fields<T>&>()))>> : std::true_type {};
+
+template <class T, class = void>
+struct has_answers : std::false_type {};
+template <class T>
+struct has_answers<T, std::void_t<decltype(T::answers(std::declval<EventList&>()))>> : std::true_type {};
 
 template <class T, class = void>
 struct ticks : std::true_type {};
@@ -2940,6 +3018,16 @@ struct Values {
                 break;
             case NOS_OBJECT: out->entity = (t.*m.e).bits(); break;
             case NOS_ARRAY | NOS_OBJECT: give(t.*m.es, out, [](NosValue& v, Entity x) { v.entity = x.bits(); }); break;
+            case NOS_EVENT_CALL:
+                out->entity = (t.*m.c).object.bits();
+                out->text = (t.*m.c).event.c_str();
+                break;
+            case NOS_ARRAY | NOS_EVENT_CALL:
+                give(t.*m.cs, out, [](NosValue& v, const EventCall& x) {
+                    v.entity = x.object.bits();
+                    v.text = x.event.c_str();
+                });
+                break;
             case NOS_DATA_REF:
             case NOS_ARRAY | NOS_DATA_REF: m.get_data(t, out, items()); break;
             default: break;
@@ -2953,6 +3041,7 @@ struct Values {
         auto boolean = [](const NosValue& x) { return x.boolean; };
         auto text = [](const NosValue& x) { return std::string(x.text ? x.text : ""); };
         auto object = [](const NosValue& x) { return Entity(x.entity); };
+        auto call = [](const NosValue& x) { return EventCall{Entity(x.entity), std::string(x.text ? x.text : "")}; };
         switch (m.kind()) {
             case NOS_FLOAT: t.*m.f = number(*v); break;
             case NOS_INT: t.*m.i = whole(*v); break;
@@ -2964,6 +3053,8 @@ struct Values {
             case NOS_ARRAY | NOS_TEXT: take(t.*m.ss, v, text); break;
             case NOS_OBJECT: t.*m.e = object(*v); break;
             case NOS_ARRAY | NOS_OBJECT: take(t.*m.es, v, object); break;
+            case NOS_EVENT_CALL: t.*m.c = call(*v); break;
+            case NOS_ARRAY | NOS_EVENT_CALL: take(t.*m.cs, v, call); break;
             case NOS_DATA_REF:
             case NOS_ARRAY | NOS_DATA_REF: m.set_data(t, v); break;
             default: break;
@@ -3047,6 +3138,11 @@ struct Class : Values<T> {
         static_assert(std::is_base_of_v<Actor, T>, "an actor class derives from nos::Actor");
         static_assert(std::is_default_constructible_v<T>, "an actor class needs a constructor without arguments");
         static const std::vector<NosField> c = V::c_fields(name, comments);
+        static const EventList answered = [] {
+            EventList made;
+            if constexpr (has_answers<T>::value) T::answers(made);
+            return made;
+        }();
         static const ActorTable t = {
             {
                 name,
@@ -3059,6 +3155,8 @@ struct Class : Values<T> {
                 V::create, V::destroy, V::get_field, V::set_field,
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
                 on_overlap_begin, on_overlap_end, on_clicked, on_changed, on_routine_step, on_hit,
+                answered.c().empty() ? nullptr : answered.c().data(),
+                static_cast<uint32_t>(answered.c().size()),
             },
             [](const void* o) -> const Actor* { return static_cast<const T*>(o); },
         };
@@ -3095,6 +3193,8 @@ struct Data : Values<T> {
             [](void*, NosContext*, NosEntity, uint32_t, float, const char*, uint32_t) {},
             [](void*, NosContext*, uint64_t, uint32_t) { return false; },
             [](void*, NosContext*, NosEntity, NosVec3, NosVec3, float) {},
+            nullptr,
+            0,
         };
         data_kind<T> = &t;
         return &t;

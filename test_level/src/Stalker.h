@@ -31,6 +31,12 @@ public:
         f.add("watched_by", &Stalker::watched_by);
     }
 
+    /// What its on_event answers.
+    static void answers(nos::EventList& e) {
+        e.add("wake", "Starts following the player");
+        e.add("sleep", "Stands still until it's woken");
+    }
+
     void on_begin() override;
     void on_event(const std::string& name, nos::Entity from) override;
     void on_tick(float dt) override;

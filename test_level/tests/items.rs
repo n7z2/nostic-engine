@@ -464,7 +464,7 @@ fn a_locked_door_wants_its_key_and_stays_unlocked() {
 /// Sends `event` to the Door each time the player is in it, `x` metres to the side.
 fn telling_zone(event: &str, x: f32) -> LevelObjectData {
     LevelObjectData::new(event, Transform::from_xyz(x, 1.0, 0.0), ObjectKind::Empty)
-        .with_actor(actor("EventZone", &[("target", "\"Door\""), ("event", &format!("\"{event}\"")), ("once", "false")]))
+        .with_actor(actor("EventZone", &[("tell", &format!(r#"[{{"object": "Door", "event": "{event}"}}]"#)), ("once", "false")]))
         .with_volume(zone_volume())
 }
 

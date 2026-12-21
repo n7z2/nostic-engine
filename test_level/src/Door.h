@@ -49,6 +49,15 @@ public:
         f.add("unlock_sound", &Door::unlock_sound).asset(nos::AssetKind::Sound);
     }
 
+    /// What its on_event answers, offered where a zone or a keypad tells it something.
+    static void answers(nos::EventList& e) {
+        e.add("open", "Swings open, locked or not");
+        e.add("close", "Swings shut");
+        e.add("lock", "Doesn't open for the player any more (but for its key)");
+        e.add("unlock", "Opens for the player again");
+        e.add("use", "As the player pressing E on it: opens or shuts, away from whoever sent it, unless it's locked");
+    }
+
     void on_begin() override;
     void on_event(const std::string& name, nos::Entity from) override;
     void on_tick(float dt) override;

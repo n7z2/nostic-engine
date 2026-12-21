@@ -156,15 +156,41 @@ fn look_up(level: &[(Entity, String, String)], name: &str, wants: &str) -> (Opti
     (fitting.first().copied(), warning)
 }
 
+/// The values in a field's saved `value` that name an object (a name, or the
+/// object found for it): the value itself or each element of an array for a field
+/// naming an object; for an event call field (`call`), the `object` of the call,
+/// or of each call of an array.
+pub(crate) fn name_slots(value: &mut Value, call: bool) -> Vec<&mut Value> {
+    fn one(value: &mut Value, call: bool) -> Option<&mut Value> {
+        if !call {
+            return Some(value);
+        }
+        let Value::Map(map) = value else { return None };
+        map.iter_mut().find(|(key, _)| **key == Value::String(super::event_call::OBJECT_KEY.into())).map(|(_, object)| object)
+    }
+    match value {
+        Value::Seq(items) => items.iter_mut().filter_map(|item| one(item, call)).collect(),
+        value => one(value, call).into_iter().collect(),
+    }
+}
+
+/// The fields of `class` that name objects: each with the class the object must
+/// have ("" for any) and whether it's an event call.
+fn object_fields(class: &str, registry: &ActorRegistry) -> Vec<(String, String, bool)> {
+    let Some(class) = registry.0.get(class) else { return Vec::new() };
+    let objects = class.objects.iter().map(|(field, wants)| (field.clone(), wants.clone(), false));
+    objects.chain(class.calls.iter().map(|field| (field.clone(), String::new(), true))).collect()
+}
+
 /// `data` with every name in its fields that name an object replaced by that
 /// object, as [`ObjectRef`] and C++'s `NOS_OBJECT` take it, for creating the
 /// actor of `owner`. A name the level has no object for (or none of the class
 /// the field takes) is none, with a warning; an empty one is none.
 pub(crate) fn find_objects(world: &mut World, owner: Entity, data: &ActorData) -> ActorData {
-    let objects = match world.resource::<ActorRegistry>().0.get(&data.class) {
-        Some(class) if !class.objects.is_empty() => class.objects.clone(),
-        _ => return data.clone(),
-    };
+    let objects = object_fields(&data.class, world.resource::<ActorRegistry>());
+    if objects.is_empty() {
+        return data.clone();
+    }
     let mut query = world.query_filtered::<(Entity, &Name, Option<&ActorData>), With<LevelObject>>();
     let level: Vec<(Entity, String, String)> = query
         .iter(world)
@@ -172,7 +198,7 @@ pub(crate) fn find_objects(world: &mut World, owner: Entity, data: &ActorData) -
         .collect();
     let owner_name = world.get::<Name>(owner).map_or(String::new(), |n| n.as_str().to_owned());
     let mut found = data.clone();
-    for (field, wants) in &objects {
+    for (field, wants, call) in &objects {
         let find = |name: &str| -> Value {
             let mut map = Map::new();
             map.insert(Value::String(OBJECT.into()), Value::String(name.into()));
@@ -186,20 +212,12 @@ pub(crate) fn find_objects(world: &mut World, owner: Entity, data: &ActorData) -
             Value::Map(map)
         };
         let Some(value) = found.fields.get_mut(field) else { continue };
-        let new = match &*value {
-            Value::String(name) => find(name),
-            Value::Seq(items) => Value::Seq(
-                items
-                    .iter()
-                    .map(|item| match item {
-                        Value::String(name) => find(name),
-                        other => other.clone(),
-                    })
-                    .collect(),
-            ),
-            _ => continue,
-        };
-        *value = new;
+        for slot in name_slots(value, *call) {
+            if let Value::String(name) = &*slot {
+                let name = name.clone();
+                *slot = find(&name);
+            }
+        }
     }
     found
 }
@@ -220,10 +238,10 @@ pub(crate) fn link_within(world: &mut World, made: &[Entity]) {
         .collect();
     for &entity in made {
         let Some(data) = world.get::<ActorData>(entity) else { continue };
-        let Some(objects) = world.resource::<ActorRegistry>().0.get(&data.class).map(|c| c.objects.clone()) else { continue };
+        let objects = object_fields(&data.class, world.resource::<ActorRegistry>());
         let mut data = data.clone();
         let mut changed = false;
-        for (field, wants) in &objects {
+        for (field, wants, call) in &objects {
             let link = |name: &str| -> Option<Value> {
                 let found = look_up(&together, name, wants).0?;
                 let mut map = Map::new();
@@ -232,24 +250,13 @@ pub(crate) fn link_within(world: &mut World, made: &[Entity]) {
                 Some(Value::Map(map))
             };
             let Some(value) = data.fields.get_mut(field) else { continue };
-            match value {
-                Value::String(name) => {
-                    if let Some(linked) = link(name) {
-                        *value = linked;
+            for slot in name_slots(value, *call) {
+                if let Value::String(name) = &*slot {
+                    if let Some(linked) = link(&name.clone()) {
+                        *slot = linked;
                         changed = true;
                     }
                 }
-                Value::Seq(items) => {
-                    for item in items.iter_mut() {
-                        if let Value::String(name) = item {
-                            if let Some(linked) = link(name) {
-                                *item = linked;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         if changed {

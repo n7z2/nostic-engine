@@ -3,7 +3,7 @@
 //! the code says about them. Both have the same, so the editor shows and checks
 //! both the same way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ron::Value;
 
@@ -30,6 +30,11 @@ pub struct FieldList {
     /// must be. Their values are the file's path in `assets/` ("" for none).
     /// Unreal: a `TObjectPtr<UItemData>` property and its `PropertyClass`.
     pub data: BTreeMap<String, String>,
+    /// The fields that are event calls ([`EventCall`](super::EventCall),
+    /// `nos::EventCall` in C++), or arrays of them: an object of the level and
+    /// one of its events, saved as `{"object": name, "event": name}`. Unity: a
+    /// `UnityEvent`. A kind of data has none.
+    pub calls: BTreeSet<String>,
     /// What the code says about its fields besides their values (a tooltip,
     /// a unit, limits, an edit condition, an asset kind), by name; fields it
     /// says nothing about aren't here. Unreal: each `UPROPERTY`'s `meta`.
@@ -110,12 +115,16 @@ impl FieldList {
             FieldKind::Text | FieldKind::Data => matches!(value, Value::String(_)),
             // A name, or the object found for it.
             FieldKind::Object => matches!(value, Value::String(_) | Value::Map(_)),
+            FieldKind::EventCall => matches!(value, Value::Map(_)),
         };
         if let Some(kind) = self.arrays.get(name) {
             return matches!(value, Value::Seq(items) if items.iter().all(|item| one(*kind, item)));
         }
         if self.objects.contains_key(name) {
             return one(FieldKind::Object, value);
+        }
+        if self.calls.contains(name) {
+            return one(FieldKind::EventCall, value);
         }
         std::mem::discriminant(default) == std::mem::discriminant(value)
     }
