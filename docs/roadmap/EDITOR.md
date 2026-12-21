@@ -1146,8 +1146,8 @@ with widget files, roadmap item 16 part 5: game code makes them.)
 - [x] Its own tab beside Details (**Window > World Settings**), as Unreal's
 - [ ] Game Mode section: which class is the player, which runs the HUD and the rules
       of this level (game code, rule 13), a default per project in Project Settings
-- [ ] World section: gravity, Kill Z (below which things are destroyed or the player
-      dies), time dilation
+- [x] World section: gravity, Kill Z (below which things are destroyed or the player
+      dies), time dilation (item 38 part 2a: Gravity, Kill height, Time scale)
 - [ ] Lighting section: settings of the bake (bounces, quality, shadow softness)
 - [ ] The sun, sky light, fog and look move into objects placed in the level, as
       Unreal 5's Directional Light, Sky Light, Exponential Height Fog and Post Process
@@ -2094,3 +2094,9 @@ a game needs them:
       size for soft shadows (Unreal: Source Angle) (item 38 part 1)
 - [ ] Height Fog from game code (Unreal `SetFogDensity`, `SetFogInscatteringColor`,
       `SetStartDistance`); shown and hidden already works (item 38 part 1)
+- [ ] A project's own gravity in Project Settings (Unreal: Physics > Default Gravity Z), which
+      a level's World > Gravity overrides; now Earth's unless the level has its own (item 38 part 2a)
+- [ ] An object's own time scale (Unreal `AActor::CustomTimeDilation`): its `on_tick`, its
+      movement and its animations faster or slower than the rest (item 38 part 2a)
+- [ ] The kill height from game code and drawn in the viewport (Unreal has neither: `KillZ`
+      is set in World Settings only); a pain or kill volume is in WORLD.md 7 (item 38 part 2a)

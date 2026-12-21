@@ -22,6 +22,7 @@ use nos_engine::{
     bake::BakeCountdown,
     level::{apply_object, object_data, EnvironmentData, LevelCommandSet},
     prelude::*,
+    world_rules::WorldRules,
 };
 
 use crate::ui::EditorState;
@@ -89,6 +90,8 @@ struct Step {
     /// `None` = the object doesn't exist on that side of the step.
     objects: Vec<(HistoryId, Change<Option<LevelObjectData>>)>,
     environment: Option<Change<EnvironmentData>>,
+    /// Level Settings > World.
+    world: Option<Change<WorldRules>>,
     folders: Option<Change<LevelFolders>>,
     /// The light is baked again after it's undone or redone.
     bakes: bool,
@@ -97,6 +100,7 @@ struct Step {
 struct Snapshot {
     objects: BTreeMap<HistoryId, LevelObjectData>,
     environment: EnvironmentData,
+    world: WorldRules,
     folders: LevelFolders,
 }
 
@@ -140,7 +144,7 @@ impl EditorHistory {
     #[cfg(test)]
     pub fn add_step(&mut self, label: &str) {
         self.next_step += 1;
-        self.undo.push(Step { id: self.next_step, label: label.into(), objects: Vec::new(), environment: None, folders: None, bakes: false });
+        self.undo.push(Step { id: self.next_step, label: label.into(), objects: Vec::new(), environment: None, world: None, folders: None, bakes: false });
     }
 
     /// What the next undo / redo would affect, e.g. "Move TV".
@@ -405,6 +409,7 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
     Snapshot {
         objects,
         environment: (&environment).into(),
+        world: world.get_resource::<WorldRules>().copied().unwrap_or_default(),
         folders,
     }
 }
@@ -446,13 +451,14 @@ fn record_changes(world: &mut World, history: &mut EditorHistory, label: Option<
         before: old.environment,
         after: now.environment.clone(),
     });
+    let rules = (old.world != now.world).then(|| Change { before: old.world, after: now.world });
     let folders = (old.folders != now.folders).then(|| Change {
         before: old.folders,
         after: now.folders.clone(),
     });
     history.baseline = Some(now);
 
-    if objects.is_empty() && environment.is_none() && folders.is_none() {
+    if objects.is_empty() && environment.is_none() && rules.is_none() && folders.is_none() {
         return false;
     }
     let label = match (label, &folders) {
@@ -468,6 +474,7 @@ fn record_changes(world: &mut World, history: &mut EditorHistory, label: Option<
         label,
         objects,
         environment,
+        world: rules,
         folders,
         bakes: false,
     });
@@ -523,6 +530,9 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
 
     if let Some(change) = &step.environment {
         change.target(request).put_into(&mut world.resource_mut::<NosEnvironment>());
+    }
+    if let Some(change) = &step.world {
+        world.insert_resource(*change.target(request));
     }
 
     if let Some(change) = &step.folders {
@@ -854,6 +864,27 @@ mod tests {
         undo(&mut world);
         assert_eq!(objects(&mut world), vec![data]);
         assert_eq!(steps(&world), (0, 3));
+    }
+
+    #[test]
+    fn level_settings_world_rules_are_undone_and_redone() {
+        use nos_engine::world_rules::WorldRules;
+        let mut world = test_world();
+        update_history(&mut world);
+        world.insert_resource(WorldRules { kill_height: Some(-20.0), ..default() });
+        update_history(&mut world);
+        world.resource_mut::<WorldRules>().time_scale = 0.5;
+        update_history(&mut world);
+        assert_eq!(steps(&world), (2, 0));
+        assert_eq!(world.resource::<EditorHistory>().undo.last().unwrap().label, "Level Settings");
+
+        undo(&mut world);
+        assert_eq!(*world.resource::<WorldRules>(), WorldRules { kill_height: Some(-20.0), ..default() });
+        undo(&mut world);
+        assert_eq!(*world.resource::<WorldRules>(), WorldRules::default());
+        redo(&mut world);
+        redo(&mut world);
+        assert_eq!(world.resource::<WorldRules>().time_scale, 0.5);
     }
 
     /// The colour picker on a lamp's colour, as the editor runs it: the row

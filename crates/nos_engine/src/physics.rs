@@ -44,6 +44,7 @@ use crate::{
     shadows::Effect,
     sound::{self, SoundPlace, SoundSource},
     teleport::ObjectHeld,
+    world_rules::WorldRules,
     EngineMode,
 };
 
@@ -113,7 +114,8 @@ pub struct ColliderOwner(pub Entity);
 pub struct NotSolid;
 
 /// Falling this far below its start, or where it was put since ([`crate::teleport`]),
-/// puts an object (or the player) back at its start.
+/// puts an object (or the player) back at its start, in a level without a kill
+/// height (Level Settings > World: [`crate::world_rules`]).
 pub const FALL_LIMIT: f32 = 50.0;
 
 /// Makes a level object move physically while playing: it falls, tumbles and
@@ -1318,13 +1320,15 @@ pub(crate) fn move_props(
         (Entity, &mut PropBody, &mut Transform, &mut LinearVelocity, &mut AngularVelocity),
     >,
     mut sources: Query<&mut Transform, Without<PropBody>>,
+    rules: Option<Res<WorldRules>>,
 ) {
+    let fall_limit = rules.is_none_or(|r| r.kill_height.is_none());
     for (entity, mut prop, mut body, mut linear, mut angular) in &mut bodies {
         let Ok(mut source) = sources.get_mut(prop.source) else {
             commands.entity(entity).despawn();
             continue;
         };
-        if body.translation.y < prop.falls_from - FALL_LIMIT {
+        if fall_limit && body.translation.y < prop.falls_from - FALL_LIMIT {
             prop.falls_from = prop.start.translation.y;
             *body = prop.start.with_scale(Vec3::ONE);
             *linear = LinearVelocity::ZERO;

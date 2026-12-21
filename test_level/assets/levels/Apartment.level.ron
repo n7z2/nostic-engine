@@ -4,6 +4,9 @@
         color_levels: 31.0,
         dither: true,
     ),
+    world: (
+        kill_height: Some(-10.0),
+    ),
     folders: [],
     objects: [
         (

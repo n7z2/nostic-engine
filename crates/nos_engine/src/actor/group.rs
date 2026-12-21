@@ -32,6 +32,7 @@ use crate::{
         self, element::{self, Listen}, model::{self, ModelView}, Align, Anchor, Change, CheckFunction, ClickFunction, CommitFunction, Ease,
         TextFunction, ValueFunction, WidgetType,
     },
+    world_rules::{clamp_time_scale, WorldRules},
 };
 
 macro_rules! groups {
@@ -994,6 +995,52 @@ impl WorldGroup<'_, '_> {
     /// once, though the pause starts with the next frame). Unreal: `UGameplayStatics::IsGamePaused`.
     pub fn is_paused(self) -> bool {
         crate::pause::is_paused(self.ctx.ecs)
+    }
+
+    /// Sets how strong gravity is, in metres per second each second along the
+    /// up axis (below 0 falls down: -9.81 is Earth's, -1.62 the Moon's), from
+    /// the next physics step until play stops: Level Settings > World > Gravity.
+    /// Physics objects fall with it times their own Gravity, characters times
+    /// their gravity scale (and jump higher when it's weaker). What isn't a
+    /// number is left out. Unreal: `AWorldSettings::GlobalGravityZ` with
+    /// `bGlobalGravitySet`; Unity: `Physics.gravity`.
+    pub fn set_gravity(self, gravity: f32) {
+        if gravity.is_finite() {
+            let mut rules = self.ctx.ecs.get_resource_or_init::<WorldRules>();
+            if rules.gravity != Some(gravity) {
+                rules.gravity = Some(gravity);
+            }
+        }
+    }
+
+    /// The gravity in effect, metres per second each second along the up axis:
+    /// the level's own, else Earth's (-9.81). Unreal: `UWorld::GetGravityZ`.
+    pub fn gravity(self) -> f32 {
+        self.ctx.ecs.get_resource::<WorldRules>().copied().unwrap_or_default().gravity()
+    }
+
+    /// Sets how fast the game's time goes, from the next frame until play
+    /// stops: 1 as it is, 0.5 half as fast (slow motion), 2 twice; kept within
+    /// 0.0001 and 20, what isn't a number left out. Level Settings > World >
+    /// Time scale. Physics, characters, animations, particles, timers, routines,
+    /// `on_tick`'s seconds and `time_seconds` go with it; sounds, widgets on the
+    /// screen and a class's `on_tick` while paused don't. Unreal:
+    /// `UGameplayStatics::SetGlobalTimeDilation`; Unity: `Time.timeScale`;
+    /// Godot: `Engine.time_scale`.
+    pub fn set_time_scale(self, scale: f32) {
+        if let Some(scale) = clamp_time_scale(scale) {
+            let mut rules = self.ctx.ecs.get_resource_or_init::<WorldRules>();
+            if rules.time_scale != scale {
+                rules.time_scale = scale;
+            }
+        }
+    }
+
+    /// How fast the game's time goes, as set (the level's own, kept within
+    /// 0.0001 and 20). Unreal:
+    /// `UGameplayStatics::GetGlobalTimeDilation`.
+    pub fn time_scale(self) -> f32 {
+        self.ctx.ecs.get_resource::<WorldRules>().map_or(1.0, WorldRules::time_scale_in_use)
     }
 
     /// Seconds since play started, not counting those the game was paused.

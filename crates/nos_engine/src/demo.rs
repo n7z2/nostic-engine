@@ -229,6 +229,7 @@ pub fn demo_level() -> Level {
     Level {
         name: "Demo".into(),
         environment: EnvironmentData::default(),
+        world: default(),
         folders: Vec::new(),
         objects,
     }

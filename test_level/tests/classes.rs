@@ -1092,6 +1092,27 @@ fn stalker_sends_the_player_back_to_where_this_play_started() {
     assert_eq!(position(&mut app, "Player"), Vec3::ZERO);
 }
 
+/// Below the Apartment's kill height (Level Settings > World) the player is put
+/// back where it began this play, by its PlayerCharacter, not removed.
+#[test]
+fn the_player_falling_out_of_the_apartment_is_put_back_where_it_began() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let kill_height = level.world.kill_height.expect("the Apartment has a kill height");
+    assert!(kill_height < -1.0, "well under its floors: {kill_height}");
+
+    let mut app = app(&[floor(), player(Vec3::new(1.0, 0.0, 2.0))]);
+    app.insert_resource(level.world);
+    let player = object_named(&mut app, "Player");
+    for _ in 0..2 {
+        let below = Transform::from_xyz(8.0, kill_height - 1.0, 8.0);
+        nos_engine::teleport::teleport(app.world_mut(), player, below, false);
+        run(&mut app, 0.2);
+        let back = position(&mut app, "Player");
+        assert!(back.distance(Vec3::new(1.0, 0.0, 2.0)) < 0.1, "{back}");
+        assert!(app.world().get::<bevy::ecs::entity_disabling::Disabled>(player).is_none(), "not removed");
+    }
+}
+
 extern "C" {
     /// The test-only C++ class in tests/cpp/Nesting.cpp.
     fn nesting_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
@@ -1149,6 +1170,8 @@ extern "C" {
     fn model_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/PauseProbe.cpp.
     fn pause_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/WorldProbe.cpp.
+    fn world_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// Built from `cpp/ClassReader.cpp`.
     fn class_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
@@ -1851,6 +1874,46 @@ fn cpp_classes_pause_the_game_and_tick_while_it_is() {
     run(&mut app, 1.0);
     assert_eq!(tags(&app, probe), ["GoesOn", "Paused", "StartsUnpaused", "TimeStands"]);
     assert_eq!(tags(&app, other), ["Ticks"]);
+}
+
+/// C++ sets and reads the level's gravity and time scale (what isn't a number
+/// left out, 0 kept above), on_tick's seconds go with the time scale, and a C++
+/// class that says nothing about falling out of the level is removed by
+/// actor.hpp's own, until Stop, which also puts the level's rules back.
+#[test]
+fn cpp_classes_change_the_levels_rules_and_fall_out_of_it() {
+    use nos_engine::world_rules::WorldRules;
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(world_probe_test_classes);
+    app.world_mut().resource_mut::<WorldRules>().kill_height = Some(-5.0);
+    let data = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("WorldProbe", &[]));
+    let probe = spawn_object(app.world_mut(), &data);
+    let mut ball = solid(Shape::Sphere { radius: 0.25 }, Transform::from_xyz(0.0, 1.0, 0.0));
+    ball.name = "Ball".into();
+    ball.physics = Some(nos_engine::physics::PhysicsProp { mass: 10.0, ..default() });
+    let ball = spawn_object(app.world_mut(), &ball.with_actor(actor("Faller", &[])));
+    let tags = |app: &App| {
+        let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+        tags.sort();
+        tags
+    };
+    let removed = |app: &App| app.world().get::<bevy::ecs::entity_disabling::Disabled>(ball).is_some();
+    run(&mut app, 0.1);
+    let rules = *app.world().resource::<WorldRules>();
+    assert_eq!((rules.gravity, rules.time_scale), (Some(-20.0), 0.5));
+    // 6 m at 20 m/s²: 0.8 s of the game's, 1.6 s at half speed.
+    run(&mut app, 1.2);
+    assert!(!removed(&app), "not yet: the game's time goes at half speed");
+    run(&mut app, 1.5);
+    assert!(removed(&app), "fell out of the level: removed");
+    assert_eq!(
+        tags(&app),
+        ["EarthGravity", "GravitySet", "NanGravityLeftOut", "NanScaleLeftOut", "ScaleSet", "SlowSeconds", "ZeroKeptAbove"]
+    );
+
+    stop(&mut app);
+    assert!(!removed(&app), "back on Stop");
+    assert_eq!(*app.world().resource::<WorldRules>(), WorldRules { kill_height: Some(-5.0), ..default() });
 }
 
 /// Held by the editor (its Pause) not even a class that ticks while the game is

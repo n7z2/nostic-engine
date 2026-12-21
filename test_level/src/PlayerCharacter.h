@@ -19,12 +19,15 @@
 ///   (the left button): takes it back. (In the editor's Play, Esc is the
 ///   editor's Stop and Shift+F1 frees the mouse, as in Unreal.)
 ///
+/// Falling below the level's kill height (Level Settings > World), it's put back
+/// where it began this play, standing still, instead of being removed.
+///
 /// Written from general engine functions (input actions, motion.add_yaw_input,
 /// motion.add_pitch_input, camera.set_view_pitch_limits, motion.add_input,
 /// motion.control_rotation, movement.set_max_walk_speed, movement.jump,
 /// movement.set_orient_to_movement, camera.set_arm_length,
-/// input.set_mouse_captured): the engine reads none of these keys, nor the
-/// mouse, itself.
+/// input.set_mouse_captured, transform.teleport, on_fell_out_of_level): the
+/// engine reads none of these keys, nor the mouse, itself.
 class PlayerCharacter : public nos::Character {
 public:
     /// Walking.
@@ -57,8 +60,11 @@ public:
 
     void on_begin() override;
     void on_tick(float dt) override;
+    void on_fell_out_of_level() override;
 
 private:
     /// Puts the view and the way the body turns as `third_person` says.
     void use_view();
+    /// Where it began this play.
+    nos::Transform start_;
 };

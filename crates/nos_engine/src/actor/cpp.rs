@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 58;
+pub const NOS_API_VERSION: u32 = 59;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -671,6 +671,8 @@ pub struct NosClass {
     /// object, where in the world, the way it pushed this one (length 1) and
     /// how hard, in newton-seconds (0 when a character's walking was stopped).
     pub on_hit: extern "C" fn(*mut c_void, *mut NosContext, u64, NosVec3, NosVec3, f32),
+    /// Its object fell below the level's kill height; C++'s own removes it.
+    pub on_fell_out_of_level: extern "C" fn(*mut c_void, *mut NosContext),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -711,6 +713,10 @@ pub struct NosApi {
     pub world_time_seconds: extern "C" fn(Ctx) -> f32,
     pub world_set_paused: extern "C" fn(Ctx, bool),
     pub world_is_paused: extern "C" fn(Ctx) -> bool,
+    pub world_set_gravity: extern "C" fn(Ctx, f32),
+    pub world_gravity: extern "C" fn(Ctx) -> f32,
+    pub world_set_time_scale: extern "C" fn(Ctx, f32),
+    pub world_time_scale: extern "C" fn(Ctx) -> f32,
     pub world_find: extern "C" fn(Ctx, Text) -> u64,
     pub world_player_pawn: extern "C" fn(Ctx) -> u64,
     pub world_despawn: extern "C" fn(Ctx, u64),
@@ -1179,6 +1185,18 @@ extern "C" fn api_world_set_paused(ctx: Ctx, paused: bool) {
 }
 extern "C" fn api_world_is_paused(ctx: Ctx) -> bool {
     with(ctx, |ctx| ctx.world().is_paused())
+}
+extern "C" fn api_world_set_gravity(ctx: Ctx, gravity: f32) {
+    with(ctx, |ctx| ctx.world().set_gravity(gravity));
+}
+extern "C" fn api_world_gravity(ctx: Ctx) -> f32 {
+    with(ctx, |ctx| ctx.world().gravity())
+}
+extern "C" fn api_world_set_time_scale(ctx: Ctx, scale: f32) {
+    with(ctx, |ctx| ctx.world().set_time_scale(scale));
+}
+extern "C" fn api_world_time_scale(ctx: Ctx) -> f32 {
+    with(ctx, |ctx| ctx.world().time_scale())
 }
 extern "C" fn api_world_find(ctx: Ctx, name: Text) -> u64 {
     with(ctx, |ctx| bits(ctx.world().find(text(name))))
@@ -2220,6 +2238,10 @@ static API: NosApi = NosApi {
     world_time_seconds: api_world_time_seconds,
     world_set_paused: api_world_set_paused,
     world_is_paused: api_world_is_paused,
+    world_set_gravity: api_world_set_gravity,
+    world_gravity: api_world_gravity,
+    world_set_time_scale: api_world_set_time_scale,
+    world_time_scale: api_world_time_scale,
     world_find: api_world_find,
     world_player_pawn: api_world_player_pawn,
     world_despawn: api_world_despawn,
@@ -2613,6 +2635,7 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
         Call::Hit { other, point, normal, impulse } => {
             (class.on_hit)(ptr, ctx, other.to_bits(), point.into(), normal.into(), impulse)
         }
+        Call::FellOutOfLevel => (class.on_fell_out_of_level)(ptr, ctx),
         Call::Clicked(button, _) => (class.on_clicked)(ptr, ctx, button.to_bits()),
         Call::RoutineStep(handle, index, _, done) => done.set((class.on_routine_step)(ptr, ctx, handle.0, index as u32)),
         Call::Changed(control, says, _) => {
@@ -3173,6 +3196,9 @@ mod tests {
     extern "C" fn on_move_done(_: *mut c_void, _: *mut NosContext, how: u32) {
         log(format!("move done {how}"));
     }
+    extern "C" fn on_fell(_: *mut c_void, _: *mut NosContext) {
+        log("fell out".into());
+    }
     extern "C" fn on_other(_: *mut c_void, _: *mut NosContext, _: u64) {}
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
@@ -3206,6 +3232,7 @@ mod tests {
         on_changed,
         on_routine_step,
         on_hit,
+        on_fell_out_of_level: on_fell,
         events: std::ptr::null(),
         event_count: 0,
     };

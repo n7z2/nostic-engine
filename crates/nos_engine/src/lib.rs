@@ -60,6 +60,7 @@ pub mod testing;
 pub mod video;
 pub mod volume;
 pub mod widget;
+pub mod world_rules;
 
 use bevy::{
     app::PluginGroupBuilder,
@@ -101,7 +102,7 @@ impl Plugin for NosEnginePlugin {
             shadows::BlobShadowPlugin,
             video::VideoTexturePlugin,
             anim::AnimPlugin,
-            physics::PhysicsPlugin,
+            (physics::PhysicsPlugin, world_rules::WorldRulesPlugin),
             (actor::ActorPlugin, pause::PausePlugin, detached_view::DetachedViewPlugin, game_window::GameWindowPlugin),
             character::CharacterPlugin,
             nav::NavPlugin,

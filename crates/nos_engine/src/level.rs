@@ -38,6 +38,7 @@ use crate::{
     render::{lighting::{CastsNoShadow, LightingMethod}, LightGroups, LightMobility, NosEnvironment, NosMaterial, NosPointLight, clamp_bounce, clamp_bulb_size, clamp_fade_curve, clamp_fog_glow, clamp_shadow_offset, clamp_shadow_offset_on_slopes, clamp_shine, clamp_warmth, FADE_CURVE, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES, WHITE_WARMTH},
     shadows::BlobShadow,
     sound::{Footsteps, zone::SoundZone, SoundSource},
+    world_rules::{RulesBeforePlay, WorldRules},
     standalone::{put_player_at_start, StartAt},
     video::{VideoScreen, VideoSource},
     volume::CollisionVolume,
@@ -73,6 +74,10 @@ pub struct Level {
     pub name: String,
     #[serde(default)]
     pub environment: EnvironmentData,
+    /// Level Settings > World: its gravity, kill height and time scale; written
+    /// only when it has any of its own.
+    #[serde(default, skip_serializing_if = "WorldRules::is_default")]
+    pub world: WorldRules,
     /// Folders in the editor's list, so empty ones are kept. "A/B" is B in A.
     #[serde(default)]
     pub folders: Vec<String>,
@@ -98,7 +103,7 @@ impl Level {
                 },
             )
             .with_static());
-        Self { name: name.into(), environment: EnvironmentData::default(), folders: Vec::new(), objects }
+        Self { name: name.into(), environment: EnvironmentData::default(), world: WorldRules::default(), folders: Vec::new(), objects }
     }
 
     /// Reads a level file. One saved before the level's sun, ambient light and
@@ -1479,8 +1484,10 @@ pub fn replace_level(world: &mut World, level: &Level) {
         }
     }
     *world.resource_mut::<NosEnvironment>() = (&level.environment).into();
+    world.insert_resource(level.world);
     // What game code switched belonged to the level before.
     world.remove_resource::<BeforeGame>();
+    world.remove_resource::<RulesBeforePlay>();
     world.insert_resource(LevelFolders(level.folders.clone()));
     for object in &level.objects {
         spawn_object(world, object);
@@ -1714,6 +1721,7 @@ pub fn collect_level(world: &mut World, name: &str) -> Level {
     Level {
         name: name.into(),
         environment,
+        world: world.get_resource::<WorldRules>().copied().unwrap_or_default(),
         folders: world.get_resource::<LevelFolders>().cloned().unwrap_or_default().0,
         objects: ids
             .into_iter()

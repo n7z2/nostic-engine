@@ -5,6 +5,65 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 160, the level's rules: gravity, kill height, time scale (item 38 part 2a)
+
+**Done**
+- Split part 2 in two (WORLD.md, "Roadmap item 38 in parts"), as they are two systems: 2a the World section
+  (this), 2b the Game Mode section
+- Engine, `world_rules` (a plugin): `WorldRules` (Gravity and Kill height, each the level's own or none, and Time
+  scale), saved as the level's `world` only when set, put back on Stop (another level opened while playing keeps
+  its own), as Unreal's `AWorldSettings` `GlobalGravityZ`, `KillZ`, `TimeDilation`. Gravity drives physics and
+  characters (`Character::gravity` is now `gravity_scale`, Unreal's CMC `GravityScale`: 20 / 9.81, so nothing
+  falls differently; a jump's height is Earth's, higher where gravity is weaker). Time scale is the game's clock
+  while playing, the editor's time as ever. Characters and physics objects (not attached) below the kill height
+  are told once per fall
+- Game code: `world.set_gravity` / `gravity`, `set_time_scale` / `time_scale` (Unreal `GetGravityZ`,
+  `SetGlobalTimeDilation`), and the event `on_fell_out_of_level` (Unreal `FellOutOfWorld`), whose own removes it
+  as Unreal's destroys it (an object without a class too), in Rust and C++ (C API 59, pinned in cpp_parity)
+- With a kill height the engine's older put-back 50 m under the start (`FALL_LIMIT`) is off, so a deep kill
+  height is reached; without one it stays for now (its removal is in 2b's list, rule 13)
+- Editor: Level Settings > World first: Gravity and Kill height with a tick box (not ticked: what's used,
+  greyed, as Unreal's override boxes), Time scale; undo and redo as other Level Settings
+- The Apartment: a kill height 10 m under it (`Apartment.level.ron`, not `project.ron`); its C++ PlayerCharacter
+  puts itself back where it began this play, standing still
+- After the review: a level file's time scale is used kept within 0.0001 and 20 (1 if not a number) and a gravity
+  that isn't a number is Earth's, so a file written by hand can't stop Play (Bevy refuses a speed below 0 or
+  infinite); an unticked Kill height says None; a C++ probe (`tests/cpp/WorldProbe.cpp`) sets and reads gravity
+  and the time scale, and a C++ class without its own `on_fell_out_of_level` is removed by `actor.hpp`'s and comes
+  back on Stop
+- Decided myself: the names Kill height (our up axis is Y), Time scale (Unity's and Godot's), the event's name;
+  told once per fall rather than every frame; no project-wide gravity yet, per-object time scale and kill height
+  from game code (Later in EDITOR.md)
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes):
+nos_engine 573 passed and 1 ignored (new: gravity for things and characters, time scale while playing and put back,
+kill height told once and else removed, what a level writes, a level with a time scale below 0 or gravity that isn't
+a number still plays), cpp_parity 3 (pinned at 59), every other engine file ok; editor 478 (new: Level Settings'
+World undone and redone); the Apartment's classes 117 (new: the player falling out of the Apartment is put back where
+it began; C++ setting and reading gravity and time scale, and a C++ class removed by `actor.hpp`'s own as it falls
+out, back on Stop), editor_speed 2 (38.9 s; 43.1 s in the run before the review), game_library 11, every other file
+ok
+
+**Checked by eye** (`target/s128/i38p2`, on a copy of the project)
+- `level_settings.png`: Level Settings with World first: Gravity unticked, -9.81 m/s² greyed; Kill height ticked,
+  -10.0 m; Time scale 1.0; then Light, Volumetric fog, Wind, Picture as before
+- `crop_level_settings_none.png` (after the review, its kill height taken out on the copy): Kill height unticked
+  says None, greyed
+- `crop_kill_height_hint.png`: Kill height's tooltip (what falls out, its class is told, removed otherwise)
+- `game.png`: `nos_game` with the rebuilt library (API 59): the living room as before
+
+**Unverified**
+- By hand: falling out of the Apartment in Play (nothing there to fall from: the test puts the player below), a
+  slow-motion game by eye and ear (sounds keep their speed by design), ticking Gravity and Kill height and
+  dragging their names
+
+**Next**
+- Item 38 part 2b: the Game Mode section (player class, HUD class, the level's rules class; a project default),
+  and the engine's `FALL_LIMIT` put-back out
+
+---
+
 ## 2026-12-21: Session 159, the sun, ambient light and fog as objects (item 38 part 1 of 3)
 
 **Done**

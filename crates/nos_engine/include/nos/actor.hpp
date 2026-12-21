@@ -1615,6 +1615,28 @@ public:
     /// Whether the game is paused, as set_paused last said (at once, though the
     /// pause starts with the next frame). Unreal: UGameplayStatics::IsGamePaused.
     bool is_paused() const { return api().world_is_paused(ctx()); }
+    /// Sets how strong gravity is, in metres per second each second along the
+    /// up axis (below 0 falls down: -9.81 is Earth's, -1.62 the Moon's), from
+    /// the next physics step until play stops: Level Settings > World > Gravity.
+    /// Physics objects fall with it times their own Gravity, characters times
+    /// their gravity scale (and jump higher when it's weaker). What isn't a
+    /// number is left out. Unreal: AWorldSettings::GlobalGravityZ with
+    /// bGlobalGravitySet.
+    void set_gravity(float gravity) { api().world_set_gravity(ctx(), gravity); }
+    /// The gravity in effect, metres per second each second along the up axis:
+    /// the level's own, else Earth's (-9.81). Unreal: UWorld::GetGravityZ.
+    float gravity() const { return api().world_gravity(ctx()); }
+    /// Sets how fast the game's time goes, from the next frame until play
+    /// stops: 1 as it is, 0.5 half as fast (slow motion), 2 twice; kept within
+    /// 0.0001 and 20, what isn't a number left out. Level Settings > World >
+    /// Time scale. Physics, characters, animations, particles, timers,
+    /// routines, on_tick's seconds and time_seconds go with it; sounds, widgets
+    /// on the screen and on_tick while paused don't. Unreal:
+    /// UGameplayStatics::SetGlobalTimeDilation.
+    void set_time_scale(float scale) { api().world_set_time_scale(ctx(), scale); }
+    /// How fast the game's time goes, as set. Unreal:
+    /// UGameplayStatics::GetGlobalTimeDilation.
+    float time_scale() const { return api().world_time_scale(ctx()); }
     /// The first level object with this name in the Outliner.
     Entity find(const std::string& name) { return Entity(api().world_find(ctx(), name.c_str())); }
     /// The character the player controls. Unreal: GetPlayerPawn.
@@ -2617,6 +2639,13 @@ public:
     /// walking is stopped: it's moved, not pushed). For objects that simulate
     /// physics and characters, and what they hit. Unreal: NotifyHit.
     virtual void on_hit(Entity /*other*/, Vec3 /*point*/, Vec3 /*normal*/, float /*impulse*/) {}
+    /// This actor's object fell below the level's kill height (Level Settings >
+    /// World > Kill height): once as it falls below, again only after it was
+    /// above it. For characters and objects that simulate physics. Unless a
+    /// class does something else (puts the player back where it began), it's
+    /// removed, as by world.despawn, until play stops. Unreal: FellOutOfWorld,
+    /// whose own also destroys it.
+    virtual void on_fell_out_of_level() { world.despawn(self); }
 
 private:
     template <class>
@@ -3161,6 +3190,9 @@ struct Class : Values<T> {
     static void on_hit(void* o, NosContext* c, NosEntity other, NosVec3 point, NosVec3 normal, float impulse) {
         event(o, c, [&](Actor& a) { a.on_hit(Entity(other), cpp(point), cpp(normal), impulse); });
     }
+    static void on_fell_out_of_level(void* o, NosContext* c) {
+        event(o, c, [](Actor& a) { a.on_fell_out_of_level(); });
+    }
 
     static const NosClass* table(const char* name, FieldComments comments) {
         static_assert(std::is_base_of_v<Actor, T>, "an actor class derives from nos::Actor");
@@ -3183,6 +3215,7 @@ struct Class : Values<T> {
                 V::create, V::destroy, V::get_field, V::set_field,
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
                 on_overlap_begin, on_overlap_end, on_clicked, on_changed, on_routine_step, on_hit,
+                on_fell_out_of_level,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },

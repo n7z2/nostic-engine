@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 58
+#define NOS_API_VERSION 59
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -344,6 +344,18 @@ struct NosApi {
        SetGamePaused, IsGamePaused. */
     void (*world_set_paused)(void*, bool paused);
     bool (*world_is_paused)(void*);
+    /* Gravity in metres per second each second along the up axis (below 0
+       falls down), from the next physics step until play stops; what isn't a
+       number is left out. The one in effect: the level's own, else -9.81.
+       Unreal: AWorldSettings::GlobalGravityZ, UWorld::GetGravityZ. */
+    void (*world_set_gravity)(void*, float gravity);
+    float (*world_gravity)(void*);
+    /* How fast the game's time goes, from the next frame until play stops: 1
+       as it is, 0.5 half as fast; kept within 0.0001 and 20, what isn't a
+       number left out. Unreal: UGameplayStatics::SetGlobalTimeDilation,
+       GetGlobalTimeDilation. */
+    void (*world_set_time_scale)(void*, float scale);
+    float (*world_time_scale)(void*);
     NosEntity (*world_find)(void*, const char* name);
     NosEntity (*world_player_pawn)(void*);
     /* What's attached to it is let go of where it is. */
@@ -1048,6 +1060,10 @@ typedef struct NosClass {
        (away from its surface, length 1) and how hard, in newton-seconds (0 when
        a character's walking was stopped: it's moved, not pushed). */
     void (*on_hit)(void* object, NosContext* ctx, NosEntity other, NosVec3 point, NosVec3 normal, float impulse);
+    /* Its object fell below the level's kill height (Level Settings > World):
+       once as it falls below, again only after it was above it. actor.hpp's
+       own removes it (world_despawn). */
+    void (*on_fell_out_of_level)(void* object, NosContext* ctx);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;

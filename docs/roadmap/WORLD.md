@@ -106,10 +106,24 @@ passes the tests and keeps both lighting methods working.
     time) is a Directional Light, its fog a Height Fog, both under Outside; it has no
     ambient light, as before. Its fog stays as thick at every height (Thinning 0), so the
     rooms look as they did
-- [ ] Part 2, Level Settings for the level's rules (EDITOR.md 5, GAME_CODE.md 5): a Game
-  Mode section (which class is the player, which runs the HUD and the level's rules, a
-  default per project in Project Settings) and a World section (gravity, Kill Z with an
-  event for what falls below it, time dilation)
+- [ ] Part 2, Level Settings for the level's rules (EDITOR.md 5, GAME_CODE.md 5), in two,
+  as they are two systems:
+  - [x] 2a, the World section (done 2026-12-21): Gravity and Kill height (ticked when the
+    level has its own) and Time scale, saved as the level's `world`, undone, put back on
+    Stop (`world_rules`, Unreal's `AWorldSettings` `GlobalGravityZ`, `KillZ`,
+    `TimeDilation`); `world.set_gravity` / `gravity`, `set_time_scale` / `time_scale`
+    and the event `on_fell_out_of_level` (Unreal's `FellOutOfWorld`: its own removes it,
+    as Unreal's destroys) in Rust and C++ (C API 59); characters fall with it times their
+    gravity scale. Decided: **Kill height**, as our up axis is Y; **Time scale**, as Unity
+    and Godot say; told once per fall, for characters and physics objects not attached to
+    anything. The Apartment's kill height is 10 m under it; its PlayerCharacter puts
+    itself back where it began
+  - [ ] 2b, the Game Mode section: which class is the player, which runs the HUD and the
+    level's rules, a default per project in Project Settings; and the engine's own
+    put-back 50 m under where a thing started (`FALL_LIMIT`, kept for a level without a
+    kill height, off with one) goes, as a mechanic of its own (rule 13)
+    Also: clean a level's World values once as it loads (a hand-written `time_scale: NaN`
+    makes Level Settings add an undo step each frame, as NaN never equals itself)
 - [ ] Part 3, the level's look in Effect Volumes, as Unreal 5 has no look in World
   Settings: Level Settings' Picture (exposure to occlusion radius), volumetric fog,
   colour levels and dither in an Effect Volume set to Everywhere, older levels' moved

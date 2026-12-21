@@ -50,7 +50,8 @@ does, notes) are written by the game from these, never added to the engine.
       frame late (found in item 18 part 3's review)
 - [x] Pause: `world.set_paused(true)`, `world.is_paused()`, a class's
       `ticks_when_paused` (roadmap item 34 part 1)
-- [ ] Slow motion: `ctx.set_time_scale(0.3)`
+- [x] Slow motion: `ctx.set_time_scale(0.3)` (now `world.set_time_scale`, Level Settings >
+      World > Time scale, item 38 part 2a)
 - [ ] Tweens: `ctx.move_to(e, point, seconds, Ease::InOut)`, `rotate_to`, `fade_light`
 ## 3. Physics
 - [x] `can_see(e)`, `seen_by_player()` (now `sight.has_line_to`, `rendering.was_drawn`: 10)

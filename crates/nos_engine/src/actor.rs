@@ -266,6 +266,16 @@ pub trait Actor:
     /// objects that simulate physics and characters, and what they hit.
     /// Unreal: `AActor::NotifyHit`, `UPrimitiveComponent::OnComponentHit`.
     fn on_hit(&mut self, ctx: &mut ActorContext, other: Entity, point: Vec3, normal: Vec3, impulse: f32) {}
+    /// This actor's object fell below the level's kill height (Level Settings >
+    /// World > Kill height): once as it falls below, again only after it was
+    /// above it. For characters and objects that simulate physics. Unless a
+    /// class does something else (puts the player back where it began), it's
+    /// removed, as by `ctx.world().despawn`, until play stops. Unreal:
+    /// `AActor::FellOutOfWorld`, whose own also destroys it.
+    fn on_fell_out_of_level(&mut self, ctx: &mut ActorContext) {
+        let me = ctx.me();
+        ctx.world().despawn(me);
+    }
 }
 
 /// The class attached to a level object, and the fields that differ from the
@@ -733,6 +743,8 @@ pub(crate) enum Call<'a> {
     /// It and a solid thing started touching: that object, where, the way it
     /// was pushed, how hard (newton-seconds).
     Hit { other: Entity, point: Vec3, normal: Vec3, impulse: f32 },
+    /// It fell below the level's kill height.
+    FellOutOfLevel,
     /// A timer of its own ran out, with the Rust function it calls (none for C++).
     Timer(TimerHandle, Option<&'a (dyn std::any::Any + Send + Sync)>),
     /// A button it gave a function with `widgets.on_clicked` was clicked, with
@@ -763,6 +775,22 @@ pub(crate) fn call_actor(world: &mut World, e: Entity, call: Call) {
     run(world, e, call);
 }
 
+/// Tells the object on `e` it fell below the kill height
+/// ([`Actor::on_fell_out_of_level`]), or, without a class, removes it as a
+/// class would by default. False, and nothing done, if its class hasn't begun:
+/// it's asked again next frame.
+pub(crate) fn fell_out_of_level(world: &mut World, e: Entity) -> bool {
+    if world.get::<ActorData>(e).is_none() {
+        ActorContext { ecs: world, entity: e }.world().despawn(e);
+        return true;
+    }
+    if world.get::<Begun>(e).is_none() {
+        return false;
+    }
+    call_actor(world, e, Call::FellOutOfLevel);
+    true
+}
+
 /// How to reach the actors of one class (Rust) or of all C++ classes.
 pub(crate) struct Driver {
     pub call: fn(&mut World, Entity, Call),
@@ -782,6 +810,7 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::OverlapBegin(other) => actor.on_overlap_begin(ctx, other),
         Call::OverlapEnd(other) => actor.on_overlap_end(ctx, other),
         Call::Hit { other, point, normal, impulse } => actor.on_hit(ctx, other, point, normal, impulse),
+        Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
         Call::Timer(_, function) => {
             if let Some(function) = function.and_then(|f| f.downcast_ref::<TimerFunction<T>>()) {
                 function(actor, ctx);

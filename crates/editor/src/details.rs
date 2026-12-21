@@ -29,6 +29,7 @@ use nos_engine::{
         SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES, WHITE_WARMTH,
     },
     volume::TriggerFilter,
+    world_rules::{WorldRules, LEAST_TIME_SCALE, MOST_TIME_SCALE, STANDARD_GRAVITY},
 };
 use ron::{Number, Value};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -225,10 +226,15 @@ pub fn world_settings_tab(ui: &mut egui::Ui, world: &mut World) {
     }
     let environment = world.resource::<NosEnvironment>().clone();
     let mut edited = environment.clone();
+    let rules = world.get_resource::<WorldRules>().copied().unwrap_or_default();
+    let mut edited_rules = rules;
     let project = world.get_resource::<ProjectSettings>().map_or_else(default, |p| p.rendering.lighting_method);
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| world_settings(ui, &mut edited, project));
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| world_settings(ui, &mut edited, &mut edited_rules, project));
     if EnvironmentData::from(&environment) != EnvironmentData::from(&edited) {
         *world.resource_mut::<NosEnvironment>() = edited;
+    }
+    if edited_rules != rules {
+        world.insert_resource(edited_rules);
     }
 }
 
@@ -3431,8 +3437,8 @@ fn world_row(ui: &mut egui::Ui, label: &str, widget: impl FnOnce(&mut egui::Ui))
 
 /// Level Settings' rows' names, all of them: the sections' grids share
 /// one names' column, the widest, so their values line up.
-const WORLD_ROWS: [&str; 16] = [
-    "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
+const WORLD_ROWS: [&str; 19] = [
+    "Gravity", "Kill height", "Time scale", "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
     "Ambient occlusion", "Occlusion radius", "Volumetric fog", "Fog brightness", "Fog scattering", "Fog distance",
     "Wind strength", "Wind direction",
 ];
@@ -3610,13 +3616,63 @@ const SUN_SHADOWS_HINT: &str = "Things cast shadows in the sun's light: in real 
 const SUN_FOG_GLOW_HINT: &str = "How much the sun's or moon's light shows in volumetric fog, when lit per pixel: 1 as \
      bright as it is, 0 not at all, more for stronger shafts through a window without lighting the level more";
 
+/// What Gravity, Kill height and Time scale say about themselves.
+const GRAVITY_HINT: &str = "How strong gravity is in this level, in metres per second each second along the up axis: \
+     below 0 falls down, -9.81 as on Earth, -1.62 on the Moon. Not ticked: Earth's. Physics objects fall with it times \
+     their own Gravity, characters times their gravity scale, and jump higher where it's weaker. Game code changes it \
+     while playing: world.set_gravity";
+const KILL_HEIGHT_HINT: &str = "Characters and physics objects that fall below this height are out of the level: \
+     their class is told (on_fell_out_of_level) and decides what happens, say putting the player back; a class that \
+     doesn't say, and an object without one, is removed until play stops. Not ticked: nothing is out of the level.";
+const TIME_SCALE_HINT: &str = "How fast the game's time goes while playing: 1 as it is, 0.5 half as fast (slow \
+     motion), 2 twice. Physics, characters, animations, particles, timers and on_tick go with it; sounds and the \
+     screen's widgets don't. Game code changes it while playing: world.set_time_scale";
+
+/// A row whose value is the level's own when ticked, `instead` as it's ticked;
+/// not ticked, what's used then is shown greyed: `instead`, or "None" if
+/// `nothing_else` (nothing is used).
+#[allow(clippy::too_many_arguments)]
+fn own_value_row(ui: &mut egui::Ui, name: &str, hint: &str, value: &mut Option<f32>, instead: f32, nothing_else: bool, speed: f64, range: std::ops::RangeInclusive<f32>, unit: &'static str) {
+    let label = ui.label(name);
+    number_field::with_name_drag(ui, &label, name, hint, |ui| {
+        ui.horizontal(|ui| {
+            let mut on = value.is_some();
+            if ui.checkbox(&mut on, "").on_hover_text(hint).changed() {
+                *value = on.then_some(instead);
+            }
+            match value {
+                Some(own) => ui.add(number(ui, own, speed, range, unit)),
+                None if nothing_else => ui.add_enabled(false, egui::Label::new("None")),
+                None => ui.add_enabled(false, number(ui, &mut instead.clone(), speed, range, unit)),
+            };
+        });
+    });
+    ui.end_row();
+}
+
+/// Level Settings' World section: the level's rules for everything in it.
+fn world_rules_section(ui: &mut egui::Ui, rules: &mut WorldRules, names: f32) {
+    theme::section(ui, "World", |ui| {
+        world_grid(ui, "world rules", names, |ui| {
+            own_value_row(ui, "Gravity", GRAVITY_HINT, &mut rules.gravity, STANDARD_GRAVITY, false, 0.05, -100.0..=100.0, " m/s²");
+            own_value_row(ui, "Kill height", KILL_HEIGHT_HINT, &mut rules.kill_height, -50.0, true, 0.1, -10_000.0..=10_000.0, " m");
+            let label = ui.label("Time scale");
+            number_field::with_name_drag(ui, &label, "Time scale", TIME_SCALE_HINT, |ui| {
+                ui.add(number(ui, &mut rules.time_scale, 0.01, LEAST_TIME_SCALE..=MOST_TIME_SCALE, "").max_decimals(4));
+            });
+            ui.end_row();
+        });
+    });
+}
+
 /// Level Settings' rows in sections, as Properties'; `project` is the project's
 /// Lighting Method, which the level's follows unless it has its own. The sun, the
 /// light from all around and the fog are objects of the level, as in Unreal 5.
-fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, project: LightingMethod) {
+fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut WorldRules, project: LightingMethod) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let widest = WORLD_ROWS.iter().map(|row| ui.painter().layout_no_wrap((*row).to_owned(), font.clone(), theme::TEXT).size().x);
     let names = widest.fold(NAME_COLUMN, f32::max);
+    world_rules_section(ui, rules, names);
     theme::section(ui, "Light", |ui| {
         world_grid(ui, "world light", names, |ui| {
             let hint = format!("{LIGHTING_METHOD_HINT} Project Setting follows Project Settings > Rendering.");

@@ -6,6 +6,12 @@ void PlayerCharacter::on_begin() {
     camera.set_view_pitch_limits(pitch_min, pitch_max);
     movement.set_max_walk_speed(walk_speed);
     use_view();
+    start_ = transform.get();
+}
+
+void PlayerCharacter::on_fell_out_of_level() {
+    // Back where play began, standing still, rather than removed (the engine's own).
+    transform.teleport(self, start_);
 }
 
 void PlayerCharacter::on_tick(float) {

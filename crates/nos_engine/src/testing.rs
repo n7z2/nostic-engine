@@ -64,6 +64,7 @@ pub fn test_app_with<M>(fps: f64, plugins: impl Plugins<M>) -> App {
         update_frusta.in_set(VisibilitySystems::UpdateFrusta).after(TransformSystem::TransformPropagate),
     )
     .add_plugins((ActorPlugin, PausePlugin, DetachedViewPlugin, GameWindowPlugin, PhysicsPlugin, CharacterPlugin, NavPlugin, PlayerPlugin, InputActionsPlugin))
+    .add_plugins(crate::world_rules::WorldRulesPlugin)
     .add_plugins(SoundPlugin { silent: true })
     .add_plugins(plugins);
     app.finish();

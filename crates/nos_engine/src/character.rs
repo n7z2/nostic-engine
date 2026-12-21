@@ -26,6 +26,7 @@ use crate::{
     actor::{PlaySet, StopSet},
     physics::{Carriers, CharacterHitsFromPhysics, ColliderOwner, CollisionReady, PropBody, SolidHit, FALL_LIMIT},
     teleport::ObjectHeld,
+    world_rules::{WorldRules, STANDARD_GRAVITY},
     EngineMode,
 };
 
@@ -77,8 +78,13 @@ pub struct Character {
     /// Tallest ledge walked up without jumping.
     pub step_height: f32,
     pub max_slope_degrees: f32,
+    /// How high it jumps, in metres, in Earth's gravity: higher where the
+    /// level's is weaker.
     pub jump_height: f32,
-    pub gravity: f32,
+    /// How much harder than other things it falls: the level's gravity
+    /// (Level Settings > World) times this. Unreal:
+    /// `UCharacterMovementComponent::GravityScale`.
+    pub gravity_scale: f32,
     /// How hard it pushes physics props, in newtons.
     pub push_force: f32,
     /// Loudness of its footsteps; what they sound like depends on the floor.
@@ -97,8 +103,8 @@ impl Default for Character {
             step_height: 0.35,
             max_slope_degrees: 46.0,
             jump_height: 1.2,
-            // Stronger than real gravity: floaty jumps feel bad.
-            gravity: 20.0,
+            // 20 m/s² on Earth, stronger than real: floaty jumps feel bad.
+            gravity_scale: 20.0 / -STANDARD_GRAVITY,
             push_force: 600.0,
             step_volume: 1.0,
         }
@@ -304,8 +310,12 @@ pub(crate) fn move_characters(
     mut props: PropQuery,
     mut hits: EventWriter<SolidHit>,
     mut from_physics: ResMut<CharacterHitsFromPhysics>,
+    rules: Option<Res<WorldRules>>,
 ) {
     let from_physics = std::mem::take(&mut from_physics.0);
+    let gravity = rules.as_ref().map_or(STANDARD_GRAVITY, |r| r.gravity());
+    // A level with a kill height says what's out of it ([`crate::world_rules`]).
+    let fall_limit = rules.is_none_or(|r| r.kill_height.is_none());
     if !ready.is_ready() {
         return;
     }
@@ -319,13 +329,13 @@ pub(crate) fn move_characters(
         motion.velocity.x = wish.x * speed;
         motion.velocity.z = wish.z * speed;
         if std::mem::take(&mut pawn.jump) && motion.grounded {
-            motion.velocity.y = (2.0 * p.gravity * p.jump_height).sqrt();
+            motion.velocity.y = (2.0 * p.gravity_scale.max(0.0) * -STANDARD_GRAVITY * p.jump_height).sqrt();
             motion.grounded = false;
         }
 
         // What it carries isn't in its way.
         let others = |collider: Entity| !carriers.carries(me, collider);
-        let body = CapsuleMover::new(&query, p, motion.body, &others);
+        let body = CapsuleMover::new(&query, p, gravity, motion.body, &others);
         if !motion.placed {
             transform.translation = body.unstick(transform.translation);
             motion.placed = true;
@@ -340,8 +350,8 @@ pub(crate) fn move_characters(
         }
         tell_hits(&mut motion, touched, &from_physics, time.elapsed_secs(), &mut hits);
 
-        // Fell out of the level.
-        if transform.translation.y < motion.falls_from - FALL_LIMIT {
+        // Fell out of a level without a kill height.
+        if fall_limit && transform.translation.y < motion.falls_from - FALL_LIMIT {
             transform.translation = motion.start.translation;
             motion.falls_from = motion.start.translation.y;
             motion.velocity = Vec3::ZERO;
@@ -405,7 +415,8 @@ struct CapsuleMover<'a, 'w, 's> {
 }
 
 impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
-    fn new(query: &'a SpatialQuery<'w, 's>, p: &Character, own_body: Entity, others: &'a dyn Fn(Entity) -> bool) -> Self {
+    /// `gravity`: the level's, along the up axis.
+    fn new(query: &'a SpatialQuery<'w, 's>, p: &Character, gravity: f32, own_body: Entity, others: &'a dyn Fn(Entity) -> bool) -> Self {
         Self {
             query,
             shape: p.capsule(),
@@ -414,7 +425,7 @@ impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
             others,
             touched: default(),
             step_height: p.step_height,
-            gravity: p.gravity,
+            gravity: -gravity * p.gravity_scale,
             min_ground_y: p.max_slope_degrees.to_radians().cos(),
         }
     }

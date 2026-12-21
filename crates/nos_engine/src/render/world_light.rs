@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_levels_light_is_its_objects() {
-        let mut level = Level { name: "Lit".into(), environment: default(), folders: Vec::new(), objects: vec![sun(3.0, Quat::IDENTITY)] };
+        let mut level = Level { name: "Lit".into(), environment: default(), world: default(), folders: Vec::new(), objects: vec![sun(3.0, Quat::IDENTITY)] };
         let env = environment_of(&level);
         assert_eq!((env.sun_intensity, env.ambient_intensity, env.fog_enabled), (3.0, 0.0, false));
         level.objects[0].hidden_in_game = true;
