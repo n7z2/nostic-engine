@@ -7,7 +7,7 @@ use bevy::{
     prelude::*,
     render::{render_phase::ViewBinnedRenderPhases, RenderApp},
 };
-use drawing::{color_at, Drawing, SIZE};
+use drawing::{color_at, Drawing, no_effects, SIZE};
 use nos_engine::{
     bake::{BakeCountdown, BakePlugin, StaticGeometry},
     copies::CopiesPlugin,
@@ -26,14 +26,13 @@ fn environment() -> NosEnvironment {
         sun_intensity: 0.5,
         fog_enabled: false,
         color_levels: 0.0,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         ..default()
     }
 }
 
 /// A view of things with copies, or parts hidden with distance.
 fn view_with_copies() -> Drawing {
-    let mut view = Drawing::new(environment());
+    let mut view = Drawing::new((environment(), no_effects()));
     BakePlugin.build(&mut view.app);
     CopiesPlugin.build(&mut view.app);
     view

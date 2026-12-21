@@ -731,7 +731,7 @@ fn new_level(world: &World, template: Template) -> Level {
         Template::Demo => demo_level(),
     };
     let rendering = world.get_resource::<nos_engine::project::ProjectSettings>().map(|p| p.rendering.clone()).unwrap_or_default();
-    rendering.new_level_look(&mut level.environment);
+    rendering.new_level_look(&mut level);
     level
 }
 
@@ -1351,7 +1351,8 @@ mod tests {
         assert!(matches!(leaving(&world), Some(Leave::New(l)) if objects(&l) == objects(&demo_level())));
         world.insert_resource(nos_engine::project::ProjectSettings::from_ron("(rendering: (new_level_color_levels: 0.0))").unwrap());
         run(&mut world, C::NewLevel(Template::Empty));
-        assert!(matches!(leaving(&world), Some(Leave::New(l)) if l.environment.color_levels == 0.0), "the project's colour levels");
+        let everywhere = |level: &Level| level.objects.iter().any(|o| matches!(&o.kind, ObjectKind::PostProcessVolume(v) if v.unbound && v.picture.color_levels == Some(0.0)));
+        assert!(matches!(leaving(&world), Some(Leave::New(l)) if everywhere(&l)), "the project's colour levels, in an Effect Volume");
         run(&mut world, C::Exit);
         assert!(matches!(leaving(&world), Some(Leave::Exit)));
     }

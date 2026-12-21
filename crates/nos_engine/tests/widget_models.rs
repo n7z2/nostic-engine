@@ -286,10 +286,10 @@ fn nothing_passes_between_the_level_and_a_model_in_a_widget() {
             ambient_color: Color::srgb(0.0, 0.0, 1.0),
             ambient_intensity: 2.0,
             fog_end: 2.1,
-            picture: PictureSettings { exposure: Some(3.0), ..default() },
             ..level
         };
         *stand.view.app.world_mut().resource_mut::<NosEnvironment>() = environment;
+        stand.view.look(|picture| picture.exposure = Some(3.0));
         stand.frames(20);
         assert!(!stand.cameras().contains(&true), "{method:?}: nothing to draw again");
         let now = stand.screen();

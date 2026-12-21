@@ -5,7 +5,7 @@
 mod drawing;
 
 use bevy::prelude::*;
-use drawing::{color_at, Drawing};
+use drawing::{color_at, Drawing, no_effects};
 use nos_engine::{prelude::*, render::lighting::LightingMethodOverride};
 
 /// Fog from the eye to 40 m, grey (below where tone mapping presses colours).
@@ -19,7 +19,6 @@ fn foggy() -> NosEnvironment {
         fog_end: 40.0,
         color_levels: 0.0,
         dither: false,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         ..default()
     }
 }
@@ -36,7 +35,7 @@ fn fog_on_the_wall(view: &mut Drawing, thinning: f32, strength: f32) -> [f32; 3]
 #[test]
 fn height_fog_is_thinner_above_its_height_and_thicker_below_in_both_lighting_methods() {
     for method in [LightingMethod::PerPixel, LightingMethod::PerVertex] {
-        let mut view = Drawing::new(foggy());
+        let mut view = Drawing::new((foggy(), no_effects()));
         view.app.insert_resource(LightingMethodOverride(Some(method)));
         view.solid(Vec3::new(40.0, 16.0, 0.1), Vec3::new(0.0, 0.0, -20.0), NosMaterial { base_color: Color::BLACK, ..default() });
 

@@ -15,11 +15,11 @@ use nos_engine::{
     level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, TransformData},
     look::{SwayProblem, TextureLayersProblem},
     prelude::*,
-    project::{ProjectSettings, ProjectSound},
+    project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
     render::{
         leaves::{Leaves, LitAs},
         lighting::{ActiveLightingMethod, LightingMethod},
-        picture::{Picture, PictureSetting, PictureSettings},
+        picture::{Picture, PictureSetting},
         screen_effect::{EffectSetting, EffectShaders},
         time_of_day::DayNow,
         wind::{MOST_SWAY, MOST_SWAY_SPEED, MOST_WIND},
@@ -934,14 +934,13 @@ fn level_objects(world: &mut World, fits: impl Fn(&ObjectKind) -> bool) -> Vec<C
     found
 }
 
-/// Whether volumetric fog can be seen anywhere in the level: Level Settings or an
-/// Effect Volume sets some, and the project's quality for it isn't Off.
+/// Whether volumetric fog can be seen anywhere in the level: an Effect Volume
+/// sets some, and the project's quality for it isn't Off.
 fn has_volumetric_fog(world: &mut World) -> bool {
     let set = |thickness: Option<f32>| thickness.is_some_and(|thickness| thickness > 0.0);
     let off = world.get_resource::<ProjectSettings>().is_some_and(|p| !p.rendering.volumetric_fog_quality.is_on());
-    let level = world.get_resource::<NosEnvironment>().is_some_and(|env| set(env.picture.volumetric_fog));
     let volume = |kind: &ObjectKind| matches!(kind, ObjectKind::PostProcessVolume(volume) if volume.enabled && set(volume.picture.volumetric_fog));
-    !off && (level || world.query::<&LevelObject>().iter(world).any(|object| volume(&object.0)))
+    !off && world.query::<&LevelObject>().iter(world).any(|object| volume(&object.0))
 }
 
 /// Whether the class of `object` has a field that's an event call (or an array of
@@ -1518,7 +1517,7 @@ impl Panel<'_, '_> {
                     ui.checkbox(v, "");
                 });
                 let hint = "How much its light shows in volumetric fog, when lit per pixel: 1 as bright as it is, 0 not at all. \
-                    The fog itself: Volumetric fog in Level Settings and Effect Volumes";
+                    The fog itself: Volumetric fog in Effect Volumes";
                 field(ui, "Fog glow", hint, fog_glow, &1.0, |ui, v| {
                     ui.add(number(ui, v, 0.02, 0.0..=MOST_FOG_GLOW, ""));
                 });
@@ -1708,17 +1707,21 @@ impl Panel<'_, '_> {
                 field(ui, "Everywhere", hint, &mut volume.unbound, &normal.unbound, |ui, v| drop(ui.checkbox(v, "")));
             });
         });
-        let words = "picture exposure brightness tone mapping curve toe shoulder film bloom glow threshold ambient occlusion radius corners \
-            volumetric fog brightness scattering distance shafts mist";
+        let words = "picture colour color levels dither PS2 16-bit exposure brightness tone mapping curve toe shoulder film bloom glow \
+            threshold ambient occlusion radius corners volumetric fog brightness scattering distance shafts mist";
         self.section("Picture", words, |ui, _| {
             grid(ui, "post_process_volume_picture", |ui| {
+                let everywhere = volume.unbound;
+                let picture = &mut volume.picture;
+                field(ui, "Colour levels", COLOUR_LEVELS_HINT, &mut picture.color_levels, &None, |ui, value| colour_levels_value(ui, value, everywhere));
+                field(ui, "Dither", DITHER_HINT, &mut picture.dither, &None, |ui, value| dither_value(ui, value, everywhere));
                 for row in PICTURE_ROWS.iter().chain(&FOG_ROWS) {
-                    let mut value = volume.picture.get(row.setting);
-                    field(ui, row.name, row.hint, &mut value, &None, |ui, value| picture_value(ui, row, value, false));
-                    volume.picture.set(row.setting, value);
+                    let mut value = picture.get(row.setting);
+                    field(ui, row.name, row.hint, &mut value, &None, |ui, value| picture_value(ui, row, value));
+                    picture.set(row.setting, value);
                 }
             });
-            note(ui, "Ticked: set here, blended in with the volume. Counts when the level is lit per pixel.");
+            note(ui, "Ticked: set here, blended in with the volume. Colour levels and Dither count in both lighting methods, set to Everywhere; the rest when lit per pixel.");
         });
         self.section("Box", "box size brush shape", |ui, _| {
             grid(ui, "post_process_volume_brush", |ui| {
@@ -1884,7 +1887,7 @@ impl Panel<'_, '_> {
                         let hint = "How much of what's far it hides at most: 1 all of it, 0.5 half, so far things still show through";
                         field(ui, "Strength", hint, &mut fog.strength, &normal.strength, part);
                     });
-                    ui.small("Far things fade to its colour; the background is it where there's no sky. The first one shown counts. Volumetric fog, air that light shows up in, is in Level Settings and Effect Volumes.");
+                    ui.small("Far things fade to its colour; the background is it where there's no sky. The first one shown counts. Volumetric fog, air that light shows up in, is in Effect Volumes.");
                 });
             }
             _ => {}
@@ -2586,7 +2589,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
             copy_changes!(
                 to, before, after,
                 exposure toe shoulder bloom bloom_threshold ambient_occlusion occlusion_radius
-                volumetric_fog fog_brightness fog_scattering fog_distance
+                volumetric_fog fog_brightness fog_scattering fog_distance color_levels dither
             );
         }
         (Model { path: p, autoplay: a, .. }, Model { path: p0, .. }, Model { path: p1, autoplay: a1, .. }) => {
@@ -3438,23 +3441,11 @@ fn sway_problem(ui: &mut egui::Ui, problem: Option<&str>) {
     }
 }
 
-/// A row of World Settings whose name drags its number, as in Details.
-fn world_row(ui: &mut egui::Ui, label: &str, widget: impl FnOnce(&mut egui::Ui)) {
-    let name = ui.label(label);
-    number_field::with_name_drag(ui, &name, label, "", widget);
-    ui.end_row();
-}
-
 /// Level Settings' rows' names, all of them: the sections' grids share
 /// one names' column, the widest, so their values line up.
-const WORLD_ROWS: [&str; 22] = [
-    "Rules class", "Player class", "HUD class", "Gravity", "Kill height", "Time scale", "Lighting method", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold",
-    "Ambient occlusion", "Occlusion radius", "Volumetric fog", "Fog brightness", "Fog scattering", "Fog distance",
-    "Wind strength", "Wind direction",
-];
+const WORLD_ROWS: [&str; 9] = ["Rules class", "Player class", "HUD class", "Gravity", "Kill height", "Time scale", "Lighting method", "Wind strength", "Wind direction"];
 
-/// A row for one of the picture's settings, in Level Settings and on an Effect
-/// Volume.
+/// A row for one of the picture's settings, on an Effect Volume.
 struct PictureRow {
     setting: PictureSetting,
     name: &'static str,
@@ -3520,7 +3511,7 @@ const PICTURE_ROWS: [PictureRow; 7] = [
     },
 ];
 
-/// The rows of the fog that light shows up in, with the fog in Level Settings.
+/// The rows of the fog that light shows up in.
 const FOG_ROWS: [PictureRow; 4] = [
     PictureRow {
         setting: PictureSetting::VolumetricFog,
@@ -3557,8 +3548,8 @@ const FOG_ROWS: [PictureRow; 4] = [
 ];
 
 /// A picture setting: a tick box, and its number. Not ticked it's left as it is
-/// without it; `shows_default` shows the engine's own then, greyed out.
-fn picture_value(ui: &mut egui::Ui, row: &PictureRow, value: &mut Option<f32>, shows_default: bool) {
+/// without it.
+fn picture_value(ui: &mut egui::Ui, row: &PictureRow, value: &mut Option<f32>) {
     let normal = Picture::default().get(row.setting);
     let mut on = value.is_some();
     if ui.checkbox(&mut on, "").on_hover_text(row.hint).changed() {
@@ -3566,27 +3557,48 @@ fn picture_value(ui: &mut egui::Ui, row: &PictureRow, value: &mut Option<f32>, s
     }
     let (least, most) = row.setting.range();
     let decimals = if row.speed < 0.01 { 3 } else { 2 };
-    match value {
-        Some(value) => drop(ui.add(number(ui, value, row.speed, least..=most, row.unit).max_decimals(decimals))),
-        None if shows_default => {
-            let mut normal = normal;
-            ui.add_enabled(false, number(ui, &mut normal, row.speed, least..=most, row.unit).max_decimals(decimals));
-        }
-        None => {}
+    if let Some(value) = value {
+        ui.add(number(ui, value, row.speed, least..=most, row.unit).max_decimals(decimals));
     }
 }
 
-/// Level Settings' rows of some of the picture's settings.
-fn world_picture_rows(ui: &mut egui::Ui, picture: &mut PictureSettings, rows: &[PictureRow]) {
-    for row in rows {
-        let mut value = picture.get(row.setting);
-        let name = ui.label(row.name);
-        number_field::with_name_drag(ui, &name, row.name, row.hint, |ui| {
-            ui.horizontal(|ui| picture_value(ui, row, &mut value, true));
-        });
-        ui.end_row();
-        picture.set(row.setting, value);
-    }
+/// What Colour levels and Dither say about themselves.
+const COLOUR_LEVELS_HINT: &str = "Levels per colour channel the whole level is drawn in: 31 is the PS2's 16-bit \
+     colour, 0 full colour. Counts in both lighting methods, and only in an Effect Volume set to Everywhere (lit per \
+     vertex every surface is drawn in them, for every view at once). Not ticked: the engine's 31";
+const DITHER_HINT: &str = "A 4x4 pattern that hides the steps between colour levels. As Colour levels, only in an \
+     Effect Volume set to Everywhere. Not ticked: on";
+
+/// An Effect Volume's Colour levels: a tick box and its whole number, greyed
+/// unless the volume is set to Everywhere (`everywhere`), where alone it counts.
+fn colour_levels_value(ui: &mut egui::Ui, value: &mut Option<f32>, everywhere: bool) {
+    ui.add_enabled_ui(everywhere, |ui| {
+        let mut on = value.is_some();
+        if ui.checkbox(&mut on, "").on_hover_text(COLOUR_LEVELS_HINT).changed() {
+            *value = on.then_some(NosEnvironment::default().color_levels);
+        }
+        if let Some(levels) = value {
+            ui.add(number_field::slider(ui, levels, 0.0..=COLOR_LEVELS_MAX, "").max_decimals(0));
+            *levels = levels.round();
+        }
+    })
+    .response
+    .on_disabled_hover_text("Only in an Effect Volume set to Everywhere");
+}
+
+/// An Effect Volume's Dither: a tick box and whether it's on, as Colour levels.
+fn dither_value(ui: &mut egui::Ui, value: &mut Option<bool>, everywhere: bool) {
+    ui.add_enabled_ui(everywhere, |ui| {
+        let mut on = value.is_some();
+        if ui.checkbox(&mut on, "").on_hover_text(DITHER_HINT).changed() {
+            *value = on.then_some(NosEnvironment::default().dither);
+        }
+        if let Some(dither) = value {
+            ui.checkbox(dither, "4x4 ordered");
+        }
+    })
+    .response
+    .on_disabled_hover_text("Only in an Effect Volume set to Everywhere");
 }
 
 /// A grid of Level Settings, its names' column `names` wide.
@@ -3760,7 +3772,8 @@ fn world_rules_section(ui: &mut egui::Ui, rules: &mut WorldRules, names: f32) {
 /// Level Settings' rows in sections, as Properties'; `choices` has the project's
 /// settings (its Lighting Method, which the level's follows unless it has its
 /// own, and its default classes) and the game's classes. The sun, the light from
-/// all around and the fog are objects of the level, as in Unreal 5.
+/// all around and the fog are objects of the level, its picture Effect Volumes,
+/// as in Unreal 5.
 fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut WorldRules, game: &mut GameClasses, choices: &GameChoices) {
     let project = choices.project.rendering.lighting_method;
     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -3776,10 +3789,7 @@ fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut World
             ui.end_row();
         });
         ui.small("The sun, the light from all around and the fog are objects in the level: Create > Lights > Directional Light and Ambient Light, Create > Sky and weather > Height Fog.");
-    });
-    theme::section(ui, "Volumetric fog", |ui| {
-        world_grid(ui, "world fog", names, |ui| world_picture_rows(ui, &mut env.picture, &FOG_ROWS));
-        ui.small("Air that light shows up in, when lit per pixel; Effect Volumes change it. The fog far things fade to is a Height Fog object.");
+        ui.small("The picture (colour levels, dither, exposure, bloom, volumetric fog) is in Effect Volumes: Create > Effects > Effect Volume, set to Everywhere for the whole level.");
     });
     theme::section(ui, "Wind", |ui| {
         world_grid(ui, "world wind", names, |ui| {
@@ -3796,24 +3806,12 @@ fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut World
         });
         ui.small("Moves what's set to sway: Properties > Wind. Show > Wind in the viewport holds it still.");
     });
-    theme::section(ui, "Picture", |ui| {
-        world_grid(ui, "world picture", names, |ui| {
-            world_row(ui, "Colour levels", |ui| {
-                ui.add(number_field::slider(ui, &mut env.color_levels, 0.0..=255.0, ""))
-                    .on_hover_text("31 = 16-bit RGB555 like the PS2 framebuffer, 0 = off");
-            });
-            ui.label("Dither");
-            ui.checkbox(&mut env.dither, "4x4 ordered");
-            ui.end_row();
-            world_picture_rows(ui, &mut env.picture, &PICTURE_ROWS);
-        });
-        ui.small("Exposure to Occlusion radius count when lit per pixel; not ticked, they're the engine's own. Effect Volumes change them where the view is in one.");
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_engine::render::picture::PictureSettings;
 
     #[test]
     fn vector_boxes_give_way_in_a_narrow_panel() {
@@ -5304,7 +5302,7 @@ mod tests {
         }
         let data = |app: &App, e| object_data(app.world().entity(e)).unwrap();
         let (lamp_before, sofa_before) = (data(&app, lamp), data(&app, sofa));
-        let levels = app.world().resource::<NosEnvironment>().color_levels;
+        let wind = app.world().resource::<NosEnvironment>().wind.strength;
 
         let mut changed = lamp_before.clone();
         changed.transform = (&Transform::from_xyz(1.0, 2.0, 3.0)).into();
@@ -5314,18 +5312,18 @@ mod tests {
         // A model's file: refused, as the object would be made anew.
         set_object(app.world_mut(), sofa, &LevelObjectData { kind: model("Meshes/chair.glb"), ..sofa_before.clone() });
         assert!(app.world().get_entity(sofa).is_ok() && !app.world().resource::<EditorState>().toasts.is_empty());
-        app.world_mut().resource_mut::<NosEnvironment>().color_levels = 7.0;
+        app.world_mut().resource_mut::<NosEnvironment>().wind.strength = 2.5;
         app.update();
 
         nos_engine::testing::stop(&mut app);
         assert_eq!((data(&app, lamp), data(&app, sofa)), (lamp_before, sofa_before));
-        assert_eq!(app.world().resource::<NosEnvironment>().color_levels, levels);
+        assert_eq!(app.world().resource::<NosEnvironment>().wind.strength, wind);
         assert_eq!(*app.world().get::<Transform>(shade).unwrap(), Transform::from_xyz(0.0, 0.5, 0.0));
         // Changed while editing, they stay.
         set_part_transform(app.world_mut(), shade, Transform::from_xyz(3.0, 0.0, 0.0));
-        app.world_mut().resource_mut::<NosEnvironment>().color_levels = 9.0;
+        app.world_mut().resource_mut::<NosEnvironment>().wind.strength = 1.5;
         app.update();
-        assert_eq!(app.world().resource::<NosEnvironment>().color_levels, 9.0);
+        assert_eq!(app.world().resource::<NosEnvironment>().wind.strength, 1.5);
         assert_eq!(app.world().get::<Transform>(shade).unwrap().translation.x, 3.0);
     }
 
@@ -5798,7 +5796,7 @@ mod tests {
         for shown in [
             "SCREEN EFFECTS", "Effects", "Grey.wgsl", "Weight", "Amount",
             "EFFECT VOLUME", "Priority", "Blend Radius", "Blend Weight", "Enabled", "Everywhere",
-            "PICTURE", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold", "Ambient occlusion", "Occlusion radius",
+            "PICTURE", "Colour levels", "Dither", "Exposure", "Toe", "Shoulder", "Bloom", "Bloom threshold", "Ambient occlusion", "Occlusion radius",
             "Volumetric fog", "Fog brightness", "Fog scattering", "Fog distance",
             "BOX", "Size",
         ] {
@@ -5837,6 +5835,10 @@ mod tests {
             copy_changes_to(&mut other, &before, &picture(set), false);
             assert_eq!(other, picture(set), "{setting:?}");
         }
+        let coarse = PictureSettings { color_levels: Some(15.0), dither: Some(false), ..default() };
+        let mut other = picture(PictureSettings { exposure: Some(1.0), ..default() });
+        copy_changes_to(&mut other, &before, &picture(coarse), false);
+        assert_eq!(other, picture(PictureSettings { exposure: Some(1.0), ..coarse }), "colour levels and dither");
     }
 
     /// Level Settings drawn once in a headless egui: its texts.
@@ -5889,8 +5891,19 @@ mod tests {
     fn every_picture_setting_has_a_row() {
         let rows: Vec<PictureSetting> = PICTURE_ROWS.iter().chain(&FOG_ROWS).map(|row| row.setting).collect();
         assert_eq!(rows, PictureSetting::ALL);
-        for row in PICTURE_ROWS.iter().chain(&FOG_ROWS) {
-            assert!(WORLD_ROWS.contains(&row.name), "{} counts for the names' column", row.name);
+    }
+
+    /// Level Settings has no picture (Unreal 5's World Settings has none): it's
+    /// in Effect Volumes, where it says.
+    #[test]
+    fn level_settings_has_no_picture() {
+        let texts = level_settings_texts(&mut GameClasses::default(), &ProjectSettings::default(), false);
+        for gone in ["PICTURE", "VOLUMETRIC FOG", "Colour levels", "Dither", "Exposure", "Volumetric fog"] {
+            assert!(!texts.iter().any(|t| t == gone), "{gone} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.contains("is in Effect Volumes")), "{texts:?}");
+        for row in WORLD_ROWS {
+            assert!(texts.iter().any(|t| t == row), "{row} is a row of Level Settings: {texts:?}");
         }
     }
 
@@ -6105,13 +6118,10 @@ mod tests {
             assert_eq!([now.bulb_size, now.offsets, now.in_fog], used, "{:?}, {shadows}, {glow}", files.lighting);
         }
 
-        // Fog in Level Settings, or in an Effect Volume that's on.
+        // Fog in an Effect Volume that's on.
         let mut world = World::new();
         world.insert_resource(NosEnvironment::default());
         assert!(!has_volumetric_fog(&mut world));
-        world.resource_mut::<NosEnvironment>().picture.volumetric_fog = Some(0.1);
-        assert!(has_volumetric_fog(&mut world));
-        world.resource_mut::<NosEnvironment>().picture.volumetric_fog = None;
         let mut volume = PostProcessVolume::default();
         volume.picture.volumetric_fog = Some(0.1);
         let volume = world.spawn(LevelObject(ObjectKind::PostProcessVolume(volume))).id();

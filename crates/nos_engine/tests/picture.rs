@@ -9,7 +9,7 @@ use bevy::{
     prelude::*,
     render::RenderApp,
 };
-use drawing::{color_at, Drawing, SIZE};
+use drawing::{color_at, Drawing, no_effects, SIZE};
 use nos_engine::{
     prelude::*,
     level::{LevelObject, ObjectKind},
@@ -29,7 +29,6 @@ fn dark() -> NosEnvironment {
         sun_intensity: 0.0,
         fog_enabled: false,
         color_levels: 0.0,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         ..default()
     }
 }
@@ -40,7 +39,7 @@ fn dark() -> NosEnvironment {
 /// that doesn't come.
 #[test]
 fn a_surface_not_ready_yet_is_no_hole() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.ambient_occlusion = None);
     // Behind, drawn by another shader.
     let world = view.app.world_mut();
@@ -87,7 +86,7 @@ fn a_surface_not_ready_yet_is_no_hole() {
 /// The shader works the tone curve out as [`tone_map`] says.
 #[test]
 fn glowing_things_are_toned_as_worked_out_and_bloom() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     let colour = Vec3::new(0.9, 0.1, 0.4);
     let glowing = |glow_brightness| NosMaterial {
         base_color: Color::linear_rgb(colour.x, colour.y, colour.z),
@@ -124,7 +123,7 @@ fn glowing_things_are_toned_as_worked_out_and_bloom() {
 /// per vertex; one that doesn't, many times more.
 #[test]
 fn a_light_that_fades_evenly_does_not_glare_close_by() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     let (intensity, range) = (0.2, 14.0);
     let light = NosSpotLight { color: Color::WHITE, intensity, range, angle: 30.0, shadows: false, ..default() };
@@ -152,7 +151,7 @@ fn a_light_that_fades_evenly_does_not_glare_close_by() {
 /// lit per vertex; one that doesn't fade evenly has none.
 #[test]
 fn a_light_fades_along_its_curve_in_both_lighting_methods() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     let (intensity, range) = (0.4, 12.0);
     let light = NosSpotLight { color: Color::WHITE, intensity, range, angle: 40.0, shadows: false, fades_evenly: true, ..default() };
@@ -182,7 +181,7 @@ fn a_light_fades_along_its_curve_in_both_lighting_methods() {
 /// A light's Shine scales its shiny spot and nothing else.
 #[test]
 fn a_lights_shine_is_its_shiny_spot() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     // Its spot in the middle of a glossy wall; a tube's, of each of its parts.
     let glossy = NosMaterial { base_color: Color::linear_rgb(0.1, 0.0, 0.0), roughness: 0.4, ..default() };
@@ -221,7 +220,7 @@ fn a_lights_shine_is_its_shiny_spot() {
 /// that faces away from it.
 #[test]
 fn a_lights_bounce_is_what_comes_back_per_pixel() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     view.solid(Vec3::new(40.0, 40.0, 0.1), Vec3::new(0.0, 0.0, -3.0), default());
     let light = NosPointLight { color: Color::WHITE, intensity: 1.0, range: 8.0, shadows: false, ..default() };
@@ -261,7 +260,7 @@ fn shadow_edge(view: &mut Drawing) -> (usize, f32, f32) {
 #[test]
 fn a_bigger_bulb_has_softer_shadows() {
     for by in [ShadowedBy::Point, ShadowedBy::Tube, ShadowedBy::Spot] {
-        let mut view = Drawing::new(dark());
+        let mut view = Drawing::new((dark(), no_effects()));
         view.look(|p| p.shoulder = Some(0.0));
         view.solid(Vec3::new(40.0, 40.0, 0.1), Vec3::new(0.0, 0.0, -4.05), default());
         // The view is behind the light, which lights nothing of the post it sees.
@@ -323,7 +322,7 @@ fn a_bigger_bulb_has_softer_shadows() {
 /// A light's Bulb size widens its shiny spot.
 #[test]
 fn a_bigger_bulb_has_a_wider_shiny_spot() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     let glossy = NosMaterial { base_color: Color::linear_rgb(0.1, 0.0, 0.0), roughness: 0.25, ..default() };
     view.solid(Vec3::new(40.0, 40.0, 0.1), Vec3::new(0.0, 0.0, -3.05), glossy);
@@ -345,7 +344,7 @@ fn a_bigger_bulb_has_a_wider_shiny_spot() {
 /// A light's Shadow offset lets its light through what's thinner.
 #[test]
 fn a_shadow_starts_where_its_offset_says() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     view.solid(Vec3::new(40.0, 40.0, 0.1), Vec3::new(0.0, 0.0, -4.05), default());
     // 10 cm in front of the wall, and black: its shadow is seen beside it.
@@ -433,7 +432,7 @@ fn lights_only_its_groups(view: &mut Drawing, method: LightingMethod) {
 
 #[test]
 fn a_light_lights_only_its_groups_in_both_lighting_methods() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     for method in [LightingMethod::PerVertex, LightingMethod::PerPixel] {
         lights_only_its_groups(&mut view, method);
     }
@@ -443,7 +442,7 @@ fn a_light_lights_only_its_groups_in_both_lighting_methods() {
 /// keeps meshes another way there.
 #[test]
 fn a_light_lights_only_its_groups_on_an_older_graphics_card() {
-    let mut view = Drawing::with_meshes_sent_whole(dark());
+    let mut view = Drawing::with_meshes_sent_whole((dark(), no_effects()));
     for method in [LightingMethod::PerVertex, LightingMethod::PerPixel] {
         lights_only_its_groups(&mut view, method);
     }
@@ -454,7 +453,7 @@ fn a_light_lights_only_its_groups_on_an_older_graphics_card() {
 /// Something in other groups than a light still stops its light, as in Unreal.
 #[test]
 fn shadows_do_not_ask_about_light_groups() {
-    let mut view = Drawing::new(dark());
+    let mut view = Drawing::new((dark(), no_effects()));
     view.look(|p| p.shoulder = Some(0.0));
     view.solid(Vec3::new(40.0, 40.0, 0.1), Vec3::new(0.0, 0.0, -4.05), default());
     let board = view.solid(Vec3::new(1.0, 8.0, 0.02), Vec3::new(0.0, 0.0, -3.9), default());
@@ -482,7 +481,7 @@ fn shadows_do_not_ask_about_light_groups() {
 fn a_new_cameras_first_picture_has_shadows() {
     let sun = NosEnvironment { sun_intensity: 1.0, sun_direction: Vec3::new(0.0, 0.0, -1.0), sun_shadows: true, ..dark() };
     for (name, environment, lamp) in [("sun", sun, false), ("lamp", dark(), true)] {
-        let mut view = Drawing::new(environment);
+        let mut view = Drawing::new((environment, no_effects()));
         let white = || NosMaterial { base_color: Color::WHITE, ..default() };
         view.solid(Vec3::new(20.0, 20.0, 0.1), Vec3::new(0.0, 0.0, -6.0), white());
         // Between the light and the wall, seen beside its shadow.

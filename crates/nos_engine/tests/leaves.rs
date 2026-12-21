@@ -15,7 +15,7 @@ use bevy::{
         RenderApp,
     },
 };
-use drawing::{color_at, Drawing, SIZE};
+use drawing::{color_at, Drawing, no_effects, SIZE};
 use nos_engine::{
     bake::{BakeCountdown, BakePlugin},
     copies::CopiesPlugin,
@@ -40,13 +40,12 @@ fn environment() -> NosEnvironment {
         fog_enabled: false,
         color_levels: 0.0,
         dither: false,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         ..default()
     }
 }
 
 fn view_of_leaves() -> Drawing {
-    let mut view = Drawing::new(environment());
+    let mut view = Drawing::new((environment(), no_effects()));
     BakePlugin.build(&mut view.app);
     CopiesPlugin.build(&mut view.app);
     LookPlugin.build(&mut view.app);

@@ -2195,14 +2195,14 @@ public:
     }
     /// Sets the exposure, tone curve, bloom, ambient occlusion or volumetric fog
     /// of `camera`'s picture (the player's view, camera.object(), or a Camera
-    /// placed in the level), over what the level and the Effect Volumes it's in say, until
+    /// placed in the level), over what the Effect Volumes it's in say, until
     /// reset_picture_value or play stops. Counts when lit per pixel. Kept in
     /// the setting's range; false if `camera` isn't a camera. Unreal: a
     /// camera's PostProcessSettings, with its bOverride_ switch on.
     bool set_picture_value(Entity camera, PictureSetting setting, float value) {
         return api().screen_set_picture_value(ctx(), camera.bits(), static_cast<uint32_t>(setting), value);
     }
-    /// Lets the level and the Effect Volumes decide it again; false if `camera`
+    /// Lets the Effect Volumes decide it again; false if `camera`
     /// isn't a camera. Unreal: the bOverride_ switch off.
     bool reset_picture_value(Entity camera, PictureSetting setting) {
         return api().screen_reset_picture_value(ctx(), camera.bits(), static_cast<uint32_t>(setting));

@@ -1,9 +1,6 @@
 (
     name: "Apartment",
-    environment: (
-        color_levels: 31.0,
-        dither: true,
-    ),
+    environment: (),
     world: (
         kill_height: Some(-10.0),
     ),
@@ -2559,6 +2556,15 @@
                 scale: (1.0, 1.0, 1.0),
             ),
             kind: PostProcessVolume((size: (5.8, 2.7, 9.8), priority: 0.0, blend_radius: 0.4, blend_weight: 1.0, enabled: true, unbound: false, picture: (volumetric_fog: Some(0.01), fog_scattering: Some(-0.3), fog_distance: Some(10.0)))),
+        ),
+        (
+            name: "Effect Volume: Everywhere",
+            transform: (
+                translation: (0.0, 1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: PostProcessVolume((size: (2.0, 2.0, 2.0), priority: -1.0, blend_radius: 1.0, blend_weight: 1.0, enabled: true, unbound: true, picture: (color_levels: Some(31.0), dither: Some(true)))),
         ),
         (
             name: "Moonlight",

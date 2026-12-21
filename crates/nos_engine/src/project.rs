@@ -449,10 +449,11 @@ pub struct ProjectRendering {
     /// per-vertex lit one as they're loaded. On by default; off keeps Bevy's
     /// standard material, a modern surface to compare with.
     pub convert_gltf_materials: bool,
-    /// Levels per colour channel a new level starts with (Level Settings'
+    /// Levels per colour channel a new level starts with (an Effect Volume's
     /// Colour levels): 31 is the PS2's 16-bit colour, 0 none.
     pub new_level_color_levels: f32,
-    /// Whether a new level starts with ordered dither (Level Settings' Dither).
+    /// Whether a new level starts with ordered dither (an Effect Volume's
+    /// Dither).
     pub new_level_dither: bool,
 }
 
@@ -480,13 +481,22 @@ impl Default for ProjectRendering {
 pub const COLOR_LEVELS_MAX: f32 = 255.0;
 
 impl ProjectRendering {
-    /// Gives `environment` (a new level's, before it's first saved) the
-    /// project's colour levels and dither. The editor's New Level uses it; a
-    /// tool making levels may too. Unreal has no such setting: its new levels
-    /// start from a template level's World Settings.
-    pub fn new_level_look(&self, environment: &mut EnvironmentData) {
-        environment.color_levels = self.new_level_color_levels;
-        environment.dither = self.new_level_dither;
+    /// Gives `level` (a new one, before it's first saved) the project's colour
+    /// levels and dither: an Effect Volume set to Everywhere with them, when
+    /// they aren't the engine's own. The editor's New Level uses it; a tool
+    /// making levels may too. Unreal has no such setting: its new levels start
+    /// from a template level's objects.
+    pub fn new_level_look(&self, level: &mut crate::level::Level) {
+        let mut environment = EnvironmentData {
+            color_levels: Some(self.new_level_color_levels),
+            dither: Some(self.new_level_dither),
+            ..default()
+        };
+        if let Some(volume) = environment.old_picture() {
+            let place = Transform::from_xyz(0.0, volume.size[1] / 2.0, 0.0);
+            let object = crate::level::LevelObjectData::new("Effect Volume", place, crate::level::ObjectKind::PostProcessVolume(volume));
+            level.objects.push(object);
+        }
     }
 }
 
@@ -646,10 +656,18 @@ mod tests {
     fn a_new_level_gets_the_projects_colour_levels() {
         let rendering = ProjectRendering { new_level_color_levels: 63.0, new_level_dither: false, ..default() };
         let mut level = crate::level::Level::empty("Untitled");
-        let wind = level.environment.wind;
-        rendering.new_level_look(&mut level.environment);
-        assert_eq!((level.environment.color_levels, level.environment.dither), (63.0, false));
-        assert_eq!(level.environment.wind, wind, "nothing else");
+        let before = level.clone();
+        ProjectRendering::default().new_level_look(&mut level);
+        assert_eq!(format!("{level:?}"), format!("{before:?}"), "the engine's own: no Effect Volume");
+        rendering.new_level_look(&mut level);
+        assert_eq!(level.objects.len(), before.objects.len() + 1);
+        let added = level.objects.last().unwrap();
+        let crate::level::ObjectKind::PostProcessVolume(volume) = &added.kind else { panic!("{:?}", added.kind) };
+        assert!(volume.unbound, "everywhere");
+        assert_eq!((volume.picture.color_levels, volume.picture.dither), (Some(63.0), Some(false)));
+        let env = crate::render::world_light::environment_of(&level);
+        assert_eq!((env.color_levels, env.dither), (63.0, false));
+        assert_eq!(level.environment, before.environment, "nothing in Level Settings");
     }
 
     /// A project without default classes reads and writes as before.

@@ -246,8 +246,10 @@ fn follow_placed_world_light(
 
 /// The light a level gives as it opens: its Level Settings with its first
 /// Directional Light, Ambient Light and Height Fog not hidden in game, as
-/// [`follow_placed_world_light`] would make it. For tools and tests that look
-/// at a level's light without loading it.
+/// [`follow_placed_world_light`] would make it, in the colour levels and dither
+/// its Effect Volumes set to Everywhere give
+/// ([`super::post_process_volume::level_colour_levels`]). For tools and tests
+/// that look at a level's light without loading it.
 pub fn environment_of(level: &Level) -> NosEnvironment {
     let mut env = NosEnvironment::from(&level.environment);
     let mut placed = Placed::default();
@@ -256,6 +258,13 @@ pub fn environment_of(level: &Level) -> NosEnvironment {
         placed.take(&object.kind, at.rotation, at.translation.y);
     }
     placed.light(&mut env, [false; 3]);
+    let volumes = level.objects.iter().filter_map(|object| match &object.kind {
+        ObjectKind::PostProcessVolume(volume) => Some(volume),
+        _ => None,
+    });
+    if let Some((levels, dither)) = super::post_process_volume::level_colour_levels(volumes) {
+        (env.color_levels, env.dither) = (levels, dither);
+    }
     env
 }
 

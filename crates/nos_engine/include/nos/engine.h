@@ -810,8 +810,8 @@ struct NosApi {
        shows them (sRGB). */
     bool (*screen_set_effect_vector)(void*, NosEntity camera, const char* shader, const char* name, NosVec4 value);
     NosVec4 (*screen_effect_vector)(void*, NosEntity camera, const char* shader, const char* name);
-    /* How a camera's picture is made of its light, over the level's and the
-       Effect Volumes' until reset or play stops (counts lit per pixel):
+    /* How a camera's picture is made of its light, over the Effect Volumes'
+       until reset or play stops (counts lit per pixel):
        0 exposure (stops, -8 to 8), 1 toe and 2 shoulder of the tone curve
        (0 to 1), 3 bloom (0 to 4), 4 the brightness bloom starts from (0 to 8),
        5 ambient occlusion (0 to 4), 6 its radius (metres, 0.05 to 5),

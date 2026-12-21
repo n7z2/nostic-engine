@@ -32,7 +32,7 @@
 //! over the sky, or the background where nothing is. Bloom and tone mapping come
 //! after, so fog glows and fits the screen as the rest does.
 //!
-//! **With the level's distance fog** (Fog in Level Settings, the PS2's): that one
+//! **With the level's distance fog** (its Height Fog, the PS2's): that one
 //! is a colour things fade to, this one air with light in it. Where both are, a
 //! thing is hidden by whichever hides more of it there, not by both, and the
 //! distance fog's colour fills in only what this one leaves, so fog isn't

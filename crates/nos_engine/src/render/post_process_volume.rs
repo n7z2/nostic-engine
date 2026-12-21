@@ -21,19 +21,29 @@
 //!
 //! The player's view, the editor's viewport and Cameras placed in the level
 //! (their lenses) all see the volumes they're in.
+//!
+//! The level's whole look is in them too, as in Unreal 5, whose World Settings
+//! has none: a volume set to Everywhere (Unreal's Infinite Extent) gives its
+//! picture wherever the view is. Only such volumes give the colour levels and
+//! dither the level is drawn in ([`level_colour_levels`]), as lit per vertex
+//! every surface is drawn in them for all views at once. Levels saved before
+//! had their picture in Level Settings: it's moved into one as they load
+//! ([`crate::level::EnvironmentData::old_picture`]).
 
 use bevy::{prelude::*, transform::TransformSystem};
 use serde::{Deserialize, Serialize};
 
 use super::picture::PictureSettings;
 use super::screen_effect::{check_effect_shaders, EffectShaders, ScreenEffect, ScreenEffects};
-use crate::level::{ListOrder, LevelObject, ObjectKind};
+use super::{time_of_day::work_out_day, NosEnvironment};
+use crate::level::{CurrentLevel, LevelCommandSet, ListOrder, LevelObject, ObjectKind};
+use crate::project::clamp_color_levels;
 
 pub struct PostProcessVolumePlugin;
 
 impl Plugin for PostProcessVolumePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.add_systems(PreUpdate, follow_level_colour_levels.after(LevelCommandSet).before(work_out_day)).add_systems(
             PostUpdate,
             update_final_effects.after(TransformSystem::TransformPropagate).after(check_effect_shaders),
         );
@@ -215,6 +225,86 @@ pub(super) fn volumes_in_order<'a>(
     volumes.into_iter().map(|(volume, place, _)| (volume, place)).collect()
 }
 
+/// The colour levels and dither the whole level is drawn in, as the Effect
+/// Volumes set to Everywhere among `volumes` (in the level's order) leave the
+/// engine's own (31, the PS2's 16-bit colour, with dither): lowest priority
+/// first, the levels moved towards each one's by its blend weight (whole
+/// levels), the dither switched once it's at least half in. 0 (full colour) is
+/// no number of levels, so to or from it is switched at half way in too, never
+/// blended through the few levels in between. `None` when none of
+/// them sets either. A volume with a box doesn't count: lit per vertex every
+/// surface is drawn in them, for all views at once. Unreal has no colour levels.
+pub fn level_colour_levels<'a>(volumes: impl IntoIterator<Item = &'a PostProcessVolume>) -> Option<(f32, bool)> {
+    let everywhere = |v: &&PostProcessVolume| v.unbound && v.enabled && (v.picture.color_levels.is_some() || v.picture.dither.is_some());
+    let mut volumes: Vec<&PostProcessVolume> = volumes.into_iter().filter(everywhere).collect();
+    // Stable: volumes of the same priority keep the order they're given in.
+    volumes.sort_by(|a, b| a.priority.total_cmp(&b.priority));
+    let usual = NosEnvironment::default();
+    let (mut levels, mut dither, mut set) = (usual.color_levels, usual.dither, false);
+    for volume in volumes {
+        let amount = if volume.blend_weight.is_nan() { 0.0 } else { volume.blend_weight.clamp(0.0, 1.0) };
+        if amount == 0.0 {
+            continue;
+        }
+        set = true;
+        if let Some(to) = volume.picture.color_levels.map(clamp_color_levels) {
+            if to == 0.0 || levels == 0.0 {
+                if amount >= 0.5 {
+                    levels = to;
+                }
+            } else {
+                levels += (to - levels) * amount;
+            }
+        }
+        if let Some(to) = volume.picture.dither.filter(|_| amount >= 0.5) {
+            dither = to;
+        }
+    }
+    set.then(|| (clamp_color_levels(levels), dither))
+}
+
+/// Whether the colour levels and dither came from a volume last frame, and in
+/// which level: when the volumes that gave them are gone (deleted, switched
+/// off), they're the engine's own again. A level made without such volumes
+/// keeps what it was given.
+#[derive(Default)]
+struct GivenLast {
+    level: Option<u32>,
+    given: bool,
+}
+
+/// Writes [`level_colour_levels`] into the level's [`NosEnvironment`], which
+/// every surface, the sky and the picture read, per vertex and per pixel;
+/// changed only when it did.
+fn follow_level_colour_levels(
+    objects: Query<(&LevelObject, Option<&ListOrder>)>,
+    level: Option<Res<CurrentLevel>>,
+    mut env: ResMut<NosEnvironment>,
+    mut had: Local<GivenLast>,
+) {
+    let mut volumes: Vec<(&PostProcessVolume, Option<&ListOrder>)> = objects
+        .iter()
+        .filter_map(|(object, order)| match &object.0 {
+            ObjectKind::PostProcessVolume(volume) => Some((volume, order)),
+            _ => None,
+        })
+        .collect();
+    volumes.sort_by_key(|(_, order)| order.map_or(0, |o| o.0));
+    let given = level_colour_levels(volumes.into_iter().map(|(volume, _)| volume));
+    let generation = level.map(|level| level.generation);
+    let wanted = match given {
+        Some(given) => Some(given),
+        None if had.level == generation && had.given => Some((NosEnvironment::default().color_levels, NosEnvironment::default().dither)),
+        None => None,
+    };
+    if let Some((levels, dither)) = wanted {
+        if (env.color_levels, env.dither) != (levels, dither) {
+            (env.color_levels, env.dither) = (levels, dither);
+        }
+    }
+    *had = GivenLast { level: generation, given: given.is_some() };
+}
+
 /// Each 3D camera's [`FinalScreenEffects`], from where it is now.
 fn update_final_effects(
     mut commands: Commands,
@@ -363,6 +453,68 @@ mod tests {
         app.world_mut().entity_mut(view).remove::<ScreenEffects>();
         app.update();
         assert_eq!(drawn(&app, view), None, "nothing to draw");
+    }
+
+    #[test]
+    fn only_volumes_set_to_everywhere_give_the_levels_colour_levels() {
+        let levels = |levels: f32, dither: Option<bool>| PictureSettings { color_levels: Some(levels), dither, ..default() };
+        let everywhere = |priority: f32, picture| PostProcessVolume { unbound: true, priority, picture, ..default() };
+        assert_eq!(level_colour_levels([]), None, "none: the engine's own");
+        let boxed = PostProcessVolume { picture: levels(7.0, Some(false)), ..default() };
+        assert_eq!(level_colour_levels([&boxed]), None, "a box doesn't count");
+        let exposure = everywhere(0.0, PictureSettings { exposure: Some(1.0), ..default() });
+        assert_eq!(level_colour_levels([&exposure]), None, "nor one that sets neither");
+
+        let coarse = everywhere(0.0, levels(15.0, Some(false)));
+        let full = everywhere(1.0, levels(0.0, None));
+        assert_eq!(level_colour_levels([&coarse]), Some((15.0, false)));
+        assert_eq!(level_colour_levels([&full, &coarse]), Some((0.0, false)), "lowest priority first");
+        let fine = |weight: f32| PostProcessVolume { blend_weight: weight, ..everywhere(1.0, levels(31.0, None)) };
+        assert_eq!(level_colour_levels([&coarse, &fine(0.5)]), Some((23.0, false)), "half way, whole levels");
+        let towards_full = |weight: f32| PostProcessVolume { blend_weight: weight, ..full.clone() };
+        assert_eq!(level_colour_levels([&coarse, &towards_full(0.4)]), Some((15.0, false)), "full colour isn't blended towards");
+        assert_eq!(level_colour_levels([&coarse, &towards_full(0.6)]), Some((0.0, false)), "but switched to at half way in");
+        assert_eq!(level_colour_levels([&towards_full(0.4)]), Some((31.0, true)));
+        assert_eq!(level_colour_levels([&towards_full(0.6)]), Some((0.0, true)));
+        let from_full = |weight: f32| PostProcessVolume { blend_weight: weight, ..everywhere(2.0, levels(15.0, None)) };
+        assert_eq!(level_colour_levels([&full, &from_full(0.4)]), Some((0.0, true)), "nor away from it");
+        assert_eq!(level_colour_levels([&full, &from_full(0.6)]), Some((15.0, true)));
+        let dithers = |weight: f32| PostProcessVolume { blend_weight: weight, ..everywhere(1.0, PictureSettings { dither: Some(true), ..default() }) };
+        assert_eq!(level_colour_levels([&coarse, &dithers(0.5)]), Some((15.0, true)), "a switch at half way in");
+        assert_eq!(level_colour_levels([&coarse, &dithers(0.4)]), Some((15.0, false)));
+        let off = PostProcessVolume { enabled: false, ..coarse.clone() };
+        assert_eq!(level_colour_levels([&off]), None, "not enabled");
+        let wild = everywhere(0.0, levels(f32::NAN, None));
+        assert_eq!(level_colour_levels([&wild]), Some((31.0, true)), "nonsense: the engine's own");
+    }
+
+    #[test]
+    fn the_level_is_drawn_in_the_colour_levels_its_volumes_give() {
+        let mut app = crate::testing::test_app_with(60.0, PostProcessVolumePlugin);
+        app.init_resource::<EffectShaders>().init_resource::<CurrentLevel>();
+        // None placed: what the level was given stays.
+        app.world_mut().resource_mut::<NosEnvironment>().color_levels = 0.0;
+        app.update();
+        assert_eq!(app.world().resource::<NosEnvironment>().color_levels, 0.0);
+
+        let picture = PictureSettings { color_levels: Some(15.0), dither: Some(false), ..default() };
+        let volume = PostProcessVolume { unbound: true, picture, ..default() };
+        let data = LevelObjectData::new("Effect Volume", Transform::IDENTITY, ObjectKind::PostProcessVolume(volume.clone()));
+        let made = spawn_object(app.world_mut(), &data);
+        app.update();
+        let env = app.world().resource::<NosEnvironment>();
+        assert_eq!((env.color_levels, env.dither), (15.0, false), "the very frame it's made");
+        // Nothing changed: nothing written again.
+        let tick = app.world().resource_ref::<NosEnvironment>().last_changed();
+        app.update();
+        assert_eq!(app.world().resource_ref::<NosEnvironment>().last_changed(), tick);
+
+        // With a box it doesn't count; gone, the engine's own again.
+        let boxed = LevelObjectData { kind: ObjectKind::PostProcessVolume(PostProcessVolume { unbound: false, ..volume }), ..data };
+        assert!(crate::level::apply_object(app.world_mut(), made, &boxed));
+        app.update();
+        let env = app.world().resource::<NosEnvironment>();
+        assert_eq!((env.color_levels, env.dither), (31.0, true));
     }
 
     #[test]

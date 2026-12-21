@@ -20,8 +20,10 @@ use bevy::{
     winit::WinitPlugin,
 };
 use nos_engine::{
+    level::{LevelObject, ObjectKind},
     prelude::*,
     project::ProjectSettings,
+    render::{picture::PictureSettings, post_process_volume::PostProcessVolume},
     render::{lighting::LightingMethodOverride, NosRenderPlugin},
     settings::UserSettings,
 };
@@ -38,35 +40,59 @@ pub struct Drawing {
     pub camera: Entity,
     #[allow(dead_code)] // not every test file's
     picture: Handle<Image>,
+    /// The Effect Volume set to Everywhere with the level's picture, once there's one.
+    everywhere: Option<Entity>,
+}
+
+/// What a test's level gives: its light, fog and colour levels, and the picture
+/// of an Effect Volume set to Everywhere (none when nothing's set).
+pub struct TestLevel(pub NosEnvironment, pub PictureSettings);
+
+impl From<NosEnvironment> for TestLevel {
+    fn from(environment: NosEnvironment) -> Self {
+        Self(environment, PictureSettings::default())
+    }
+}
+
+impl From<(NosEnvironment, PictureSettings)> for TestLevel {
+    fn from((environment, picture): (NosEnvironment, PictureSettings)) -> Self {
+        Self(environment, picture)
+    }
+}
+
+/// A picture without bloom or ambient occlusion, which most tests leave out.
+#[allow(dead_code)] // not every test file's
+pub fn no_effects() -> PictureSettings {
+    PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() }
 }
 
 impl Drawing {
     #[allow(dead_code)] // not every test file's
-    pub fn new(environment: NosEnvironment) -> Self {
-        Self::made(environment, None, false, |_| {})
+    pub fn new(level: impl Into<TestLevel>) -> Self {
+        Self::made(level.into(), None, false, |_| {})
     }
 
     /// With more plugins, and what else `more` does to the app.
     #[allow(dead_code)] // not every test file's
-    pub fn with(environment: NosEnvironment, more: impl FnOnce(&mut App)) -> Self {
-        Self::made(environment, None, false, more)
+    pub fn with(level: impl Into<TestLevel>, more: impl FnOnce(&mut App)) -> Self {
+        Self::made(level.into(), None, false, more)
     }
 
     /// On a graphics card that allows no more than `limits`, however much this
     /// one does.
     #[allow(dead_code)] // not every test file's
-    pub fn with_limits(environment: NosEnvironment, limits: WgpuLimits) -> Self {
-        Self::made(environment, Some(limits), false, |_| {})
+    pub fn with_limits(level: impl Into<TestLevel>, limits: WgpuLimits) -> Self {
+        Self::made(level.into(), Some(limits), false, |_| {})
     }
 
     /// With what each mesh needs for drawing worked out here, as Bevy does where the
     /// graphics card can't.
     #[allow(dead_code)] // not every test file's
-    pub fn with_meshes_sent_whole(environment: NosEnvironment) -> Self {
-        Self::made(environment, None, true, |_| {})
+    pub fn with_meshes_sent_whole(level: impl Into<TestLevel>) -> Self {
+        Self::made(level.into(), None, true, |_| {})
     }
 
-    fn made(environment: NosEnvironment, constrained_limits: Option<WgpuLimits>, meshes_sent_whole: bool, more: impl FnOnce(&mut App)) -> Self {
+    fn made(TestLevel(environment, look): TestLevel, constrained_limits: Option<WgpuLimits>, meshes_sent_whole: bool, more: impl FnOnce(&mut App)) -> Self {
         // With what `default_plugins` asks for.
         let render_creation = WgpuSettings { constrained_limits, features: WgpuFeatures::POLYGON_MODE_LINE, ..default() }.into();
         let mut app = App::new();
@@ -108,7 +134,11 @@ impl Drawing {
             Msaa::Off,
             Tonemapping::None,
         )).id();
-        Self { app, camera, picture }
+        let mut drawing = Self { app, camera, picture, everywhere: None };
+        if !look.is_empty() {
+            drawing.look(|picture| *picture = look);
+        }
+        drawing
     }
 
     #[allow(dead_code)] // not every test file's
@@ -119,9 +149,18 @@ impl Drawing {
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::from_translation(at))).id()
     }
 
+    /// Changes the picture of the level's Effect Volume set to Everywhere,
+    /// made the first time.
     #[allow(dead_code)] // not every test file's
     pub fn look(&mut self, change: impl FnOnce(&mut PictureSettings)) {
-        change(&mut self.app.world_mut().resource_mut::<NosEnvironment>().picture);
+        let world = self.app.world_mut();
+        let everywhere = *self.everywhere.get_or_insert_with(|| {
+            let volume = PostProcessVolume { unbound: true, ..default() };
+            world.spawn((LevelObject(ObjectKind::PostProcessVolume(volume)), Transform::default())).id()
+        });
+        let mut object = world.get_mut::<LevelObject>(everywhere).unwrap();
+        let ObjectKind::PostProcessVolume(volume) = &mut object.0 else { unreachable!() };
+        change(&mut volume.picture);
     }
 
     /// The picture once what changed is drawn.

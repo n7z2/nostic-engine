@@ -110,9 +110,9 @@ impl Level {
         Self { name: name.into(), environment: EnvironmentData::default(), world: WorldRules::default(), game: GameClasses::default(), folders: Vec::new(), objects }
     }
 
-    /// Reads a level file. One saved before the level's sun, ambient light and
-    /// fog were objects has them made into objects, first in its list
-    /// ([`EnvironmentData::old_world_light`]).
+    /// Reads a level file. One saved before the level's sun, ambient light, fog
+    /// and picture were objects has them made into objects, first in its list
+    /// ([`Self::move_old_settings_into_objects`]).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::from_ron(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -124,9 +124,28 @@ impl Level {
     pub fn from_ron(text: &str) -> Result<Self, String> {
         let mut level: Level = ron::from_str(text).map_err(|e| e.to_string())?;
         level.world = level.world.cleaned();
-        let old = level.environment.old_world_light();
-        level.objects.splice(0..0, old);
+        level.move_old_settings_into_objects();
         Ok(level)
+    }
+
+    /// An older file's Level Settings that are objects now, made into them,
+    /// first in its list: its sun, ambient light and fog
+    /// ([`EnvironmentData::old_world_light`]), then its picture as an Effect
+    /// Volume set to Everywhere ([`EnvironmentData::old_picture`]), under every
+    /// other volume (as the level's settings were under them all), so it looks
+    /// as it did. Nothing for a file saved since.
+    pub fn move_old_settings_into_objects(&mut self) {
+        let mut first = self.environment.old_world_light();
+        if let Some(mut volume) = self.environment.old_picture() {
+            let volumes = self.objects.iter().filter_map(|object| match &object.kind {
+                ObjectKind::PostProcessVolume(volume) => Some(volume.priority),
+                _ => None,
+            });
+            volume.priority = volumes.fold(0.0, f32::min);
+            let place = Transform::from_xyz(0.0, volume.size[1] / 2.0, 0.0);
+            first.push(LevelObjectData::new("Effect Volume", place, ObjectKind::PostProcessVolume(volume)));
+        }
+        self.objects.splice(0..0, first);
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -153,9 +172,10 @@ pub fn write_safely(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Level Settings, as a level file has them. Its sun, ambient light and fog are
-/// objects ([`crate::render::world_light`]): files from before have them here,
-/// read and made into those objects as the level loads ([`Self::old_world_light`]),
-/// never written.
+/// objects ([`crate::render::world_light`]), its picture Effect Volumes
+/// ([`crate::render::post_process_volume`]): files from before have them here,
+/// read and made into those objects as the level loads ([`Self::old_world_light`],
+/// [`Self::old_picture`]), never written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentData {
     // An older file's sun, ambient light and fog.
@@ -181,19 +201,19 @@ pub struct EnvironmentData {
     pub fog_start: Option<f32>,
     #[serde(default, deserialize_with = "some", skip_serializing)]
     pub fog_end: Option<f32>,
-    #[serde(default = "usual_color_levels")]
-    pub color_levels: f32,
-    #[serde(default = "default_true")]
-    pub dither: bool,
+    // An older file's picture: its colour levels, dither, exposure, tone
+    // mapping, bloom, ambient occlusion and volumetric fog, now an Effect
+    // Volume's ([`Self::old_picture`]).
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub color_levels: Option<f32>,
+    #[serde(default, deserialize_with = "some", skip_serializing)]
+    pub dither: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub picture: PictureSettings,
     /// The level's own Lighting Method; none (and in older files) follows the
     /// project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting_method: Option<LightingMethod>,
-    /// What the level sets of its picture (exposure, tone mapping, bloom, ambient
-    /// occlusion, volumetric fog); written only when something is, each setting
-    /// only when set.
-    #[serde(default, skip_serializing_if = "PictureSettings::is_empty")]
-    pub picture: PictureSettings,
     /// What things sway in; the engine's own in older files, written only when
     /// it's another.
     #[serde(default, skip_serializing_if = "Wind::is_default")]
@@ -207,17 +227,14 @@ fn some<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(read: D) -> Resul
     T::deserialize(read).map(Some)
 }
 
-fn usual_color_levels() -> f32 {
-    NosEnvironment::default().color_levels
-}
-
 impl EnvironmentData {
     /// Puts these Level Settings into `env`, keeping the sun, ambient light and
-    /// fog its objects give it: an undo of a change to Level Settings.
+    /// fog its objects give it and the colour levels and dither its Effect
+    /// Volumes give it: an undo of a change to Level Settings.
     pub fn put_into(&self, env: &mut NosEnvironment) {
         let own = NosEnvironment::from(self);
         let kept = env.clone();
-        *env = NosEnvironment { color_levels: own.color_levels, dither: own.dither, lighting_method: own.lighting_method, picture: own.picture, wind: own.wind, ..kept };
+        *env = NosEnvironment { lighting_method: own.lighting_method, wind: own.wind, ..kept };
     }
 
     /// An older file's sun, ambient light and fog as the objects that give them
@@ -226,7 +243,9 @@ impl EnvironmentData {
     /// thick at every height, as it was), or at Strength 0 if it was off with a
     /// colour (the background and the sky's haze). None from a file saved since.
     pub fn old_world_light(&mut self) -> Vec<LevelObjectData> {
-        let old = std::mem::replace(self, Self { color_levels: self.color_levels, dither: self.dither, lighting_method: self.lighting_method, picture: self.picture, wind: self.wind, ..Self::from(&NosEnvironment::default()) });
+        let picture = (self.color_levels, self.dither, self.picture);
+        let old = std::mem::replace(self, Self { lighting_method: self.lighting_method, wind: self.wind, ..Self::from(&NosEnvironment::default()) });
+        (self.color_levels, self.dither, self.picture) = picture;
         let mut objects = Vec::new();
         let (sun, ambient, fog) = (NosDirectionalLight::default(), NosAmbientLight::default(), NosHeightFog::default());
         if old.sun_intensity.is_some_and(|i| i > 0.0) {
@@ -253,6 +272,19 @@ impl EnvironmentData {
             objects.push(LevelObjectData::new("Height Fog", Transform::IDENTITY, ObjectKind::HeightFog(fog)));
         }
         objects
+    }
+
+    /// An older file's picture (its colour levels, dither and the rest) as the
+    /// Effect Volume set to Everywhere that gives it now, taken out of it: none
+    /// if it was the engine's own, or from a file saved since. Unreal 5 has the
+    /// look in post-process volumes, not World Settings.
+    pub fn old_picture(&mut self) -> Option<PostProcessVolume> {
+        let usual = NosEnvironment::default();
+        let mut picture = std::mem::take(&mut self.picture);
+        let levels = self.color_levels.take().or(picture.color_levels).map(crate::project::clamp_color_levels);
+        picture.color_levels = levels.filter(|levels| *levels != usual.color_levels);
+        picture.dither = self.dither.take().or(picture.dither).filter(|dither| *dither != usual.dither);
+        (!picture.is_empty()).then(|| PostProcessVolume { unbound: true, picture, ..default() })
     }
 }
 
@@ -285,7 +317,8 @@ fn from_srgb3(c: [f32; 3]) -> Color {
 }
 
 impl From<&NosEnvironment> for EnvironmentData {
-    /// Level Settings: the sun, ambient light and fog are the objects'.
+    /// Level Settings: the sun, ambient light and fog are the objects', the
+    /// picture the Effect Volumes'.
     fn from(e: &NosEnvironment) -> Self {
         Self {
             ambient_color: None,
@@ -299,10 +332,10 @@ impl From<&NosEnvironment> for EnvironmentData {
             fog_color: None,
             fog_start: None,
             fog_end: None,
-            color_levels: e.color_levels,
-            dither: e.dither,
+            color_levels: None,
+            dither: None,
+            picture: PictureSettings::default(),
             lighting_method: e.lighting_method,
-            picture: e.picture,
             wind: e.wind,
         }
     }
@@ -310,7 +343,9 @@ impl From<&NosEnvironment> for EnvironmentData {
 
 impl From<&EnvironmentData> for NosEnvironment {
     /// Without a sun, ambient light or fog until its objects give them
-    /// ([`crate::render::world_light`]), unless it still has an older file's.
+    /// ([`crate::render::world_light`]), unless it still has an older file's;
+    /// in the engine's colour levels and dither until an Effect Volume set to
+    /// Everywhere gives others, unless it still has an older file's.
     fn from(d: &EnvironmentData) -> Self {
         let usual = NosEnvironment::default();
         Self {
@@ -329,10 +364,9 @@ impl From<&EnvironmentData> for NosEnvironment {
             fog_thinning: 0.0,
             fog_strength: 1.0,
             fog_colour_from_sky: false,
-            color_levels: d.color_levels,
-            dither: d.dither,
+            color_levels: d.color_levels.map_or(usual.color_levels, crate::project::clamp_color_levels),
+            dither: d.dither.unwrap_or(usual.dither),
             lighting_method: d.lighting_method,
-            picture: d.picture,
             wind: d.wind,
         }
     }
@@ -1906,7 +1940,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut level = level.unwrap();
         assert_eq!(crate::render::world_light::environment_of(&level).ambient_intensity, 0.5);
-        assert!(level.environment.dither);
+        assert!(crate::render::world_light::environment_of(&level).dither, "the engine's own, made into nothing");
         // Its sun and ambient light, made into objects first in the list.
         let names: Vec<_> = level.objects.drain(..2).map(|o| o.name).collect();
         assert_eq!(names, ["Directional Light", "Ambient Light"]);
@@ -2158,26 +2192,71 @@ mod tests {
     }
 
     #[test]
-    fn a_level_keeps_its_own_lighting_method_and_picture() {
+    fn a_level_keeps_its_own_lighting_method() {
         // Written before levels had one: the project's.
         let old = "(color_levels: 31.0, dither: true)";
         let data: EnvironmentData = ron::from_str(old).unwrap();
         assert_eq!(data.lighting_method, None);
         assert!(!ron::to_string(&data).unwrap().contains("lighting_method"), "not written when it follows the project");
 
-        // Its picture's settings, each only when set.
-        assert!(data.picture.is_empty() && !ron::to_string(&data).unwrap().contains("picture"), "not written when nothing is set");
-
-        let picture = PictureSettings { exposure: Some(0.5), ..default() };
-        let own = EnvironmentData { lighting_method: Some(LightingMethod::PerPixel), picture, ..data };
-        assert!(ron::to_string(&own).unwrap().contains("picture:(exposure:Some(0.5))"));
+        let own = EnvironmentData { lighting_method: Some(LightingMethod::PerPixel), color_levels: None, dither: None, ..data };
         let env = NosEnvironment::from(&own);
-        assert_eq!(env.picture, picture);
         assert_eq!(env.lighting_method, Some(LightingMethod::PerPixel));
         assert_eq!((env.sun_intensity, env.ambient_intensity, env.fog_enabled), (0.0, 0.0, false), "no sun, ambient light or fog of its own");
+        assert_eq!((env.color_levels, env.dither), (31.0, true), "the engine's colour levels until an Effect Volume gives others");
         let text = ron::to_string(&EnvironmentData::from(&env)).unwrap();
         assert_eq!(ron::from_str::<EnvironmentData>(&text).unwrap(), own, "{text}");
         assert!(!text.contains("sun") && !text.contains("ambient") && !text.contains("fog"), "the objects': {text}");
+        assert!(!text.contains("color_levels") && !text.contains("dither") && !text.contains("picture"), "the Effect Volumes': {text}");
+    }
+
+    /// A file from before the level's picture was in Effect Volumes: its
+    /// colour levels, dither and picture settings go into one set to
+    /// Everywhere, under every other volume, so it looks as it did.
+    #[test]
+    fn an_older_levels_picture_becomes_an_effect_volume_everywhere() {
+        let file = |environment: &str| {
+            format!(
+                "(name: \"Old\", environment: ({environment}), objects: [\
+                 (name: \"Hall\", transform: (translation: (0.0, 1.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)), \
+                  kind: PostProcessVolume((priority: -2.0, picture: (exposure: Some(2.0))))), \
+                 (name: \"Sky\", transform: (translation: (0.0, 0.0, 0.0), rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)), \
+                  kind: PostProcessVolume((unbound: true, priority: 3.0)))])"
+            )
+        };
+        // The engine's own: nothing made.
+        let level = Level::from_ron(&file("color_levels: 31.0, dither: true")).unwrap();
+        assert_eq!(level.objects.len(), 2);
+
+        let level = Level::from_ron(&file("color_levels: 15.0, dither: false, picture: (exposure: Some(0.5), volumetric_fog: Some(0.08))")).unwrap();
+        let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["Effect Volume", "Hall", "Sky"], "first in the list");
+        let ObjectKind::PostProcessVolume(volume) = &level.objects[0].kind else { panic!() };
+        let picture = PictureSettings { exposure: Some(0.5), volumetric_fog: Some(0.08), color_levels: Some(15.0), dither: Some(false), ..default() };
+        assert_eq!(*volume, PostProcessVolume { unbound: true, priority: -2.0, picture, ..default() }, "everywhere, under the others");
+        // Blended first, as the level's settings were: the hall's exposure over it.
+        let volumes: Vec<&PostProcessVolume> = level.objects.iter().filter_map(|o| match &o.kind { ObjectKind::PostProcessVolume(v) => Some(v), _ => None }).collect();
+        let shown = crate::render::picture::final_picture(volumes.iter().map(|v| (*v, 1.0)), &default(), false);
+        assert_eq!((shown.exposure, shown.volumetric_fog), (2.0, 0.08));
+        let env = crate::render::world_light::environment_of(&level);
+        assert_eq!((env.color_levels, env.dither), (15.0, false));
+
+        // Saved as an object from then on, made once.
+        let text = ron::to_string(&level).unwrap();
+        assert!(!text.contains("environment:(color_levels") && text.contains("color_levels:Some(15.0)"), "{text}");
+        assert_eq!(format!("{:?}", Level::from_ron(&text).unwrap()), format!("{level:?}"), "read back as it was saved");
+
+        // Only what isn't the engine's own; colour levels kept whole and in range.
+        let level = Level::from_ron(&file("color_levels: 900.0")).unwrap();
+        let ObjectKind::PostProcessVolume(volume) = &level.objects[0].kind else { panic!() };
+        assert_eq!(volume.picture, PictureSettings { color_levels: Some(255.0), ..default() });
+        let level = Level::from_ron(&file("dither: false")).unwrap();
+        let ObjectKind::PostProcessVolume(volume) = &level.objects[0].kind else { panic!() };
+        assert_eq!(volume.picture, PictureSettings { dither: Some(false), ..default() });
+        assert_eq!(volume.priority, -2.0);
+        let without_others = Level::from_ron("(name: \"Old\", environment: (dither: false), objects: [])").unwrap();
+        let ObjectKind::PostProcessVolume(volume) = &without_others.objects[0].kind else { panic!() };
+        assert_eq!(volume.priority, 0.0, "Unreal's own");
     }
 
     /// A file from before the sun, ambient light and fog were objects: they're
@@ -2192,7 +2271,7 @@ mod tests {
                    rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)), kind: Empty)])";
         let level = Level::from_ron(old).unwrap();
         let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, ["Directional Light", "Ambient Light", "Height Fog", "Box"]);
+        assert_eq!(names, ["Directional Light", "Ambient Light", "Height Fog", "Effect Volume", "Box"]);
         let ObjectKind::DirectionalLight(sun) = level.objects[0].kind else { panic!() };
         assert_eq!(sun, NosDirectionalLight { color: [1.0, 0.5, 0.25], intensity: 2.0, shadows: false, fog_glow: 4.0 });
         let ObjectKind::HeightFog(fog) = level.objects[2].kind else { panic!() };
@@ -2203,7 +2282,7 @@ mod tests {
         assert_eq!((env.fog_enabled, env.fog_start, env.fog_end, env.color_levels, env.dither), (true, 5.0, 20.0, 15.0, false));
         let text = ron::to_string(&level).unwrap();
         assert!(!text.contains("sun_intensity") && text.contains("DirectionalLight"), "{text}");
-        assert_eq!(Level::from_ron(&text).unwrap().objects.len(), 4, "made once");
+        assert_eq!(Level::from_ron(&text).unwrap().objects.len(), 5, "made once");
 
         // A sun that gave no light, no ambient light and fog off: its fog's colour
         // still the background (and a Sky's haze), kept by a fog that hides nothing.
@@ -2211,7 +2290,7 @@ mod tests {
         let dark = dark.replace("fog_enabled: true", "fog_enabled: false");
         let level = Level::from_ron(&dark).unwrap();
         let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, ["Height Fog", "Box"]);
+        assert_eq!(names, ["Height Fog", "Effect Volume", "Box"]);
         let ObjectKind::HeightFog(fog) = level.objects[0].kind else { panic!() };
         assert_eq!((fog.color, fog.strength), ([0.1, 0.2, 0.3], 0.0));
         let env = environment_of(&level);
@@ -2219,7 +2298,7 @@ mod tests {
         assert!(!crate::render::fog_shown(&env, None, None), "no fog drawn");
         // Black too: nothing made.
         let level = Level::from_ron(&dark.replace("fog_color: (0.1, 0.2, 0.3)", "fog_color: (0.0, 0.0, 0.0)")).unwrap();
-        assert_eq!(level.objects.len(), 1);
+        assert_eq!(level.objects.len(), 2, "only its colour levels' Effect Volume");
         // A new level has the engine's own.
         let new = Level::empty("New");
         let kinds = new.objects.iter().take(3).map(|o| std::mem::discriminant(&o.kind)).collect::<Vec<_>>();

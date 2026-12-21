@@ -15,7 +15,7 @@ use bevy::{
         RenderApp,
     },
 };
-use drawing::{color_at, Drawing};
+use drawing::{color_at, Drawing, no_effects};
 use nos_engine::{
     bake::BakeCountdown,
     look::LookPlugin,
@@ -37,7 +37,6 @@ fn even_light() -> NosEnvironment {
         sun_intensity: 0.0,
         fog_enabled: false,
         color_levels: 0.0,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         ..default()
     }
 }
@@ -115,7 +114,7 @@ fn layers_show_where_they_are_painted_in_both_lighting_methods() {
     // As a weak graphics card, but Bevy's culling needs more storage buffers.
     let limits = WgpuLimits { max_storage_buffers_per_shader_stage: u32::MAX, ..default() };
     let most = limits.max_sampled_textures_per_shader_stage as usize;
-    let mut view = Drawing::with_limits(even_light(), limits);
+    let mut view = Drawing::with_limits((even_light(), no_effects()), limits);
     #[cfg(debug_assertions)] // Bevy counts its own only then
     assert!((most, textures_read(&view)) == (16, 15), "{} textures read, of {most}", textures_read(&view));
     let [grass, dirt, gravel] = [GRASS, DIRT, GRAVEL].map(|color| texture(&mut view, 1, &[color]));
@@ -181,7 +180,7 @@ fn layers_show_where_they_are_painted_in_both_lighting_methods() {
 /// Each layer repeats as often as it says, and its pixels stay sharp squares.
 #[test]
 fn each_layer_repeats_as_often_as_it_says() {
-    let mut view = Drawing::new(even_light());
+    let mut view = Drawing::new((even_light(), no_effects()));
     use_method(&mut view, LightingMethod::PerVertex);
     let grass = texture(&mut view, 1, &[GRASS]);
     let stripes = texture(&mut view, 2, &[[255, 0, 0, 255], [0, 0, 255, 255]]);
@@ -202,7 +201,7 @@ fn each_layer_repeats_as_often_as_it_says() {
 /// model's part: none is drawn with its own texture alone.
 #[test]
 fn layers_are_drawn_in_the_frame_a_look_changes() {
-    let mut view = Drawing::new(even_light());
+    let mut view = Drawing::new((even_light(), no_effects()));
     view.app.init_resource::<BakeCountdown>();
     LookPlugin.build(&mut view.app); // it only adds systems
     use_method(&mut view, LightingMethod::PerVertex);

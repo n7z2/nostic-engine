@@ -223,16 +223,15 @@ pub struct NosEnvironment {
     /// `fog_color` is the Sky's horizon, at its time of day too
     /// ([`world_light::NosHeightFog::colour_from_sky`]).
     pub fog_colour_from_sky: bool,
-    /// Levels per colour channel. 31 = RGB555 (16-bit), 0 = disabled.
+    /// Levels per colour channel the level is drawn in: 31 = RGB555 (16-bit),
+    /// 0 = disabled. The engine's own unless an Effect Volume set to Everywhere
+    /// says otherwise ([`post_process_volume::level_colour_levels`]).
     pub color_levels: f32,
+    /// 4x4 ordered dither over the colour levels, as `color_levels`.
     pub dither: bool,
     /// This level's Lighting Method (Level Settings), over the project's;
     /// `None` follows the project's. See [`lighting`].
     pub lighting_method: Option<lighting::LightingMethod>,
-    /// What the level sets of its picture: exposure, tone mapping, bloom,
-    /// ambient occlusion, volumetric fog (lit per pixel). Effect Volumes change
-    /// it where the view is in them.
-    pub picture: picture::PictureSettings,
     /// What sways in it: objects and copies with a [`wind::Sway`].
     pub wind: wind::Wind,
 }
@@ -258,7 +257,6 @@ impl Default for NosEnvironment {
             color_levels: 31.0,
             dither: true,
             lighting_method: None,
-            picture: picture::PictureSettings::default(),
             wind: wind::Wind::default(),
         }
     }

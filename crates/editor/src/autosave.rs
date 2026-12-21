@@ -69,9 +69,8 @@ impl Autosave {
     fn new(file: PathBuf) -> Self {
         let found = std::fs::read_to_string(&file).ok().and_then(|text| {
             let mut copy: Copy = ron::from_str(&text).map_err(|e| error!("{}: {e}", file.display())).ok()?;
-            // One kept before the sun, ambient light and fog were objects, as `Level::load` does.
-            let old = copy.level.environment.old_world_light();
-            copy.level.objects.splice(0..0, old);
+            // One kept before the sun, ambient light, fog and picture were objects, as `Level::load` does.
+            copy.level.move_old_settings_into_objects();
             let age = file.metadata().ok().and_then(|m| m.modified().ok()?.elapsed().ok());
             Some((copy, age.map_or_else(String::new, |age| ago(age.as_secs()))))
         });

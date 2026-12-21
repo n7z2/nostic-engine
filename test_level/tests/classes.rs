@@ -895,6 +895,38 @@ fn the_storage_cameras_tape_look_is_its_own_post_process_material() {
     assert_eq!(registry.0["CctvOverlay"].info("look").asset, Some(AssetKind::Shader));
 }
 
+/// The Apartment's PS2 colour (16-bit, dithered) is its own, in an Effect Volume
+/// set to Everywhere, as Unreal 5 has the look in post-process volumes: the same
+/// as the engine's own, so it looks as before, under the rooms' volumes.
+#[test]
+fn the_apartments_colour_levels_are_an_effect_volume_everywhere() {
+    use nos_engine::render::{
+        picture::final_picture,
+        post_process_volume::{level_colour_levels, PostProcessVolume},
+    };
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let object = level.objects.iter().find(|o| o.name == "Effect Volume: Everywhere").expect("the whole Apartment's volume");
+    let ObjectKind::PostProcessVolume(everywhere) = &object.kind else { panic!("{:?}", object.kind) };
+    assert!(everywhere.unbound && everywhere.enabled, "{everywhere:?}");
+    assert_eq!((everywhere.picture.color_levels, everywhere.picture.dither), (Some(31.0), Some(true)));
+    let volumes: Vec<&PostProcessVolume> = level.objects.iter().filter_map(|o| match &o.kind {
+        ObjectKind::PostProcessVolume(volume) => Some(volume),
+        _ => None,
+    }).collect();
+    assert_eq!(volumes.len(), 3, "the storage room's, the living room's and this");
+    assert!(volumes.iter().all(|v| std::ptr::eq(*v, everywhere) || v.priority > everywhere.priority), "under the rooms'");
+    assert_eq!(level_colour_levels(volumes.iter().copied()), Some((31.0, true)));
+    let env = nos_engine::render::world_light::environment_of(&level);
+    assert_eq!((env.color_levels, env.dither), (31.0, true));
+    // Nothing of the picture left in Level Settings, and nothing made as it loads.
+    let text = std::fs::read_to_string(level_path("Apartment")).unwrap();
+    assert!(text.contains("environment: ()"), "Level Settings without a picture");
+    assert_eq!(level.objects.iter().filter(|o| o.name == "Effect Volume").count(), 0);
+    // It changes nothing else of the picture: the engine's own, the rooms' over it.
+    let shown = final_picture([(everywhere, 1.0)], &Default::default(), false);
+    assert_eq!(shown, nos_engine::render::picture::Picture::default());
+}
+
 #[test]
 fn the_storage_room_has_its_own_post_process_volume() {
     use nos_engine::render::{
@@ -2754,7 +2786,9 @@ fn the_apartments_moonlight_shows_in_the_living_rooms_air() {
     let object = |name: &str| level.objects.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("no {name}"));
     let place = |name: &str| Transform::from(&object(name).transform);
 
-    assert!(level.environment.picture.is_empty() && level.environment.lighting_method.is_none(), "nothing for the whole level");
+    assert!(level.environment.lighting_method.is_none(), "the project's lighting method");
+    let ObjectKind::PostProcessVolume(everywhere) = &object("Effect Volume: Everywhere").kind else { panic!() };
+    assert_eq!(everywhere.picture.volumetric_fog, None, "no air that light shows up in over the whole level");
     let moon = nos_engine::render::world_light::environment_of(&level).sun_fog_glow;
     assert!(moon > 1.0, "the moon's shaft: {moon}");
     let air = object("Effect Volume: Living");

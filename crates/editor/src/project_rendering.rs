@@ -224,7 +224,7 @@ pub fn rendering_page(ui: &mut egui::Ui, rendering: &mut ProjectRendering, scree
         });
     });
     theme::section(ui, "New Levels", |ui| {
-        ui.label(egui::RichText::new("What a new level starts with; each level then has its own in Level Settings.").small().color(theme::TEXT_DIM));
+        ui.label(egui::RichText::new("What a new level starts with: an Effect Volume set to Everywhere with them, unless they're the engine's own (31, Dither on).").small().color(theme::TEXT_DIM));
         ui.add_space(2.0);
         rows(ui, "project new levels", |ui| {
             setting(
@@ -250,31 +250,30 @@ const SHADOW_QUALITY_HINT: &str = "How real-time shadows are drawn when lit per 
      through walls. Low: small shadow maps, hard edges, the sun's shadows up to 40 m away. Medium: soft edges, the \
      sun's up to 80 m. High: point lights' shadows at twice Medium's detail for four times the memory, the sun's up \
      to 150 m. The sun's also end where the fog hides everything. Which lights cast shadows is each light's Shadows \
-     box, and Sun shadows in Level Settings. Per-vertex lighting's baked shadows stay as they are.";
+     box, and the Directional Light's. Per-vertex lighting's baked shadows stay as they are.";
 
 /// What the Tone Mapping's row says about it.
 const TONE_MAPPING_HINT: &str = "When lit per pixel, light brighter than the screen can show is fitted in, with the \
-     Exposure, Toe and Shoulder of Level Settings and Effect Volumes. Off: it's cut off, and those don't count. What \
+     Exposure, Toe and Shoulder of Effect Volumes. Off: it's cut off, and those don't count. What \
      a player starts with, until they choose otherwise in the game's options. Per-vertex lighting has none.";
 
 /// What the Bloom Quality's row says about it.
 const BLOOM_QUALITY_HINT: &str = "How the glow around bright things is drawn when lit per pixel. Off: none. Low to \
      High: blurred in a bigger picture, so smoother around small lights, and costlier. How strong it is: Bloom in \
-     Level Settings and Effect Volumes. What a player starts with, until they choose otherwise in the game's \
+     Effect Volumes. What a player starts with, until they choose otherwise in the game's \
      options. Per-vertex lighting has none.";
 
 /// What the Ambient Occlusion Quality's row says about it.
 const AMBIENT_OCCLUSION_QUALITY_HINT: &str = "How corners and places where things touch are darkened when lit per \
      pixel, as less light from all around gets there. Off: they aren't. Low to High: looked at more closely, so finer \
-     around small things, and costlier. How dark and how far: Ambient occlusion and Occlusion radius in Level Settings \
-     and Effect Volumes. What a player starts with, until they choose otherwise in the game's options. Per-vertex \
+     around small things, and costlier. How dark and how far: Ambient occlusion and Occlusion radius in Effect \
+     Volumes. What a player starts with, until they choose otherwise in the game's options. Per-vertex \
      lighting has none.";
 
 /// What the Volumetric Fog Quality's row says about it.
 const VOLUMETRIC_FOG_QUALITY_HINT: &str = "How air that light shows up in (shafts, cones, glows around lamps) is worked \
      out when lit per pixel, in levels that have some. Off: there's none. Low to High: in smaller cells, so sharper \
-     and with less light missed in between, and costlier. How thick it is: Volumetric fog in Level Settings and Effect \
-     Volumes. What a player starts with, until they choose otherwise in the game's options. Per-vertex lighting has \
+     and with less light missed in between, and costlier. How thick it is: Volumetric fog in Effect Volumes. What a player starts with, until they choose otherwise in the game's options. Per-vertex lighting has \
      none.";
 
 /// A quality row's dropdown (`row` its name): the qualities with their names,

@@ -18,9 +18,9 @@
 //!
 //! Screen widgets are drawn on the finished picture by another camera, so they
 //! keep their colours. A security camera's picture goes through the same
-//! before a TV shows it, but for the level's Exposure: the TV is a thing in the
-//! level, so it counts when the TV is looked at, and would count twice
-//! ([`level_settings`]).
+//! before a TV shows it, but for the Exposure of Effect Volumes set to
+//! Everywhere: the TV is a thing in the level, so that counts when the TV is
+//! looked at, and would count twice ([`final_picture`]).
 //!
 //! The tone curve is ours, not one of Bevy's: those change every colour, also
 //! the dark ones. This one leaves colours as they are
@@ -29,18 +29,18 @@
 //! tone mapper does), with a toe to darken the darks if wanted.
 //!
 //! What it's set to ([`Picture`], worked out each frame for each camera) is the
-//! engine's defaults, then Level Settings' ([`NosEnvironment::picture`]), then
-//! each Effect Volume's the view is in by priority
-//! ([`PostProcessVolume::picture`]), each value moved towards the volume's by
-//! how far inside it is, then the camera's own from game code
-//! ([`CameraPicture`]), as Unreal blends `FPostProcessSettings`. A setting not
-//! set ([`PictureSettings`]) leaves what's under it.
+//! engine's defaults, then each Effect Volume's the view is in by priority
+//! ([`PostProcessVolume::picture`]; one set to Everywhere is in it wherever it
+//! is), each value moved towards the volume's by how far inside it is, then the
+//! camera's own from game code ([`CameraPicture`]), as Unreal blends
+//! `FPostProcessSettings`. A setting not set ([`PictureSettings`]) leaves what's
+//! under it. Level Settings has none of it, as Unreal 5's World Settings has no
+//! post-process settings: a level without an Effect Volume is drawn with the
+//! engine's own.
 //!
 //! Players can switch each off ([`crate::settings::ScreenSettings`]:
 //! `tone_mapping`, `bloom_quality`). With both off the picture is drawn as it
 //! was before there were any.
-//!
-//! [`NosEnvironment::picture`]: super::NosEnvironment::picture
 
 use bevy::{
     asset::{load_internal_asset, weak_handle},
@@ -203,16 +203,19 @@ impl PictureSetting {
     }
 }
 
-/// What a level, an Effect Volume or a camera sets of the picture; one not set
-/// leaves what's under it ([`Picture`]'s defaults under the level's). Counts
-/// only lit per pixel. Unreal: `FPostProcessSettings`, each with its
-/// `bOverride_` switch.
+/// What an Effect Volume or a camera sets of the picture; one not set leaves
+/// what's under it ([`Picture`]'s defaults under them all). Counts only lit per
+/// pixel, but for the colour levels and dither, which count in both lighting
+/// methods and only in an Effect Volume set to Everywhere (a camera's own never
+/// has them). Unreal: `FPostProcessSettings`, each with its `bOverride_`
+/// switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PictureSettings {
     /// How much brighter (or darker, below 0) the view is before tone mapping,
-    /// in stops: 1 is twice the light. The level's isn't in a placed Camera's
-    /// picture, as the TV showing it gets it. Unreal: `AutoExposureBias`,
+    /// in stops: 1 is twice the light. An Effect Volume's set to Everywhere
+    /// isn't in a placed Camera's picture, as the TV showing it gets it.
+    /// Unreal: `AutoExposureBias`,
     /// "Exposure Compensation".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
@@ -260,6 +263,18 @@ pub struct PictureSettings {
     /// Unreal: `VolumetricFogDistance`, its View Distance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fog_distance: Option<f32>,
+    /// Levels per colour channel the whole level is drawn in, 0 to 255: 31 is
+    /// the PS2's 16-bit colour, 0 full colour. Unlike the others it counts in
+    /// both lighting methods, and only in an Effect Volume set to Everywhere, as
+    /// lit per vertex every surface is drawn in it for all views at once
+    /// ([`super::post_process_volume::level_colour_levels`]). Unreal has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_levels: Option<f32>,
+    /// A 4x4 ordered pattern that hides the steps between colour levels; as
+    /// `color_levels`, only in an Effect Volume set to Everywhere. Unreal has
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dither: Option<bool>,
 }
 
 impl PictureSettings {
@@ -301,7 +316,7 @@ impl PictureSettings {
     }
 }
 
-/// What a view's picture is drawn with: every setting, as the level, the
+/// What a view's picture is drawn with: every setting, as the engine, the
 /// volumes it's in and the camera leave it. Unreal: `FFinalPostProcessSettings`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Picture {
@@ -383,30 +398,27 @@ impl Picture {
     }
 }
 
-/// What a view's picture is drawn with: the level's settings, then those of
+/// What a view's picture is drawn with: the engine's own, then the settings of
 /// `volumes` (each with how much the view is in it, 0 to 1), lowest priority
-/// first, then the camera's `own`.
+/// first, then the camera's `own`. `on_a_screen` for a placed Camera's, whose
+/// picture is only seen on a TV in the level: without the Exposure of volumes
+/// set to Everywhere, which the TV gets when it's looked at. Volumes with a box
+/// the camera is in count fully, as they're about that camera's own picture.
 pub fn final_picture<'a>(
-    level: &PictureSettings,
     volumes: impl IntoIterator<Item = (&'a PostProcessVolume, f32)>,
     own: &PictureSettings,
+    on_a_screen: bool,
 ) -> Picture {
     let mut volumes: Vec<(&PostProcessVolume, f32)> = volumes.into_iter().filter(|(_, amount)| *amount > 0.0).collect();
     // Stable: volumes of the same priority keep the order they're given in.
     volumes.sort_by(|a, b| a.0.priority.total_cmp(&b.0.priority));
-    let mut picture = Picture::default().moved_to(level, 1.0);
+    let mut picture = Picture::default();
     for (volume, amount) in volumes {
-        picture = picture.moved_to(&volume.picture, amount);
+        let everywhere = volume.unbound && on_a_screen;
+        let settings = PictureSettings { exposure: volume.picture.exposure.filter(|_| !everywhere), ..volume.picture };
+        picture = picture.moved_to(&settings, amount);
     }
     picture.moved_to(own, 1.0)
-}
-
-/// What the level sets for a view; `on_a_screen` for a placed Camera's, whose
-/// picture is only seen on a TV in the level: without the level's Exposure,
-/// which the TV gets when it's looked at. Effect Volumes the camera is in and
-/// what code sets on it count, as they're about that camera's own picture.
-fn level_settings(env: &super::NosEnvironment, on_a_screen: bool) -> PictureSettings {
-    PictureSettings { exposure: env.picture.exposure.filter(|_| !on_a_screen), ..env.picture }
 }
 
 /// A colour (linear light) after exposure and tone mapping, as `picture.wgsl`
@@ -444,7 +456,7 @@ const WHITENING: f32 = 0.15;
 // ---------------------------------------------------------------------------
 
 /// On a camera: what game code set of its picture (`screen.set_picture_value`),
-/// over the level's and the Effect Volumes'; gone when play stops. Unreal: a
+/// over the Effect Volumes'; gone when play stops. Unreal: a
 /// camera's `PostProcessSettings`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraPicture(pub PictureSettings);
@@ -529,7 +541,7 @@ fn update_pictures(
             // A Camera object's is on the object, its lens draws.
             let own = own.get(entity).or_else(|_| parent.map_or(Err(()), |p| own.get(p.parent()).map_err(drop)));
             let own = own.map_or_else(|_| default(), |own| own.0);
-            final_picture(&level_settings(&env, on_a_screen), inside, &own)
+            final_picture(inside, &own, on_a_screen)
         });
         // Only what was set here is taken off.
         match (picture.filter(|_| occludes).and_then(|p| AmbientOcclusion::of(&p, occlusion)), has_occlusion) {
@@ -615,14 +627,13 @@ pub(crate) fn picture_value(world: &mut World, camera: Entity, setting: PictureS
         return 0.0;
     }
     let on_a_screen = world.get::<Camera3d>(camera).is_none() || world.get::<Lens>(camera).is_some();
-    let level = world.get_resource::<super::NosEnvironment>().map_or_else(default, |env| level_settings(env, on_a_screen));
     let own = world.get::<CameraPicture>(camera).copied().unwrap_or_default().0;
     let at = world.get::<GlobalTransform>(camera).map_or(Vec3::ZERO, |place| place.translation());
     let mut state = bevy::ecs::system::SystemState::<Query<(&LevelObject, &GlobalTransform, Option<&ListOrder>)>>::new(world);
     let objects = state.get(world);
     let volumes = volumes_in_order(&objects);
     let inside = volumes.iter().map(|(volume, place)| (*volume, volume.weight_at(place, at)));
-    final_picture(&level, inside, &own).get(setting)
+    final_picture(inside, &own, on_a_screen).get(setting)
 }
 
 /// What game code set of the cameras' pictures goes when play stops.
@@ -861,27 +872,39 @@ mod tests {
     }
 
     #[test]
-    fn the_level_the_volumes_and_the_camera_blend() {
-        let level = PictureSettings { bloom: Some(1.0), exposure: Some(-1.0), ..default() };
+    fn the_volumes_and_the_camera_blend() {
         let none = PictureSettings::default();
-        assert_eq!(final_picture(&none, [], &none), Picture::default());
-        assert_eq!(final_picture(&level, [], &none), Picture { bloom: 1.0, exposure: -1.0, ..default() });
+        assert_eq!(final_picture([], &none, false), Picture::default(), "no Effect Volume: the engine's own");
+        let level = PostProcessVolume { unbound: true, priority: -1.0, picture: PictureSettings { bloom: Some(1.0), exposure: Some(-1.0), ..default() }, ..default() };
+        assert_eq!(final_picture([(&level, 1.0)], &none, false), Picture { bloom: 1.0, exposure: -1.0, ..default() });
 
         let volume = |priority: f32, picture: PictureSettings| PostProcessVolume { priority, picture, ..default() };
         let bright = volume(2.0, PictureSettings { exposure: Some(1.0), ..default() });
         let glowing = volume(0.0, PictureSettings { bloom: Some(3.0), exposure: Some(3.0), ..default() });
         // Half way in the one, wholly in the other, given in the wrong order.
-        let inside = [(&bright, 0.5), (&glowing, 1.0), (&bright, 0.0)];
-        let shown = final_picture(&level, inside, &none);
+        let inside = [(&bright, 0.5), (&glowing, 1.0), (&level, 1.0), (&bright, 0.0)];
+        let shown = final_picture(inside, &none, false);
         assert_eq!((shown.bloom, shown.exposure), (3.0, 2.0), "lowest priority first, what's not set left");
         assert_eq!(shown.shoulder, Picture::default().shoulder, "nobody's: the engine's");
         let own = PictureSettings { exposure: Some(-2.0), ..default() };
-        assert_eq!(final_picture(&level, inside, &own).exposure, -2.0, "the camera's own last");
+        assert_eq!(final_picture(inside, &own, false).exposure, -2.0, "the camera's own last");
+
+        // A placed Camera's picture, seen on a TV: without the Exposure of what's
+        // everywhere, with the rest of it and what has a box.
+        let shown = final_picture([(&level, 1.0)], &none, true);
+        assert_eq!((shown.exposure, shown.bloom), (0.0, 1.0));
+        assert_eq!(final_picture([(&level, 1.0), (&bright, 1.0)], &none, true).exposure, 1.0);
 
         // Out of range, or nonsense written by hand.
-        let wild = PictureSettings { shoulder: Some(7.0), bloom: Some(f32::NAN), toe: Some(-1.0), ..default() };
-        let shown = final_picture(&wild, [], &none);
+        let wild = volume(0.0, PictureSettings { shoulder: Some(7.0), bloom: Some(f32::NAN), toe: Some(-1.0), ..default() });
+        let shown = final_picture([(&wild, 1.0)], &none, false);
         assert_eq!((shown.shoulder, shown.bloom, shown.toe), (1.0, Picture::default().bloom, 0.0));
+    }
+
+    /// An Effect Volume set to Everywhere with `picture`, under the others.
+    fn everywhere(app: &mut App, picture: PictureSettings) -> Entity {
+        let volume = PostProcessVolume { unbound: true, priority: -1.0, picture, ..default() };
+        spawn_object(app.world_mut(), &LevelObjectData::new("Everywhere", Transform::IDENTITY, ObjectKind::PostProcessVolume(volume)))
     }
 
     fn app(method: LightingMethod) -> App {
@@ -931,8 +954,8 @@ mod tests {
         assert!(occludes(&app, view) && !occludes(&app, preview), "a thumbnail is drawn as before");
         assert_eq!(app.world().get::<AmbientOcclusion>(view), Some(&drawn));
 
-        // The level's, then what the view is in, then the camera's own.
-        app.world_mut().resource_mut::<NosEnvironment>().picture.occlusion_radius = Some(2.0);
+        // What's everywhere, then what the view is in, then the camera's own.
+        everywhere(&mut app, PictureSettings { occlusion_radius: Some(2.0), ..default() });
         app.update();
         assert_eq!(app.world().get::<AmbientOcclusion>(view).unwrap().radius, 2.0);
         app.world_mut().get_mut::<Transform>(view).unwrap().translation.z = -20.0;
@@ -985,10 +1008,10 @@ mod tests {
         let preview = app.world_mut().spawn((Camera3d::default(), IgnorePostProcessVolumes)).id();
         app.world_mut().resource_mut::<NosEnvironment>().fog_enabled = false;
         app.update();
-        assert!(fog_of(&app, view).is_none(), "clear air unless the level says so");
+        assert!(fog_of(&app, view).is_none(), "clear air unless an Effect Volume says so");
 
-        // The level's, then what the view is in, then the camera's own.
-        app.world_mut().resource_mut::<NosEnvironment>().picture.volumetric_fog = Some(0.05);
+        // What's everywhere, then what the view is in, then the camera's own.
+        everywhere(&mut app, PictureSettings { volumetric_fog: Some(0.05), ..default() });
         app.update();
         let normal = Picture::default();
         let wanted = VolumetricFog {
@@ -1056,8 +1079,7 @@ mod tests {
     #[test]
     fn per_vertex_nothing_runs() {
         let mut app = app(LightingMethod::PerVertex);
-        app.world_mut().resource_mut::<NosEnvironment>().picture.bloom = Some(4.0);
-        app.world_mut().resource_mut::<NosEnvironment>().picture.volumetric_fog = Some(0.5);
+        everywhere(&mut app, PictureSettings { bloom: Some(4.0), volumetric_fog: Some(0.5), ..default() });
         let view = app.world_mut().spawn(Camera3d::default()).id();
         app.update();
         assert!(!app.world().get::<Camera>(view).unwrap().hdr);
@@ -1137,12 +1159,13 @@ mod tests {
         assert_eq!(exposure(&app), 0.0);
     }
 
-    /// The level's Exposure is on the TV when it's looked at, not also in the
-    /// camera's picture it shows; what's about that camera's own picture is.
+    /// The Exposure of what's everywhere is on the TV when it's looked at, not
+    /// also in the camera's picture it shows; what's about that camera's own
+    /// picture is.
     #[test]
     fn a_tv_is_exposed_once() {
         let mut app = with_pictures(test_app_with(60.0, crate::cctv::CctvPlugin), LightingMethod::PerPixel);
-        app.world_mut().resource_mut::<NosEnvironment>().picture = PictureSettings { exposure: Some(1.0), bloom: Some(2.0), ..default() };
+        everywhere(&mut app, PictureSettings { exposure: Some(1.0), bloom: Some(2.0), ..default() });
         let tv = ObjectKind::Tv { video: None, camera: Some("Hall Camera".into()) };
         spawn_object(app.world_mut(), &LevelObjectData::new("Monitor", Transform::IDENTITY, tv));
         let far = Transform::from_xyz(0.0, 0.0, 50.0);
@@ -1153,7 +1176,7 @@ mod tests {
         let lens = app.world_mut().query_filtered::<Entity, With<Lens>>().single(app.world()).unwrap();
         let shown = |app: &App, of: Entity| app.world().get::<FinalPicture>(of).unwrap().picture;
         assert_eq!((shown(&app, view).exposure, shown(&app, lens).exposure), (1.0, 0.0));
-        assert_eq!(shown(&app, lens).bloom, 2.0, "the rest of the level's settings as any view's");
+        assert_eq!(shown(&app, lens).bloom, 2.0, "the rest of what's everywhere as any view's");
         for (of, exposure) in [(view, 1.0), (camera, 0.0), (lens, 0.0)] {
             assert_eq!(picture_value(app.world_mut(), of, PictureSetting::Exposure), exposure);
         }

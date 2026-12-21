@@ -61,7 +61,8 @@ Boxes that block nothing and change something inside them, as Unreal's volumes.
 They are made from the collision volumes of [GAME_CODE.md](GAME_CODE.md) 3.
 - [x] Sound zones: echo, and outside sounds muffled inside
 - [ ] Trigger volume: tells game code who enters and leaves
-- [ ] Post-process volume: the look inside it (fog, colour, screen effects)
+- [x] Post-process volume: the look inside it (fog, colour, screen effects) (Effect Volume,
+      items 20 and 38 part 3; Everywhere for the whole level)
 - [ ] Blocking volume (exists as Invisible Wall), Kill Z volume, pain volume
 - [ ] Music and ambience volumes; camera volumes (fixed cameras, [CAMERAS.md](CAMERAS.md) 4)
 - [ ] Ladders, climbing, water
@@ -106,7 +107,7 @@ passes the tests and keeps both lighting methods working.
     time) is a Directional Light, its fog a Height Fog, both under Outside; it has no
     ambient light, as before. Its fog stays as thick at every height (Thinning 0), so the
     rooms look as they did
-- [ ] Part 2, Level Settings for the level's rules (EDITOR.md 5, GAME_CODE.md 5), in two,
+- [x] Part 2, Level Settings for the level's rules (EDITOR.md 5, GAME_CODE.md 5), in two,
   as they are two systems:
   - [x] 2a, the World section (done 2026-12-21): Gravity and Kill height (ticked when the
     level has its own) and Time scale, saved as the level's `world`, undone, put back on
@@ -127,10 +128,24 @@ passes the tests and keeps both lighting methods working.
     loads. The Apartment's PlayerCharacter and Hands are its Game classes. Decided:
     **Game** for the section and **Rules class** for the game mode itself; a Player with
     its own class keeps it, as an Unreal pawn placed in the level
-- [ ] Part 3, the level's look in Effect Volumes, as Unreal 5 has no look in World
-  Settings: Level Settings' Picture (exposure to occlusion radius), volumetric fog,
-  colour levels and dither in an Effect Volume set to Everywhere, older levels' moved
-  into one as they load
+- [x] Part 3, the level's look in Effect Volumes, as Unreal 5 has no look in World
+  Settings (done 2026-12-21): Level Settings' Picture (exposure to occlusion radius),
+  volumetric fog, colour levels and dither in an Effect Volume set to Everywhere, older
+  levels' moved into one as they load. Decided:
+  - An Effect Volume's Picture has **Colour levels** and **Dither** too, counted only when
+    it's set to Everywhere (greyed otherwise), in both lighting methods: lit per vertex
+    every surface is drawn in them for all views at once. Blended by priority and weight
+    from the engine's own (31, dither on); the dither switches at half way in
+  - A level without an Effect Volume is drawn with the engine's own picture, as Unreal's
+    without a post-process volume. An older level's Level Settings picture, colour levels
+    and dither (only what isn't the engine's own) become one Effect Volume set to
+    Everywhere, first after the light objects, at the lowest priority of its volumes, so
+    it's blended first as the level's settings were. A placed Camera's picture leaves out
+    the Exposure of volumes set to Everywhere (the TV showing it gets it), as it left out
+    the level's. No game code changed (none set Level Settings' picture; cameras keep
+    `screen.set_picture_value`), so no new C API
+  - The Apartment's 16-bit dithered colour is its own "Effect Volume: Everywhere"
+    (the engine's values, so it looks as before), under its rooms' volumes
 
 ## Outdoors from Blender (roadmap item 30)
 Terrain and plants are made in Blender, not with in-editor sculpting and foliage

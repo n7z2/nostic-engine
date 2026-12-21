@@ -1151,11 +1151,12 @@ with widget files, roadmap item 16 part 5: game code makes them.)
 - [x] World section: gravity, Kill Z (below which things are destroyed or the player
       dies), time dilation (item 38 part 2a: Gravity, Kill height, Time scale)
 - [ ] Lighting section: settings of the bake (bounces, quality, shadow softness)
-- [ ] The sun, sky light, fog and look move into objects placed in the level, as
+- [x] The sun, sky light, fog and look move into objects placed in the level, as
       Unreal 5's Directional Light, Sky Light, Exponential Height Fog and Post Process
       Volume ([World building](WORLD.md) 2 and 7); World Settings keeps the level-wide rules
-      (item 38 part 1: the sun, ambient light and fog are objects, Level Settings keeps the
-      Lighting method, volumetric fog, wind and picture; the look is part 3)
+      (item 38 part 1: the sun, ambient light and fog are objects; part 3: the picture,
+      volumetric fog, colour levels and dither in Effect Volumes set to Everywhere; Level
+      Settings keeps Game, World, the Lighting method and wind)
 - [ ] An Environment Light Mixer window: the sun, sky and fog of the level together
 
 ## 6. Content Browser

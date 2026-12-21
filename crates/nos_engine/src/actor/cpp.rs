@@ -3975,20 +3975,23 @@ mod tests {
     #[test]
     fn a_cameras_picture_and_the_players_effects_from_cpp() {
         let mut app = test_app(60.0);
-        app.world_mut().resource_mut::<crate::render::NosEnvironment>().picture.bloom = Some(2.0);
+        let picture = crate::render::picture::PictureSettings { bloom: Some(2.0), ..default() };
+        let everywhere = crate::render::post_process_volume::PostProcessVolume { unbound: true, picture, ..default() };
+        let everywhere = crate::level::LevelObjectData::new("Effect Volume", Transform::IDENTITY, crate::level::ObjectKind::PostProcessVolume(everywhere));
+        crate::level::spawn_object(app.world_mut(), &everywhere);
         let view = app.world_mut().spawn(Camera3d::default()).id();
         let me = app.world_mut().spawn(Transform::default()).id();
         let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
         let ctx = &mut actx as *mut ActorContext as Ctx;
         let (v, bloom) = (view.to_bits(), PictureSetting::Bloom as u32);
-        assert_eq!((API.screen_picture_value)(ctx, v, bloom), 2.0, "the level's");
+        assert_eq!((API.screen_picture_value)(ctx, v, bloom), 2.0, "the Effect Volume's, everywhere");
         assert!((API.screen_set_picture_value)(ctx, v, bloom, 0.25));
         assert_eq!((API.screen_picture_value)(ctx, v, bloom), 0.25);
         assert!((API.screen_set_picture_value)(ctx, v, bloom, 900.0));
         assert_eq!((API.screen_picture_value)(ctx, v, bloom), 4.0, "kept in range");
         assert!(!(API.screen_set_picture_value)(ctx, v, bloom, f32::NAN), "not a number");
         assert!((API.screen_reset_picture_value)(ctx, v, bloom));
-        assert_eq!((API.screen_picture_value)(ctx, v, bloom), 2.0, "the level's again");
+        assert_eq!((API.screen_picture_value)(ctx, v, bloom), 2.0, "the Effect Volume's again");
         for not_a_camera in [me.to_bits(), 0, u64::MAX] {
             assert!(!(API.screen_set_picture_value)(ctx, not_a_camera, bloom, 1.0));
             assert!(!(API.screen_reset_picture_value)(ctx, not_a_camera, bloom));

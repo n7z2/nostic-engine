@@ -1330,8 +1330,8 @@ impl ScreenGroup<'_, '_> {
     }
 
     /// Sets how `camera`'s picture is made of its light: its exposure, tone
-    /// curve, bloom, ambient occlusion or volumetric fog, over what the level and
-    /// the Effect Volumes it's in say, until [`ScreenGroup::reset_picture_value`]
+    /// curve, bloom, ambient occlusion or volumetric fog, over what the Effect
+    /// Volumes it's in say, until [`ScreenGroup::reset_picture_value`]
     /// or play stops. Counts when lit per pixel. `camera` is the player's view (`ctx.camera().object()`) or a
     /// Camera placed in the level. Kept in the setting's range; false if
     /// `camera` isn't a camera or `value` isn't a number. Unreal: a camera's
@@ -1340,8 +1340,8 @@ impl ScreenGroup<'_, '_> {
         picture::set_picture_value(self.ctx.ecs, camera, setting, Some(value))
     }
 
-    /// Lets the level and the Effect Volumes decide `setting` on `camera`
-    /// again; false if it isn't a camera. Unreal: its `bOverride_` switched off.
+    /// Lets the Effect Volumes decide `setting` on `camera` again (the
+    /// engine's own where none does); false if it isn't a camera. Unreal: its `bOverride_` switched off.
     pub fn reset_picture_value(self, camera: Entity, setting: PictureSetting) -> bool {
         picture::set_picture_value(self.ctx.ecs, camera, setting, None)
     }

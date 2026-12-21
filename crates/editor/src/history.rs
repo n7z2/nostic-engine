@@ -858,8 +858,8 @@ mod tests {
         update_history(&mut world);
         world.entity_mut(e).insert((StaticGeometry, BlobShadow::default()));
         update_history(&mut world);
-        let levels = world.resource::<NosEnvironment>().color_levels;
-        world.resource_mut::<NosEnvironment>().color_levels = levels - 10.0;
+        let wind = world.resource::<NosEnvironment>().wind.strength;
+        world.resource_mut::<NosEnvironment>().wind.strength = wind + 1.0;
         update_history(&mut world);
         // What the level's objects give it isn't a Level Settings edit.
         world.resource_mut::<NosEnvironment>().fog_end += 3.0;
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(steps(&world), (3, 0));
 
         undo(&mut world);
-        assert_eq!(world.resource::<NosEnvironment>().color_levels, levels);
+        assert_eq!(world.resource::<NosEnvironment>().wind.strength, wind);
         assert_eq!(world.resource::<NosEnvironment>().fog_end, placed, "kept");
         undo(&mut world);
         undo(&mut world);

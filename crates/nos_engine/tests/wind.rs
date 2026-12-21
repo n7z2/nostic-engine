@@ -13,7 +13,7 @@ use bevy::{
         RenderApp,
     },
 };
-use drawing::{Drawing, SIZE};
+use drawing::{Drawing, no_effects, SIZE};
 use nos_engine::{
     bake::{BakeCountdown, BakePlugin},
     copies::CopiesPlugin,
@@ -33,7 +33,6 @@ fn environment() -> NosEnvironment {
         sun_intensity: 0.5,
         fog_enabled: false,
         color_levels: 0.0,
-        picture: PictureSettings { bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
         wind: Wind { strength: 3.0, direction: 90.0 },
         ..default()
     }
@@ -41,7 +40,7 @@ fn environment() -> NosEnvironment {
 
 /// A view of things that sway. The wind stands still but for [`blow_for`].
 fn windy_view() -> Drawing {
-    let mut view = Drawing::new(environment());
+    let mut view = Drawing::new((environment(), no_effects()));
     BakePlugin.build(&mut view.app);
     CopiesPlugin.build(&mut view.app);
     LookPlugin.build(&mut view.app);

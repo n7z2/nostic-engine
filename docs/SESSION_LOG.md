@@ -5,6 +5,75 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 162, the level's look in Effect Volumes (item 38 part 3 of 3; item 38 done)
+
+**Done**
+- Engine, `render::picture` / `post_process_volume`: the level's look is its Effect Volumes', as Unreal 5's World
+  Settings has none. `PictureSettings` gains **Colour levels** and **Dither**, counted only from volumes set to
+  Everywhere (Unreal's Infinite Extent), blended by priority and blend weight from the engine's own (31, dithered;
+  the dither switches once a volume is at least half in), written each frame into `NosEnvironment` for both lighting
+  methods (`level_colour_levels`, `follow_level_colour_levels`); a level without such volumes keeps the engine's own.
+  `final_picture` no longer takes Level Settings; a placed Camera's lens leaves out an Everywhere volume's exposure,
+  as it left out the level's. `NosEnvironment::picture` removed
+- Older levels: their Level Settings colour levels, dither and picture (exposure to occlusion radius, volumetric
+  fog), when not the engine's own, become one "Effect Volume" set to Everywhere as they load
+  (`Level::move_old_settings_into_objects`, used by `Level::from_ron` and the editor's autosave), after the light
+  objects, at the lowest priority of the level's volumes (0 or below) so it stays under them as Level Settings did;
+  never written back into Level Settings. A new level with the project's New Levels colour levels gets them as such
+  a volume (`ProjectRendering::new_level_look`)
+- Editor: Level Settings without Picture and Volumetric fog (Light says where they went); an Effect Volume's Picture
+  has Colour levels and Dither first, greyed with a hover note unless it's set to Everywhere; copied with Copy
+  Settings; volumetric fog hints point to Effect Volumes
+- Game code: nothing set Level Settings' picture, so no new or changed function (C API stays 60); comments in
+  `group.rs`, `engine.h`, `actor.hpp` say "the Effect Volumes" instead of "the level and the Effect Volumes"
+- The Apartment: "Effect Volume: Everywhere" (priority -1, Colour levels 31, Dither on), its Level Settings without
+  picture values; test `the_apartments_colour_levels_are_an_effect_volume_everywhere`
+- After the review: colour levels to or from 0 (full colour) are switched once a volume is at least half in, like
+  the dither, not blended through the few levels in between (a volume heading to 0 at weight 0.9 gave 3 levels);
+  only two numbers of levels are blended
+- Decided myself: colour levels and dither as Effect Volume settings (Unreal has none; they belong with the rest of
+  the look) that count only when set to Everywhere, since per vertex they're drawn for all views at once; the
+  converted volume's name "Effect Volume" and place (above the level's middle, 2 m box); the project's New Levels
+  colour levels kept in Project Settings, made into a volume in each new level
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes): nos_engine
+583 passed and 1 ignored (new: only Everywhere volumes give colour levels, blended by priority and weight, to or from
+0 switched at half way in; the level drawn in them; an older level's picture becomes an Everywhere volume under the
+other volumes, read back as saved, not doubled), cpp_parity 3 (still 60), picture 13, volumetric_fog 5, every other
+engine file ok (the drawing tests set their look through an Everywhere volume); editor 483 (new: Level Settings has
+no picture; the Effect Volume's Colour levels and Dither rows and their copy); the Apartment's classes 120 (new: its
+colour levels are an Everywhere volume), editor_speed 2 (36.67 s), game_library 11, every other file ok
+
+**Checked by eye** (`target/s128/i38p3`, on a copy of the project)
+- `before_play_*.png` / `after_play_*.png`: the editor's Play in the Apartment's living room, lit per vertex and
+  per pixel, with the old build and the new: the same picture (neon kitchen, sofa, moonlit ceiling; mean difference
+  0.43 / 255 per vertex, 0.016 per pixel, the per-vertex one the same size as two runs of the new build differ by:
+  rain and the TV)
+- `before_fogtest_game.png` / `after_fogtest_game.png`: `nos_game` on the older FogTest level (volumetric fog in
+  its Level Settings): the same picture (mean difference 0.00002 / 255)
+- `fogtest_converted.png`, `crop_fogtest_converted_fog.png`: FogTest in the editor: "Effect Volume" after
+  Directional Light, Ambient Light, Height Fog; set to Everywhere with Volumetric fog 0.08 / m
+- `level_settings.png`: Level Settings: Game, World, Light (with the note where the picture went), Wind; no
+  Picture or Volumetric fog sections
+- `everywhere_volume.png`: the Apartment's Everywhere volume: Priority -1, Everywhere ticked, Picture with Colour
+  levels 31 and Dither "4x4 ordered" ticked
+- `crop_living_volume_picture.png`: a volume not set to Everywhere: Colour levels and Dither greyed
+
+**Unverified**
+- Nothing done with the mouse or keys: changing Colour levels / Dither in a volume while it's in view, the greyed
+  rows' hover note, ticking Everywhere on and off, undo of those; a blend between two Everywhere volumes, or one
+  partly weighted heading to 0 (tested, not seen); a new level made with the project's New Levels colour levels set
+  (tested, not seen)
+- Nothing heard (no sound changed). The pictures were taken on this machine's graphics card through the editor's
+  and the game's screenshot flags, not in a window someone watched; per pixel and per vertex only at the one place
+  the editor's Play starts
+
+**Next**
+- The next unticked item in `docs/ROADMAP.md`
+
+---
+
 ## 2026-12-21: Session 161, the level's game classes; no engine put-back (item 38 part 2b)
 
 **Done**

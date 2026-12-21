@@ -31,14 +31,9 @@ impl DerefMut for Scene {
 
 impl Scene {
     fn new() -> Self {
-        let mut drawing = Drawing::new(NosEnvironment {
-            ambient_intensity: 0.0,
-            sun_intensity: 0.0,
-            fog_enabled: false,
-            color_levels: 0.0,
-            picture: PictureSettings { volumetric_fog: Some(0.3), bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() },
-            ..default()
-        });
+        let environment = NosEnvironment { ambient_intensity: 0.0, sun_intensity: 0.0, fog_enabled: false, color_levels: 0.0, ..default() };
+        let picture = PictureSettings { volumetric_fog: Some(0.3), bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() };
+        let mut drawing = Drawing::new((environment, picture));
         let down = Transform::from_xyz(0.0, 2.0, -5.0).looking_to(Vec3::NEG_Y, Vec3::X);
         let light = NosSpotLight { color: Color::WHITE, intensity: 40.0, range: 8.0, angle: 20.0, ..default() };
         let lamp = drawing.app.world_mut().spawn((light, down)).id();

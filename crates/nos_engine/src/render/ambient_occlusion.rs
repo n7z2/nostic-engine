@@ -9,7 +9,7 @@
 //! already, and this multiplies what's left, so a corner isn't darkened twice.
 //!
 //! How strong it is and how far it reaches are the picture's settings
-//! ([`picture`](super::picture): Level Settings, Effect Volumes, a camera's own
+//! ([`picture`](super::picture): Effect Volumes, a camera's own
 //! from game code), how it's drawn the player's choice
 //! ([`ScreenSettings::ambient_occlusion_quality`](crate::settings::ScreenSettings)).
 //! `update_pictures` puts an [`AmbientOcclusion`] on each camera that has some;
