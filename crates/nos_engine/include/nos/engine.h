@@ -689,8 +689,9 @@ struct NosApi {
     float (*light_cone_angle)(void*, NosEntity of);
     /* Whether things cast shadows in its light (every light does unless set
        otherwise): in real time when lit per pixel, a tube light's from its
-       middle; lit per vertex, baked shadows stay as baked. The getter gives
-       false if it isn't a light. Unreal: SetCastShadows. */
+       middle; baked shadows (per vertex, and per pixel in lightmaps) stay as
+       baked. The getter gives false if it isn't a light. Unreal:
+       SetCastShadows. */
     bool (*light_set_cast_shadows)(void*, NosEntity of, bool on);
     bool (*light_casts_shadows)(void*, NosEntity of);
     /* How much its light shows in volumetric fog (lit per pixel), as a share of
@@ -716,7 +717,8 @@ struct NosApi {
     float (*light_shine)(void*, NosEntity of);
     /* How much of a placed light's light comes back from what it lights: 0
        none, 1 until set (NaN as 1), at most 6. While playing, per pixel and of
-       a point light; a baked light's stays as baked. False and 0 for one from
+       a point light; a baked light's (per vertex or in lightmaps) stays as
+       baked. False and 0 for one from
        light_add_spot_light and what isn't a light. Unreal:
        SetIndirectLightingIntensity. */
     bool (*light_set_bounce)(void*, NosEntity of, float share);
@@ -757,7 +759,8 @@ struct NosApi {
     /* The Light groups it's in, 1, 2 and 3 (only 1 until set): it lights only
        objects that share one with it (rendering_set_light_groups), in both
        lighting methods. Others still stop its light, leaving a shadow. A baked
-       light's stays as baked. False if it isn't a light. Unreal:
+       light's stays as baked, per vertex and per pixel in lightmaps. False if
+       it isn't a light. Unreal:
        ULightComponent::SetLightingChannels. */
     bool (*light_set_groups)(void*, NosEntity of, bool one, bool two, bool three);
     /* In group 1, 2 or 3; false for any other number. Unreal: LightingChannels. */
@@ -769,7 +772,8 @@ struct NosApi {
 
     /* The time of day in hours, 0 to 24 (more or less goes round), until play
        stops: the sky, sun or moon, ambient light, fog and clouds of that time.
-       Lit per vertex, baked light stays as baked. False if the level has no Sky
+       Baked light stays as baked (per vertex, and per pixel in lightmaps).
+       False if the level has no Sky
        or it isn't a number. How fast time goes by is the game's. Unreal: the
        directional light's SetActorRotation with the sky following it. */
     bool (*sky_set_time_of_day)(void*, float hours);

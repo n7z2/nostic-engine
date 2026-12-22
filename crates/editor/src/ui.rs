@@ -85,6 +85,8 @@ pub struct EditorState {
     pub toasts: Toasts,
     /// The toast of Bake Lighting, until the bake reports.
     pub lighting_build: Option<ToastId>,
+    /// The toast of Bake Lighting lit per pixel, until its lightmaps are baked.
+    pub lightmap_build: Option<ToastId>,
     /// The toast of a clip being baked to the Sequencer, the clip's name and the
     /// animation player it's baked from.
     pub clip_bake: Option<(ToastId, String, Entity)>,

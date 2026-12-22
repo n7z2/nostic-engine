@@ -57,6 +57,7 @@ one class from game code.
 - [ ] Camera collision: what the third-person camera doesn't go through
 
 ## 3. Material
+The open lines below are planned in [Materials](MATERIALS.md) (roadmap item 46).
 - [x] Colour, see-through, texture, tiling, glow, moving textures
 - [x] Drag a texture from the Content Browser onto an object
 - [ ] One material for each part of a model (Unreal's material slots)

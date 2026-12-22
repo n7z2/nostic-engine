@@ -16,6 +16,7 @@ use crate::{
     bake::{bake_vertex_lighting, BakeCountdown, LightBaked, StaticGeometry},
     copies::{CopyChoices, ModelCopies, ModelCopy},
     level::{primitive_material, LevelObject, ObjectKind, Shape},
+    lightmap::Lightmapped,
     physics::{object_of, parts_of},
     render::{
         convert_gltf_materials,
@@ -28,6 +29,11 @@ use crate::{
 
 pub struct LookPlugin;
 
+/// Where objects' looks are given to their parts, their meshes made anew: what
+/// shows a mesh made from one of those goes after.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LooksApplied;
+
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
         // A model's parts get their look the frame their materials are made, and
@@ -35,7 +41,7 @@ impl Plugin for LookPlugin {
         // a frame at each step of a drag.
         app.add_systems(
             Update,
-            (rebuild_shapes, apply_looks)
+            (rebuild_shapes, apply_looks.in_set(LooksApplied))
                 .chain()
                 .after(convert_gltf_materials)
                 .before(texture_layers::build_layers)
@@ -257,6 +263,8 @@ struct Part {
     own_mesh: Option<&'static OwnMesh>,
     changes: Option<&'static MeshChanges>,
     baked: Has<LightBaked>,
+    /// Showing its lightmap: a copy of its mesh made for that.
+    lightmapped: Option<&'static Lightmapped>,
     copy: Option<&'static ModelCopy>,
     sways: Has<Sways>,
     in_crown: Has<InCrown>,
@@ -265,6 +273,13 @@ struct Part {
 impl PartItem<'_> {
     fn own_material(&self) -> &Handle<NosMaterial> {
         self.own_material.map_or(&self.material.0, |own| &own.0)
+    }
+
+    /// The mesh it shows, but the one it had where it shows its lightmap's copy
+    /// ([`Lightmapped::original_of`]): what a look is made from.
+    fn shown_mesh(&self) -> Option<Handle<Mesh>> {
+        let shown = &self.mesh?.0;
+        Some(self.lightmapped.map_or_else(|| shown.clone(), |lightmapped| lightmapped.original_of(shown)))
     }
 }
 
@@ -342,8 +357,8 @@ fn apply_looks(
             if lit_as != LitAs::Itself && is_cut_out(&now, &materials) {
                 has_cut_outs.insert(set_as_one(&now));
             }
-            if let Some(mesh) = now.mesh.filter(|_| lit_as == LitAs::Ground && now.copy.is_some()) {
-                *up_of_copies.entry(mesh.0.id()).or_default() += up_in(*part, root, &parents, &places);
+            if let Some(mesh) = now.shown_mesh().filter(|_| lit_as == LitAs::Ground && now.copy.is_some()) {
+                *up_of_copies.entry(mesh.id()).or_default() += up_in(*part, root, &parents, &places);
             }
         }
         // Which parts are lit as something else: of what's set as one, only those cut
@@ -360,7 +375,8 @@ fn apply_looks(
             if leaves_of(&now).lit_as != LitAs::Crown || !follows(&now, &materials) {
                 continue;
             }
-            let Some(mesh) = now.own_mesh.map(|own| &own.0).or(now.mesh.map(|mesh| &mesh.0)) else { continue };
+            let shown = now.shown_mesh();
+            let Some(mesh) = now.own_mesh.map(|own| &own.0).or(shown.as_ref()) else { continue };
             let Some(bounds) = *boxes.entry(mesh.id()).or_insert_with(|| meshes.get(mesh).and_then(Mesh::compute_aabb)) else { continue };
             let shader = in_object_crown(&now);
             let space = if shader { root } else { crown_space(*part) };
@@ -391,7 +407,7 @@ fn apply_looks(
             let own_sway = set_for(&now).sway;
             let held_as = now.copy.filter(|_| own_sway.is_some()).map(|copy| copy.kind);
             let sway = own_sway.or(look.map(|look| look.sway)).filter(Sway::is_on);
-            let key = now.mesh.filter(|_| now.copy.is_some()).map(|mesh| (own.id(), mesh.0.id()));
+            let key = now.shown_mesh().filter(|_| now.copy.is_some()).map(|mesh| (own.id(), mesh.id()));
             if let Some((material, mesh, sway)) = key.and_then(|key| of_copies.get(&key)) {
                 show_material(&mut commands, part, material.clone(), own, now.own_material.is_some());
                 if let Some(mesh) = mesh {
@@ -413,7 +429,7 @@ fn apply_looks(
                     crowns.get(&(space, false)).map(|(low, high)| OtherNormals::Outwards(crown_of(*low, *high) * to_space))
                 }
                 LitAs::Ground => {
-                    let of_copies = now.copy.and(now.mesh).and_then(|mesh| up_of_copies.get(&mesh.0.id())).copied();
+                    let of_copies = now.copy.and(now.shown_mesh()).and_then(|mesh| up_of_copies.get(&mesh.id())).copied();
                     Some(OtherNormals::All(of_copies.unwrap_or_else(|| up_in(part, root, &parents, &places)).normalize_or(Vec3::Y)))
                 }
             };
@@ -421,9 +437,9 @@ fn apply_looks(
             let mut layers_painted = false;
             let mut sway_painted = false;
             let mut shown = None;
-            if let Some(mesh) = now.mesh {
+            if let Some(mesh) = now.shown_mesh() {
                 // As it came: unless noted otherwise, what's shown.
-                let own_mesh = now.own_mesh.map_or(&mesh.0, |own| &own.0);
+                let own_mesh = now.own_mesh.map_or(&mesh, |own| &own.0);
                 if let Some(own_mesh) = meshes.get(own_mesh).filter(|_| by_paint || sways_by_paint) {
                     layers_painted = by_paint && texture_layers::painted_weights(own_mesh).is_some();
                     sway_painted = sways_by_paint && texture_layers::has_colors(own_mesh);
@@ -573,7 +589,7 @@ impl ShownMesh {
 /// The mesh a part shows with these changes made to it as it came, keeping light
 /// that's baked into it.
 fn show_changed_mesh(meshes: &mut Assets<Mesh>, part: &PartItem, changes: MeshChanges) -> Option<ShownMesh> {
-    let shown = &part.mesh?.0;
+    let shown = &part.shown_mesh()?;
     let own_handle = part.own_mesh.map_or(shown, |own| &own.0).clone();
     let own = meshes.get(&own_handle)?;
     if !part.baked && changes == MeshChanges::default() && (part.copy.is_none() || !texture_layers::has_colors(own)) {
@@ -670,6 +686,51 @@ mod tests {
         app.update();
         assert_eq!(color(&app).alpha_mode, AlphaMode::Opaque);
         assert_eq!(color(&app).base_color.to_srgba().red, 1.0);
+    }
+
+    #[test]
+    fn a_look_changed_on_an_object_showing_its_lightmap_is_made_from_the_mesh_it_had() {
+        use crate::{
+            lightmap::{BakeLightmapsRequest, LightmapPlugin},
+            render::{lighting::{ActiveLightingMethod, LightingMethod}, LightMobility, NosPointLight, OnLightmap},
+        };
+        let mut app = test_app_with(60.0, (LookPlugin, LightmapPlugin));
+        app.init_resource::<BakeCountdown>();
+        app.insert_resource(ActiveLightingMethod(LightingMethod::PerPixel));
+        let mut plain = solid(Shape::Cuboid { size: [1.0; 3] }, Transform::IDENTITY);
+        plain.static_geometry = true;
+        let id = crate::level::spawn_object(app.world_mut(), &plain);
+        app.world_mut().spawn((NosPointLight { mode: LightMobility::Baked, ..default() }, Transform::from_xyz(0.0, 2.0, 0.5)));
+        app.update();
+        let had = app.world().get::<Mesh3d>(id).unwrap().0.clone();
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.update();
+        assert!(app.world().get::<OnLightmap>(id).is_some());
+        let mesh = |app: &App| {
+            let shown = &app.world().get::<Mesh3d>(id).unwrap().0;
+            app.world().resource::<Assets<Mesh>>().get(shown).unwrap().clone()
+        };
+        let corners = app.world().resource::<Assets<Mesh>>().get(&had).unwrap().count_vertices();
+
+        // Lit as the ground: made from the mesh it had, so still its lightmap's shape.
+        let mut grass = plain.clone();
+        grass.look.leaves = Leaves { lit_as: LitAs::Ground, ..default() };
+        assert!(apply_object(app.world_mut(), id, &grass));
+        app.update();
+        app.update();
+        assert!(app.world().get::<OnLightmap>(id).is_some(), "still shows its lightmap");
+        let own = &app.world().get::<OwnMesh>(id).unwrap().0;
+        assert_eq!(own, &had, "as it came: not the lightmap's copy");
+
+        // Lit per vertex: the look's mesh, its corners shared as they came, no lightmap UVs.
+        app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerVertex;
+        app.update();
+        let shown = mesh(&app);
+        assert_eq!(shown.count_vertices(), corners);
+        assert!(shown.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(normals)) = shown.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!() };
+        assert!(normals.iter().all(|n| Vec3::from(*n) == Vec3::Y), "the look's normals");
     }
 
     #[test]

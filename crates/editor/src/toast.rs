@@ -20,6 +20,7 @@ use bevy_egui::{egui, EguiContexts};
 use nos_engine::{
     actor::cpp::{CppGameError, CppGameLibraries, CppGameLibrary, CppHotReload, CppHotReloadReport, CppReloadOutcome},
     bake::LightingBuild,
+    lightmap::{LightmapBuild, LightmapReport},
     prelude::*,
 };
 
@@ -370,6 +371,34 @@ pub fn report_work(
     }
 }
 
+/// Turns a lightmap bake (Build > Bake Lighting, lit per pixel) into its toast:
+/// how far it is while it takes a while, then baked, or failed.
+pub fn report_lightmaps(
+    mut state: ResMut<EditorState>,
+    (report, build): (Option<Res<LightmapReport>>, Option<Res<LightmapBuild>>),
+    mut failed: Local<u32>,
+) {
+    let shown = build.as_deref().and_then(|build| bake_progress_text(build.running_for(), build.progress()));
+    if let Some(done) = shown {
+        let state = &mut *state;
+        let id = *state.lightmap_build.get_or_insert_with(|| state.toasts.pending("Baking lightmaps"));
+        state.toasts.set_sub_text(id, done);
+    }
+    let failures = build.as_deref().map_or(0, |build| build.failures);
+    if std::mem::replace(&mut *failed, failures) < failures {
+        let (text, sub_text) = ("Couldn't bake the lightmaps", "They're as they were: the Console says why");
+        match state.lightmap_build.take() {
+            Some(id) => state.toasts.finish(id, ToastKind::Fail, text, sub_text),
+            None => drop(state.toasts.push(ToastKind::Fail, text, sub_text)),
+        }
+    }
+    let Some(report) = report.filter(|report| report.is_changed() && !report.is_added()) else { return };
+    if let Some(id) = state.lightmap_build.take() {
+        let sub = format!("{} objects, {} texels in {:.1} s", report.objects, report.texels, report.millis / 1000.0);
+        state.toasts.finish(id, ToastKind::Success, "Lightmaps baked", sub);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Drawing
 // ---------------------------------------------------------------------------
@@ -700,6 +729,32 @@ mod tests {
         assert_eq!(shown, [(ToastKind::Fail, "Couldn't bake the lighting".to_owned())]);
         system.run((), &mut world);
         assert_eq!(world.resource::<EditorState>().toasts.list().len(), 1, "once");
+    }
+
+    #[test]
+    fn a_lightmap_bake_ends_its_toast() {
+        let mut world = World::new();
+        world.init_resource::<EditorState>();
+        world.init_resource::<LightmapReport>();
+        world.init_resource::<LightmapBuild>();
+        let mut system = IntoSystem::into_system(report_lightmaps);
+        system.initialize(&mut world);
+        system.run((), &mut world);
+        assert!(world.resource::<EditorState>().toasts.is_empty(), "nothing at the start");
+        let id = world.resource_mut::<EditorState>().toasts.pending("Baking lightmaps");
+        world.resource_mut::<EditorState>().lightmap_build = Some(id);
+        system.run((), &mut world);
+        assert_eq!(world.resource::<EditorState>().toasts.get(id).unwrap().kind, ToastKind::Pending);
+        *world.resource_mut::<LightmapReport>() = LightmapReport { objects: 40, texels: 51200, pages: 1, millis: 2345.0 };
+        system.run((), &mut world);
+        let state = world.resource::<EditorState>();
+        let toast = state.toasts.get(id).unwrap();
+        assert_eq!((toast.kind, toast.text.as_str(), toast.sub_text.as_str()), (ToastKind::Success, "Lightmaps baked", "40 objects, 51200 texels in 2.3 s"));
+        assert!(state.lightmap_build.is_none());
+        world.resource_mut::<LightmapBuild>().failures = 1;
+        system.run((), &mut world);
+        let last = world.resource::<EditorState>().toasts.list().last().map(|t| (t.kind, t.text.clone()));
+        assert_eq!(last, Some((ToastKind::Fail, "Couldn't bake the lightmaps".into())));
     }
 
     #[test]

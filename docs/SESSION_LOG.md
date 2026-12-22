@@ -5,6 +5,81 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-21: Session 163, lightmaps per pixel (item 39 part 1 of 4)
+
+**Done**
+- Engine, `lightmap/` (new): Build > Bake Lighting lit per pixel bakes each lit static object's lightmap in the
+  background (`BakeLightmapsRequest`, `LightmapBuild`, `LightmapReport`), from the vertex bake's own gathering of
+  static objects, shadow casters and Light groups (`bake::StaticScene`, `BakeJob<T>`): the direct light of Baked and
+  Both lights as the per-pixel shader gives a matte surface (falloff, cones, tubes, Fades evenly, the 20% back from the
+  room) times how much of the lamp each texel sees (soft shadows from Bulb size). The sun and ambient light stay live
+- Lightmap UVs (`unwrap.rs`): a model's second UV set when it fits (within 0 to 1, under 1% overlap), else made by
+  the engine (pieces facing one of six ways, laid flat, packed in rows, the same every time) at
+  `BakeSettings::lightmap_texels_per_metre` (16); objects packed on 256 to 2048 pages (Rgb9e5)
+- Kept in `<level>.lightmaps` beside the level (Unreal's `_BuiltData`): written as a bake ends or at the level's
+  first save, read as it opens (editor and game), copied by Play in Its Own Program (`StandaloneRun::lightmaps`);
+  an object knows its lightmap by where it is and its shape
+- Shown per pixel only: a copy of the mesh with its place on the pages as second UVs, its page among the mesh's
+  flags (`OnLightmap`, beside the Light groups' bits), the pages in every material (`NosMaterial::lightmaps`). The
+  shader leaves out a Baked light's real-time light on it and a Both light's diffuse (its shine stays); Baked
+  Lighting shows the lightmap ("Baked Lighting (lightmaps)" per pixel). Per vertex nothing changes
+- Bevy's own `Lightmap` was tried first and dropped: in Bevy 0.16.1 removing one (a moved or deleted object, a new
+  bake) puts a slot number into its list of free slabs, and the next one panics (`bevy_pbr/src/lightmap/mod.rs`
+  `remove`); it also needs the mesh redrawn to switch pipelines
+- Editor: the bake's toast ("Baking lightmaps", how far, "Lightmaps baked: 83 objects, 999843 texels in 6.7 s"),
+  "Couldn't bake the lightmaps"; the old "Lit per pixel: nothing to bake" toast gone
+- Decided myself: the file beside the level by name; Lambert, not Burley; Both = baked diffuse + live shine; Baked
+  lights still lit live on what has no lightmap (moving things) until part 2's probes; a second UV map that isn't a
+  lightmap's is replaced, with one warning per bake (29 of the Apartment's furniture parts have such maps)
+- Not game code: no new function for game code, C API stays 60. Remaining parts listed in RENDERING.md 9:
+  2 bounce and light probes, 3 per object and per level (resolution, density view, stale warning, renaming the
+  file with the level, sun baked, a texel's gap between squares, smaller files), 4 the Apartment, frame times,
+  memory of the copied meshes and README pictures
+- After review: an object finds its lightmap where it was baked to a ten-thousandth (a turn typed in Properties
+  isn't the same to the bit as the level gives it back), nearest first; a changed Look on a lightmapped object is
+  made from the mesh it had, not the lightmap's copy (looks go first, `LooksApplied`); the file is read only once
+  lit per pixel (not its 16 MB texture per vertex), and read before a Save As copies it; a bake needing more than
+  64 pages stops with a message (what a file may hold); the C++ and Rust comments on Baked lights say lightmaps
+  keep them too; a line in the log says how many objects show their lightmaps
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 608 passed and 1 ignored
+(new: lightmap UVs made, the same each time, a model's own used only when they fit; texels lit as per pixel, soft
+shadows, a slab's far side dark, Light groups; the file read back and a bad one refused; shown only per pixel, on
+what stayed, put back when moved or made movable, a new bake at once; pages as one texture; written beside the
+level and read as it opens; a turned object read back from the level keeps its lightmap, a little moved doesn't;
+read only once lit per pixel; a background bake lands once; a Look changed on a lightmapped object keeps it; the shader's exposure and kinds; the lightmap bits among
+a mesh's flags), lightmaps 1 (drawn: baked within 3% of live, from the lightmap alone, a Dynamic light added, per
+vertex as it was, a deleted object and a new bake), texture_layers 3 (16 textures of 16), every other engine file ok;
+editor 484 (the lightmaps' toast, Bake Lighting per pixel, "Baked Lighting (lightmaps)"); the Apartment's classes 120,
+editor_speed 2, game_library 11, every other file ok
+
+**Checked by eye** (`target/s128/i39p1`, on a copy of the project)
+- `2_game_live_per_pixel.png` / `4_game_baked_per_pixel.png`: the game in the living room, live per pixel and from
+  the baked lightmaps: the same room (mean difference 3.4 / 255; walls, floor and ceiling within a few levels,
+  shadows a little softer)
+- `1_live_per_pixel.png` / `3_editor_baked.png` / `6_editor_lightmaps_read.png`: the editor outside the house,
+  live, just baked (toast "Lightmaps baked") and read back from the file: the same outside (within 1 / 255)
+- `5_editor_baked_lighting_view.png`: Baked Lighting per pixel: the house's lightmaps, dark outside; trees and grass
+  (copies, no lightmap) in their per-vertex data
+- `7_game_per_vertex.png`: lit per vertex, as before
+- First pictures showed furniture blotchy (their second UV maps overlap: now replaced) and the outside pale (Bevy's
+  `Lightmap` pipeline not switched: gone with it)
+
+**Unverified**
+- By hand: Bake Lighting in the editor with the mouse, moving an object after a bake (it goes back to live light;
+  tested in code), deleting one; a level with more than one page of lightmaps (its texture tested in code only)
+- The per-pixel surface shader now reads 16 of the 16 textures a weak graphics card allows (was 15; the
+  lightmaps' texture): counted by `texture_layers.rs`, not tried on such a card. Part 2's light probes will need
+  room (Bevy's irradiance volumes are textures of the view)
+- A short hitch (up to about 0.2 s, a few frames) as the lightmaps land in the editor, while meshes and materials
+  are sent again: not measured further
+
+**Next**
+- Item 39 part 2: bounce light and light probes for moving things
+
+---
+
 ## 2026-12-21: Session 162, the level's look in Effect Volumes (item 38 part 3 of 3; item 38 done)
 
 **Done**

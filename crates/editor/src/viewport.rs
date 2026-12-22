@@ -724,14 +724,14 @@ fn view_mode_menu(ui: &mut egui::Ui, edited: &mut ViewportSettings, set: Lightin
 const VIEW_MODE_WIDTH: f32 = 250.0;
 
 /// A view mode's name in the View Mode dropdown. Lit per pixel (`method`, the
-/// one in use), Vertex Colors and Baked Lighting say they show per-vertex
-/// lighting's data, not what lights the picture. (The button keeps the short
+/// one in use), Vertex Colors says it shows per-vertex lighting's data, not what
+/// lights the picture, and Baked Lighting that it shows the lightmaps (and that
+/// data on what has none). (The button keeps the short
 /// name: it says "Per-pixel" after it when that's shown over the level's.)
 fn view_mode_name(mode: DrawMode, method: LightingMethod) -> String {
     match (mode, method) {
-        (DrawMode::VertexColors | DrawMode::BakedLighting, LightingMethod::PerPixel) => {
-            format!("{} (per-vertex data)", mode.name())
-        }
+        (DrawMode::VertexColors, LightingMethod::PerPixel) => format!("{} (per-vertex data)", mode.name()),
+        (DrawMode::BakedLighting, LightingMethod::PerPixel) => format!("{} (lightmaps)", mode.name()),
         _ => mode.name().to_owned(),
     }
 }
@@ -1254,7 +1254,7 @@ mod tests {
             assert_eq!(view_mode_name(DrawMode::LightingOnly, method), "Lighting Only", "per pixel's own light");
         }
         assert_eq!(view_mode_name(DrawMode::BakedLighting, PerVertex), "Baked Lighting");
-        assert_eq!(view_mode_name(DrawMode::BakedLighting, PerPixel), "Baked Lighting (per-vertex data)");
+        assert_eq!(view_mode_name(DrawMode::BakedLighting, PerPixel), "Baked Lighting (lightmaps)");
         assert_eq!(view_mode_name(DrawMode::VertexColors, PerPixel), "Vertex Colors (per-vertex data)");
     }
 
@@ -1283,7 +1283,7 @@ mod tests {
         }
         assert_eq!(settings, ViewportSettings::default(), "drawing changes nothing");
 
-        // Lit per pixel, the per-vertex data's view modes say so.
+        // Lit per pixel, the view modes of the per-vertex data and the lightmaps say so.
         settings.lighting = Some(LightingMethod::PerPixel);
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| view_mode_menu(ui, &mut settings, LightingMethod::PerVertex));
@@ -1291,7 +1291,7 @@ mod tests {
         let shown = |text: &str| {
             output.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text() == text))
         };
-        assert!(shown("Baked Lighting (per-vertex data)") && shown("Vertex Colors (per-vertex data)"));
+        assert!(shown("Baked Lighting (lightmaps)") && shown("Vertex Colors (per-vertex data)"));
     }
 
     #[test]

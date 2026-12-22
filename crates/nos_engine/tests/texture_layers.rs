@@ -115,8 +115,9 @@ fn layers_show_where_they_are_painted_in_both_lighting_methods() {
     let limits = WgpuLimits { max_storage_buffers_per_shader_stage: u32::MAX, ..default() };
     let most = limits.max_sampled_textures_per_shader_stage as usize;
     let mut view = Drawing::with_limits((even_light(), no_effects()), limits);
+    // Every one of them, the last the level's lightmaps (`NosMaterial::lightmaps`).
     #[cfg(debug_assertions)] // Bevy counts its own only then
-    assert!((most, textures_read(&view)) == (16, 15), "{} textures read, of {most}", textures_read(&view));
+    assert!((most, textures_read(&view)) == (16, 16), "{} textures read, of {most}", textures_read(&view));
     let [grass, dirt, gravel] = [GRASS, DIRT, GRAVEL].map(|color| texture(&mut view, 1, &[color]));
     // Bumps and a shiny map for the grass, as a model's own.
     let bumps = texture(&mut view, 1, &[[188, 188, 255, 255]]);

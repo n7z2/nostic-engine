@@ -1,0 +1,53 @@
+# Materials and the Material tab (roadmap item 46)
+
+Asked by the user on 2026-12-21 as a big item of its own, to grow over many parts
+before the other long-term milestones in [FUTURE_MILESTONES.md](../FUTURE_MILESTONES.md).
+Modelled on Unreal 5's materials, Material Instances and Material Editor, with our own
+panel names, layout and look (rule 15), and the PS2 look built in (rule 6).
+
+Today a material is a set of settings on each object (Properties > Material: colour,
+see-through, texture, tiling, glow, moving textures; [Objects](OBJECTS.md) 3), and a
+screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md) 5).
+
+## Parts (each its own review; split further where one is too big)
+- [ ] **1. Materials as files.** A material is an asset (`<name>.material.ron`) made
+      in the Content Browser (right click > New Material) and used by many objects. A
+      model has one material slot for each of its parts, filled from Blender's
+      materials as it is imported and changed per object in Properties (Unreal:
+      material slots, Override Materials). An object's own settings stay working: older
+      levels load unchanged, and "Make a material from this" turns them into a file.
+      Rename, move and delete keep their users (the Content Browser's "used by" checks).
+- [ ] **2. The Material tab.** A double click or Open on a material opens its own tab,
+      like the Model, Texture and Sound tabs: a live preview (sphere, cube, plane or the
+      model it's on, turned with the mouse, in either lighting method), every setting
+      in groups (colour and texture, tiling and movement, glow, see-through and cut-out,
+      blocky or smooth filtering, the PS2 options), changes seen at once in the level,
+      undo, what uses it, its texture memory.
+- [ ] **3. Material instances.** A material based on a parent that changes only some of
+      its values, each with a tick box (unticked shows the parent's, greyed). The parent
+      names the values that can change (Unreal: parameters). From game code while
+      playing, in Rust and C++: set a number, a colour or a texture on one object's
+      material without touching the others (Unreal: `UMaterialInstanceDynamic`,
+      `SetScalarParameterValue`, `SetVectorParameterValue`, `SetTextureParameterValue`;
+      the `set_material_value` line in [Objects](OBJECTS.md) 3). Put back at Stop. The
+      Apartment's kitchen tube turns its glow off this way instead of swapping to a dark
+      copy (the stopgap from item 37).
+- [ ] **4. Materials from connected blocks.** In the Material tab, a material can be
+      built from blocks joined by lines: textures, UVs and moving UVs, time, vertex
+      colour, the camera's distance and angle, numbers and colours, add / multiply / mix,
+      noise, and outputs for colour, glow, see-through and cut-out. It's turned into a
+      shader for both lighting methods, with mistakes shown on the block. Values marked as
+      parameters feed part 3's instances. Our own look for the graph, not Unreal's.
+- [ ] **5. Shared blocks and other kinds.** Groups of blocks saved and reused in many
+      materials (Unreal: Material Functions). The same tab makes screen-effect materials
+      (today's WGSL files, [Widgets](UI.md) 5) and widget materials. A block for your own
+      WGSL code.
+- [ ] **6. Extras, each when a game needs it:** animated textures (frames) and the PS2's
+      fake reflections (an environment picture), decals' materials, thumbnails in the
+      Content Browser, a material's cost (texture samples, blocks), quality switches per
+      material for players' settings, and shaders reloaded while the editor is open.
+
+## Then the Apartment
+Its materials as files shared by its objects, the kitchen tube's glow turned off from
+code, and at least one material made from blocks (for example the TV's flicker or the
+neon's buzz in light). Pictures in both lighting methods; tests for each part.

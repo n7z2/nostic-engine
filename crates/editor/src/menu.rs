@@ -796,10 +796,16 @@ pub fn run(world: &mut World, command: MenuCommand) {
         BakeLighting => {
             world.send_event(BakeLightingRequest);
             let per_pixel = world.get_resource::<ActiveLightingMethod>().is_some_and(|m| m.0 == LightingMethod::PerPixel);
+            if per_pixel {
+                // The Baked lights into lightmaps; the vertex colours wait until
+                // the picture is lit per vertex again.
+                world.send_event(nos_engine::lightmap::BakeLightmapsRequest);
+            }
             let mut state = world.resource_mut::<EditorState>();
             if per_pixel {
-                // The bake waits until the picture is lit per vertex again.
-                state.toasts.info("Lit per pixel: nothing to bake. Baked when lit per vertex again");
+                if state.lightmap_build.is_none() {
+                    state.lightmap_build = Some(state.toasts.pending("Baking lightmaps"));
+                }
             } else if state.lighting_build.is_none() {
                 // A pending toast (Unreal's "Building lighting"), until the bake reports (`toast`).
                 state.lighting_build = Some(state.toasts.pending("Baking lighting"));
@@ -914,6 +920,7 @@ mod tests {
         world.init_resource::<nos_engine::bake::BakeCountdown>();
         world.init_resource::<Events<LevelCommand>>();
         world.init_resource::<Events<BakeLightingRequest>>();
+        world.init_resource::<Events<nos_engine::lightmap::BakeLightmapsRequest>>();
         world.init_resource::<NextState<EngineMode>>();
         world
     }
@@ -1302,13 +1309,17 @@ mod tests {
             toasts.filter(|t| t.kind == crate::toast::ToastKind::Pending).count()
         };
         assert_eq!(pending(&world), 1, "one toast for one build at a time");
-        // Lit per pixel, the bake waits: said so, no pending toast.
+        // Lit per pixel, lightmaps are baked (the vertex colours wait), with a toast of their own.
         world.insert_resource(ActiveLightingMethod(LightingMethod::PerPixel));
         world.resource_mut::<EditorState>().lighting_build = None;
         run(&mut world, C::BakeLighting);
-        assert!(world.resource::<EditorState>().lighting_build.is_none());
-        let said = world.resource::<EditorState>().toasts.list().iter().any(|t| t.text.starts_with("Lit per pixel"));
-        assert!(said, "says why nothing is baked");
+        assert_eq!(world.resource::<Events<nos_engine::lightmap::BakeLightmapsRequest>>().len(), 1);
+        let state = world.resource::<EditorState>();
+        assert!(state.lighting_build.is_none());
+        let building = state.lightmap_build.and_then(|id| state.toasts.get(id)).expect("a toast");
+        assert_eq!((building.kind, building.text.as_str()), (crate::toast::ToastKind::Pending, "Baking lightmaps"));
+        run(&mut world, C::BakeLighting);
+        assert_eq!(pending(&world), 2, "still one for the lightmaps, beside the vertex bake's");
         world.remove_resource::<ActiveLightingMethod>();
 
         // No C++ game: said so, nothing built (the editor's own folder has no CMakeLists.txt).

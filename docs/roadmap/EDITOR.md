@@ -2115,3 +2115,6 @@ a game needs them:
 - [ ] A rules class for the Apartment once it has a real level rule: the first candidate is
       putting the player back below the kill height (Unreal `AGameModeBase::RestartPlayer`),
       now in its PlayerCharacter's `on_fell_out_of_level` (item 38 part 2b)
+- [ ] Lightmaps (item 39 part 1): Build > Bake Lighting Only and Build > Bake Lightmaps as
+      separate entries (one entry bakes what the lighting method needs now); a bake of the
+      selected objects only; a Lighting Quality (Preview / Production) choice

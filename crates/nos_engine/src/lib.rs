@@ -39,6 +39,7 @@ pub mod game_window;
 pub mod import;
 pub mod input_actions;
 pub mod level;
+pub mod lightmap;
 pub mod look;
 pub mod models;
 pub mod nav;
@@ -98,7 +99,7 @@ impl Plugin for NosEnginePlugin {
         }
         app.insert_state(self.start_mode).add_plugins((
             (settings::SettingsPlugin, saves::SavesPlugin, render::NosRenderPlugin, frame_timing::FrameTimingPlugin),
-            bake::BakePlugin,
+            (bake::BakePlugin, lightmap::LightmapPlugin),
             shadows::BlobShadowPlugin,
             video::VideoTexturePlugin,
             anim::AnimPlugin,

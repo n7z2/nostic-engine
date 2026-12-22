@@ -109,8 +109,8 @@ impl RenderingGroup<'_, '_> {
     /// Properties). Hidden, it isn't drawn in any view and stops no light lit per
     /// pixel; if it's a light it gives none, and a panel can't be pressed. All else
     /// goes on: it's solid, rays hit it, physics moves it, its class runs, its
-    /// sounds play, and lit per vertex what's baked stays until the next bake: its
-    /// shadow, and the light a Baked lamp left on the walls.
+    /// sounds play, and what's baked (per vertex, and per pixel in lightmaps) stays
+    /// until the next bake: its shadow, and the light a Baked lamp left on the walls.
     /// What's attached to it is shown or hidden with it if `with_attached`, else it
     /// stays as it is. A part of an object can be hidden by itself. False if `of` is
     /// gone. Unreal: `AActor::SetActorHiddenInGame`, and

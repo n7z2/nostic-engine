@@ -44,6 +44,10 @@
 //   they point out of its object's crown, worked out here.
 // * With NOS_OWN_LIGHT (`OwnLight`) only the material's own light reaches it, which
 //   is then in `sun_dir`, `sun_color` and `ambient`, per pixel too.
+// * Per pixel, an object with a lightmap (`lightmap/mod.rs`: its page among its mesh's
+//   flags, its place on it as its second UVs, VERTEX_UVS_B) has the Baked lights'
+//   light from it: their real-time light is left out, and Both lights' diffuse
+//   light (their shiny spots stay). Baked Lighting shows the lightmap.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -179,6 +183,9 @@ struct NosMaterial {
 // (white when there's none, so the material's own).
 @group(2) @binding(105) var metallic_roughness_texture: texture_2d<f32>;
 @group(2) @binding(106) var metallic_roughness_sampler: sampler;
+// The level's lightmaps, a page in each layer (`lightmap/mod.rs`).
+@group(2) @binding(112) var lightmap_pages: texture_2d_array<f32>;
+@group(2) @binding(113) var lightmap_sampler: sampler;
 #endif
 #ifdef NOS_LAYERS
 // One layer for each of red, green and blue.
@@ -224,6 +231,12 @@ struct NosVertexOutput {
 #ifndef PER_PIXEL
     // `light` as it'd be facing the other way.
     @location(11) back_light: vec3<f32>,
+#endif
+#endif
+#ifdef PER_PIXEL
+#ifdef VERTEX_UVS_B
+    // Where on its lightmap's page.
+    @location(12) uv_b: vec2<f32>,
 #endif
 #endif
 };
@@ -493,6 +506,9 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
     out.normal = n;
     out.mesh_flags = mesh_bindings::mesh[vertex.instance_index].flags;
 #ifdef PER_PIXEL
+#ifdef VERTEX_UVS_B
+    out.uv_b = vertex.uv_b;
+#endif
     out.tint = vec3<f32>(1.0);
 #ifdef VERTEX_COLORS
     if (material.flags & FLAG_VCOL_IS_LIGHTING) == 0u {
@@ -773,10 +789,73 @@ fn spot_shadow(light_id: u32, in: NosVertexOutput, n: vec3<f32>) -> f32 {
     return shadows::fetch_spot_shadow(light_id, vec4<f32>(in.world_position, 1.0), side, (*light).shadow_map_near_z);
 }
 
+// What `light_settings.rs` adds to a light's Bounce for a Baked light, twice for a
+// Both.
+const BAKED_STEP: f32 = 16.0;
+
+// 0 for a Dynamic light, 1 for a Baked, 2 for a Both (`light_settings.rs`).
+fn baked_kind(light_id: u32) -> u32 {
+    return u32(max(floor((clusterable_objects.data[light_id].pad + 8.0) / BAKED_STEP), 0.0));
+}
+
+// A light's Bounce less 1 (`light_settings.rs`).
+fn bounce_less_one(light_id: u32) -> f32 {
+    return clusterable_objects.data[light_id].pad - f32(baked_kind(light_id)) * BAKED_STEP;
+}
+
+// The cameras' usual exposure, which a lightmap's light has been through
+// (`lightmap::baked_exposure`).
+const BAKED_EXPOSURE: f32 = 0.001001907888464288;
+
+// Where an object's lightmap is among Bevy's flags for its mesh, over its Light
+// groups (`ON_LIGHTMAP_SHIFT` in `light_groups.rs`): whether it has one, then its page.
+const MESH_ON_LIGHTMAP_BIT: u32 = 1u << 19u;
+const MESH_LIGHTMAP_PAGE_SHIFT: u32 = 20u;
+
+// Whether the surface has a lightmap.
+fn lightmapped(in: NosVertexOutput) -> bool {
+#ifdef VERTEX_UVS_B
+    return (in.mesh_flags & MESH_ON_LIGHTMAP_BIT) != 0u;
+#else
+    return false;
+#endif
+}
+
+// The Baked lights' light from the surface's lightmap, through the view's exposure:
+// to multiply by the surface's colour. None without one.
+fn lightmap_light(in: NosVertexOutput) -> vec3<f32> {
+#ifdef VERTEX_UVS_B
+    if !lightmapped(in) {
+        return vec3<f32>(0.0);
+    }
+    let page = (in.mesh_flags >> MESH_LIGHTMAP_PAGE_SHIFT) & 255u;
+    let light = textureSampleLevel(lightmap_pages, lightmap_sampler, in.uv_b, page, 0.0).rgb;
+    return light * view.exposure / BAKED_EXPOSURE;
+#else
+    return vec3<f32>(0.0);
+#endif
+}
+
+// How much of a light's diffuse light a surface (`on_lightmap`: with a lightmap)
+// takes from it in real time: none of a Baked light's on a surface with a lightmap
+// (it's in the lightmap: -1, left out altogether), none of a Both light's (only its
+// shiny spots), all of the rest.
+fn real_time_share(light_id: u32, on_lightmap: bool) -> f32 {
+    if !on_lightmap {
+        return 1.0;
+    }
+    let kind = baked_kind(light_id);
+    if kind == 1u {
+        return -1.0;
+    }
+    return select(1.0, 0.0, kind == 2u);
+}
+
 // Bevy's `point_light` (for a surface with no clear coat), with its shiny spot
 // times its Shine (`shine`, less 1, from `light_looks`): in one go, so a light's
-// Shine costs next to nothing. Recheck when Bevy is upgraded.
-fn shone_point(light_id: u32, input: ptr<function, lighting::LightingInput>, shine: f32) -> vec3<f32> {
+// Shine costs next to nothing. `matte`: how much of its diffuse light is taken
+// (`real_time_share`). Recheck when Bevy is upgraded.
+fn shone_point(light_id: u32, input: ptr<function, lighting::LightingInput>, shine: f32, matte: f32) -> vec3<f32> {
     let N = (*input).layers[lighting::LAYER_BASE].N;
     let V = (*input).V;
     let light = &clusterable_objects.data[light_id];
@@ -789,15 +868,15 @@ fn shone_point(light_id: u32, input: ptr<function, lighting::LightingInput>, shi
     let spot = lighting::specular(input, &specular_input, towards_spot.w) * (1.0 + shine);
 
     var derived = lighting::derive_lighting_input(N, V, L);
-    let diffuse = (*input).diffuse_color * lighting::Fd_Burley(input, &derived);
+    let diffuse = (*input).diffuse_color * lighting::Fd_Burley(input, &derived) * matte;
     return (diffuse + spot) * (*light).color_inverse_square_range.rgb * (attenuation * derived.NdotL);
 }
 
 // As Bevy's `spot_light`: `shone_point` in its cone.
-fn shone_spot(light_id: u32, input: ptr<function, lighting::LightingInput>, shine: f32) -> vec3<f32> {
+fn shone_spot(light_id: u32, input: ptr<function, lighting::LightingInput>, shine: f32, matte: f32) -> vec3<f32> {
     let light = &clusterable_objects.data[light_id];
     let cone = saturate(dot(spot_direction(light_id), normalize((*input).P - (*light).position_radius.xyz)) * (*light).light_custom_data.z + (*light).light_custom_data.w);
-    return shone_point(light_id, input, shine) * (cone * cone);
+    return shone_point(light_id, input, shine, matte) * (cone * cone);
 }
 
 #ifdef NOS_OWN_LIGHT
@@ -878,6 +957,7 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let groups = groups_of(in.mesh_flags);
     let view_z = view_depth(in);
     let ranges = lights_near(in);
+    let on_lightmap = lightmapped(in);
     var direct = vec3<f32>(0.0);
     var bounced = vec3<f32>(0.0);
     // A tube's parts come one after another: its shadow is read once.
@@ -887,7 +967,8 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let first_spot = ranges.first_spot_light_index_offset;
     for (var i = first_point; i < first_spot; i = i + 1u) {
         let light_id = clustered_forward::get_clusterable_object_id(i);
-        if is_tube_shadow(light_id) || !lights_object(light_id, groups) || out_of_reach(light_id, in.world_position) {
+        let matte = real_time_share(light_id, on_lightmap);
+        if is_tube_shadow(light_id) || !lights_object(light_id, groups) || out_of_reach(light_id, in.world_position) || matte < 0.0 {
             continue;
         }
         var lit = 1.0;
@@ -902,14 +983,15 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
             }
         }
         let looks = light_looks(light_id);
-        direct = direct + shone_point(light_id, &input, looks.y) * lit * even_fade(light_id, in.world_position, looks.x);
-        bounced = bounced + bounced_from(light_id, in.world_position, looks.x) * lit;
+        direct = direct + shone_point(light_id, &input, looks.y, matte) * lit * even_fade(light_id, in.world_position, looks.x);
+        bounced = bounced + bounced_from(light_id, in.world_position, looks.x) * lit * matte;
     }
     shadow_from = NO_SHADOW;
     let end_spot = ranges.first_reflection_probe_index_offset;
     for (var i = first_spot; i < end_spot; i = i + 1u) {
         let light_id = clustered_forward::get_clusterable_object_id(i);
-        if is_tube_shadow(light_id) || !lights_object(light_id, groups) || out_of_reach(light_id, in.world_position) {
+        let matte = real_time_share(light_id, on_lightmap);
+        if is_tube_shadow(light_id) || !lights_object(light_id, groups) || out_of_reach(light_id, in.world_position) || matte < 0.0 {
             continue;
         }
         var lit = 1.0;
@@ -928,7 +1010,7 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
             }
         }
         let looks = light_looks(light_id);
-        direct = direct + shone_spot(light_id, &input, looks.y) * lit * even_fade(light_id, in.world_position, looks.x);
+        direct = direct + shone_spot(light_id, &input, looks.y, matte) * lit * even_fade(light_id, in.world_position, looks.x);
     }
     for (var i = 0u; i < lights.n_directional_lights; i = i + 1u) {
         var lit = 1.0;
@@ -940,7 +1022,8 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let arrives = from_all_around(in);
     let indirect = pbr_ambient::ambient_light(world_position, N, V, NdotV, diffuse_color, F0, perceptual_roughness, vec3<f32>(1.0));
     let diffuse = surface * (1.0 - metallic);
-    return view.exposure * (direct + indirect * arrives) + diffuse * bounced * arrives * (material.surface.z * 81.0 / 4.0 / 3.14159265) * view.exposure;
+    return view.exposure * (direct + indirect * arrives) + diffuse * bounced * arrives * (material.surface.z * 81.0 / 4.0 / 3.14159265) * view.exposure
+        + diffuse_color * lightmap_light(in);
 #endif
 }
 
@@ -1023,7 +1106,7 @@ fn bounced_from(light_id: u32, at: vec3<f32>, curve: f32) -> vec3<f32> {
     let inverse_square_range = (*light).color_inverse_square_range.w;
     let distance = length((*light).position_radius.xyz - at);
     let fade = max(1.0 - distance * sqrt(inverse_square_range), 0.0);
-    return (*light).color_inverse_square_range.rgb * fade * fade * inverse_square_range * curved(fade, curve) * (1.0 + (*light).pad);
+    return (*light).color_inverse_square_range.rgb * fade * fade * inverse_square_range * curved(fade, curve) * (1.0 + bounce_less_one(light_id));
 }
 #endif
 
@@ -1078,6 +1161,8 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
             shaded = lit_per_pixel(in, color.rgb * in.tint);
         } else if mode == DRAW_LIGHT_COMPLEXITY {
             shaded = complexity_color(lights_here(in));
+        } else if mode == DRAW_BAKED_LIGHTING && lightmapped(in) {
+            shaded = color.rgb * min(lightmap_light(in), vec3<f32>(2.0));
         }
     }
     fog = distance_fog(in.world_position);

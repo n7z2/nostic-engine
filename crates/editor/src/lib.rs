@@ -179,7 +179,7 @@ pub fn run<M>(game: impl Plugins<M>) {
         .init_gizmo_group::<viewport::GridLines>()
         .add_systems(Startup, (setup_editor, (viewport::setup_grid, gizmo::setup_light_shapes).chain(), viewport::load_settings))
         .add_systems(Update, (ui::remember_last_level, ui::leave_level, content::look_for_new_files))
-        .add_systems(Update, (toast::report_work, toast::report_game_code, status_bar::update_window_title, colour_picker::save_colours, details_view::save_options))
+        .add_systems(Update, (toast::report_work, toast::report_lightmaps, toast::report_game_code, status_bar::update_window_title, colour_picker::save_colours, details_view::save_options))
         // Hot Reload: the game's C++ watched, what each reload did said and kept in the undo history.
         .add_event::<nos_engine::actor::cpp::CppHotReloadReport>()
         .add_systems(Startup, toast::watch_game_code)

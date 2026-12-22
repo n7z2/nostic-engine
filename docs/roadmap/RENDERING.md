@@ -721,10 +721,11 @@ walls and floors than their few vertices can hold.
       (Bevy: `Lightmap`), made by Build > Bake Lighting as the vertex colours are.
       Nothing of it is worked out while playing. **Dynamic** lights (the
       flashlight, anything game code moves or switches) stay real time and add on
-      top; **Both** keeps its baked light and adds its live shine
-- [ ] A second UV set per model for its lightmap (Unreal: Light Map Coordinate
+      top; **Both** keeps its baked light and adds its live shine (part 1 but
+      the bounce, which is part 2's)
+- [x] A second UV set per model for its lightmap (Unreal: Light Map Coordinate
       Index): from Blender (the [Blender guide](../blender_guide.md) says how), or
-      made by the engine when a model has none; shapes get their own
+      made by the engine when a model has none; shapes get their own (part 1)
 - [ ] Lightmap resolution per object (Unreal: Light Map Resolution), with a
       project default, and a view mode showing how dense it is
 - [ ] Moving things (the player, doors, props with physics) lit by the baked
@@ -742,3 +743,51 @@ walls and floors than their few vertices can hold.
 - [ ] The Apartment: its lamps baked per pixel, the flashlight live; frame times
       measured against live per-pixel and per-vertex lighting; bake time and
       lightmap memory written down; the README's pictures
+
+### Roadmap item 39 in parts (planned 2026-12-21)
+Per vertex nothing changes in any part: the vertex colours bake stays as it is.
+- [x] **Part 1: lightmaps per pixel, their direct light and soft shadows.** Build >
+      Bake Lighting lit per pixel bakes them, in the background with its toast as
+      the vertex bake, from the same lights (Baked and Both, their Light groups),
+      static objects and shadow casters. A texel gets what the light gives a matte
+      surface per pixel in real time (Bevy's falloff, cones, tubes as rows, Fades
+      evenly, the 20% back from the room), times how much of the lamp it sees: soft
+      shadows from its Bulb size. Lightmap UVs: a model's second UV set if it fits
+      (in 0 to 1, not overlapping), else made by the engine (pieces facing one of six ways, laid flat and packed, the same
+      every time), at 16 texels a metre (fewer on an object over 1024 across);
+      packed on 256 to 2048 textures (Rgb9e5). Kept in `<level>.lightmaps` beside
+      the level (written as a bake ends, or at the first save), read as it opens,
+      by a game too and by Play in Its Own Program; an object knows its lightmap by
+      where it is (to a ten-thousandth, as a level gives it back) and its shape,
+      so a moved one has none until baked again; read only once lit per pixel. Shown
+      per pixel only (on a copy of the mesh with its place on the pages as second
+      UVs, its page among its mesh's flags, the pages in every material; not
+      Bevy's `Lightmap`, which panics in 0.16 once lightmapped objects go): the
+      shader leaves out a Baked light's real-time light there, and a Both light's
+      diffuse (its shiny spots stay); Baked Lighting shows the lightmap. What has
+      none (moving things) is lit by them in real time as before
+      (`lightmap/`)
+- [ ] **Part 2: bounce and light probes.** Light bounced off what it lands on,
+      as the vertex bake's (each light's Bounce, a spot's too), and ambient
+      occlusion, in the lightmaps instead of the 20% from the room; a grid of light
+      probes over the level baked with them (Unreal: Volumetric Lightmap; Bevy:
+      irradiance volumes) lighting moving things, so a Baked light needs no
+      real-time light per pixel any more: its light and shadow maps go, which is
+      the speed
+- [ ] **Part 3: per object and per level.** Lightmap resolution per object
+      (Properties > Rendering; Unreal: Overridden Light Map Res) with the project's
+      texels a metre (Project Settings > Rendering), and a view mode showing how
+      dense it is; a fixed sky's sun and moon baked when Baked, time of day keeping
+      them Dynamic; Baked lights refusing to move or change while playing, with a
+      warning (Rust and C++); lightmaps that no longer fit the level said so
+      (Unreal: "Lighting needs to be rebuilt"); a level's lightmaps file renamed,
+      moved and deleted with it in Assets; a one-texel gap between objects'
+      squares on a page (none now, so a linear sample at an edge can take a
+      neighbour's light); pages a power of two across leave much of a file empty:
+      smaller files (pages cut to what they hold, or packed) for version control
+- [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
+      frame times against live per-pixel and per-vertex; bake time and lightmap
+      memory, with the memory of the meshes copied for them (corners no longer
+      shared) and what's lost in batching; the hitch of about 0.2 s as they're
+      first shown; the README's pictures (the same place, small and side by side: per
+      vertex, live per pixel, baked per pixel)

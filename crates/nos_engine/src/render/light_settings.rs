@@ -22,6 +22,10 @@
 //! ([`NosPointLight::shadow_offset`] and on slopes). The first moves its shadows
 //! in fog too; the second does nothing there, as fog faces no way.
 //!
+//! The second number also says whether the light is Baked or Both
+//! ([`NosPointLight::mode`]): a surface with a lightmap ([`crate::lightmap`])
+//! leaves out a Baked light, and a Both light's diffuse light, which are in it.
+//!
 //! This leans on Bevy 0.16's insides: how those numbers lie in memory, and that
 //! nothing else uses them. Recheck when Bevy is upgraded (a test draws each).
 
@@ -37,7 +41,7 @@ use bevy::{
     },
 };
 
-use super::{lighting::TubeLightPart, LightGroups, NosPointLight, NosSpotLight};
+use super::{lighting::TubeLightPart, LightGroups, LightMobility, NosPointLight, NosSpotLight};
 
 /// The Fade curve every light has until set: (1 - distance / Reach)².
 pub const FADE_CURVE: f32 = 2.0;
@@ -68,6 +72,10 @@ pub const MOST_SHADOW_OFFSET: f32 = 0.5;
 /// The most a light's Shadow offset on slopes can be, in shadow map pixels from
 /// corner to corner.
 pub const MOST_SHADOW_OFFSET_ON_SLOPES: f32 = 10.0;
+
+/// What a light's Bounce, sent to the per-pixel shader less 1, has added for a
+/// Baked light (twice for a Both): `baked_kind` in `nos_vertex_lit.wgsl` takes it out.
+const BAKED_STEP: f32 = 16.0;
 
 const SOFT_SHADOWS: Handle<Shader> = weak_handle!("7c1f4e0a-93d5-4b7e-a2c8-5de09b36f411");
 
@@ -133,16 +141,23 @@ struct LightLooks {
     /// The Bulb size, metres across.
     bulb: f32,
     groups: LightGroups,
+    /// In lightmaps: 0 not (Dynamic), 1 Baked, 2 Both.
+    baked: u8,
 }
 
 impl LightLooks {
     fn new(fades_evenly: bool, curve: f32, shine: f32, bounce: f32, bulb: f32, groups: LightGroups) -> Self {
         let curve = if fades_evenly { clamp_fade_curve(curve) - FADE_CURVE } else { 0.0 };
-        Self { curve, shine: clamp_shine(shine) - 1.0, bounce: clamp_bounce(bounce) - 1.0, bulb: clamp_bulb_size(bulb), groups }
+        Self { curve, shine: clamp_shine(shine) - 1.0, bounce: clamp_bounce(bounce) - 1.0, bulb: clamp_bulb_size(bulb), groups, baked: 0 }
     }
 
     fn of_point(light: &NosPointLight) -> Self {
-        Self::new(light.fades_evenly, light.fade_curve, light.shine, light.bounce, light.bulb_size, light.groups)
+        let baked = match light.mode {
+            LightMobility::Dynamic => 0,
+            LightMobility::Baked => 1,
+            LightMobility::Both => 2,
+        };
+        Self { baked, ..Self::new(light.fades_evenly, light.fade_curve, light.shine, light.bounce, light.bulb_size, light.groups) }
     }
 
     fn of_spot(light: &NosSpotLight) -> Self {
@@ -152,7 +167,9 @@ impl LightLooks {
     /// In Bevy's two numbers left over: the curve (as a share of its most, in the
     /// lower half as WGSL's `pack2x16snorm`), the shine (13 bits above it) and the
     /// Light groups (the top three, what differs from every light's) in the first,
-    /// the bounce in the second. All 0 for every light's.
+    /// the bounce in the second, [`BAKED_STEP`] more for a Baked light and twice
+    /// that for a Both (the bounce, less 1, is from -1 to 5, so they're told
+    /// apart). All 0 for every light's.
     fn packed(self) -> [u8; 8] {
         let whole = |share: f32, most: f32| (share.clamp(-1.0, 1.0) * most).round() as i32 as u32;
         let curve = whole(self.curve / (MOST_FADE_CURVE - FADE_CURVE), 32767.0) & 0xffff;
@@ -160,7 +177,7 @@ impl LightLooks {
         let first = curve | shine << 16 | self.groups.other_than_usual() << 29;
         let mut bytes = [0; 8];
         bytes[..4].copy_from_slice(&first.to_le_bytes());
-        bytes[4..].copy_from_slice(&self.bounce.to_le_bytes());
+        bytes[4..].copy_from_slice(&(self.bounce + BAKED_STEP * f32::from(self.baked)).to_le_bytes());
         bytes
     }
 
@@ -302,6 +319,20 @@ mod tests {
             assert_eq!(halves(alone), (0.0, 0.0, 0.0));
             assert_ne!(alone.packed(), [0; 8]);
         }
+        // Baked and Both are told apart from the bounce, whatever it is.
+        let kind = |mode: LightMobility, bounce: f32| {
+            let bytes = LightLooks::of_point(&NosPointLight { mode, bounce, ..default() }).packed();
+            let sent = f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            // As `baked_kind` in the shader.
+            let kind = ((sent + 8.0) / BAKED_STEP).floor().max(0.0);
+            (kind as u32, sent - kind * BAKED_STEP)
+        };
+        for bounce in [0.0, 1.0, MOST_BOUNCE] {
+            assert_eq!(kind(LightMobility::Dynamic, bounce), (0, bounce - 1.0));
+            assert_eq!(kind(LightMobility::Baked, bounce), (1, bounce - 1.0));
+            assert_eq!(kind(LightMobility::Both, bounce), (2, bounce - 1.0));
+        }
+        assert_ne!(LightLooks::of_point(&NosPointLight { mode: LightMobility::Baked, ..default() }).packed(), [0; 8], "sent");
         let bulb = |bulb_size: f32| LightLooks::of_spot(&NosSpotLight { bulb_size, ..default() });
         assert_eq!(f32::from_le_bytes(bulb(0.3).packed_bulb()), -0.15, "half of it, told from Bevy's");
         assert_eq!((bulb(0.3).packed(), bulb(0.0).packed_bulb()), ([0; 8], [0; 4]));
@@ -318,5 +349,6 @@ mod tests {
             let unpacked = format!("unpack2x16snorm({number}).x * {most:.1}");
             assert!(shader.contains(&unpacked), "{unpacked}");
         }
+        assert!(include_str!("nos_vertex_lit.wgsl").contains(&format!("const BAKED_STEP: f32 = {BAKED_STEP:.1};")));
     }
 }

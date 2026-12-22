@@ -94,7 +94,7 @@ impl LightGroups {
     }
 
     /// What differs from [`LightGroups::default`], 0 if nothing does.
-    pub(super) fn other_than_usual(self) -> u32 {
+    pub(crate) fn other_than_usual(self) -> u32 {
         (self.0 ^ Self::default().0).into()
     }
 }
@@ -157,7 +157,11 @@ impl ObjectGroups<'_, '_> {
 /// distance (the lowest 16), below its own flags (from 28). As in
 /// `nos_vertex_lit.wgsl`.
 const GROUPS_SHIFT: u32 = 16;
-const GROUPS_MASK: u32 = 0b111 << GROUPS_SHIFT;
+/// Above them, whether its object has a lightmap and its page (8 bits,
+/// [`crate::lightmap`]), as `MESH_ON_LIGHTMAP_BIT` in the shader.
+const ON_LIGHTMAP_SHIFT: u32 = 3;
+/// All of ours among a mesh's flags.
+const OURS_MASK: u32 = 0xfff << GROUPS_SHIFT;
 
 pub(super) struct LightGroupsPlugin;
 
@@ -174,9 +178,22 @@ impl Plugin for LightGroupsPlugin {
 }
 
 /// The groups of every mesh of an object that isn't in group 1 only, in the render
-/// world, as [`LightGroups::other_than_usual`]; 0 for one that was before.
+/// world, as [`LightGroups::other_than_usual`], and its lightmap's page with the
+/// bit saying it has one ([`OnLightmap`]); 0 for one that had either before.
 #[derive(Resource, Default)]
 struct MeshGroups(HashMap<MainEntity, u32>);
+
+/// A mesh showing its lightmap per pixel, on this page of the level's lightmaps
+/// ([`crate::lightmap`]): said to the shader among its flags, as its groups are.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OnLightmap(pub(crate) u8);
+
+impl OnLightmap {
+    /// As it's put among the mesh's flags, over its groups.
+    fn bits(self) -> u32 {
+        (1 | u32::from(self.0) << 1) << ON_LIGHTMAP_SHIFT
+    }
+}
 
 /// The parts of the objects that have groups set, each up to the next object
 /// attached to it. Costs nothing while none has.
@@ -187,6 +204,7 @@ fn extract_object_groups(
     children: Extract<Query<&Children>>,
     others: Extract<Query<(), Or<(With<LevelObject>, With<LightGroups>)>>>,
     drawn: Extract<Query<(), With<Mesh3d>>>,
+    lightmapped: Extract<Query<(Entity, &OnLightmap)>>,
 ) {
     meshes.0.retain(|_, groups| *groups != 0);
     for groups in meshes.0.values_mut() {
@@ -202,6 +220,9 @@ fn extract_object_groups(
             parts.extend(of_part.filter(|child| !others.contains(*child)));
         }
     }
+    for (mesh, on) in &lightmapped {
+        *meshes.0.entry(mesh.into()).or_default() |= on.bits();
+    }
 }
 
 /// Puts each mesh's groups among the flags Bevy keeps for it, every frame, as Bevy
@@ -214,7 +235,7 @@ fn write_object_groups(
     if groups.0.is_empty() {
         return;
     }
-    let with = |flags: u32, groups: u32| flags & !GROUPS_MASK | groups << GROUPS_SHIFT;
+    let with = |flags: u32, groups: u32| flags & !OURS_MASK | groups << GROUPS_SHIFT;
     match (meshes.map(ResMut::into_inner), sent) {
         (Some(RenderMeshInstances::GpuBuilding(meshes)), Some(mut sent)) => {
             let sent = &mut sent.current_input_buffer;
@@ -271,8 +292,16 @@ mod tests {
         // But for the one that's every bit.
         let each = MeshFlags::all().iter_names().filter(|(name, _)| *name != "UNINITIALIZED");
         let used = each.map(|(_, flag)| flag.bits()).fold(0, |used, flag| used | flag);
-        assert!(used != 0 && used & GROUPS_MASK == 0, "Bevy uses them now: {used:032b}");
+        assert!(used != 0 && used & OURS_MASK == 0, "Bevy uses them now: {used:032b}");
+        // Bevy's number for hiding with distance below them.
+        assert_eq!(OURS_MASK & 0xffff, 0);
         let shader = include_str!("nos_vertex_lit.wgsl");
         assert!(shader.contains(&format!("const MESH_GROUPS_SHIFT: u32 = {GROUPS_SHIFT}u;")));
+        // A lightmap's page and its bit above the groups, all within ours.
+        let shift = GROUPS_SHIFT + ON_LIGHTMAP_SHIFT;
+        assert!(shader.contains(&format!("const MESH_ON_LIGHTMAP_BIT: u32 = 1u << {shift}u;")));
+        assert!(shader.contains(&format!("const MESH_LIGHTMAP_PAGE_SHIFT: u32 = {}u;", shift + 1)));
+        assert_eq!(OnLightmap(255).bits() << GROUPS_SHIFT & !OURS_MASK, 0);
+        assert_eq!(OnLightmap(2).bits() << GROUPS_SHIFT, 1 << 19 | 2 << 20);
     }
 }

@@ -40,6 +40,7 @@ pub mod wind;
 pub mod world_light;
 
 pub use light_groups::LightGroups;
+pub(crate) use light_groups::OnLightmap;
 pub use light_settings::{
     FADE_CURVE, LEAST_FADE_CURVE, MOST_BOUNCE, MOST_BULB_SIZE, MOST_FADE_CURVE, MOST_SHADOW_OFFSET, MOST_SHADOW_OFFSET_ON_SLOPES, MOST_SHINE, SHADOW_OFFSET,
     SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES,
@@ -697,6 +698,11 @@ pub struct NosMaterial {
     /// The level's wind, the same for every material: leave it as it is.
     #[storage(111, read_only, visibility(vertex))]
     pub wind: Handle<ShaderStorageBuffer>,
+    /// The level's lightmaps, the same for every material, set by the engine
+    /// ([`crate::lightmap`]): leave it as it is.
+    #[texture(112, dimension = "2d_array")]
+    #[sampler(113)]
+    pub lightmaps: Option<Handle<Image>>,
 }
 
 /// A light of a material's own ([`NosMaterial::own_light`]): one from far away, as
@@ -762,6 +768,7 @@ impl Default for NosMaterial {
             crown: Affine3A::IDENTITY,
             own_light: None,
             wind: wind::WIND_BUFFER,
+            lightmaps: None,
         }
     }
 }

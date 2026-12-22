@@ -1992,7 +1992,8 @@ public:
     float cone_angle(Entity of) const { return api().light_cone_angle(ctx(), of.bits()); }
     /// Whether things cast shadows in its light (every light does unless set
     /// otherwise): in real time when lit per pixel, a tube light's from its
-    /// middle; lit per vertex, baked shadows stay as baked. Unreal: SetCastShadows.
+    /// middle; baked shadows (per vertex, and per pixel in lightmaps) stay as
+    /// baked. Unreal: SetCastShadows.
     bool set_cast_shadows(Entity of, bool on) { return api().light_set_cast_shadows(ctx(), of.bits(), on); }
     /// False if it isn't a light. Unreal: CastShadows.
     bool casts_shadows(Entity of) const { return api().light_casts_shadows(ctx(), of.bits()); }
@@ -2107,9 +2108,9 @@ public:
     /// round: 25 is 1): the sky's sun or moon, colours and stars, and the
     /// level's sun, ambient light, fog and clouds are those of that time from
     /// the next frame. How fast time goes by is the game's: call it as often as
-    /// it should change. Lit per vertex, the light baked into static objects
-    /// stays as it was baked; the sky, the fog, moving objects and what isn't
-    /// baked follow. False if the level has no Sky, or `hours` isn't a number.
+    /// it should change. The light baked into static objects (per vertex, and
+    /// per pixel in their lightmaps) stays as it was baked; the sky, the fog,
+    /// moving objects and what isn't baked follow. False if the level has no Sky, or `hours` isn't a number.
     /// Unreal: the directional light's SetActorRotation, or the Sun and Sky
     /// actor's Solar Time.
     bool set_time_of_day(float hours) { return api().sky_set_time_of_day(ctx(), hours); }
@@ -2317,8 +2318,8 @@ public:
     /// Properties). Hidden, it isn't drawn in any view and stops no light lit per
     /// pixel; if it's a light it gives none, and a panel can't be pressed. All else
     /// goes on: it's solid, rays hit it, physics moves it, its class runs, its
-    /// sounds play, and lit per vertex what's baked stays until the next bake: its
-    /// shadow, and the light a Baked lamp left on the walls.
+    /// sounds play, and what's baked (per vertex, and per pixel in lightmaps) stays
+    /// until the next bake: its shadow, and the light a Baked lamp left on the walls.
     /// What's attached to it is shown or hidden with it, unless `with_attached` is
     /// false: then it stays as it is. False if it's gone. Unreal:
     /// SetActorHiddenInGame, and SetHiddenInGame with bPropagateToChildren.

@@ -94,6 +94,9 @@ pub struct StandaloneRun {
     pub save_folder: Option<PathBuf>,
     /// More for its command line.
     pub more_args: Vec<OsString>,
+    /// The level's lightmaps' file ([`crate::lightmap`]), copied beside the
+    /// level's copy so it reads them as the level opens.
+    pub lightmaps: Option<PathBuf>,
 }
 
 impl StandaloneRun {
@@ -303,6 +306,9 @@ fn launch(run: &StandaloneRun, runs: &Path) -> Result<Running, NotStarted> {
         let name = if run.level.name.trim().is_empty() { "Untitled" } else { &run.level.name };
         let level = folder.join(format!("{}.{LEVEL_EXTENSION}", folder_name(name)));
         run.level.save(&level)?;
+        if let Some(lightmaps) = &run.lightmaps {
+            std::fs::copy(lightmaps, crate::lightmap::lightmap_file(&level)).map_err(|e| format!("{}: {e}", lightmaps.display()))?;
+        }
         if !run.data.is_empty() {
             let text = ron::to_string(&run.data).map_err(|e| e.to_string())?;
             std::fs::write(folder.join(DATA_FILE), text).map_err(|e| format!("its data files: {e}"))?;
@@ -473,7 +479,7 @@ mod tests {
         let project = dir.join("My Game");
         std::fs::create_dir_all(project.join("assets/levels")).unwrap();
         std::fs::write(project.join(PROJECT_FILE), "()").unwrap();
-        StandaloneRun { program, project, level: level("Old Hall"), data: BTreeMap::new(), start_at: None, user_settings: None, save_folder: None, more_args: Vec::new() }
+        StandaloneRun { program, project, level: level("Old Hall"), data: BTreeMap::new(), start_at: None, user_settings: None, save_folder: None, more_args: Vec::new(), lightmaps: None }
     }
 
     fn folders(runs: &Path) -> Vec<PathBuf> {
@@ -547,8 +553,14 @@ mod tests {
         let dir = folder("error");
         let runs = dir.join("runs");
         // This test's own program, which ends with an error at flags it doesn't know.
-        let run = a_run(&dir, std::env::current_exe().unwrap());
-        let mut game = StandaloneGame(State::Running(launch(&run, &runs).unwrap()));
+        let mut run = a_run(&dir, std::env::current_exe().unwrap());
+        // The level's lightmaps go beside its copy.
+        let lightmaps = dir.join("Hall.lightmaps");
+        std::fs::write(&lightmaps, b"baked").unwrap();
+        run.lightmaps = Some(lightmaps);
+        let running = launch(&run, &runs).unwrap();
+        assert_eq!(std::fs::read(running.folder.join("Old Hall.lightmaps")).unwrap(), b"baked");
+        let mut game = StandaloneGame(State::Running(running));
         let StandaloneEvent::Failed { how, log } = next(&mut game) else { panic!("it failed") };
         assert_eq!(how, "ended with an error (exit code 101)");
         assert!(std::fs::read_to_string(&log).unwrap().contains("project"), "what it said");

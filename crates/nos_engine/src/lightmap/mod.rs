@@ -1,0 +1,896 @@
+//! Lightmaps: the light of a level's Baked lights per pixel, baked into a
+//! texture for each static object, for per-pixel lighting (rule 6). Unreal:
+//! Static lights, Build Lighting with Lightmass, and the level's built lighting
+//! data (`MapBuildData`).
+//!
+//! * **Baked** by Build > Bake Lighting while the picture is lit per pixel
+//!   ([`BakeLightmapsRequest`]), in the background as the vertex bake is
+//!   ([`LightmapBuild`]): each object of [`StaticGeometry`] whose material is lit
+//!   gets the direct light of every Baked and Both light of its Light groups, with
+//!   soft shadows ([`baker`]), on its lightmap UVs: its model's own second UV set,
+//!   or ones the engine makes ([`unwrap`]).
+//! * **Kept** in a file beside the level's, `<level>.lightmaps`
+//!   ([`lightmap_file`]), written as a bake ends (or, for a level not yet saved,
+//!   as it's first saved) and read as the level opens, also by a game. Unreal:
+//!   `<Map>_BuiltData`. An object knows its lightmap by where it is and its
+//!   model's shape: one moved since, or whose model changed, has none until
+//!   the next bake.
+//! * **Shown** only per pixel ([`show_lightmaps`]): such an object shows a copy of
+//!   its mesh with its place on the lightmaps as second UVs, every material has the
+//!   lightmaps ([`NosMaterial::lightmaps`]), and the per-pixel shader leaves out the Baked lights' real-time
+//!   light on it, and the diffuse part of Both lights' (their shiny spots stay),
+//!   taking the lightmap's light instead (`nos_vertex_lit.wgsl`). What has no
+//!   lightmap (moving things) is lit by them in real time as before. Lit per
+//!   vertex nothing of it is used, and nothing changes: the vertex colours bake
+//!   ([`crate::bake`]) lights it.
+//!
+//! The level's sun and ambient light aren't baked into lightmaps: time of day
+//! moves them.
+
+mod baker;
+mod unwrap;
+
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    math::Affine3A,
+    platform::collections::HashMap,
+    prelude::*,
+    image::ImageSamplerDescriptor,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+};
+
+pub use baker::SurfaceKey;
+use baker::PixelLamp;
+use baker::{bake_lightmaps, LightmapInput, LightmapOutput, Page, Placed};
+pub use unwrap::{LEAST_RESOLUTION, MOST_RESOLUTION};
+
+use crate::{
+    bake::{bake_vertex_lighting, BakeEnd, BakeJob, BakeProgress, BakeSettings, StaticGeometry, StaticScene},
+    level::{CurrentLevel, LEVEL_EXTENSION},
+    look::LooksApplied,
+    render::{lighting, lighting::ActiveLightingMethod, NosMaterial, NosPointLight, OnLightmap},
+};
+
+/// The ending of a level's lightmaps file, beside its own ([`lightmap_file`]).
+pub const LIGHTMAPS_EXTENSION: &str = "lightmaps";
+
+pub struct LightmapPlugin;
+
+impl Plugin for LightmapPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_event::<BakeLightmapsRequest>()
+            .init_resource::<LevelLightmaps>()
+            .init_resource::<LightmapBuild>()
+            .init_resource::<LightmapReport>()
+            .init_resource::<BakeSettings>()
+            .init_resource::<CurrentLevel>()
+            // After a changed look has made its mesh, which is what's lightmapped.
+            .add_systems(
+                Update,
+                (follow_level, bake_when_asked, show_lightmaps, give_materials_lightmaps).chain().after(LooksApplied).before(bake_vertex_lighting),
+            );
+    }
+}
+
+/// Send this to bake the level's lightmaps (Build > Bake Lighting, lit per pixel).
+#[derive(Event, Default, Clone, Copy)]
+pub struct BakeLightmapsRequest;
+
+/// What the last lightmap bake did, for whoever says so.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct LightmapReport {
+    /// Objects given a lightmap.
+    pub objects: usize,
+    /// Their texels that show part of them.
+    pub texels: usize,
+    /// Textures they're packed on.
+    pub pages: usize,
+    pub millis: f32,
+}
+
+/// The lightmap bake running, as [`crate::bake::LightingBuild`] is the vertex bake's.
+#[derive(Resource, Default)]
+pub struct LightmapBuild {
+    /// With the level it's for ([`CurrentLevel::generation`]).
+    job: Option<(BakeJob<LightmapOutput>, u32)>,
+    /// How many bakes failed (the lightmaps stayed as they were).
+    pub failures: u32,
+}
+
+impl LightmapBuild {
+    /// Whether lightmaps are being baked now.
+    pub fn is_running(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// How far the running bake is, from 0 to 1.
+    pub fn progress(&self) -> Option<f32> {
+        self.job.as_ref().map(|(job, _)| job.progress.fraction())
+    }
+
+    /// How long the running bake has taken so far.
+    pub fn running_for(&self) -> Option<Duration> {
+        self.job.as_ref().map(|(job, _)| job.started.elapsed())
+    }
+}
+
+/// The open level's lightmaps: baked, or read from its file.
+#[derive(Resource, Default)]
+pub struct LevelLightmaps {
+    pages: Vec<Page>,
+    /// All of them as one texture, a page in each layer, each layer as big as the
+    /// biggest page (`side` across).
+    texture: Option<Handle<Image>>,
+    side: u32,
+    placed: HashMap<SurfaceKey, Placed>,
+    /// The keys of `placed` by their shape, to find one a little off.
+    by_shape: HashMap<u64, Vec<SurfaceKey>>,
+    /// The file is there but not read yet: lit per vertex they aren't needed.
+    unread: bool,
+    /// The level they're for ([`CurrentLevel::generation`]).
+    generation: u32,
+    /// The file they're in, once written or read.
+    file: Option<PathBuf>,
+    /// Goes up each time they change, so what shows them shows the new.
+    version: u32,
+    /// The level's saves seen ([`CurrentLevel::saves`]).
+    saves: u32,
+}
+
+impl LevelLightmaps {
+    /// How many objects have a lightmap.
+    pub fn objects(&self) -> usize {
+        self.placed.len()
+    }
+
+    /// The file they're kept in, if they are.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Bytes of texture they take.
+    pub fn bytes(&self) -> usize {
+        (self.side * self.side * 4) as usize * self.pages.len()
+    }
+
+    fn replace(&mut self, pages: Vec<Page>, placed: Vec<(SurfaceKey, Placed)>, images: &mut Assets<Image>) {
+        self.side = pages.iter().map(|page| page.side).max().unwrap_or(0);
+        self.texture = (!pages.is_empty()).then(|| images.add(image_of(&pages, self.side)));
+        self.pages = pages;
+        self.placed = placed.into_iter().collect();
+        self.by_shape = default();
+        let mut keys: Vec<SurfaceKey> = self.placed.keys().copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            self.by_shape.entry(key.shape).or_default().push(key);
+        }
+        self.unread = false;
+        self.version += 1;
+    }
+
+    /// The lightmap of an object showing `mesh` where `affine` puts it, and the key
+    /// it was baked with: baked just there, or the nearest baked within [`NEAR`] of
+    /// it (a rotation written to a level and read back, or typed in, needn't come
+    /// out the same to the last bit).
+    fn place_of(&self, mesh: &Mesh, affine: &Affine3A) -> Option<(SurfaceKey, Placed)> {
+        let key = SurfaceKey::of(mesh, affine);
+        if let Some(place) = self.placed.get(&key) {
+            return Some((key, *place));
+        }
+        let at = affine.to_cols_array();
+        let off = |key: &SurfaceKey| key.at.iter().zip(at).map(|(bits, now)| (f32::from_bits(*bits) - now).abs()).fold(0.0, f32::max);
+        let (_, nearest) = self.by_shape.get(&key.shape)?.iter().map(|key| (off(key), key)).filter(|(off, _)| *off <= NEAR).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some((*nearest, *self.placed.get(nearest)?))
+    }
+
+    fn clear(&mut self) {
+        if !self.placed.is_empty() || !self.pages.is_empty() {
+            (self.pages, self.placed, self.by_shape, self.texture, self.side) = (Vec::new(), default(), default(), None, 0);
+            self.version += 1;
+        }
+        (self.file, self.unread) = (None, false);
+    }
+}
+
+/// How far (in metres, or of a turn's matrix) an object may be from where it was
+/// baked and still be shown its lightmap: far less than a texel.
+const NEAR: f32 = 1e-4;
+
+/// The most pages a level's lightmaps may take: a bake that needs more fails, a
+/// file with more isn't read.
+const MOST_PAGES: usize = 64;
+
+/// The pages of lightmaps as one texture, a page in each layer `side` across (a
+/// smaller page in its top left): filtered smoothly, whatever the project's
+/// textures are (their sharp pixels are a look; a lightmap's aren't).
+fn image_of(pages: &[Page], side: u32) -> Image {
+    let size = Extent3d { width: side, height: side, depth_or_array_layers: pages.len() as u32 };
+    let mut texels = vec![0u32; (side * side) as usize * pages.len()];
+    for (layer, page) in pages.iter().enumerate() {
+        let start = layer * (side * side) as usize;
+        for (y, row) in page.texels.chunks_exact(page.side as usize).enumerate() {
+            let at = start + y * side as usize;
+            texels[at..at + row.len()].copy_from_slice(row);
+        }
+    }
+    let bytes = texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+    let mut image = Image::new(size, TextureDimension::D2, bytes, TextureFormat::Rgb9e5Ufloat, RenderAssetUsages::RENDER_WORLD);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    // An array even with one page, as the shader reads it.
+    image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    image
+}
+
+/// The file a level's lightmaps are kept in: beside its own, `Hall.level.ron`'s
+/// in `Hall.lightmaps`.
+pub fn lightmap_file(level: &Path) -> PathBuf {
+    let name = level.file_name().and_then(|n| n.to_str()).unwrap_or("Level");
+    let stem = name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name);
+    level.with_file_name(format!("{stem}.{LIGHTMAPS_EXTENSION}"))
+}
+
+/// An object showing its lightmap: the mesh it had, the copy of it it shows (with
+/// its place on the lightmaps as second UVs), and the lightmaps' version it shows.
+#[derive(Component, Clone, Debug)]
+pub(crate) struct Lightmapped {
+    original: Handle<Mesh>,
+    shown: AssetId<Mesh>,
+    version: u32,
+}
+
+impl Lightmapped {
+    /// The mesh an object showing `shown` is baked and known by: the one it had
+    /// before showing its lightmap, else `shown` itself (something else gave it
+    /// another since).
+    pub(crate) fn original_of(&self, shown: &Handle<Mesh>) -> Handle<Mesh> {
+        if self.shows(shown) { self.original.clone() } else { shown.clone() }
+    }
+
+    /// Whether the object still shows the mesh it was given for its lightmap.
+    pub(crate) fn shows(&self, shown: &Handle<Mesh>) -> bool {
+        self.shown == shown.id()
+    }
+
+    /// As it is, but having had `mesh` (the vertex bake's light put on it meanwhile).
+    pub(crate) fn having(self, mesh: Handle<Mesh>) -> Self {
+        Self { original: mesh, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(original: Handle<Mesh>, shown: AssetId<Mesh>) -> Self {
+        Self { original, shown, version: 0 }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn had(&self) -> &Handle<Mesh> {
+        &self.original
+    }
+
+    fn original(lightmapped: Option<&Self>, shown: &Handle<Mesh>) -> Handle<Mesh> {
+        lightmapped.map_or_else(|| shown.clone(), |l| l.original_of(shown))
+    }
+}
+
+/// Drops the lightmaps of a level that's gone and reads those of one that opens
+/// (once it's lit per pixel: lit per vertex they'd take memory for nothing);
+/// writes them beside a level saved where they aren't yet.
+fn follow_level(
+    current: Res<CurrentLevel>,
+    method: Option<Res<ActiveLightingMethod>>,
+    mut lightmaps: ResMut<LevelLightmaps>,
+    mut images: ResMut<Assets<Image>>,
+    mut build: ResMut<LightmapBuild>,
+) {
+    if current.is_changed() && current.generation != lightmaps.generation {
+        lightmaps.clear();
+        lightmaps.generation = current.generation;
+        lightmaps.saves = current.saves;
+        if build.job.as_ref().is_some_and(|(_, of)| *of != current.generation) {
+            build.job = None;
+        }
+        // Read when they're shown (below).
+        if let Some(file) = current.path.as_deref().map(lightmap_file).filter(|file| file.exists()) {
+            (lightmaps.file, lightmaps.unread) = (Some(file), true);
+        }
+    } else if current.is_changed() && std::mem::replace(&mut lightmaps.saves, current.saves) != current.saves {
+        if let Some(file) = current.path.as_deref().map(lightmap_file).filter(|file| lightmaps.file.as_ref() != Some(file)) {
+            // Saved somewhere else: they go there too.
+            if lightmaps.unread {
+                read_lightmaps(&mut lightmaps, &mut images);
+            }
+            if !lightmaps.placed.is_empty() {
+                write_lightmaps(&mut lightmaps, file);
+            }
+        }
+    }
+    if lightmaps.unread && lighting::per_pixel(method) {
+        read_lightmaps(&mut lightmaps, &mut images);
+    }
+}
+
+/// Reads the level's lightmaps from their file.
+fn read_lightmaps(lightmaps: &mut LevelLightmaps, images: &mut Assets<Image>) {
+    lightmaps.unread = false;
+    let Some(file) = lightmaps.file.clone() else { return };
+    match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| from_bytes(&bytes)) {
+        Ok((pages, placed)) => lightmaps.replace(pages, placed, images),
+        Err(why) => {
+            warn!("{}: lightmaps not read ({why}): the Baked lights light it in real time until baked again", file.display());
+            lightmaps.file = None;
+        }
+    }
+}
+
+fn write_lightmaps(lightmaps: &mut LevelLightmaps, file: PathBuf) {
+    let pages: Vec<&Page> = lightmaps.pages.iter().collect();
+    let mut placed: Vec<(&SurfaceKey, &Placed)> = lightmaps.placed.iter().collect();
+    placed.sort_by_key(|(key, _)| **key);
+    match write_safely(&file, &to_bytes(&pages, &placed)) {
+        Ok(()) => {
+            info!("Wrote the lightmaps to {}", file.display());
+            lightmaps.file = Some(file);
+        }
+        Err(why) => error!("The lightmaps weren't written: {why}"),
+    }
+}
+
+/// Writes `bytes` next to `path` first, so a crash halfway leaves the old file.
+fn write_safely(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
+    std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&new);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Starts a lightmap bake when one is asked for (dropping one still running), and
+/// keeps its lightmaps when it's done, written beside the level if it has a file.
+#[allow(clippy::too_many_arguments)]
+fn bake_when_asked(
+    mut requests: EventReader<BakeLightmapsRequest>,
+    scene: StaticScene,
+    lightmapped: Query<&Lightmapped>,
+    lights: Query<(&NosPointLight, &GlobalTransform)>,
+    settings: Res<BakeSettings>,
+    current: Res<CurrentLevel>,
+    mut build: ResMut<LightmapBuild>,
+    mut commands: Commands,
+) {
+    let mut ended = None;
+    if !requests.is_empty() {
+        requests.clear();
+        let (surfaces, shading) = scene.take(|entity, shown| Lightmapped::original(lightmapped.get(entity).ok(), shown));
+        let lamps = lights.iter().filter_map(|(light, at)| PixelLamp::new(light, at, &settings)).collect();
+        let input = LightmapInput { surfaces, shading, lamps, settings: settings.clone() };
+        // The newest wins.
+        build.job = None;
+        if settings.in_background {
+            // Counted once its texels are known.
+            build.job = Some((BakeJob::run(1, move |progress| bake_lightmaps(input, progress)), current.generation));
+        } else {
+            let (started, progress) = (Instant::now(), BakeProgress::new(0));
+            ended = Some((BakeEnd::Baked(bake_lightmaps(input, &progress).expect("not dropped")), started));
+        }
+    }
+    let ended = ended.or_else(|| build.job.as_ref().and_then(|(job, _)| Some((job.take_end()?, job.started))));
+    let Some((end, started)) = ended else { return };
+    build.job = None;
+    let BakeEnd::Baked(output) = end else {
+        build.failures += 1;
+        error!("Baking the lightmaps failed: they're as they were");
+        return;
+    };
+    if output.pages.len() > MOST_PAGES {
+        build.failures += 1;
+        error!(
+            "The lightmaps would need {} textures, more than {MOST_PAGES}: they're as they were. Give them fewer texels a metre",
+            output.pages.len()
+        );
+        return;
+    }
+    let report = LightmapReport { objects: output.placed.len(), texels: output.texels, pages: output.pages.len(), millis: started.elapsed().as_secs_f32() * 1000.0 };
+    info!(
+        "Baked lightmaps: {} objects, {} texels on {} textures in {:.1} ms",
+        report.objects, report.texels, report.pages, report.millis
+    );
+    debug!("Baked lightmaps' fingerprint: {:016x}", output.fingerprint);
+    let file = current.path.as_deref().map(lightmap_file);
+    commands.queue(move |world: &mut World| {
+        *world.resource_mut::<LightmapReport>() = report;
+        world.resource_scope(|world, mut lightmaps: Mut<LevelLightmaps>| {
+            lightmaps.replace(output.pages, output.placed, &mut world.resource_mut::<Assets<Image>>());
+            lightmaps.file = None;
+            if let Some(file) = file {
+                write_lightmaps(&mut lightmaps, file);
+            }
+        });
+    });
+}
+
+/// Lit per pixel, gives each static object that has a lightmap a copy of its mesh
+/// whose second UVs are where on its page it is, with its page ([`OnLightmap`]),
+/// and puts back the mesh it had on one that no longer has (moved, made movable, a
+/// model changed, the lightmaps gone) or when lit per vertex. Bevy's own
+/// `Lightmap` isn't used: Bevy 0.16 loses count of its lightmaps as objects that
+/// had one go, and then stops.
+#[allow(clippy::type_complexity)]
+pub(crate) fn show_lightmaps(
+    mut commands: Commands,
+    lightmaps: Res<LevelLightmaps>,
+    method: Option<Res<ActiveLightingMethod>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut objects: ParamSet<(
+        Query<(Entity, &mut Mesh3d, &GlobalTransform, Option<&Lightmapped>, Option<&OnLightmap>, Has<StaticGeometry>)>,
+        Query<Entity, (With<StaticGeometry>, Or<(Changed<GlobalTransform>, Changed<Mesh3d>, Added<StaticGeometry>)>)>,
+    )>,
+    shown: Query<(Entity, &Lightmapped)>,
+    mut no_longer_static: RemovedComponents<StaticGeometry>,
+    (mut seen, mut told): (Local<(bool, u32)>, Local<usize>),
+) {
+    let per_pixel = lighting::per_pixel(method);
+    let wanted = per_pixel && !lightmaps.placed.is_empty();
+    // How many show theirs (as of last frame), said as it changes: one that
+    // doesn't falls back to real-time light, which looks about the same.
+    let showing = if wanted { shown.iter().count() } else { 0 };
+    if std::mem::replace(&mut *told, showing) != showing && wanted {
+        info!("Lightmaps shown on {showing} of the {} objects baked", lightmaps.placed.len());
+    }
+    let now = (per_pixel, lightmaps.version);
+    let mut todo: Vec<Entity> = if std::mem::replace(&mut *seen, now) != now {
+        objects.p0().iter().filter(|(_, _, _, lightmapped, _, is_static)| *is_static || lightmapped.is_some()).map(|(e, ..)| e).collect()
+    } else {
+        let waiting = shown.iter().filter(|(_, l)| l.version != lightmaps.version).map(|(e, _)| e);
+        objects.p1().iter().chain(no_longer_static.read()).chain(waiting).collect()
+    };
+    todo.sort_unstable();
+    todo.dedup();
+    let side = lightmaps.side as f32;
+    let mut objects = objects.p0();
+    for entity in todo {
+        let Ok((_, mut mesh3d, at, lightmapped, on, is_static)) = objects.get_mut(entity) else { continue };
+        if lightmapped.is_some_and(|l| l.shows(&mesh3d.0) && l.version == lightmaps.version) && on.is_some() {
+            // As it is, unless it moved or was made movable.
+            let affine = at.affine();
+            let original = Lightmapped::original(lightmapped, &mesh3d.0);
+            let still = wanted && is_static && meshes.get(&original).is_some_and(|mesh| lightmaps.place_of(mesh, &affine).is_some());
+            if still {
+                continue;
+            }
+        }
+        let original = Lightmapped::original(lightmapped, &mesh3d.0);
+        let affine = at.affine();
+        let found = (wanted && is_static)
+            .then(|| meshes.get(&original).and_then(|mesh| lightmaps.place_of(mesh, &affine)))
+            .flatten()
+            .filter(|(_, place)| place.page <= u32::from(u8::MAX) && (place.page as usize) < lightmaps.pages.len());
+        let place = found.map(|(_, place)| place);
+        let shown_mesh = found.and_then(|(baked_as, place)| {
+            // Its UVs as they were made for it, at the scale it was baked at.
+            let scale = baked_as.affine().to_scale_rotation_translation().0;
+            let mesh = meshes.get(&original)?;
+            let unwrapped = unwrap::unwrap_again(mesh, scale, place.resolution, place.texels_per_metre)?;
+            let mut copy = mesh.clone();
+            copy.duplicate_vertices();
+            if copy.count_vertices() != unwrapped.corners.len() {
+                return None; // corners of no triangle
+            }
+            // Where on the page, which is `side` across (a smaller one in its corner).
+            let corner = place.corner.as_vec2();
+            let on_page = unwrapped.corners.iter().map(|uv| ((corner + *uv * place.resolution as f32) / side).to_array());
+            copy.insert_attribute(Mesh::ATTRIBUTE_UV_1, on_page.collect::<Vec<_>>());
+            Some(meshes.add(copy))
+        });
+        let (Some(place), Some(shown_mesh)) = (place, shown_mesh) else {
+            if lightmapped.is_some() {
+                mesh3d.0 = original;
+                commands.entity(entity).remove::<(Lightmapped, OnLightmap)>();
+            }
+            continue;
+        };
+        mesh3d.0 = shown_mesh.clone();
+        let lightmapped = Lightmapped { original, shown: shown_mesh.id(), version: lightmaps.version };
+        commands.entity(entity).insert((lightmapped, OnLightmap(place.page as u8)));
+    }
+}
+
+/// Gives every material the level's lightmaps while they're shown (lit per pixel),
+/// none otherwise.
+fn give_materials_lightmaps(lightmaps: Res<LevelLightmaps>, method: Option<Res<ActiveLightingMethod>>, mut materials: ResMut<Assets<NosMaterial>>) {
+    let wanted = lightmaps.texture.clone().filter(|_| lighting::per_pixel(method));
+    let stale: Vec<AssetId<NosMaterial>> = materials.iter().filter(|(_, m)| m.lightmaps != wanted).map(|(id, _)| id).collect();
+    for id in stale {
+        if let Some(material) = materials.get_mut(id) {
+            material.lightmaps = wanted.clone();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The file
+// ---------------------------------------------------------------------------
+
+const MAGIC: &[u8; 8] = b"NOSLMAPS";
+const FILE_VERSION: u32 = 1;
+
+/// A level's lightmaps as their file has them: little-endian, the pages (side,
+/// then their texels), then where each object's is.
+fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)]) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
+    let put = |value: u32, bytes: &mut Vec<u8>| bytes.extend(value.to_le_bytes());
+    put(FILE_VERSION, &mut bytes);
+    put(pages.len() as u32, &mut bytes);
+    for page in pages {
+        put(page.side, &mut bytes);
+        for texel in &page.texels {
+            put(*texel, &mut bytes);
+        }
+    }
+    put(placed.len() as u32, &mut bytes);
+    for (key, at) in placed {
+        for bits in key.at {
+            put(bits, &mut bytes);
+        }
+        bytes.extend(key.shape.to_le_bytes());
+        for value in [at.page, at.corner.x, at.corner.y, at.resolution, at.texels_per_metre.to_bits()] {
+            put(value, &mut bytes);
+        }
+    }
+    bytes
+}
+
+/// [`to_bytes`] read back, every number checked: a file that isn't one, or that
+/// says anything it can't, is refused whole.
+fn from_bytes(bytes: &[u8]) -> Result<(Vec<Page>, Vec<(SurfaceKey, Placed)>), String> {
+    let mut at = 0usize;
+    let mut take = |count: usize| -> Result<&[u8], String> {
+        let slice = bytes.get(at..at.checked_add(count).ok_or("too long")?).ok_or("it ends too soon")?;
+        at += count;
+        Ok(slice)
+    };
+    if take(8)? != MAGIC {
+        return Err("not a lightmaps file".into());
+    }
+    let mut number = || -> Result<u32, String> { Ok(u32::from_le_bytes(take(4)?.try_into().expect("four"))) };
+    let version = number()?;
+    if version != FILE_VERSION {
+        return Err(format!("made by another version of the engine ({version})"));
+    }
+    let count = number()?;
+    if count as usize > MOST_PAGES {
+        return Err(format!("{count} pages"));
+    }
+    let mut pages = Vec::new();
+    for _ in 0..count {
+        let side = number()?;
+        if !(1..=baker::MOST_PAGE).contains(&side) {
+            return Err(format!("a page {side} across"));
+        }
+        let texels = (0..side * side).map(|_| number()).collect::<Result<Vec<u32>, String>>()?;
+        pages.push(Page { side, texels });
+    }
+    let count = number()?;
+    let mut placed = Vec::new();
+    for _ in 0..count {
+        let mut key = SurfaceKey { at: [0; 12], shape: 0 };
+        for bits in &mut key.at {
+            *bits = number()?;
+        }
+        key.shape = u64::from(number()?) | u64::from(number()?) << 32;
+        let [page, x, y, resolution, per_metre] = [number()?, number()?, number()?, number()?, number()?];
+        let place = Placed { page, corner: UVec2::new(x, y), resolution, texels_per_metre: f32::from_bits(per_metre) };
+        let fits = pages.get(page as usize).is_some_and(|p| x.checked_add(resolution).is_some_and(|e| e <= p.side) && y.checked_add(resolution).is_some_and(|e| e <= p.side));
+        if !fits || !(LEAST_RESOLUTION..=MOST_RESOLUTION).contains(&resolution) || !place.texels_per_metre.is_finite() || place.texels_per_metre < 0.0 {
+            return Err("an object's lightmap off its page".into());
+        }
+        placed.push((key, place));
+    }
+    Ok((pages, placed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::{lighting::LightingMethod, LightMobility};
+    use bevy::render::mesh::VertexAttributeValues;
+
+    #[test]
+    fn a_levels_lightmaps_are_beside_it() {
+        assert_eq!(lightmap_file(Path::new("assets/levels/Hall.level.ron")), PathBuf::from("assets/levels/Hall.lightmaps"));
+        assert_eq!(lightmap_file(Path::new("x/Odd.ron")), PathBuf::from("x/Odd.ron.lightmaps"));
+    }
+
+    fn some_lightmaps() -> (Vec<Page>, Vec<(SurfaceKey, Placed)>) {
+        let pages = vec![Page { side: 16, texels: (0..256).collect() }];
+        let key = SurfaceKey { at: [7; 12], shape: 0x1234_5678_9abc_def0 };
+        let placed = Placed { page: 0, corner: UVec2::new(8, 0), resolution: 8, texels_per_metre: 12.5 };
+        (pages, vec![(key, placed)])
+    }
+
+    #[test]
+    fn lightmaps_are_read_back_as_written_and_a_bad_file_is_refused() {
+        let (pages, placed) = some_lightmaps();
+        let bytes = to_bytes(&pages.iter().collect::<Vec<_>>(), &placed.iter().map(|(k, p)| (k, p)).collect::<Vec<_>>());
+        assert_eq!(from_bytes(&bytes), Ok((pages, placed)));
+        assert!(from_bytes(&bytes[..bytes.len() - 1]).is_err(), "cut short");
+        assert!(from_bytes(b"NOSLMAPX").is_err());
+        let mut off = bytes.clone();
+        let corner = off.len() - 16;
+        off[corner..corner + 4].copy_from_slice(&12u32.to_le_bytes());
+        assert_eq!(from_bytes(&off), Err("an object's lightmap off its page".into()));
+        let mut later = bytes;
+        later[8] = 9;
+        assert!(from_bytes(&later).unwrap_err().contains("another version"));
+    }
+
+    /// The lightmaps on their own, baked as a game does (in the frame), in a level
+    /// saved to `file` (none: not saved).
+    fn lightmap_app(method: LightingMethod, file: Option<PathBuf>) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<NosMaterial>()
+            .init_asset::<Image>()
+            .insert_resource(ActiveLightingMethod(method))
+            .insert_resource(CurrentLevel { path: file, generation: 1, ..default() })
+            .add_plugins(LightmapPlugin);
+        app
+    }
+
+    /// A floor 4 m across lit by a Baked light, and a box on it.
+    fn lit_floor(app: &mut App) -> (Entity, Entity) {
+        let world = app.world_mut();
+        let floor = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().size(4.0, 4.0));
+        let floor = world.spawn((StaticGeometry, Mesh3d(floor), GlobalTransform::IDENTITY)).id();
+        let mut own = Cuboid::from_size(Vec3::splat(0.5)).mesh().build();
+        own.insert_attribute(Mesh::ATTRIBUTE_UV_1, unwrap::tests::good_own_uvs(&own));
+        let cube = world.resource_mut::<Assets<Mesh>>().add(own);
+        let cube = world.spawn((StaticGeometry, Mesh3d(cube), GlobalTransform::from_xyz(0.0, 0.25, 0.0))).id();
+        world.spawn((NosPointLight { mode: LightMobility::Baked, ..default() }, GlobalTransform::from_xyz(0.0, 2.0, 1.0)));
+        (floor, cube)
+    }
+
+    #[test]
+    fn pages_are_the_layers_of_one_texture_a_smaller_in_its_corner() {
+        let pages = [Page { side: 4, texels: (0..16).collect() }, Page { side: 2, texels: vec![7, 8, 9, 10] }];
+        let image = image_of(&pages, 4);
+        assert_eq!(image.texture_descriptor.size, Extent3d { width: 4, height: 4, depth_or_array_layers: 2 });
+        let texels: Vec<u32> = image.data.as_ref().unwrap().chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(texels[..16], (0..16).collect::<Vec<_>>()[..]);
+        assert_eq!(texels[16..24], [7, 8, 0, 0, 9, 10, 0, 0]);
+        assert!(texels[24..].iter().all(|t| *t == 0));
+    }
+
+    /// The page an object shows its lightmap from, and where on it (its second UVs' bounds).
+    fn shows(app: &App, entity: Entity) -> Option<(u8, Rect)> {
+        let on = app.world().get::<OnLightmap>(entity)?;
+        let mesh = app.world().resource::<Assets<Mesh>>().get(&app.world().get::<Mesh3d>(entity)?.0)?;
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
+        let rect = uvs.iter().fold(Rect { min: Vec2::MAX, max: Vec2::MIN }, |rect, uv| rect.union_point(Vec2::from(*uv)));
+        Some((on.0, rect))
+    }
+
+    #[test]
+    fn baked_lightmaps_are_shown_only_per_pixel_and_on_what_stayed_where_it_was() {
+        let mut app = lightmap_app(LightingMethod::PerPixel, None);
+        let (floor, cube) = lit_floor(&mut app);
+        let material = app.world_mut().resource_mut::<Assets<NosMaterial>>().add(NosMaterial::default());
+        let floor_mesh = app.world().get::<Mesh3d>(floor).unwrap().0.clone();
+        let cube_mesh = app.world().get::<Mesh3d>(cube).unwrap().0.clone();
+        app.update();
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        assert_eq!(app.world().resource::<LightmapReport>().objects, 2);
+        assert_eq!(app.world().resource::<LevelLightmaps>().objects(), 2);
+        app.update();
+        // Each on a copy of its mesh, with its place on the page as second UVs (the
+        // box's from its own).
+        let ((floor_page, floor_rect), (cube_page, cube_rect)) = (shows(&app, floor).unwrap(), shows(&app, cube).unwrap());
+        assert_eq!((floor_page, cube_page), (0, 0));
+        assert!(floor_rect.min.cmpge(Vec2::ZERO).all() && floor_rect.max.cmple(Vec2::ONE).all());
+        assert!(floor_rect.intersect(cube_rect).is_empty(), "{floor_rect:?} {cube_rect:?}");
+        assert!(app.world().get::<Mesh3d>(floor).unwrap().0 != floor_mesh && app.world().get::<Mesh3d>(cube).unwrap().0 != cube_mesh);
+        // Every material has the lightmaps: a page in each layer of one texture.
+        let texture = app.world().resource::<Assets<NosMaterial>>().get(&material).unwrap().lightmaps.clone().unwrap();
+        let image = app.world().resource::<Assets<Image>>().get(&texture).unwrap();
+        assert_eq!(image.texture_view_descriptor.as_ref().and_then(|d| d.dimension), Some(TextureViewDimension::D2Array));
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
+        // Its mesh set once as it got its lightmap, not again each frame.
+        let changed = |app: &App| app.world().entity(cube).get_ref::<Mesh3d>().unwrap().last_changed();
+        let settled = changed(&app);
+        app.update();
+        app.update();
+        assert_eq!(changed(&app), settled);
+
+        // Lit per vertex: nothing of it.
+        app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerVertex;
+        app.update();
+        assert_eq!((shows(&app, floor), shows(&app, cube)), (None, None));
+        assert_eq!(app.world().get::<Mesh3d>(floor).unwrap().0, floor_mesh, "the mesh it had");
+        assert_eq!(app.world().resource::<Assets<NosMaterial>>().get(&material).unwrap().lightmaps, None);
+        app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerPixel;
+        app.update();
+        assert_eq!(shows(&app, floor), Some((0, floor_rect)));
+
+        // Moved: it's no longer what was baked.
+        app.world_mut().entity_mut(cube).insert(GlobalTransform::from_xyz(1.0, 0.25, 0.0));
+        app.update();
+        assert_eq!(shows(&app, cube), None);
+        assert_eq!(app.world().get::<Mesh3d>(cube).unwrap().0, cube_mesh);
+        assert!(app.world().get::<Lightmapped>(cube).is_none());
+        app.world_mut().entity_mut(floor).remove::<StaticGeometry>();
+        app.update();
+        assert_eq!(shows(&app, floor), None, "made movable");
+        assert_eq!(app.world().get::<Mesh3d>(floor).unwrap().0, floor_mesh);
+    }
+
+    #[test]
+    fn a_turn_typed_in_and_read_back_from_the_level_keeps_its_lightmap() {
+        use crate::level::TransformData;
+        // A turn as Properties makes it, and as the level gives it back: the
+        // same to a hair, not to the bit.
+        let (typed, read) = (0..200)
+            .map(|i| {
+                let typed = Transform::from_xyz(0.5, 0.25, -0.3).with_rotation(Quat::from_euler(EulerRot::YXZ, 0.1 * i as f32, 0.37, 0.05));
+                (typed, Transform::from(&TransformData::from(&typed)))
+            })
+            .find(|(typed, read)| typed.rotation.to_array() != read.rotation.to_array())
+            .expect("one that normalize() changes");
+        let bits = |at: Transform| crate::bake::bits_of(&GlobalTransform::from(at).affine());
+        assert_ne!(bits(typed), bits(read), "not the same to the bit");
+        let dir = std::env::temp_dir().join(format!("nos-lightmaps-turned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = dir.join("Turned.level.ron");
+        let place = |app: &mut App, at: Transform| {
+            let floor = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::from_size(Vec3::new(2.0, 0.1, 1.0)));
+            let object = app.world_mut().spawn((StaticGeometry, Mesh3d(floor), GlobalTransform::from(at))).id();
+            app.world_mut().spawn((NosPointLight { mode: LightMobility::Baked, ..default() }, GlobalTransform::from_xyz(0.0, 2.0, 0.0)));
+            object
+        };
+        let mut app = lightmap_app(LightingMethod::PerPixel, Some(level.clone()));
+        place(&mut app, typed);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        assert!(lightmap_file(&level).exists());
+
+        let mut again = lightmap_app(LightingMethod::PerPixel, Some(level));
+        let object = place(&mut again, read);
+        again.update();
+        again.update();
+        assert!(shows(&again, object).is_some(), "still its lightmap");
+        // Moved a little more than a hair: not its any longer.
+        again.world_mut().entity_mut(object).insert(GlobalTransform::from(read.with_translation(read.translation + Vec3::X * 0.01)));
+        again.update();
+        assert!(shows(&again, object).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn they_are_read_only_once_lit_per_pixel() {
+        let dir = std::env::temp_dir().join(format!("nos-lightmaps-later-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = dir.join("Later.level.ron");
+        let mut app = lightmap_app(LightingMethod::PerPixel, Some(level.clone()));
+        lit_floor(&mut app);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        let mut later = lightmap_app(LightingMethod::PerVertex, Some(level.clone()));
+        let (floor, _) = lit_floor(&mut later);
+        later.update();
+        let lightmaps = later.world().resource::<LevelLightmaps>();
+        assert_eq!((lightmaps.objects(), lightmaps.file()), (0, Some(lightmap_file(&level).as_path())), "known, not read");
+        assert!(lightmaps.texture.is_none());
+        later.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerPixel;
+        later.update();
+        later.update();
+        assert_eq!(later.world().resource::<LevelLightmaps>().objects(), 2);
+        assert!(shows(&later, floor).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_bake_is_shown_at_once() {
+        let mut app = lightmap_app(LightingMethod::PerPixel, None);
+        let (floor, _) = lit_floor(&mut app);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.update();
+        let first = app.world().get::<Mesh3d>(floor).unwrap().0.clone();
+        let texture = app.world().resource::<LevelLightmaps>().texture.clone();
+        assert!(shows(&app, floor).is_some());
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.update();
+        assert!(shows(&app, floor).is_some());
+        assert_ne!(app.world().get::<Mesh3d>(floor).unwrap().0, first, "a copy for the new");
+        assert_ne!(app.world().resource::<LevelLightmaps>().texture, texture);
+        // Gone with the object: nothing is kept for it.
+        app.world_mut().despawn(floor);
+        app.update();
+    }
+
+    #[test]
+    fn lightmaps_are_written_beside_the_level_and_read_as_it_opens() {
+        let dir = std::env::temp_dir().join(format!("nos-lightmaps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = dir.join("Hall.level.ron");
+        let file = lightmap_file(&level);
+        let _ = std::fs::remove_file(&file);
+
+        // Not saved yet: kept until it is.
+        let mut app = lightmap_app(LightingMethod::PerPixel, None);
+        let (floor, _) = lit_floor(&mut app);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        assert!(app.world().resource::<LevelLightmaps>().file().is_none());
+        {
+            let mut current = app.world_mut().resource_mut::<CurrentLevel>();
+            (current.path, current.saves) = (Some(level.clone()), 1);
+        }
+        app.update();
+        assert_eq!(app.world().resource::<LevelLightmaps>().file(), Some(file.as_path()));
+        let written = std::fs::read(&file).unwrap();
+
+        // Baked with a file: written at once.
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        assert_eq!(std::fs::read(&file).unwrap(), written, "the same light, the same file");
+        app.update();
+
+        // Opened again (a game, or the editor later): read, and shown.
+        let mut again = lightmap_app(LightingMethod::PerPixel, Some(level.clone()));
+        let (floor_again, _) = lit_floor(&mut again);
+        again.update();
+        again.update();
+        assert_eq!(again.world().resource::<LevelLightmaps>().objects(), 2);
+        let rect = |app: &App, e: Entity| shows(app, e);
+        assert!(rect(&again, floor_again).is_some());
+        assert_eq!(rect(&again, floor_again), rect(&app, floor));
+        // Another level opens: they go.
+        again.world_mut().resource_mut::<CurrentLevel>().generation += 1;
+        again.world_mut().resource_mut::<CurrentLevel>().path = None;
+        again.update();
+        again.update();
+        assert_eq!(again.world().resource::<LevelLightmaps>().objects(), 0);
+        assert!(rect(&again, floor_again).is_none());
+        // A broken file: none, and the level still opens.
+        std::fs::write(&file, b"NOSLMAPS").unwrap();
+        let mut broken = lightmap_app(LightingMethod::PerPixel, Some(level));
+        broken.update();
+        assert_eq!(broken.world().resource::<LevelLightmaps>().objects(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bake_in_the_background_reports_how_far_it_is_and_lands_once() {
+        let mut app = lightmap_app(LightingMethod::PerPixel, None);
+        app.insert_resource(BakeSettings { in_background: true, ..default() });
+        lit_floor(&mut app);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        assert!(app.world().resource::<LightmapBuild>().is_running());
+        let start = Instant::now();
+        while app.world().resource::<LightmapBuild>().is_running() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            let progress = app.world().resource::<LightmapBuild>().progress().unwrap();
+            assert!((0.0..=1.0).contains(&progress));
+            std::thread::sleep(Duration::from_millis(2));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<LevelLightmaps>().objects(), 2);
+        // A bake for a level that's gone never lands.
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.world_mut().resource_mut::<CurrentLevel>().generation += 1;
+        app.update();
+        assert!(!app.world().resource::<LightmapBuild>().is_running());
+        assert_eq!(app.world().resource::<LevelLightmaps>().objects(), 0);
+    }
+}
