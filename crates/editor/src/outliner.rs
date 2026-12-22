@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use bevy::{ecs::system::InMut, prelude::*};
+use bevy::{ecs::system::InMut, pbr::LightProbe, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{level::object_data, prelude::*};
 
@@ -709,7 +709,9 @@ pub fn ui_outliner(
             Has<Children>,
             (Has<HiddenInEditor>, Has<Locked>, Option<&ChildOf>),
         ),
-        (Without<EditorHidden>, Without<Effect>),
+        // Nor the light probes a bake made (as Unreal's volumetric lightmap): not
+        // something to choose.
+        (Without<EditorHidden>, Without<Effect>, Without<LightProbe>),
     >,
     unlisted: Query<(), With<EditorHidden>>,
     names: Query<(Option<&Name>, Has<Children>)>,
@@ -990,7 +992,8 @@ mod tests {
     }
 
     /// While playing, an object game code attached to the player's view is listed,
-    /// though the view (the editor's camera) isn't; one on another object is its part.
+    /// though the view (the editor's camera) isn't, nor the baked light probes; one
+    /// on another object is its part.
     #[test]
     fn an_object_on_the_players_view_is_listed() {
         let mut world = world();
@@ -998,6 +1001,7 @@ mod tests {
         let (torch, box_, lid) = (add(&mut world, "Torch", ""), add(&mut world, "Crate", ""), add(&mut world, "Lid", ""));
         world.entity_mut(torch).insert(ChildOf(view));
         world.entity_mut(lid).insert(ChildOf(box_));
+        world.spawn((Name::new("Light probes (baked)"), LightProbe));
         world.insert_resource(State::new(EngineMode::Playing));
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
@@ -1013,7 +1017,7 @@ mod tests {
         }
         let listed = |name: &str| shown.iter().any(|t| t == name);
         assert!(listed("Torch") && listed("Crate"), "{shown:?}");
-        assert!(!listed("Editor Camera") && !listed("Lid"), "{shown:?}");
+        assert!(!listed("Editor Camera") && !listed("Lid") && !listed("Light probes (baked)"), "{shown:?}");
     }
 
     /// A menu or a name still open as Play started changes nothing in the level,

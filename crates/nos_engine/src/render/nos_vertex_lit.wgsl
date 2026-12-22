@@ -48,6 +48,11 @@
 //   flags, its place on it as its second UVs, VERTEX_UVS_B) has the Baked lights'
 //   light from it: their real-time light is left out, and Both lights' diffuse
 //   light (their shiny spots stay). Baked Lighting shows the lightmap.
+// * Per pixel, with IRRADIANCE_VOLUME (the level's light probes, shown as one of
+//   Bevy's irradiance volumes: `lightmap::show_light_probes`), what has no
+//   lightmap gets the light bounced off the level from the probes, in place of
+//   the share Baked and Both lights give back from the room. Baked Lighting
+//   shows it too.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -82,6 +87,15 @@
 #import bevy_pbr::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler}
 #import nos::volumetric_fog::fog_at
 #import nos::soft_shadows::{soft_point_shadow, soft_spot_shadow}
+#ifdef IRRADIANCE_VOLUME
+#import bevy_pbr::mesh_view_bindings::{light_probes, irradiance_volume_sampler}
+#import bevy_pbr::light_probe::transpose_affine_matrix
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+#import bevy_pbr::mesh_view_bindings::irradiance_volumes as probe_textures
+#else
+#import bevy_pbr::mesh_view_bindings::irradiance_volume as probe_texture
+#endif
+#endif
 #ifdef SCREEN_SPACE_AMBIENT_OCCLUSION
 #import bevy_pbr::mesh_view_bindings::screen_space_ambient_occlusion_texture
 #endif
@@ -836,6 +850,54 @@ fn lightmap_light(in: NosVertexOutput) -> vec3<f32> {
 #endif
 }
 
+// The light probes' light on a surface at this pixel facing `n`, through the
+// view's exposure as `lightmap_light`, to multiply by its colour; its alpha 1
+// where there are probes, 0 where there are none or the surface has a lightmap
+// (which has their light already).
+fn light_probes_light(in: NosVertexOutput, n: vec3<f32>) -> vec4<f32> {
+#ifdef IRRADIANCE_VOLUME
+    if !lightmapped(in) {
+        // The view's own list of volumes, not Bevy's clusters: in Bevy 0.16.1 a
+        // cluster counts its irradiance volumes but lists none of them (only
+        // lights and decals are given an index), so `query_light_probe` reads a
+        // light's index as a volume's. Recheck on upgrading Bevy: go back to
+        // `query_light_probe` once clusters list them.
+        for (var i = 0; i < light_probes.irradiance_volume_count; i = i + 1) {
+            let volume = light_probes.irradiance_volumes[i];
+            let light_from_world = transpose_affine_matrix(volume.light_from_world_transposed);
+            let at = (light_from_world * vec4<f32>(in.world_position, 1.0)).xyz;
+            if all(abs(at) <= vec3<f32>(0.5)) {
+                return vec4<f32>(probe_light(volume.cubemap_index, at, n) * volume.intensity * view.exposure / BAKED_EXPOSURE, 1.0);
+            }
+        }
+    }
+#endif
+    return vec4<f32>(0.0);
+}
+
+#ifdef IRRADIANCE_VOLUME
+// The light in volume `index`'s texture at `at` (inside its unit cube) for a
+// surface facing `n`, as Bevy's `irradiance_volume_light` reads it: a texel
+// row per way, the negative ways in the lower half, blended by how much the
+// surface faces each (Valve's ambient cube).
+fn probe_light(index: i32, at: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let texture = probe_textures[index];
+#else
+    let texture = probe_texture;
+#endif
+    let atlas = vec3<f32>(textureDimensions(texture));
+    let probes = vec3<f32>(textureDimensions(texture) / vec3<u32>(1u, 2u, 3u));
+    let uvw = clamp((at + 0.5) * probes, vec3<f32>(0.5), probes - vec3<f32>(0.5)) / atlas;
+    let lower = select(vec3<f32>(0.0), vec3<f32>(0.5), n < vec3<f32>(0.0));
+    let x = textureSampleLevel(texture, irradiance_volume_sampler, uvw + vec3<f32>(0.0, lower.x, 0.0), 0.0).rgb;
+    let y = textureSampleLevel(texture, irradiance_volume_sampler, uvw + vec3<f32>(0.0, lower.y, 1.0 / 3.0), 0.0).rgb;
+    let z = textureSampleLevel(texture, irradiance_volume_sampler, uvw + vec3<f32>(0.0, lower.z, 2.0 / 3.0), 0.0).rgb;
+    let nn = n * n;
+    return x * nn.x + y * nn.y + z * nn.z;
+}
+#endif
+
 // How much of a light's diffuse light a surface (`on_lightmap`: with a lightmap)
 // takes from it in real time: none of a Baked light's on a surface with a lightmap
 // (it's in the lightmap: -1, left out altogether), none of a Both light's (only its
@@ -958,6 +1020,10 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let view_z = view_depth(in);
     let ranges = lights_near(in);
     let on_lightmap = lightmapped(in);
+    // Where there are light probes, the light Baked and Both lights give back
+    // is in them.
+    let probes = light_probes_light(in, N);
+    let in_probes = probes.a > 0.5;
     var direct = vec3<f32>(0.0);
     var bounced = vec3<f32>(0.0);
     // A tube's parts come one after another: its shadow is read once.
@@ -984,7 +1050,8 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
         }
         let looks = light_looks(light_id);
         direct = direct + shone_point(light_id, &input, looks.y, matte) * lit * even_fade(light_id, in.world_position, looks.x);
-        bounced = bounced + bounced_from(light_id, in.world_position, looks.x) * lit * matte;
+        let back = select(matte, 0.0, in_probes && baked_kind(light_id) != 0u);
+        bounced = bounced + bounced_from(light_id, in.world_position, looks.x) * lit * back;
     }
     shadow_from = NO_SHADOW;
     let end_spot = ranges.first_reflection_probe_index_offset;
@@ -1023,7 +1090,7 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     let indirect = pbr_ambient::ambient_light(world_position, N, V, NdotV, diffuse_color, F0, perceptual_roughness, vec3<f32>(1.0));
     let diffuse = surface * (1.0 - metallic);
     return view.exposure * (direct + indirect * arrives) + diffuse * bounced * arrives * (material.surface.z * 81.0 / 4.0 / 3.14159265) * view.exposure
-        + diffuse_color * lightmap_light(in);
+        + diffuse_color * (lightmap_light(in) + probes.rgb * arrives);
 #endif
 }
 
@@ -1163,6 +1230,11 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
             shaded = complexity_color(lights_here(in));
         } else if mode == DRAW_BAKED_LIGHTING && lightmapped(in) {
             shaded = color.rgb * min(lightmap_light(in), vec3<f32>(2.0));
+        } else if mode == DRAW_BAKED_LIGHTING {
+            let probes = light_probes_light(in, turned(normalize(in.normal)));
+            if probes.a > 0.5 {
+                shaded = color.rgb * min(probes.rgb, vec3<f32>(2.0));
+            }
         }
     }
     fog = distance_fog(in.world_position);

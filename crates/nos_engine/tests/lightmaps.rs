@@ -1,10 +1,12 @@
 //! Lightmaps ([`nos_engine::lightmap`]) drawn for real ([`drawing`]): a wall lit
 //! by a Baked light per pixel looks about as it does in real time once its
-//! lightmap is baked, and its light then comes from the lightmap alone.
+//! lightmap is baked, and its light then comes from the lightmap alone; what
+//! moves gets the light bounced off the level from the light probes baked with
+//! them.
 
 mod drawing;
 
-use bevy::prelude::*;
+use bevy::{prelude::*, render::render_resource::WgpuLimits};
 use drawing::{color_at, no_effects, Drawing};
 use nos_engine::{
     bake::StaticGeometry,
@@ -77,3 +79,50 @@ fn a_baked_light_is_drawn_from_its_lightmap_about_as_in_real_time() {
     view.app.world_mut().send_event(BakeLightmapsRequest);
     view.draw();
 }
+
+/// A box that moves, on a static floor, its front in the dark: the Baked spot
+/// light above and behind it doesn't shine on its front, and a spot gives none
+/// back from the room in real time. Once baked, the light probes give it what
+/// bounces off the floor in front of it. On a weak graphics card: the probes take
+/// no texture more than it allows.
+#[test]
+fn what_moves_gets_the_light_bounced_off_the_level_from_the_light_probes() {
+    let limits = WgpuLimits { max_storage_buffers_per_shader_stage: u32::MAX, ..default() };
+    let mut view = Drawing::with_limits_and((dark(), no_effects()), limits, |app| {
+        app.add_plugins(LightmapPlugin);
+    });
+    let white = NosMaterial::default();
+    for (size, at) in [(Vec3::new(12.0, 0.2, 12.0), Vec3::new(0.0, -1.1, -4.0)), (Vec3::new(12.0, 8.0, 0.2), Vec3::new(0.0, 0.0, -8.0))] {
+        let object = view.solid(size, at, white.clone());
+        view.app.world_mut().entity_mut(object).insert(StaticGeometry);
+    }
+    let moving = view.solid(Vec3::ONE, Vec3::new(0.0, -0.5, -4.0), white);
+    let spot = NosPointLight { color: Color::WHITE, intensity: 2.0, range: 10.0, angle: Some(60.0), mode: LightMobility::Baked, shine: 0.0, ..default() };
+    view.app.world_mut().spawn((spot, Transform::from_xyz(0.0, 1.5, -4.8).looking_to(Vec3::NEG_Y, Vec3::Z)));
+    // Lights on the wall either side, so the box's part of the screen lists
+    // several (it must still find the probes among them).
+    for x in [-4.0, 4.0] {
+        let lamp = NosPointLight { color: Color::WHITE, intensity: 1.0, range: 2.5, mode: LightMobility::Baked, shine: 0.0, ..default() };
+        view.app.world_mut().spawn((lamp, Transform::from_xyz(x, 2.0, -7.0)));
+    }
+    // Its front, a little below the middle of the picture, once drawn with the
+    // probes (Bevy makes their pipelines a frame or two after they're there).
+    let front = |view: &mut Drawing, y: f32| {
+        view.draw();
+        color_at(&view.draw(), 0.5, y).x
+    };
+
+    let live = front(&mut view, 0.62);
+    assert!(live < 0.005, "nothing reaches it yet: {live}");
+    view.app.world_mut().send_event(BakeLightmapsRequest);
+    let baked = front(&mut view, 0.62);
+    assert!(view.app.world().resource::<LevelLightmaps>().light_probes() > 0);
+    assert!(baked > 0.01 && baked < 0.5, "lit by the floor in front of it: {baked}");
+    // Moved, it's lit where it is now: nearer, the floor in front of it is
+    // further from the light, so less.
+    view.app.world_mut().get_mut::<Transform>(moving).unwrap().translation.z = -2.5;
+    let further = front(&mut view, 0.72);
+    eprintln!("its front live {live}, baked {baked}, moved nearer {further}");
+    assert!(further > 0.0 && further < baked, "{further} against {baked}");
+}
+

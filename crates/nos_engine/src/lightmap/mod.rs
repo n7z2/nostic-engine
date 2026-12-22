@@ -19,10 +19,15 @@
 //!   its mesh with its place on the lightmaps as second UVs, every material has the
 //!   lightmaps ([`NosMaterial::lightmaps`]), and the per-pixel shader leaves out the Baked lights' real-time
 //!   light on it, and the diffuse part of Both lights' (their shiny spots stay),
-//!   taking the lightmap's light instead (`nos_vertex_lit.wgsl`). What has no
-//!   lightmap (moving things) is lit by them in real time as before. Lit per
+//!   taking the lightmap's light instead (`nos_vertex_lit.wgsl`). Lit per
 //!   vertex nothing of it is used, and nothing changes: the vertex colours bake
 //!   ([`crate::bake`]) lights it.
+//! * **Light probes** ([`baker::ProbeGrid`], Unreal: Volumetric Lightmap) are
+//!   baked with them, in a grid over the level, and kept in the same file: shown
+//!   per pixel as one of Bevy's irradiance volumes ([`show_light_probes`]), they
+//!   give what has no lightmap (moving things) the light bounced off the level,
+//!   in place of the share a light gives back from the room in real time. The
+//!   lamps' own light stays live on those as before.
 //!
 //! The level's sun and ambient light aren't baked into lightmaps: time of day
 //! moves them.
@@ -37,17 +42,21 @@ use std::{
 
 use bevy::{
     asset::RenderAssetUsages,
+    pbr::{irradiance_volume::IrradianceVolume, LightProbe},
     image::ImageSampler,
     math::Affine3A,
     platform::collections::HashMap,
     prelude::*,
     image::ImageSamplerDescriptor,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+    render::{
+        mesh::Indices,
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+    },
 };
 
 pub use baker::SurfaceKey;
 use baker::PixelLamp;
-use baker::{bake_lightmaps, LightmapInput, LightmapOutput, Page, Placed};
+use baker::{bake_lightmaps, LightmapInput, LightmapOutput, Page, Placed, ProbeGrid};
 pub use unwrap::{LEAST_RESOLUTION, MOST_RESOLUTION};
 
 use crate::{
@@ -73,7 +82,7 @@ impl Plugin for LightmapPlugin {
             // After a changed look has made its mesh, which is what's lightmapped.
             .add_systems(
                 Update,
-                (follow_level, bake_when_asked, show_lightmaps, give_materials_lightmaps).chain().after(LooksApplied).before(bake_vertex_lighting),
+                (follow_level, bake_when_asked, show_lightmaps, give_materials_lightmaps, show_light_probes).chain().after(LooksApplied).before(bake_vertex_lighting),
             );
     }
 }
@@ -131,6 +140,9 @@ pub struct LevelLightmaps {
     placed: HashMap<SurfaceKey, Placed>,
     /// The keys of `placed` by their shape, to find one a little off.
     by_shape: HashMap<u64, Vec<SurfaceKey>>,
+    probes: Option<ProbeGrid>,
+    /// `probes` as Bevy's irradiance volumes have them ([`probe_image`]).
+    probe_texture: Option<Handle<Image>>,
     /// The file is there but not read yet: lit per vertex they aren't needed.
     unread: bool,
     /// The level they're for ([`CurrentLevel::generation`]).
@@ -154,14 +166,21 @@ impl LevelLightmaps {
         self.file.as_deref()
     }
 
-    /// Bytes of texture they take.
-    pub fn bytes(&self) -> usize {
-        (self.side * self.side * 4) as usize * self.pages.len()
+    /// How many light probes were baked with them.
+    pub fn light_probes(&self) -> usize {
+        self.probes.as_ref().map_or(0, |grid| grid.light.len())
     }
 
-    fn replace(&mut self, pages: Vec<Page>, placed: Vec<(SurfaceKey, Placed)>, images: &mut Assets<Image>) {
+    /// Bytes of texture they take, their light probes' too.
+    pub fn bytes(&self) -> usize {
+        (self.side * self.side * 4) as usize * self.pages.len() + self.light_probes() * 6 * 4
+    }
+
+    fn replace(&mut self, pages: Vec<Page>, placed: Vec<(SurfaceKey, Placed)>, probes: Option<ProbeGrid>, images: &mut Assets<Image>) {
         self.side = pages.iter().map(|page| page.side).max().unwrap_or(0);
         self.texture = (!pages.is_empty()).then(|| images.add(image_of(&pages, self.side)));
+        self.probe_texture = probes.as_ref().map(|grid| images.add(probe_image(grid)));
+        self.probes = probes;
         self.pages = pages;
         self.placed = placed.into_iter().collect();
         self.by_shape = default();
@@ -192,6 +211,7 @@ impl LevelLightmaps {
     fn clear(&mut self) {
         if !self.placed.is_empty() || !self.pages.is_empty() {
             (self.pages, self.placed, self.by_shape, self.texture, self.side) = (Vec::new(), default(), default(), None, 0);
+            (self.probes, self.probe_texture) = (None, None);
             self.version += 1;
         }
         (self.file, self.unread) = (None, false);
@@ -225,6 +245,68 @@ fn image_of(pages: &[Page], side: u32) -> Image {
     // An array even with one page, as the shader reads it.
     image.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
     image
+}
+
+/// Light probes as one of Bevy's irradiance volumes has them: a 3D texture as wide
+/// as the grid, twice as high (a probe's light facing each way along y, then the
+/// other) and three times as deep (facing along x, then y, then z), filtered
+/// smoothly. Which half is which is as Bevy's shader reads it
+/// (`irradiance_volume.wgsl`: facing less than 0 in the second).
+fn probe_image(grid: &ProbeGrid) -> Image {
+    let UVec3 { x, y, z } = grid.count;
+    let size = Extent3d { width: x, height: 2 * y, depth_or_array_layers: 3 * z };
+    let mut texels = vec![0u32; (x * y * z * 6) as usize];
+    for (i, light) in grid.light.iter().enumerate() {
+        let (px, py, pz) = (i as u32 % x, i as u32 / x % y, i as u32 / (x * y));
+        for axis in 0..3 {
+            for negative in [false, true] {
+                let (t, p) = (py + if negative { y } else { 0 }, pz + axis * z);
+                texels[(p * x * 2 * y + t * x + px) as usize] = light[axis as usize * 2 + usize::from(negative)];
+            }
+        }
+    }
+    let bytes = texels.iter().flat_map(|t| t.to_le_bytes()).collect();
+    let mut image = Image::new(size, TextureDimension::D3, bytes, TextureFormat::Rgb9e5Ufloat, RenderAssetUsages::RENDER_WORLD);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    image
+}
+
+/// The level's light probes, shown: the grid as one of Bevy's irradiance volumes.
+#[derive(Component)]
+struct ShownLightProbes {
+    version: u32,
+}
+
+/// Lit per pixel, shows the level's light probes, if it has any, as one of Bevy's
+/// irradiance volumes filling their grid (Bevy: `IrradianceVolume`, Unreal:
+/// Volumetric Lightmap), which light what has no lightmap; none otherwise. It
+/// gives no light to what has a lightmap (that's in it) and is as bright as the
+/// lightmaps, so the per-pixel shader takes it as their light
+/// (`nos_vertex_lit.wgsl`).
+fn show_light_probes(
+    mut commands: Commands,
+    lightmaps: Res<LevelLightmaps>,
+    method: Option<Res<ActiveLightingMethod>>,
+    shown: Query<(Entity, &ShownLightProbes)>,
+) {
+    let wanted = lightmaps.probes.as_ref().zip(lightmaps.probe_texture.clone()).filter(|_| lighting::per_pixel(method));
+    let mut have = shown.iter();
+    match (have.next(), wanted) {
+        (Some((_, shown)), Some(_)) if shown.version == lightmaps.version => {}
+        (old, Some((grid, voxels))) => {
+            if let Some((entity, _)) = old {
+                commands.entity(entity).despawn();
+            }
+            let place = Transform::from_translation(grid.corner + grid.size() / 2.0).with_scale(grid.size());
+            let volume = IrradianceVolume { voxels, intensity: 1.0, affects_lightmapped_meshes: false };
+            commands.spawn((Name::new("Light probes (baked)"), ShownLightProbes { version: lightmaps.version }, LightProbe, volume, place));
+        }
+        (Some((entity, _)), None) => commands.entity(entity).despawn(),
+        (None, None) => {}
+    }
+    for (entity, _) in have {
+        commands.entity(entity).despawn();
+    }
 }
 
 /// The file a level's lightmaps are kept in: beside its own, `Hall.level.ron`'s
@@ -319,7 +401,7 @@ fn read_lightmaps(lightmaps: &mut LevelLightmaps, images: &mut Assets<Image>) {
     lightmaps.unread = false;
     let Some(file) = lightmaps.file.clone() else { return };
     match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| from_bytes(&bytes)) {
-        Ok((pages, placed)) => lightmaps.replace(pages, placed, images),
+        Ok((pages, placed, probes)) => lightmaps.replace(pages, placed, probes, images),
         Err(why) => {
             warn!("{}: lightmaps not read ({why}): the Baked lights light it in real time until baked again", file.display());
             lightmaps.file = None;
@@ -331,7 +413,7 @@ fn write_lightmaps(lightmaps: &mut LevelLightmaps, file: PathBuf) {
     let pages: Vec<&Page> = lightmaps.pages.iter().collect();
     let mut placed: Vec<(&SurfaceKey, &Placed)> = lightmaps.placed.iter().collect();
     placed.sort_by_key(|(key, _)| **key);
-    match write_safely(&file, &to_bytes(&pages, &placed)) {
+    match write_safely(&file, &to_bytes(&pages, &placed, lightmaps.probes.as_ref())) {
         Ok(()) => {
             info!("Wrote the lightmaps to {}", file.display());
             lightmaps.file = Some(file);
@@ -397,8 +479,9 @@ fn bake_when_asked(
         return;
     }
     let report = LightmapReport { objects: output.placed.len(), texels: output.texels, pages: output.pages.len(), millis: started.elapsed().as_secs_f32() * 1000.0 };
+    let probes = output.probes.as_ref().map_or_else(|| "no light probes".to_string(), |g| format!("{} light probes {} m apart", g.light.len(), g.spacing));
     info!(
-        "Baked lightmaps: {} objects, {} texels on {} textures in {:.1} ms",
+        "Baked lightmaps: {} objects, {} texels on {} textures, {probes}, in {:.1} ms",
         report.objects, report.texels, report.pages, report.millis
     );
     debug!("Baked lightmaps' fingerprint: {:016x}", output.fingerprint);
@@ -406,7 +489,7 @@ fn bake_when_asked(
     commands.queue(move |world: &mut World| {
         *world.resource_mut::<LightmapReport>() = report;
         world.resource_scope(|world, mut lightmaps: Mut<LevelLightmaps>| {
-            lightmaps.replace(output.pages, output.placed, &mut world.resource_mut::<Assets<Image>>());
+            lightmaps.replace(output.pages, output.placed, output.probes, &mut world.resource_mut::<Assets<Image>>());
             lightmaps.file = None;
             if let Some(file) = file {
                 write_lightmaps(&mut lightmaps, file);
@@ -482,6 +565,9 @@ pub(crate) fn show_lightmaps(
             if copy.count_vertices() != unwrapped.corners.len() {
                 return None; // corners of no triangle
             }
+            // Its triangles listed again (`duplicate_vertices` leaves none), as
+            // what's made from its mesh needs them: its collision as play starts.
+            copy.insert_indices(Indices::U32((0..unwrapped.corners.len() as u32).collect()));
             // Where on the page, which is `side` across (a smaller one in its corner).
             let corner = place.corner.as_vec2();
             let on_page = unwrapped.corners.iter().map(|uv| ((corner + *uv * place.resolution as f32) / side).to_array());
@@ -518,11 +604,14 @@ fn give_materials_lightmaps(lightmaps: Res<LevelLightmaps>, method: Option<Res<A
 // ---------------------------------------------------------------------------
 
 const MAGIC: &[u8; 8] = b"NOSLMAPS";
-const FILE_VERSION: u32 = 1;
+/// 2: with light probes.
+const FILE_VERSION: u32 = 2;
 
 /// A level's lightmaps as their file has them: little-endian, the pages (side,
-/// then their texels), then where each object's is.
-fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)]) -> Vec<u8> {
+/// then their texels), then where each object's is, then the light probes (how
+/// many along x, y and z, 0 for none; the grid's corner and spacing; each probe's
+/// six lights).
+fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)], probes: Option<&ProbeGrid>) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     let put = |value: u32, bytes: &mut Vec<u8>| bytes.extend(value.to_le_bytes());
     put(FILE_VERSION, &mut bytes);
@@ -543,12 +632,26 @@ fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)]) -> Vec<u8> {
             put(value, &mut bytes);
         }
     }
+    match probes {
+        Some(grid) => {
+            for value in grid.count.to_array().into_iter().chain(grid.corner.to_array().map(f32::to_bits)).chain([grid.spacing.to_bits()]) {
+                put(value, &mut bytes);
+            }
+            for light in grid.light.iter().flatten() {
+                put(*light, &mut bytes);
+            }
+        }
+        None => (0..3).for_each(|_| put(0, &mut bytes)),
+    }
     bytes
 }
 
+/// What a lightmaps file holds.
+type Lightmaps = (Vec<Page>, Vec<(SurfaceKey, Placed)>, Option<ProbeGrid>);
+
 /// [`to_bytes`] read back, every number checked: a file that isn't one, or that
 /// says anything it can't, is refused whole.
-fn from_bytes(bytes: &[u8]) -> Result<(Vec<Page>, Vec<(SurfaceKey, Placed)>), String> {
+fn from_bytes(bytes: &[u8]) -> Result<Lightmaps, String> {
     let mut at = 0usize;
     let mut take = |count: usize| -> Result<&[u8], String> {
         let slice = bytes.get(at..at.checked_add(count).ok_or("too long")?).ok_or("it ends too soon")?;
@@ -592,13 +695,33 @@ fn from_bytes(bytes: &[u8]) -> Result<(Vec<Page>, Vec<(SurfaceKey, Placed)>), St
         }
         placed.push((key, place));
     }
-    Ok((pages, placed))
+    let count = UVec3::new(number()?, number()?, number()?);
+    let probes = if count == UVec3::ZERO {
+        None
+    } else {
+        let probes = u64::from(count.x) * u64::from(count.y) * u64::from(count.z);
+        if count.min_element() == 0 || count.max_element() > baker::MOST_PROBES_ACROSS || probes > u64::from(baker::MOST_PROBES) {
+            return Err(format!("a grid of {count} light probes"));
+        }
+        let corner = Vec3::new(f32::from_bits(number()?), f32::from_bits(number()?), f32::from_bits(number()?));
+        let spacing = f32::from_bits(number()?);
+        if !corner.is_finite() || !spacing.is_finite() || spacing <= 0.0 {
+            return Err("light probes nowhere".into());
+        }
+        let light = (0..probes).map(|_| Ok([number()?, number()?, number()?, number()?, number()?, number()?])).collect::<Result<Vec<_>, String>>()?;
+        Some(ProbeGrid { count, corner, spacing, light })
+    };
+    if at != bytes.len() {
+        return Err("more after its end".into());
+    }
+    Ok((pages, placed, probes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::render::{lighting::LightingMethod, LightMobility};
+    use avian3d::prelude::Collider;
     use bevy::render::mesh::VertexAttributeValues;
 
     #[test]
@@ -617,17 +740,43 @@ mod tests {
     #[test]
     fn lightmaps_are_read_back_as_written_and_a_bad_file_is_refused() {
         let (pages, placed) = some_lightmaps();
-        let bytes = to_bytes(&pages.iter().collect::<Vec<_>>(), &placed.iter().map(|(k, p)| (k, p)).collect::<Vec<_>>());
-        assert_eq!(from_bytes(&bytes), Ok((pages, placed)));
+        let written = |probes: Option<&ProbeGrid>| to_bytes(&pages.iter().collect::<Vec<_>>(), &placed.iter().map(|(k, p)| (k, p)).collect::<Vec<_>>(), probes);
+        let bytes = written(None);
+        assert_eq!(from_bytes(&bytes), Ok((pages.clone(), placed.clone(), None)));
         assert!(from_bytes(&bytes[..bytes.len() - 1]).is_err(), "cut short");
         assert!(from_bytes(b"NOSLMAPX").is_err());
         let mut off = bytes.clone();
-        let corner = off.len() - 16;
+        let corner = off.len() - 12 - 16;
         off[corner..corner + 4].copy_from_slice(&12u32.to_le_bytes());
         assert_eq!(from_bytes(&off), Err("an object's lightmap off its page".into()));
-        let mut later = bytes;
+        let mut later = bytes.clone();
         later[8] = 9;
         assert!(from_bytes(&later).unwrap_err().contains("another version"));
+        let mut longer = bytes;
+        longer.push(0);
+        assert!(from_bytes(&longer).is_err(), "more than it says");
+
+        // With light probes.
+        let grid = ProbeGrid { count: UVec3::new(2, 1, 3), corner: Vec3::new(-1.0, 0.5, 2.0), spacing: 0.75, light: (0..6).map(|i| [i; 6]).collect() };
+        let bytes = written(Some(&grid));
+        assert_eq!(from_bytes(&bytes), Ok((pages, placed, Some(grid))));
+        let mut many = bytes.clone();
+        let count = bytes.len() - 6 * 6 * 4 - 7 * 4;
+        many[count..count + 4].copy_from_slice(&100_000u32.to_le_bytes());
+        assert!(from_bytes(&many).unwrap_err().contains("light probes"));
+    }
+
+    #[test]
+    fn light_probes_are_laid_out_as_bevys_irradiance_volumes_read_them() {
+        // Two probes along x, one along y and z: each way it faces its own number.
+        let light = vec![[1, 2, 3, 4, 5, 6], [11, 12, 13, 14, 15, 16]];
+        let image = probe_image(&ProbeGrid { count: UVec3::new(2, 1, 1), corner: Vec3::ZERO, spacing: 1.0, light });
+        assert_eq!(image.texture_descriptor.size, Extent3d { width: 2, height: 2, depth_or_array_layers: 3 });
+        assert_eq!(image.texture_descriptor.dimension, TextureDimension::D3);
+        let texels: Vec<u32> = image.data.as_ref().unwrap().chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        // Slice by slice (x, then y, then z): facing +X and -X (in the second
+        // half), then +Y and -Y, then +Z and -Z.
+        assert_eq!(texels, [1, 11, 2, 12, 3, 13, 4, 14, 5, 15, 6, 16]);
     }
 
     /// The lightmaps on their own, baked as a game does (in the frame), in a level
@@ -677,6 +826,15 @@ mod tests {
         Some((on.0, rect))
     }
 
+    /// Where the shown light probes are, and whether they light lightmapped things;
+    /// `None` without (more than one is wrong).
+    fn probe_volume(app: &mut App) -> Option<(Transform, bool)> {
+        let mut volumes = app.world_mut().query_filtered::<(&Transform, &IrradianceVolume), With<LightProbe>>();
+        let all: Vec<_> = volumes.iter(app.world()).map(|(at, volume)| (*at, volume.affects_lightmapped_meshes)).collect();
+        assert!(all.len() <= 1, "{all:?}");
+        all.first().copied()
+    }
+
     #[test]
     fn baked_lightmaps_are_shown_only_per_pixel_and_on_what_stayed_where_it_was() {
         let mut app = lightmap_app(LightingMethod::PerPixel, None);
@@ -697,11 +855,23 @@ mod tests {
         assert!(floor_rect.min.cmpge(Vec2::ZERO).all() && floor_rect.max.cmple(Vec2::ONE).all());
         assert!(floor_rect.intersect(cube_rect).is_empty(), "{floor_rect:?} {cube_rect:?}");
         assert!(app.world().get::<Mesh3d>(floor).unwrap().0 != floor_mesh && app.world().get::<Mesh3d>(cube).unwrap().0 != cube_mesh);
+        // Still a list of triangles, as the one it had (what its collision is
+        // made from as play starts).
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let shown = meshes.get(&app.world().get::<Mesh3d>(floor).unwrap().0).unwrap();
+        let had = meshes.get(&floor_mesh).unwrap();
+        assert_eq!(shown.indices().map(|i| i.len()), had.indices().map(|i| i.len()));
+        assert!(Collider::trimesh_from_mesh(shown).is_some());
         // Every material has the lightmaps: a page in each layer of one texture.
         let texture = app.world().resource::<Assets<NosMaterial>>().get(&material).unwrap().lightmaps.clone().unwrap();
         let image = app.world().resource::<Assets<Image>>().get(&texture).unwrap();
         assert_eq!(image.texture_view_descriptor.as_ref().and_then(|d| d.dimension), Some(TextureViewDimension::D2Array));
         assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
+        // The light probes over them, as one of Bevy's irradiance volumes.
+        let volume = probe_volume(&mut app).expect("shown");
+        assert!(volume.0.scale.cmpge(Vec3::new(4.0, 0.5, 4.0)).all() && volume.0.translation.distance(Vec3::new(0.0, 0.25, 0.0)) < 0.6, "{:?}", volume.0);
+        assert!(!volume.1);
+        assert!(app.world().resource::<LevelLightmaps>().light_probes() > 0);
         // Its mesh set once as it got its lightmap, not again each frame.
         let changed = |app: &App| app.world().entity(cube).get_ref::<Mesh3d>().unwrap().last_changed();
         let settled = changed(&app);
@@ -715,9 +885,11 @@ mod tests {
         assert_eq!((shows(&app, floor), shows(&app, cube)), (None, None));
         assert_eq!(app.world().get::<Mesh3d>(floor).unwrap().0, floor_mesh, "the mesh it had");
         assert_eq!(app.world().resource::<Assets<NosMaterial>>().get(&material).unwrap().lightmaps, None);
+        assert!(probe_volume(&mut app).is_none());
         app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerPixel;
         app.update();
         assert_eq!(shows(&app, floor), Some((0, floor_rect)));
+        assert!(probe_volume(&mut app).is_some());
 
         // Moved: it's no longer what was baked.
         app.world_mut().entity_mut(cube).insert(GlobalTransform::from_xyz(1.0, 0.25, 0.0));

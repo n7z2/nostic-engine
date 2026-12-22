@@ -1370,6 +1370,52 @@ mod tests {
         assert!(place(&app, through).y < 0.3);
     }
 
+    /// A static floor showing its lightmap (lit per pixel, a copy of its mesh in
+    /// its place) is solid as play starts, and tools find its triangles.
+    #[test]
+    fn a_floor_showing_its_lightmap_is_solid() {
+        use crate::{
+            lightmap::{BakeLightmapsRequest, LightmapPlugin},
+            render::{
+                lighting::{ActiveLightingMethod, LightingMethod},
+                light_groups::OnLightmap,
+                LightMobility, NosPointLight,
+            },
+        };
+        let mut app = crate::testing::test_app_with(60.0, LightmapPlugin);
+        app.insert_resource(ActiveLightingMethod(LightingMethod::PerPixel));
+        stop(&mut app); // baked while editing, as Build > Bake Lighting is
+        let floor = solid(Shape::Cuboid { size: [6.0, 0.2, 6.0] }, Transform::from_xyz(0.0, -0.1, 0.0)).with_static();
+        spawn_object(app.world_mut(), &floor);
+        app.world_mut().spawn((NosPointLight { mode: LightMobility::Baked, ..default() }, Transform::from_xyz(1.0, 2.0, 1.0)));
+        let ball = spawn_object(app.world_mut(), &ball(0.0, 2.0, default()));
+        run(&mut app, 0.1);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        let started = std::time::Instant::now();
+        let shown = loop {
+            app.update();
+            let mut shown = app.world_mut().query_filtered::<Entity, With<OnLightmap>>();
+            if let Some(shown) = shown.iter(app.world()).next() {
+                break shown;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(60), "its lightmap was never shown");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let mesh = app.world().get::<Mesh3d>(shown).unwrap().0.clone();
+        // Play: its collision is made from that mesh, and the ball lands on it.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        run(&mut app, 2.0);
+        let mut colliders = app.world_mut().query::<&WorldCollider>();
+        assert!(colliders.iter(app.world()).any(|collider| collider.source == shown));
+        assert!(app.world().get::<Mesh3d>(shown).unwrap().0 == mesh, "still showing its lightmap");
+        assert!((place(&app, ball).y - 0.25).abs() < 0.05, "{}", place(&app, ball));
+        // Tools find the triangles of the mesh it shows.
+        let at = *app.world().get::<GlobalTransform>(shown).unwrap();
+        let mut found = Vec::new();
+        triangles_near(app.world().resource::<Assets<Mesh>>().get(&mesh).unwrap(), &at, (Vec3::ZERO, Vec3::splat(0.5)), &mut found);
+        assert!(!found.is_empty());
+    }
+
     /// The faces of a hull look straight out of it however unevenly it's scaled.
     #[test]
     fn an_unevenly_scaled_hull_has_the_right_faces() {

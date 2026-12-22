@@ -117,6 +117,10 @@ pub struct BakeSettings {
     /// out a model's lightmap UVs; fewer on an object that would need more than
     /// [`crate::lightmap::MOST_RESOLUTION`] across ([`crate::lightmap`]).
     pub lightmap_texels_per_metre: f32,
+    /// Metres between the light probes baked with lightmaps, which light what
+    /// moves per pixel; further apart in a level that would need too many
+    /// ([`crate::lightmap`]). Unreal: Volumetric Lightmap Detail Cell Size.
+    pub light_probe_spacing: f32,
     pub bake_on_startup: bool,
     /// Bake while the frames go on, the light it had kept until the new
     /// arrives ([`LightingBuild`]): the editor's way. Off (a game's), the frame
@@ -135,6 +139,7 @@ impl Default for BakeSettings {
             shadow_spread: 0.18,
             light_radius: 0.1,
             lightmap_texels_per_metre: 16.0,
+            light_probe_spacing: 1.0,
             bounce_samples: 64,
             bounce_strength: 1.0,
             bake_on_startup: true,
@@ -335,6 +340,60 @@ impl StaticOccluders {
         blockers.is_some_and(|mesh| mesh.intersects_local_ray(&ray, max_distance))
     }
 
+    /// What each vertex gives off again ([`StaticOccluders::bounced_light`]), in the
+    /// order of the objects it was made from, as [`surface_points`] gives them.
+    pub(crate) fn set_bounced(&mut self, bounced: Vec<Vec3>) {
+        self.bounced = bounced;
+    }
+
+    /// Whether `at` is inside something: more of the six ways along the axes
+    /// first meet the back of a surface than its front (under a floor, in a wall
+    /// or a box), so light found there is no light of the room's.
+    pub(crate) fn is_inside(&self, at: Vec3) -> bool {
+        let Some(mesh) = self.mesh.as_ref() else { return false };
+        let (mut backs, mut fronts) = (0, 0);
+        for dir in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+            let ray = Ray::new(at.to_array().into(), dir.to_array().into());
+            let Some(hit) = mesh.cast_local_ray_and_get_normal(&ray, 1.0e4, false) else { continue };
+            // Back sides are numbered after all the front ones.
+            match hit.feature {
+                FeatureId::Face(face) if (face as usize) < mesh.indices().len() => fronts += 1,
+                _ => backs += 1,
+            }
+        }
+        backs > fronts
+    }
+
+    /// The first surface along `dir` from `origin`: `None` if there's only sky,
+    /// `Some(None)` if it's the back of one, else which triangle it is (counted
+    /// over all the objects', in their order) and the point on it.
+    pub(crate) fn first_front(&self, origin: Vec3, dir: Vec3) -> Option<Option<(u32, Vec3)>> {
+        let mesh = self.mesh.as_ref()?;
+        let ray = Ray::new(origin.to_array().into(), dir.to_array().into());
+        let hit = mesh.cast_local_ray_and_get_normal(&ray, 1.0e4, false)?;
+        // Back sides are numbered after all the front ones.
+        let FeatureId::Face(face) = hit.feature else { return Some(None) };
+        Some(((face as usize) < mesh.indices().len()).then(|| (face, origin + dir * hit.time_of_impact)))
+    }
+
+    /// Where triangle `i`'s corners are (counted as [`StaticOccluders::first_front`]
+    /// counts them).
+    pub(crate) fn corners_of(&self, i: u32) -> Option<[Vec3; 3]> {
+        let mesh = self.mesh.as_ref()?;
+        let corners = mesh.indices().get(i as usize)?;
+        Some(corners.map(|c| {
+            let p = mesh.vertices()[c as usize];
+            Vec3::new(p.x, p.y, p.z)
+        }))
+    }
+
+    /// What triangle `i` gives back: its corners' bounced light, averaged.
+    pub(crate) fn given_back_by(&self, i: u32) -> Vec3 {
+        let Some(triangle) = self.mesh.as_ref().and_then(|mesh| mesh.indices().get(i as usize)) else { return Vec3::ZERO };
+        let at = |i: u32| self.bounced.get(i as usize).copied().unwrap_or_default();
+        (at(triangle[0]) + at(triangle[1]) + at(triangle[2])) / 3.0
+    }
+
     /// Light coming from direction `dir` off the first surface there, or `None`
     /// if there's only sky.
     pub fn bounced_light(&self, origin: Vec3, dir: Vec3) -> Option<Vec3> {
@@ -388,8 +447,34 @@ fn steps_inward(positions: &[Vec3], triangles: impl Iterator<Item = [u32; 3]>) -
         .collect()
 }
 
+/// Where a mesh's vertices are lit from, where `affine` puts it: each a little
+/// towards the middle of its triangles ([`steps_inward`]) and `bias` off the
+/// surface, with the way it faces; and its normals as they are. `None` for a mesh
+/// without positions.
+pub(crate) fn surface_points(mesh: &Mesh, affine: &Affine3A, bias: f32) -> Option<(Vec<[f32; 3]>, Vec<(Vec3, Vec3)>)> {
+    let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        return None;
+    };
+    let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(n)) => n.clone(),
+        _ => vec![[0.0, 1.0, 0.0]; positions.len()],
+    };
+    let world: Vec<Vec3> = positions.iter().map(|p| affine.transform_point3(Vec3::from(*p))).collect();
+    let steps = steps_inward(&world, triangles_of(mesh, world.len()));
+    let vertices = world
+        .into_iter()
+        .zip(steps)
+        .zip(&normals)
+        .map(|((at, step), n)| {
+            let normal = affine.matrix3.mul_vec3(Vec3::from(*n)).try_normalize().unwrap_or(Vec3::Y);
+            (at + step + normal * bias, normal)
+        })
+        .collect();
+    Some((normals, vertices))
+}
+
 /// Cosine-weighted hemisphere directions (z = up) on a Fibonacci spiral.
-fn hemisphere_dirs(n: u32) -> Vec<Vec3> {
+pub(crate) fn hemisphere_dirs(n: u32) -> Vec<Vec3> {
     (0..n)
         .map(|i| {
             let u = (i as f32 + 0.5) / n as f32;
@@ -662,7 +747,7 @@ pub(crate) struct SurfaceInput {
     /// Which lamps light it. It's in the way of all of them.
     pub(crate) groups: LightGroups,
     /// Of each vertex, or one for all ([`average_colors`]).
-    colors: Vec<Vec3>,
+    pub(crate) colors: Vec<Vec3>,
     /// Whether light shows on it: its material isn't unlit, nor lit by a light
     /// of its own (a lightmap only for those).
     pub(crate) lit: bool,
@@ -887,32 +972,7 @@ fn bake(mut input: BakeInput, progress: &BakeProgress) -> Option<BakeOutput> {
         .surfaces
         .iter()
         .filter_map(|input| {
-            let mesh = &input.mesh;
-            let Some(VertexAttributeValues::Float32x3(positions)) =
-                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-            else {
-                return None;
-            };
-            let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-                Some(VertexAttributeValues::Float32x3(n)) => n.clone(),
-                _ => vec![[0.0, 1.0, 0.0]; positions.len()],
-            };
-            let affine = input.affine;
-            let world: Vec<Vec3> = positions
-                .iter()
-                .map(|p| affine.transform_point3(Vec3::from(*p)))
-                .collect();
-            let steps = steps_inward(&world, triangles_of(mesh, world.len()));
-            let vertices = world
-                .into_iter()
-                .zip(steps)
-                .zip(&normals)
-                .map(|((at, step), n)| {
-                    let normal = affine.matrix3.mul_vec3(Vec3::from(*n));
-                    let normal = normal.try_normalize().unwrap_or(Vec3::Y);
-                    (at + step + normal * bias, normal)
-                })
-                .collect();
+            let (normals, vertices) = surface_points(&input.mesh, &input.affine, bias)?;
             Some(Surface { input, normals, vertices })
         })
         .collect();
@@ -1641,5 +1701,16 @@ mod tests {
         assert!(off(1.0, Vec3::NEG_Y).unwrap().abs_diff_eq(Vec3::X, 1e-5));
         assert_eq!(off(-1.0, Vec3::Y), Some(Vec3::ZERO), "from below");
         assert_eq!(off(1.0, Vec3::Y), None, "sky");
+    }
+
+    #[test]
+    fn a_point_under_a_floor_or_in_a_box_is_inside() {
+        let floor = Mesh::from(Plane3d::default().mesh().size(4.0, 4.0));
+        let block = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+        let world = StaticOccluders::new([(&floor, Affine3A::IDENTITY), (&block, Affine3A::from_translation(Vec3::new(1.0, 0.5, 0.0)))].into_iter());
+        assert!(!world.is_inside(Vec3::new(-1.0, 0.5, 0.0)), "above the floor");
+        assert!(world.is_inside(Vec3::new(-1.0, -0.5, 0.0)), "under it");
+        assert!(world.is_inside(Vec3::new(1.0, 0.5, 0.0)), "in the box");
+        assert!(!StaticOccluders::new(std::iter::empty()).is_inside(Vec3::ZERO));
     }
 }

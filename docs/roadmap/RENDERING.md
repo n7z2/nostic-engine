@@ -734,8 +734,9 @@ walls and floors than their few vertices can hold.
       out unlit or wrongly lit
 - [ ] The sun and moon: time of day moves them, so a level using it keeps them
       Dynamic; a fixed sky can bake them
-- [ ] Each light's Bounce and Fade curve (item 33) in the lightmaps as in the
+- [x] Each light's Bounce and Fade curve (item 33) in the lightmaps as in the
       vertex bake, a spot light's Bounce too, which per pixel does nothing yet
+      (part 2a)
 - [ ] Shiny spots: baked lights give none per pixel (as Unreal's Static lights
       without reflection captures); Both keeps them where wanted
 - [ ] Each Mobility from game code as it is now; baked lights refuse moving or
@@ -773,7 +774,36 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       probes over the level baked with them (Unreal: Volumetric Lightmap; Bevy:
       irradiance volumes) lighting moving things, so a Baked light needs no
       real-time light per pixel any more: its light and shadow maps go, which is
-      the speed
+      the speed. In two:
+  - [x] **2a: bounced light.** Each static object gives back what the Baked and
+        Both lights give each texel of its lightmap (its corners if it has none),
+        times its colour and each light's Bounce (a spot's too), and each texel
+        gathers it from all around, darkened
+        by the bake's ambient occlusion (as Lightmass's on its indirect light), in
+        place of the 20% from the room. Light probes in a grid over the static
+        objects (`BakeSettings::light_probe_spacing`, 1 m, further apart past
+        32,768), each the bounced light a matte surface there gets facing the six
+        ways along the axes (one inside something takes its neighbours'), kept in
+        the lightmaps file (version 2) and shown per pixel as one of Bevy's
+        irradiance volumes: its texture is one Bevy's view already has, so the
+        surface shader still reads 16 textures (the shader finds the volume in the
+        view's list itself: Bevy 0.16.1's clusters count volumes but don't list
+        them; recheck on upgrading Bevy and go back to `query_light_probe`). What
+        has no lightmap gets that
+        light where the probes are, in place of the share Baked and Both lights
+        give back in real time; their own light stays live on it. Baked Lighting
+        shows the probes' light on it
+  - [ ] **2b: Baked lights off the graphics card.** Their own light in the probes
+        too (Baked lights', not Both lights', which stay live on what moves), and
+        each Baked light that was baked (the file saying which, as an object knows
+        its lightmap) with no real-time light or shadow map per pixel, so what
+        moves loses its real-time shadows from them (as Unreal's Static lights);
+        frame times before and after in the Apartment. Volumetric fog, decided
+        (the coordinator for the user, as Unreal: Static lights add no live light
+        to volumetric fog): the fog takes Baked lights' light from the probes, so
+        their live glow in it goes; a lamp whose sharp beam in fog matters is set
+        to Both. Check the Apartment's lamp with Fog glow 6.0 and set it to Both if
+        its beam matters to the look
 - [ ] **Part 3: per object and per level.** Lightmap resolution per object
       (Properties > Rendering; Unreal: Overridden Light Map Res) with the project's
       texels a metre (Project Settings > Rendering), and a view mode showing how
@@ -784,7 +814,11 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       moved and deleted with it in Assets; a one-texel gap between objects'
       squares on a page (none now, so a linear sample at an edge can take a
       neighbour's light); pages a power of two across leave much of a file empty:
-      smaller files (pages cut to what they hold, or packed) for version control
+      smaller files (pages cut to what they hold, or packed) for version control;
+      a bake-bounds volume (our own name; Unreal: Lightmass Importance Volume)
+      that the light probes and the bounce keep to (the Apartment's woods are
+      most of its 18,525 probes and of the longer bake); light probes denser
+      near surfaces, so less light leaks through walls and floors
 - [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
       frame times against live per-pixel and per-vertex; bake time and lightmap
       memory, with the memory of the meshes copied for them (corners no longer

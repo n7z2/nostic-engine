@@ -5,6 +5,78 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 164, bounced light and light probes (item 39 part 2a of 4)
+
+**Done**
+- Part 2 split in two (2a here; 2b Baked lights' own light in the probes and no real-time light or shadow map for
+  them, with the frame times), as RENDERING.md 9 says
+- Engine, `lightmap/baker.rs`: the bake in two passes. First each lightmapped texel's direct light (as before) and
+  what it gives back (times each light's Bounce, a spot's too); then each texel gathers that from all around
+  (`BakeSettings::bounce_samples`), reading what it finds off the texel of the lightmap there times that
+  object's colour (`GivenBack`; an object without a lightmap gives back from its corners, as the vertex bake),
+  darkened by the bake's ambient occlusion (as Lightmass's on its indirect light). The 20% back from the room is
+  no longer in the lightmaps
+- Light probes (`ProbeGrid`, Unreal's Volumetric Lightmap): a grid over the static objects,
+  `BakeSettings::light_probe_spacing` (1 m; further apart past 32,768), each the bounced light a matte surface there
+  gets facing the six ways (one inside something takes its neighbours'), in the lightmaps file (version 2: an
+  older one isn't read), shown per pixel as one of Bevy's irradiance volumes ("Light probes (baked)", listed in
+  Scene only while playing). Its texture is one Bevy's view already binds: the surface shader still reads 16
+- Shader: what has no lightmap gets the probes' light where they are, in place of the share Baked and Both lights
+  give back in real time (a Dynamic light's stays); their own light on it stays live (2b). Baked Lighting shows
+  the probes' light on what has no lightmap. The shader finds the volume in the view's list itself: in Bevy 0.16.1
+  a cluster counts its irradiance volumes but never lists them, so `query_light_probe` reads a light's index as
+  a volume's (moving things came out black in the Apartment; the drawn test now has lights beside it and fails
+  with Bevy's lookup)
+- Part 1 fix found by eye: a lightmapped object's mesh copy had no triangle list (`duplicate_vertices` drops it),
+  so as Play started in the editor 67 of the Apartment's objects got no collision and the player fell through the
+  floor; the copy lists its triangles again
+- After review: a test of that fix through play (a static floor showing its lightmap gets its collider from
+  the copy as play starts, a ball lands on it, tools' `triangles_near` finds it; it fails without the fix); the
+  baked light probes left out of Scene while playing (as Unreal's volumetric lightmap); "recheck on upgrading
+  Bevy" on the shader's own volume search and in RENDERING.md; part 3's list given a bake-bounds volume (Unreal:
+  Lightmass Importance Volume: the woods are most of the probes and of the longer bake) and denser probes near
+  surfaces; part 2b given the coordinator's fog decision (as Unreal: Baked lights' fog light from the probes, a
+  lamp whose beam matters set to Both, the Apartment's Fog glow 6.0 lamp to check)
+- Decided myself: AO darkens only the bounced light (Lightmass); the probes hold only bounced light in 2a, so
+  nothing is counted twice while Baked lights are still live on what moves; bounce read from the lightmaps'
+  texels (a floor lit only in its middle gives back from there, not from its unlit corners); the grid covers all
+  static objects (the Apartment's woods too: 65 x 5 x 57 probes)
+- Not game code: nothing new callable, C API stays 60
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 614 passed and 1 ignored
+(new: a slab's far side gets only the floor's bounce, by each light's Bounce, darker under AO; probes over a floor
+with what bounces off it, further apart in a big level, one inside taking its neighbours'; a point under a floor
+is inside; probes laid out as Bevy reads them; the file with probes read back, too many refused, more after its
+end refused; probes shown per pixel only; a lightmapped object's copy still a list of triangles, solid as play starts and found by tools), lightmaps 2
+(new, drawn on a weak card: a moving box lit by the probes from the floor in front of it, less when moved away),
+texture_layers 3 (still 16 of 16), every other engine file ok; editor 484 (the baked light probes not in Scene while playing); the Apartment's classes 120,
+editor_speed 2, game_library 11, every other file ok
+
+**Checked by eye** (`target/s128/i39p2`, on a copy of the project)
+- `1_game_live_per_pixel.png` / `3_game_baked_per_pixel.png`: the game in the living room, live per pixel and from
+  the lightmaps with bounce: the same room (mean difference 10, 4 and 5 / 255 in red, green and blue), the bounce tinting the kitchen
+  island's front and the left wall pink from the VHS sign's wall; the moving stool a little warmer from the probes
+- `2_editor_baked.png`: Bake Lighting per pixel in the editor: "Lightmaps baked: 83 objects, 999843 texels in 14.5
+  s" (6.7 s in part 1), "18525 light probes 1 m apart" in the log, "Lightmaps shown on 83 of the 83 objects baked"
+- `4_editor_play_baked_lighting_view.png`: playing, View Mode > Baked Lighting per pixel: the moving stool, door,
+  TV and sign lit by the probes (first black: the cluster lookup above; then the player had fallen: the missing
+  collision above)
+
+**Unverified**
+- The bounce shows soft blotches where few of its 64 directions see a bright wall (the pink wall onto the left
+  wall); more directions or smoothing are part 4's tuning
+- A live per-pixel tube light's shadow is read from its middle only, so the kitchen's tube shadows the wall above
+  the cabinets live but not baked (each part baked): from part 1, unchanged
+- Not tried on a weak graphics card (counted: still 16 textures); probes near a floor blend with the dark ones
+  under it (trilinear), not measured
+- By hand: moving a prop through the rooms while playing
+
+**Next**
+- Item 39 part 2b: Baked lights' own light in the probes, no real-time light or shadow map for them, frame times
+
+---
+
 ## 2026-12-21: Session 163, lightmaps per pixel (item 39 part 1 of 4)
 
 **Done**

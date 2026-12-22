@@ -85,6 +85,12 @@ impl Drawing {
         Self::made(level.into(), Some(limits), false, |_| {})
     }
 
+    /// [`Drawing::with_limits`] and [`Drawing::with`] together.
+    #[allow(dead_code)] // not every test file's
+    pub fn with_limits_and(level: impl Into<TestLevel>, limits: WgpuLimits, more: impl FnOnce(&mut App)) -> Self {
+        Self::made(level.into(), Some(limits), false, more)
+    }
+
     /// With what each mesh needs for drawing worked out here, as Bevy does where the
     /// graphics card can't.
     #[allow(dead_code)] // not every test file's
