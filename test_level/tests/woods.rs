@@ -180,7 +180,7 @@ fn the_woods_are_wet_grass_and_trees_lit_and_drawn_as_such() {
         let woods = object(&level, name);
         assert_eq!(woods.folder, "Outside");
         assert!(woods.static_geometry, "{name}: baked per vertex");
-        assert!(woods.no_collision, "{name}: to look at only, nothing to walk on");
+        assert_eq!(woods.collision.filter, "No Collision", "{name}: to look at only, nothing to walk on");
         let materials = gltf_of(woods)["materials"].as_array().unwrap().clone();
         for material in materials.iter().filter(|m| m["name"].as_str().is_some_and(|n| n.starts_with("Wet"))) {
             let roughness = material["pbrMetallicRoughness"]["roughnessFactor"].as_f64().unwrap_or(1.0);

@@ -83,14 +83,15 @@ const RENAMED: [(&str, &str); 4] = [
 const OLD_CLASS_GROUP: &str = "Actor class > "; // old name
 
 /// Rows renamed by rule 15, by their section's new name.
-const RENAMED_ROWS: [(&str, &str, &str); 7] = [
+const RENAMED_ROWS: [(&str, &str, &str); 8] = [
     ("Screen Effects", "Post Process Materials", "Effects"),        // old name
     ("Effect Volume", "Infinite Extent (Unbound)", "Everywhere"),   // old name
     ("Collision Volume", "Box Extent", "Half Size"),                // old name
     ("Collision Volume", "Sphere Radius", "Radius"),                // old name
     ("Collision Volume", "Capsule Half Height", "Half Height"),     // old name
     ("Collision Volume", "Capsule Radius", "Radius"),               // old name
-    ("Collision Volume", "Collision Presets", "Triggered By"),      // old name
+    ("Collision Volume", "Collision Presets", "Collision Filter"),  // old name
+    ("Collision Volume", "Triggered By", "Collision Filter"),       // old name
 ];
 
 /// Properties' view options, the user's own (Unreal keeps them in its per-user
@@ -591,6 +592,7 @@ mod tests {
             (section: "Light", name: "Reach"),
             (section: "Collision Volume", name: "Box Extent"),
             (section: "Collision Volume", name: "Collision Presets"),
+            (section: "Collision Volume", name: "Triggered By"),
         ])"#;
         let options = DetailsViewOptions::from_ron(old).unwrap();
         assert!(options.only_modified);
@@ -604,7 +606,7 @@ mod tests {
             ("Game Class > Door", "Hinge Offset"),
             ("Light", "Reach"),
             ("Collision Volume", "Half Size"),
-            ("Collision Volume", "Triggered By"),
+            ("Collision Volume", "Collision Filter"),
         ];
         expected.sort();
         assert_eq!(pinned, expected);

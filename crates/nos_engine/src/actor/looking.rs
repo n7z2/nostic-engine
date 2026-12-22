@@ -3,12 +3,13 @@
 //! the like from (rule 13). Guide: `docs/manual/ActorContext.md`, "physics",
 //! "camera" and "transform".
 
-use avian3d::prelude::{Collider, SpatialQueryFilter, SpatialQueryPipeline};
+use avian3d::prelude::{Collider, LayerMask, SpatialQueryFilter, SpatialQueryPipeline};
 use bevy::{ecs::entity_disabling::Disabled, prelude::*, render::mesh::MeshAabb};
 
 use super::group::{CameraGroup, PhysicsGroup, TransformGroup};
 use crate::{
     character::{Character, Pawn},
+    collision::{resolved_of, CollisionChannels, CollisionResponse, CHARACTER_LAYER, SIGHT, SIGHT_LAYER},
     level::{LevelObject, Tags},
     physics::{object_of, ColliderOwner, NotSolid},
     shadows::Effect,
@@ -38,16 +39,17 @@ pub(super) fn root_of(world: &World, collider: Entity) -> Entity {
     object_of(owner, |e| world.get::<ChildOf>(e).map(ChildOf::parent), |e| world.get::<LevelObject>(e).is_some())
 }
 
-/// The first solid thing along a ray, leaving out the objects in `ignore` and
+/// The first thing along a ray that blocks rays of the kind `ray` (a layer:
+/// [`crate::collision::SIGHT_LAYER`]...), leaving out the objects in `ignore` and
 /// destroyed ones.
-pub(crate) fn cast(world: &World, from: Vec3, direction: Vec3, max: f32, ignore: &[Entity]) -> Option<Hit> {
+pub(crate) fn cast(world: &World, from: Vec3, direction: Vec3, max: f32, ignore: &[Entity], ray: LayerMask) -> Option<Hit> {
     let direction = Dir3::new(direction).ok()?;
     let pipeline = world.get_resource::<SpatialQueryPipeline>()?;
     let wanted = |collider: Entity| {
         let root = root_of(world, collider);
         !ignore.contains(&root) && world.get::<Disabled>(root).is_none()
     };
-    let filter = SpatialQueryFilter::default();
+    let filter = SpatialQueryFilter::from_mask(ray);
     let hit = pipeline.cast_ray_predicate(from, direction, max, true, &filter, &wanted)?;
     let object = root_of(world, hit.entity);
     Some(Hit {
@@ -144,8 +146,8 @@ impl PhysicsGroup<'_, '_> {
     /// The solid objects in a box: is there room to put something down, is
     /// anyone in a doorway. `half_size` is half the box's size along each of
     /// its axes, turned by `rotation`. Characters count; this actor's own
-    /// object, those in `ignore`, removed ones and those that aren't solid are
-    /// left out. Nearest first. Models collide by their surface, so a box wholly
+    /// object, those in `ignore`, removed ones and those that aren't solid (whose
+    /// collision filter doesn't block characters) are left out. Nearest first. Models collide by their surface, so a box wholly
     /// inside one, not touching it, isn't in it. Unreal:
     /// `UKismetSystemLibrary::BoxOverlapActors`.
     pub fn overlap_box(self, center: Vec3, half_size: Vec3, rotation: Quat, ignore: &[Entity]) -> Vec<Entity> {
@@ -157,7 +159,9 @@ impl PhysicsGroup<'_, '_> {
         let mut found: Vec<Entity> = Vec::new();
         for collider in pipeline.shape_intersections(&shape, center, rotation, &SpatialQueryFilter::default()) {
             let object = root_of(world, collider);
-            let left_out = object == me || ignore.contains(&object) || world.get::<Disabled>(object).is_some();
+            // Solid: what a character would bump into.
+            let not_solid = resolved_of(world, object).response_to(CHARACTER_LAYER) != CollisionResponse::Block;
+            let left_out = not_solid || object == me || ignore.contains(&object) || world.get::<Disabled>(object).is_some();
             if !left_out && !found.contains(&object) {
                 found.push(object);
             }
@@ -169,16 +173,32 @@ impl PhysicsGroup<'_, '_> {
 
     /// The first solid thing on the line from `start` to `end`: what the player
     /// looks at (from `ctx.camera().view_point()`), whether a shot hits, what's
-    /// below. This actor's own object, those in `ignore`, removed ones and those
-    /// that aren't solid are left out; characters count. Nothing if it hits
-    /// nothing, or `start` and `end` are the same. There are no trace channels:
-    /// everything solid blocks it. Unreal: `UWorld::LineTraceSingleByChannel`
-    /// with `FCollisionQueryParams::AddIgnoredActors` (and Blueprint's "Ignore Self").
+    /// below. A Sight ray: what Blocks Sight in its collision filter stops it
+    /// (window bars may not). This actor's own object, those in `ignore`,
+    /// removed ones and those that aren't solid are left out; characters count.
+    /// Nothing if it hits nothing, or `start` and `end` are the same. Unreal:
+    /// `UWorld::LineTraceSingleByChannel` on Visibility with
+    /// `FCollisionQueryParams::AddIgnoredActors` (and Blueprint's "Ignore Self").
     pub fn cast_ray(self, start: Vec3, end: Vec3, ignore: &[Entity]) -> Option<Hit> {
+        self.cast_ray_of_kind(start, end, SIGHT, ignore)
+    }
+
+    /// As [`Self::cast_ray`], for a ray of the kind `kind`: "Sight", "Camera" or
+    /// one of Project Settings > Collision. What Blocks that kind stops it. A
+    /// kind there's none of is cast as Sight, said in the log. Unreal:
+    /// `UWorld::LineTraceSingleByChannel` with a trace channel.
+    pub fn cast_ray_of_kind(self, start: Vec3, end: Vec3, kind: &str, ignore: &[Entity]) -> Option<Hit> {
         let mut left_out = ignore.to_vec();
         left_out.push(self.ctx.entity);
         let line = end - start;
-        cast(self.ctx.ecs, start, line, line.length(), &left_out)
+        let world = &*self.ctx.ecs;
+        let layer = world.get_resource::<CollisionChannels>().and_then(|c| c.ray_layer(kind)).unwrap_or_else(|| {
+            if kind.trim() != SIGHT {
+                bevy::log::warn_once!("No ray kind called \"{}\" (Project Settings > Collision): cast as Sight", kind.trim());
+            }
+            SIGHT_LAYER
+        });
+        cast(world, start, line, line.length(), &left_out, layer)
     }
 
     /// Whether the object collides, until play stops: not, and the player

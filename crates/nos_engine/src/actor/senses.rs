@@ -282,7 +282,7 @@ impl ActorContext<'_> {
         for who in [self.entity, other] {
             left_out.extend(super::attach::carried_by(self.ecs, who));
         }
-        looking::cast(self.ecs, from, *direction, length, &left_out).is_none()
+        looking::cast(self.ecs, from, *direction, length, &left_out, crate::collision::SIGHT_LAYER).is_none()
     }
 }
 

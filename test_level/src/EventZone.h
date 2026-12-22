@@ -10,7 +10,7 @@
 /// a thing that simulates physics at the player (a crate falling off its stack),
 /// and sets a flag of the game or adds to a count (engine: `game`).
 /// Attach it to an Empty and give that a volume in Properties (Collision Volume:
-/// a Box, Triggered By: Only Characters).
+/// a Box, Collision Filter: Overlap Characters).
 ///
 /// Its conditions: only with an item in the Inventory, only once a flag is set
 /// (by another zone, a Pickup taken...), not once another is, only once a count

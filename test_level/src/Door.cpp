@@ -30,7 +30,7 @@ void Door::on_begin() {
     // People and things that can be pushed, not other moving parts (another
     // door swinging into this one would leave both waiting): the game's filter
     // in Project Settings > Collision.
-    sweep.triggered_by = "Door Sweep";
+    sweep.filter = "Door Sweep";
     physics.set_volume(self, sweep);
 }
 

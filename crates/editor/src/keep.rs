@@ -429,7 +429,8 @@ pub(crate) mod tests {
             data.tags.push("Changed".into());
             data.hide_beyond = Some(30.0);
             data.casts_shadow = Some(!before.casts_shadow.unwrap_or(before.kind.casts_shadow()));
-            data.no_collision = !before.no_collision;
+            data.collision.filter = if before.collision.filter.is_empty() { "No Collision".into() } else { String::new() };
+            data.collision.hit_events = !before.collision.hit_events;
             data.hidden_in_editor = true;
             match &mut data.kind {
                 ObjectKind::Primitive { color, .. } => *color = [0.1, 0.2, 0.3, 1.0],

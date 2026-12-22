@@ -24,6 +24,7 @@ use crate::{
     actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, AttachedInPlay},
     cctv::{CameraFeed, SecurityCamera},
     character::Character,
+    collision::{CollisionFilter, ObjectCollision, ObjectRole},
     copies::{CopyChoices, CopySettings, HideBeyond},
     anim::AnimatedModel,
     asset_root,
@@ -962,8 +963,16 @@ pub struct LevelObjectData {
     /// Not shown while playing, but it's still there: invisible walls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden_in_game: bool,
-    /// Everything goes through it. Has no effect together with `physics`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// How it collides: its collision filter (what it is, and what it blocks,
+    /// overlaps or ignores), whether it sets off volumes and whether its class
+    /// hears its hits ([`crate::collision`]). Read it with
+    /// [`LevelObjectData::collision_settings`].
+    #[serde(default, skip_serializing_if = "ObjectCollision::is_default")]
+    pub collision: ObjectCollision,
+    /// An older file's "not solid": everything went through it. Read as the No
+    /// Collision filter where `collision` chooses none
+    /// ([`LevelObjectData::collision_settings`]); never written.
+    #[serde(default, skip_serializing)]
     pub no_collision: bool,
     /// Can't be selected in the viewport, moved or deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1044,6 +1053,7 @@ impl LevelObjectData {
             hidden_in_editor: false,
             hidden_in_game: false,
             look: Look::default(),
+            collision: ObjectCollision::default(),
             no_collision: false,
             locked: false,
             casts_shadow: None,
@@ -1053,6 +1063,28 @@ impl LevelObjectData {
             lightmap_resolution: None,
             tags: Vec::new(),
             volume: None,
+        }
+    }
+
+    /// How it collides: `collision`, with an older file's `no_collision` as the
+    /// No Collision filter if `collision` chooses none.
+    pub fn collision_settings(&self) -> ObjectCollision {
+        let mut settings = self.collision.clone();
+        if self.no_collision && settings.filter.trim().is_empty() {
+            settings.filter = CollisionFilter::NO_COLLISION.to_owned();
+        }
+        settings
+    }
+
+    /// What it is, for the collision filter it has by default: the player is a
+    /// character, one with physics a physics object, else Static or Movable by
+    /// its Mobility. (A class may make it a character while playing.)
+    pub fn collision_role(&self) -> ObjectRole {
+        match (&self.kind, self.physics.is_some(), self.static_geometry) {
+            (ObjectKind::Player, ..) => ObjectRole::Character,
+            (_, true, _) => ObjectRole::PhysicsObject,
+            (_, _, true) => ObjectRole::Static,
+            _ => ObjectRole::Movable,
         }
     }
 
@@ -1153,7 +1185,9 @@ pub struct HiddenInEditor;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct HiddenInGame;
 
-/// [`LevelObjectData::no_collision`].
+/// On an object whose collision filter blocks and overlaps nothing (No
+/// Collision): it gets no colliders while playing. Set by
+/// `collision::resolve_collision` from its filter.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct NoCollision;
 
@@ -1267,6 +1301,17 @@ pub fn set_marker<T: Component>(entity: &mut EntityWorldMut, marker: T, on: bool
         } else {
             entity.remove::<T>();
         }
+    }
+}
+
+/// Gives an object its collision settings ([`ObjectCollision`]), kept on it only
+/// if they aren't all as by default.
+fn set_collision(entity: &mut EntityWorldMut, data: &LevelObjectData) {
+    let settings = data.collision_settings();
+    if settings.is_default() {
+        entity.remove::<ObjectCollision>();
+    } else if entity.get::<ObjectCollision>() != Some(&settings) {
+        entity.insert(settings);
     }
 }
 
@@ -1430,7 +1475,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     }
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
-    set_marker(&mut entity, NoCollision, data.no_collision);
+    set_collision(&mut entity, data);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
@@ -1641,7 +1686,8 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         hidden_in_editor: entity.contains::<HiddenInEditor>(),
         hidden_in_game: entity.contains::<HiddenInGame>(),
         look: entity.get::<Look>().cloned().unwrap_or_default(),
-        no_collision: entity.contains::<NoCollision>(),
+        collision: entity.get::<ObjectCollision>().cloned().unwrap_or_default(),
+        no_collision: false,
         locked: entity.contains::<Locked>(),
         casts_shadow,
         light_groups: entity.get::<LightGroups>().copied().unwrap_or_default(),
@@ -1761,7 +1807,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     }
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
-    set_marker(&mut entity, NoCollision, data.no_collision);
+    set_collision(&mut entity, data);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
@@ -2340,5 +2386,25 @@ mod tests {
         let evening = ObjectKind::Sky(Sky { time: Some(18.5), ..sky.clone() });
         let text = ron::to_string(&evening).unwrap();
         assert_eq!(ron::from_str::<ObjectKind>(&text).unwrap(), evening, "{text}");
+    }
+
+    /// An older level's Solid off (`no_collision: true`) is the No Collision
+    /// filter: it collides with nothing, and is saved so.
+    #[test]
+    fn an_older_levels_solid_off_is_no_collision() {
+        let mut app = crate::testing::test_app(60.0);
+        let shape = Shape::Cuboid { size: [1.0; 3] };
+        let old = LevelObjectData { no_collision: true, ..crate::testing::solid(shape.clone(), Transform::IDENTITY) };
+        let ghost = spawn_object(app.world_mut(), &old);
+        let solid = spawn_object(app.world_mut(), &crate::testing::solid(shape, Transform::from_xyz(3.0, 0.0, 0.0)));
+        app.update();
+        assert!(app.world().get::<NoCollision>(ghost).is_some() && app.world().get::<NoCollision>(solid).is_none());
+        let data = object_data(app.world().entity(ghost)).unwrap();
+        assert_eq!((data.collision.filter.as_str(), data.no_collision), ("No Collision", false));
+        let text = ron::to_string(&data).unwrap();
+        assert!(text.contains("filter:\"No Collision\"") && !text.contains("no_collision"), "{text}");
+        let again: LevelObjectData = ron::from_str(&text).unwrap();
+        assert_eq!(again, data);
+        assert!(object_data(app.world().entity(solid)).unwrap().collision.is_default(), "nothing written for the others");
     }
 }

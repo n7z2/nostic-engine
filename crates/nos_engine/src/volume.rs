@@ -13,7 +13,10 @@ use avian3d::prelude::Collider;
 use bevy::{prelude::*, render::view::RenderLayers, transform::TransformSystem};
 use serde::{Deserialize, Serialize};
 
-use crate::render::{draw_mode::DrawMode, EDITOR_LAYER};
+use crate::{
+    collision::CollisionFilter,
+    render::{draw_mode::DrawMode, EDITOR_LAYER},
+};
 
 pub struct VolumePlugin;
 
@@ -60,14 +63,14 @@ impl VolumeShape {
 }
 
 /// A space on an object that blocks nothing and notices what is in it; one per
-/// object. Turns and sizes with the object. What counts: what its
-/// `triggered_by` filter lets in (characters, physics objects, other movable
-/// objects), never the object itself or Static ones (the level's walls and
-/// floors don't generate overlaps, as Unreal's static meshes), and only those
-/// with `only_tag` if it's set. Generate overlap events per object, and object
-/// kinds of a game's own, come with the roadmap's collision presets item.
-/// Unreal: `UBoxComponent`, `USphereComponent`, `UCapsuleComponent` with
-/// Generate Overlap Events.
+/// object. Turns and sizes with the object. What counts: what its collision
+/// `filter` doesn't ignore and that doesn't ignore the filter's kind
+/// ([`crate::collision`]: a Block counts as an overlap, as a volume blocks
+/// nothing), that sets off volumes (its overlap events: Static objects, the
+/// level's walls and floors, don't unless set to), never the object itself, and
+/// only those with `only_tag` if it's set. Unreal: `UBoxComponent`,
+/// `USphereComponent`, `UCapsuleComponent` with a collision preset and Generate
+/// Overlap Events.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(from = "SavedVolume")]
 pub struct CollisionVolume {
@@ -75,12 +78,12 @@ pub struct CollisionVolume {
     /// Where its middle is, from the object's position in its own directions
     /// (Unreal: the component's relative location).
     pub offset: [f32; 3],
-    /// What sets it off: the name of a [`TriggerFilter`], built in
-    /// ([`TriggerFilter::ANYTHING`], [`TriggerFilter::ONLY_CHARACTERS`]) or one
-    /// of the project's (Project Settings > Collision). Empty, or a name there's
-    /// no filter for, counts as Anything (the second said in the log). Unreal:
-    /// the component's collision preset, `SetCollisionProfileName`.
-    pub triggered_by: String,
+    /// What sets it off: the name of a [`CollisionFilter`], built in (Overlap
+    /// All Movable, Overlap Characters...) or one of the project's (Project
+    /// Settings > Collision). Empty, or a name there's no filter of, is Overlap
+    /// All Movable (the second said in the log). Unreal: the component's
+    /// collision preset, `SetCollisionProfileName`.
+    pub filter: String,
     /// Only objects with this tag (or one under it: `Item` counts `Item.Key`)
     /// count; empty for any. Unreal has none (filter in the event).
     pub only_tag: String,
@@ -91,117 +94,37 @@ impl Default for CollisionVolume {
         Self {
             shape: VolumeShape::default(),
             offset: [0.0; 3],
-            triggered_by: TriggerFilter::ANYTHING.to_owned(),
+            filter: CollisionFilter::OVERLAP_ALL_MOVABLE.to_owned(),
             only_tag: String::new(),
         }
     }
 }
 
-/// A [`CollisionVolume`] as levels save it, also as they did before Triggered
-/// By named a filter (`only_pawns: true` is Only Characters).
+/// A [`CollisionVolume`] as levels save it, also as they did before its filter
+/// was a collision filter: `triggered_by` named a trigger filter ("Anything" is
+/// now Overlap All Movable, "Only Characters" Overlap Characters), and before
+/// that `only_pawns: true` was Only Characters.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct SavedVolume {
     shape: VolumeShape,
     offset: [f32; 3],
+    filter: String,
     triggered_by: String,
-    /// Before: true for Only Characters (when there's no `triggered_by`).
     only_pawns: bool,
     only_tag: String,
 }
 
 impl From<SavedVolume> for CollisionVolume {
     fn from(saved: SavedVolume) -> Self {
-        let old = if saved.only_pawns { TriggerFilter::ONLY_CHARACTERS } else { TriggerFilter::ANYTHING };
-        let triggered_by = if saved.triggered_by.is_empty() { old.to_owned() } else { saved.triggered_by };
-        Self { shape: saved.shape, offset: saved.offset, triggered_by, only_tag: saved.only_tag }
-    }
-}
-
-/// What kind of object something in a volume is, for a [`TriggerFilter`]: the
-/// kinds the engine tells apart. Static objects (the level's walls and floors)
-/// never count. Unreal: the object channels `Pawn`, `PhysicsBody` and
-/// `WorldDynamic` (`WorldStatic` doesn't generate overlaps).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CollisionKind {
-    /// The player and other characters.
-    Character,
-    /// An object with Simulate Physics on (`PhysicsProp`).
-    PhysicsObject,
-    /// Any other object that isn't Static: a door, a lift, a prop moved by code.
-    Movable,
-}
-
-impl CollisionKind {
-    /// Every kind, in the order Project Settings lists them.
-    pub const ALL: [Self; 3] = [Self::Character, Self::PhysicsObject, Self::Movable];
-}
-
-/// What a [`CollisionVolume`]'s Triggered By can name: which kinds of object set
-/// it off (each counts or is ignored). Anything and Only Characters are built
-/// in ([`TriggerFilter::built_in`]); a game adds its own in Project Settings >
-/// Collision (`project.ron`'s `collision`). Unreal: a collision preset (profile)
-/// with Overlap or Ignore per object channel, `FCollisionResponseTemplate`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TriggerFilter {
-    /// What volumes call it by (Unreal: the preset's Name).
-    pub name: String,
-    /// The player and other characters count (Unreal: Overlap on `Pawn`).
-    pub characters: bool,
-    /// Objects with Simulate Physics on count (Overlap on `PhysicsBody`).
-    pub physics_objects: bool,
-    /// Other objects that aren't Static count (Overlap on `WorldDynamic`).
-    pub movable_objects: bool,
-}
-
-impl Default for TriggerFilter {
-    /// Everything counts, as a new filter starts.
-    fn default() -> Self {
-        Self { name: String::new(), characters: true, physics_objects: true, movable_objects: true }
-    }
-}
-
-impl TriggerFilter {
-    /// Every kind counts: characters, physics objects and other movable
-    /// objects. Static ones never make overlaps here (Unreal's static meshes
-    /// with Generate Overlap Events off; turning that on per object is
-    /// [Object settings](../../../docs/roadmap/OBJECTS.md) 2). Unreal: close
-    /// to the preset `OverlapAllDynamic`.
-    pub const ANYTHING: &'static str = "Anything";
-    /// Only the player and other characters count. Unreal: `OverlapOnlyPawn`.
-    pub const ONLY_CHARACTERS: &'static str = "Only Characters";
-
-    /// The filters every game has: Anything and Only Characters.
-    pub fn built_in() -> [TriggerFilter; 2] {
-        let anything = TriggerFilter { name: Self::ANYTHING.to_owned(), ..default() };
-        let characters = TriggerFilter {
-            name: Self::ONLY_CHARACTERS.to_owned(),
-            characters: true,
-            physics_objects: false,
-            movable_objects: false,
+        let old = match saved.triggered_by.trim() {
+            "" if saved.only_pawns => CollisionFilter::OVERLAP_CHARACTERS,
+            "" | "Anything" => CollisionFilter::OVERLAP_ALL_MOVABLE,
+            "Only Characters" => CollisionFilter::OVERLAP_CHARACTERS,
+            name => name,
         };
-        [anything, characters]
-    }
-
-    /// Whether an object of `kind` sets it off. Unreal: its response to the
-    /// object's channel is Overlap.
-    pub fn counts(&self, kind: CollisionKind) -> bool {
-        match kind {
-            CollisionKind::Character => self.characters,
-            CollisionKind::PhysicsObject => self.physics_objects,
-            CollisionKind::Movable => self.movable_objects,
-        }
-    }
-
-    /// Whether `kind` counts: a setting of the filter as a switch, for the
-    /// editor's rows.
-    pub fn counts_mut(&mut self, kind: CollisionKind) -> &mut bool {
-        match kind {
-            CollisionKind::Character => &mut self.characters,
-            CollisionKind::PhysicsObject => &mut self.physics_objects,
-            CollisionKind::Movable => &mut self.movable_objects,
-        }
+        let filter = if saved.filter.trim().is_empty() { old.to_owned() } else { saved.filter };
+        Self { shape: saved.shape, offset: saved.offset, filter, only_tag: saved.only_tag }
     }
 }
 
@@ -328,38 +251,28 @@ mod tests {
         assert_eq!(capsule, VolumeShape::Capsule { radius: 1.0, half_height: 3.0 });
 
         let tagged = CollisionVolume {
-            triggered_by: TriggerFilter::ONLY_CHARACTERS.into(),
+            filter: CollisionFilter::OVERLAP_CHARACTERS.into(),
             only_tag: "Player".into(),
             ..CollisionVolume::sphere(1.0)
         };
         let text = ron::to_string(&tagged).unwrap();
         assert_eq!(ron::from_str::<CollisionVolume>(&text).unwrap(), tagged);
         assert_eq!(ron::from_str::<CollisionVolume>("()").unwrap(), CollisionVolume::default());
-        assert_eq!(CollisionVolume::default().triggered_by, "Anything");
+        assert_eq!(CollisionVolume::default().filter, "Overlap All Movable");
     }
 
     #[test]
-    fn volumes_saved_before_trigger_filters_still_load() {
-        let old = ron::from_str::<CollisionVolume>("(only_pawns: true, only_tag: \"Player\")").unwrap();
-        assert_eq!((old.triggered_by.as_str(), old.only_tag.as_str()), ("Only Characters", "Player"));
-        let old = ron::from_str::<CollisionVolume>("(only_pawns: false)").unwrap();
-        assert_eq!(old.triggered_by, "Anything");
-        let new = ron::from_str::<CollisionVolume>("(triggered_by: \"Pushable\", only_pawns: true)").unwrap();
-        assert_eq!(new.triggered_by, "Pushable", "the filter's name comes first");
-        assert!(!ron::to_string(&new).unwrap().contains("only_pawns"), "saved by the filter's name only");
-    }
-
-    #[test]
-    fn built_in_filters_are_anything_and_only_characters() {
-        let [anything, characters] = TriggerFilter::built_in();
-        assert_eq!((anything.name.as_str(), characters.name.as_str()), ("Anything", "Only Characters"));
-        assert!(CollisionKind::ALL.into_iter().all(|kind| anything.counts(kind)));
-        assert!(characters.counts(CollisionKind::Character));
-        assert!(!characters.counts(CollisionKind::PhysicsObject) && !characters.counts(CollisionKind::Movable));
-        let mut props = TriggerFilter { name: "Props".into(), ..default() };
-        *props.counts_mut(CollisionKind::Movable) = false;
-        assert!(props.counts(CollisionKind::PhysicsObject) && !props.counts(CollisionKind::Movable));
-        assert_eq!(ron::from_str::<TriggerFilter>("(name: \"New\")").unwrap().name, "New");
-        assert!(ron::from_str::<TriggerFilter>("()").unwrap().counts(CollisionKind::Character), "a missing line counts");
+    fn volumes_saved_before_collision_filters_still_load() {
+        let read = |text: &str| ron::from_str::<CollisionVolume>(text).unwrap();
+        let old = read("(only_pawns: true, only_tag: \"Player\")");
+        assert_eq!((old.filter.as_str(), old.only_tag.as_str()), ("Overlap Characters", "Player"));
+        assert_eq!(read("(only_pawns: false)").filter, "Overlap All Movable");
+        assert_eq!(read("(triggered_by: \"Only Characters\")").filter, "Overlap Characters");
+        assert_eq!(read("(triggered_by: \"Anything\")").filter, "Overlap All Movable");
+        let new = read("(triggered_by: \"Pushable\", only_pawns: true)");
+        assert_eq!(new.filter, "Pushable", "the filter's name comes first");
+        let text = ron::to_string(&new).unwrap();
+        assert!(!text.contains("only_pawns") && !text.contains("triggered_by"), "saved by the filter's name only: {text}");
+        assert_eq!(read("(filter: \"Door Sweep\", triggered_by: \"Anything\")").filter, "Door Sweep");
     }
 }

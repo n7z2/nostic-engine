@@ -12,7 +12,7 @@
 use std::path::Path;
 
 /// Unreal's names and wording, and what ours are.
-const UNREAL: [(&str, &str); 90] = [
+const UNREAL: [(&str, &str); 97] = [
     ("Outliner", "Scene"),
     ("Details", "Properties"),
     ("World Settings", "Level Settings"),
@@ -74,9 +74,9 @@ const UNREAL: [(&str, &str); 90] = [
     ("Speed Scalar", "Multiplier"),
     ("Preserve Scale Ratio", "Keep Proportions"),
     ("Box Extent", "Half Size"),
-    ("Collision Presets", "Triggered By"),
-    ("OverlapAll", "Anything"),
-    ("OverlapOnlyPawn", "Only Characters"),
+    ("Collision Presets", "Collision Filter"),
+    ("OverlapAll", "Overlap All"),
+    ("OverlapOnlyPawn", "Overlap Characters"),
     ("Light Complexity", "Light Count"),
     // Project Settings' sections and rows (roadmap item 22).
     ("Maps & Modes", "Levels"),
@@ -87,12 +87,19 @@ const UNREAL: [(&str, &str); 90] = [
     ("Action Mappings", "Actions"),
     ("Axis Mappings", "Actions"),
     ("Add Immediately", "On at Start"),
-    ("Object Channel", "Trigger Filters"),
-    ("Trace Channel", "Trigger Filters"),
-    ("Collision Profile", "Trigger Filter"),
-    ("OverlapAllDynamic", "Anything"),
-    ("PhysicsBody", "Physics Objects"),
-    ("WorldDynamic", "Movable Objects"),
+    ("Object Channel", "Object Kinds"),
+    ("Trace Channel", "Ray Kinds"),
+    ("Collision Profile", "Collision Filter"),
+    ("OverlapAllDynamic", "Overlap All Movable"),
+    ("PhysicsBody", "Physics Object"),
+    ("WorldDynamic", "Movable"),
+    ("Object Type", "Kind"),
+    ("Collision Enabled", "Collision Filter (No Collision)"),
+    ("Generate Overlap Events", "Overlap Events"),
+    ("Simulation Generates Hit Events", "Hit Events"),
+    ("BlockAll", "Solid"),
+    ("BlockAllDynamic", "Solid Movable"),
+    ("PhysicsActor", "Physics Object"),
     ("WorldStatic", "Static"),
     // Preferences' sections and rows (roadmap item 22).
     ("Application Scale", "Interface Size"),

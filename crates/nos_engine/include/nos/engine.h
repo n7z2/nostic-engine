@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 62
+#define NOS_API_VERSION 63
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -52,11 +52,11 @@ typedef struct NosBounds {
    what comes in and goes out (Unreal: Box, Sphere and Capsule Collision).
    `half_size` for NOS_VOLUME_BOX, `radius` for NOS_VOLUME_SPHERE, `radius` and
    `half_height` (rounded end included) for NOS_VOLUME_CAPSULE; `offset` from the
-   object in its own directions; Static objects (walls, floors) never count;
-   `triggered_by` names the trigger filter saying which kinds of object count
-   ("Anything", "Only Characters" or one of Project Settings > Collision; NULL
-   or "" for Anything); only objects with the tag `only_tag` (NULL or "" for
-   any). */
+   object in its own directions; `filter` names the collision filter saying
+   what sets it off ("Overlap All Movable", "Overlap Characters" or one of
+   Project Settings > Collision; NULL or "" for Overlap All Movable), counting
+   what sets off volumes (Static walls and floors don't unless set to); only
+   objects with the tag `only_tag` (NULL or "" for any). */
 enum { NOS_VOLUME_BOX = 0, NOS_VOLUME_SPHERE = 1, NOS_VOLUME_CAPSULE = 2 };
 typedef struct NosVolume {
     uint32_t shape;
@@ -64,9 +64,14 @@ typedef struct NosVolume {
     float radius;
     float half_height;
     NosVec3 offset;
-    const char* triggered_by;
+    const char* filter;
     const char* only_tag;
 } NosVolume;
+
+/* What a collision filter does with a kind of object or ray (Unreal:
+   ECollisionResponse): passes through it unnoticed, passes through it but sets
+   off a volume, or is stopped by it (rays of that kind hit it). */
+enum { NOS_RESPONSE_IGNORE = 0, NOS_RESPONSE_OVERLAP = 1, NOS_RESPONSE_BLOCK = 2 };
 
 /* How far a sound carries, for sound_play_with (Unreal: Sound Attenuation):
    full volume within `radius` (NOS_SOUND_SPHERE) or a box of `size`
@@ -610,6 +615,30 @@ struct NosApi {
        and returns true if it hit. Unreal: LineTraceSingleByChannel. */
     bool (*physics_cast_ray)(void*, NosVec3 start, NosVec3 end, const NosEntity* ignore,
                              uint32_t ignore_count, NosHit* out);
+    /* As physics_cast_ray, a ray of the kind `kind` ("Sight", "Camera" or one of
+       Project Settings > Collision; NULL or "" for Sight): what blocks that
+       kind stops it. */
+    bool (*physics_cast_ray_of_kind)(void*, NosVec3 start, NosVec3 end, const char* kind,
+                                     const NosEntity* ignore, uint32_t ignore_count, NosHit* out);
+    /* Its collision filter by name ("Default", "Custom", a built-in one or the
+       game's) until play stops; an unknown name is left out. Unreal:
+       SetCollisionProfileName. */
+    void (*physics_set_collision_filter)(void*, NosEntity of, const char* filter);
+    /* The name of the filter it collides as, copied into `out` (`size` bytes
+       with the NUL, cut if it doesn't fit); returns its whole length. */
+    uint32_t (*physics_collision_filter_of)(void*, NosEntity of, char* out, uint32_t size);
+    /* Makes its filter Custom with `response` (NOS_RESPONSE_*) to the object or
+       ray kind `kind`, until play stops. Unreal: SetCollisionResponseToChannel. */
+    void (*physics_set_collision_response)(void*, NosEntity of, const char* kind, uint32_t response);
+    /* A NOS_RESPONSE_*; NOS_RESPONSE_IGNORE for a kind there's none of. */
+    uint32_t (*physics_collision_response_of)(void*, NosEntity of, const char* kind);
+    /* Whether it sets off volumes, until play stops. Unreal: SetGenerateOverlapEvents. */
+    void (*physics_set_overlap_events)(void*, NosEntity of, bool on);
+    bool (*physics_overlap_events_of)(void*, NosEntity of);
+    /* Whether its class hears its hits, until play stops. Unreal:
+       SetNotifyRigidBodyCollision. */
+    void (*physics_set_hit_events)(void*, NosEntity of, bool on);
+    bool (*physics_hit_events_of)(void*, NosEntity of);
     /* Gives `of` a collision volume, or changes its one, until play stops; an
        unknown shape is left alone. Unreal: adding a UBoxComponent. */
     void (*physics_set_volume)(void*, NosEntity of, const NosVolume* volume);

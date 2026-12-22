@@ -31,6 +31,7 @@ pub mod anim;
 pub mod bake;
 pub mod cctv;
 pub mod character;
+pub mod collision;
 pub mod copies;
 pub mod demo;
 pub mod detached_view;
@@ -272,6 +273,7 @@ pub mod prelude {
         zone::SoundZone, Attenuation, FalloffCurve, Footsteps, SoundPlace, SoundShape, SoundSource,
     };
     pub use crate::video::{VideoScreen, VideoSource};
+    pub use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision};
     pub use crate::volume::{CollisionVolume, VolumeShape};
     pub use crate::{asset_root, default_plugins, EngineMode, NosEnginePlugin, ASSET_DIR};
 }

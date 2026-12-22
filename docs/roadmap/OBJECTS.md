@@ -34,27 +34,33 @@ one class from game code.
 - [x] Invisible walls (Hidden in game)
 - [ ] Simple shapes instead of the exact mesh: box, ball, capsule, convex hulls
       (made on import, or from Blender's `UCX_` parts as in Unreal)
-- [ ] Collision presets as Unreal's: BlockAll, OverlapAll, NoCollision, Pawn,
+- [x] Collision presets as Unreal's: BlockAll, OverlapAll, NoCollision, Pawn,
       PhysicsActor, Trigger, Custom; channels (player, enemies, things, sight,
       camera) each Block, Overlap or Ignore; channels and presets named in Project
       Settings (begun for volumes: Project Settings > Collision's trigger
       filters, Overlap or Ignore per characters, physics objects, movable
       objects, chosen in Triggered By; roadmap item 22 part 3b: grow
       `TriggerFilter` into the full preset with Block, not a second system beside
-      it, so `triggered_by` and the C API change only once)
-- [ ] Generate overlap events on and off ([Game code](GAME_CODE.md) 3, collision volumes);
+      it, so `triggered_by` and the C API change only once) (item 40 part 1:
+      collision filters with object and ray kinds)
+- [x] Generate overlap events on and off ([Game code](GAME_CODE.md) 3, collision volumes);
       until then Static objects never generate them and everything else does
-- [ ] Generate hit events on and off (Unreal's Simulation Generates Hit Events;
+- [x] Generate hit events on and off (Unreal's Simulation Generates Hit Events;
       [Game code](GAME_CODE.md) 3, hit callbacks). Unreal's is off by default;
       ours is on for everything until the switch exists: every object with a
-      class hears its `on_hit`
+      class hears its `on_hit` (item 40 part 1: Hit Events, on by default)
 - [ ] Hits, finer (found in item 26 part 4's review): a ball landing in a
       floor / wall corner of one model is told only the floor (a pair told in the
       last 3 physics steps is skipped; keep the hardest in that window instead);
       `impulse` comes from the speed when the contact started, so a part met many
       steps later (a tilted box settling) is told a little too hard
 - [ ] Show collision in the viewport (Collision view mode, [EDITOR.md](EDITOR.md) 2)
-- [ ] Camera collision: what the third-person camera doesn't go through
+- [x] Camera collision: what the third-person camera doesn't go through (item 40
+      part 1: what Blocks the Camera ray kind)
+- [ ] Later (left out of item 40 part 1): overlap events between any two things,
+      as Unreal's Generate Overlap Events on every primitive; for now only volumes
+      tell what overlaps them, and two plain meshes whose filters Overlap each other
+      raise no event. Fits part 3's components (a mesh component's own events)
 
 ## 3. Material
 The open lines below are planned in [Materials](MATERIALS.md) (roadmap item 46).
@@ -101,6 +107,45 @@ this step brings components.
 - [x] Mobility: Static (baked, can't move), Movable, in Details > Transform as Unreal's
       (roadmap item 19 part 1; was a Static check box under Rendering). Lights keep
       their own Baked / Dynamic / Both in the Light section for now ([Editor](EDITOR.md) 4)
+
+## Roadmap item 40 in parts (planned 2026-12-22)
+Sections 2 and 6 above, core first (rule 15), four parts, each built, tested, in the
+Apartment and checked by eye. Left to other items: physical materials, constraints and
+the rest of section 1 (not item 40's); Outliner columns stay with "after that" in the
+roadmap (EDITOR.md 3). "Several classes on one object" isn't on any other item, so it
+comes with part 3's components made by C++.
+- [x] **Part 1: collision filters, object kinds and ray kinds** (Unreal: collision
+      presets, object and trace channels, Block / Overlap / Ignore). The trigger filters
+      grown into **collision filters**, not a second system: each gives what uses it an
+      **object kind** (Static, Movable, Character, Physics Object and a game's own;
+      Unreal's object channels) and a Block, Overlap or Ignore for every object kind and
+      **ray kind** (Sight, Camera and a game's own; Unreal's trace channels). Two things
+      block each other only if both Block the other's kind, overlap unless one Ignores
+      (Unreal's rule). Built in: No Collision, Solid, Solid Movable, Character, Physics
+      Object, Overlap All, Overlap All Movable and Overlap Characters (the old Anything and
+      Only Characters); a game's own in Project Settings > Collision with its own kinds.
+      Properties > Collision on every solid object: Collision Filter (Default by its
+      Mobility and physics, a filter, or Custom with its own kind and responses), Overlap
+      Events (off for Static, as now) and Hit Events (on, as now). Followed by physics
+      (props), characters' movement, rays (`physics.cast_ray` as Sight, a ray of another
+      kind from code; the third-person view's arm as Camera: camera collision), volumes
+      (their Triggered By becomes their Collision Filter), sound through walls (Sight).
+      Game code: the filter, a response, overlap and hit events, rays of a kind, in Rust
+      and C++ (C API 63). Older levels and projects read as they were (Solid off is No
+      Collision, the trigger filters filters). The Apartment: its zones, woods and window
+      bars (done 2026-12-22, Session 169; the Apartment's `project.ron` keeps its older
+      `trigger_filters` until it's saved again)
+- [ ] **Part 2: simple collision shapes.** Box, sphere, capsule and convex hulls instead
+      of the exact mesh, chosen per model on import (beside its Box / Hull today) and from
+      Blender's `UCX_` (and box, sphere, capsule) parts as Unreal's; shown in the Collision
+      view mode as the shapes; hits, finer (section 2)
+- [ ] **Part 3: components.** An object holds several (a model, a light, a sound, a
+      collision volume with its own filter, particles), each with its own place, listed at
+      the top of Properties with **+ Add** as Unreal's; components made by C++ with their
+      own events and settings in Properties (several classes on one object); attach to
+      another object, a bone or a socket in Properties and by dragging in Scene
+- [ ] **Part 4: the Apartment built with them,** and ready-made example classes in its
+      C++ (spin, float up and down, move between points, open and close; rule 13)
 
 ## 7. The panel
 The panel's own features (copy and paste, favourites, pickers) are in

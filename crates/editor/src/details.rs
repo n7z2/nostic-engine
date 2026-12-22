@@ -29,10 +29,10 @@ use nos_engine::{
         MOST_SHADOW_OFFSET, MOST_SHADOW_OFFSET_ON_SLOPES, MOST_SHINE, MOST_TUBE_LENGTH, MOST_WARMTH, SHADOW_OFFSET,
         SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES, WHITE_WARMTH,
     },
-    volume::TriggerFilter,
     world_rules::{WorldRules, LEAST_TIME_SCALE, MOST_TIME_SCALE, STANDARD_GRAVITY},
 };
 use nos_engine::actor::game_classes::{GameClass, GameClasses};
+use nos_engine::collision::{CollisionFilter, CollisionResponse, ProjectCollision};
 use ron::{Number, Value};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -86,9 +86,9 @@ pub(crate) struct Files<'w> {
     pub library: Library<'w>,
     /// The level's selection and the eyedropper, for object pickers.
     scene: PickerScene,
-    /// The trigger filters a collision volume's Triggered By can choose: the
-    /// built-in ones, then the project's (Project Settings > Collision).
-    trigger_filters: Vec<TriggerFilter>,
+    /// The project's collision kinds and filters (Project Settings > Collision),
+    /// for Properties > Collision and a volume's Collision Filter.
+    collision: ProjectCollision,
     /// The sound groups a sound's Group can choose (Project Settings > Sound).
     sound_groups: ProjectSound,
     /// How the viewport is lit: a light's settings the other method doesn't use
@@ -100,12 +100,6 @@ pub(crate) struct Files<'w> {
     volumetric_fog: bool,
     /// The game plays: some settings are only read as it starts.
     playing: bool,
-}
-
-/// What Triggered By offers: the built-in filters, then the project's.
-fn trigger_filters(project: Option<&ProjectSettings>) -> Vec<TriggerFilter> {
-    let collision = project.map(|p| p.collision.clone()).unwrap_or_default();
-    collision.trigger_filter_names().iter().filter_map(|name| collision.trigger_filter(name)).collect()
 }
 
 impl Files<'_> {
@@ -282,7 +276,7 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     if main.is_some_and(|e| has_event_calls(world, e)) {
         files.events = object_events(world);
     }
-    files.trigger_filters = trigger_filters(world.get_resource::<ProjectSettings>());
+    files.collision = world.get_resource::<ProjectSettings>().map(|p| p.collision.clone()).unwrap_or_default();
     files.sound_groups = world.get_resource::<ProjectSettings>().map(|p| p.sound.clone()).unwrap_or_default();
     files.lighting = world.get_resource::<ActiveLightingMethod>().map(|method| method.0).unwrap_or_default();
     files.real_time_shadows = world.get_resource::<ProjectSettings>().is_none_or(|p| p.rendering.shadow_quality.casts());
@@ -1078,6 +1072,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.clouds(object);
     panel.particles(object, commands);
     panel.physics(object, commands);
+    panel.collision(object);
     panel.collision_volume(object);
     panel.rendering(object);
     panel.tags(object, entity);
@@ -2027,11 +2022,6 @@ impl Panel<'_, '_> {
                     // Baked light would stay behind when it moves.
                     object.static_geometry &= !on;
                 }
-                if object.physics.is_none() {
-                    let mut solid = !object.no_collision;
-                    field(ui, "Solid", "Off: you walk through it", &mut solid, &true, |ui, v| drop(ui.checkbox(v, "")));
-                    object.no_collision = !solid;
-                }
             });
             let Some(prop) = &mut object.physics else {
                 footsteps(ui, object, files, commands);
@@ -2115,11 +2105,65 @@ impl Panel<'_, '_> {
         });
     }
 
+    /// How it collides, as Unreal's Collision section: its Collision Presets
+    /// (here Collision Filter: Default, one by name, or Custom with its own Kind
+    /// and a Block, Overlap or Ignore per kind of object and ray), Generate
+    /// Overlap Events and Simulation Generates Hit Events (here Overlap Events and
+    /// Hit Events). A filter's responses show as one line unless it's Custom.
+    fn collision(&mut self, object: &mut LevelObjectData) {
+        if !has_surface(&object.kind) {
+            return;
+        }
+        let words = "collision filter preset profile block overlap ignore kind object type channel response ray sight camera \
+                     hit events overlap events no collision solid custom walk through";
+        let role = object.collision_role();
+        self.section("Collision", words, |ui, files| {
+            let project = &files.collision;
+            let usual = project.filter(role.default_filter()).unwrap_or_default();
+            let collision = &mut object.collision;
+            grid(ui, "collision", |ui| {
+                let hint = "What it is and what it blocks, overlaps or ignores: Default (as what it is), one built in or of \
+                            Project Settings > Collision, or Custom, its own";
+                let mut chosen = collision.filter.clone();
+                field(ui, "Collision Filter", hint, &mut chosen, &String::new(), |ui, chosen| {
+                    project_collision::filter_list(ui, "collision filter", chosen, &project.filter_names(), Some(role.default_filter()));
+                });
+                if chosen != collision.filter {
+                    // Custom starts as what it collided as; another choice leaves it.
+                    if chosen.trim() == CollisionFilter::CUSTOM {
+                        let now = collision.filter_for(role, project).unwrap_or_else(|(_, fallback)| fallback);
+                        collision.custom.get_or_insert(CollisionFilter { name: String::new(), ..now });
+                    } else {
+                        collision.custom = None;
+                    }
+                    collision.filter = chosen;
+                }
+                let filter = collision.filter_for(role, project).unwrap_or_else(|(_, fallback)| fallback);
+                match collision.custom.as_mut().filter(|_| collision.filter.trim() == CollisionFilter::CUSTOM) {
+                    None => {
+                        let hint = "What its filter does with each kind of object and ray. Choose Custom to set them here";
+                        ui.label("Responses").on_hover_text(hint);
+                        ui.label(egui::RichText::new(responses_in_words(&filter, project)).color(theme::TEXT_DIM));
+                        ui.end_row();
+                    }
+                    Some(own) => custom_collision_rows(ui, own, &usual, project),
+                }
+                let normal = role != nos_engine::collision::ObjectRole::Static;
+                let mut on = collision.overlap_events_for(role);
+                let hint = "Sets off the volumes whose filter overlaps it (on_overlap_begin). Off by default for Static walls and floors";
+                field(ui, "Overlap Events", hint, &mut on, &normal, |ui, v| drop(ui.checkbox(v, "")));
+                collision.overlap_events = (on != normal).then_some(on);
+                let hint = "Its class hears what it hits and what hits it (on_hit)";
+                field(ui, "Hit Events", hint, &mut collision.hit_events, &true, |ui, v| drop(ui.checkbox(v, "")));
+            });
+        });
+    }
+
     /// A box, sphere or capsule that blocks nothing and tells the class what
     /// comes in and goes out: Unreal's Box, Sphere and Capsule Collision
     /// components (until Details gets + Add, one per object).
     fn collision_volume(&mut self, object: &mut LevelObjectData) {
-        let words = "triggered by filter overlap box sphere capsule zone volume extent radius half height begin end character pawn preset";
+        let words = "collision filter overlap box sphere capsule zone volume extent radius half height begin end character pawn preset triggered by";
         self.section("Collision Volume", words, |ui, files| {
             let shapes = [
                 VolumeShape::default(),
@@ -2171,11 +2215,11 @@ impl Panel<'_, '_> {
                     xyz(ui, v, 0.01, any, " m");
                 });
                 // Unreal's collision presets (OverlapAllDynamic, OverlapOnlyPawn and a game's own).
-                let hint = "Which kinds of object set it off: a trigger filter, built in or one of Project Settings > \
-                            Collision. Static walls and floors never do";
-                let anything = TriggerFilter::ANYTHING.to_owned();
-                field(ui, "Triggered By", hint, &mut volume.triggered_by, &anything, |ui, chosen| {
-                    project_collision::triggered_by_list(ui, chosen, &files.trigger_filters);
+                let hint = "What sets it off: what this filter doesn't ignore, if that doesn't ignore the filter's kind and has \
+                            Overlap Events (Static walls and floors don't, unless set to)";
+                let normal = CollisionFilter::OVERLAP_ALL_MOVABLE.to_owned();
+                field(ui, "Collision Filter", hint, &mut volume.filter, &normal, |ui, chosen| {
+                    project_collision::filter_list(ui, "volume filter", chosen, &files.collision.filter_names(), None);
                 });
                 let hint = "Only objects with this tag count (Item counts Item.Key too). Empty for any";
                 field(ui, "Only Tag", hint, &mut volume.only_tag, &String::new(), |ui, v| {
@@ -2341,6 +2385,53 @@ fn footsteps(ui: &mut egui::Ui, object: &mut LevelObjectData, files: &Files, com
     });
 }
 
+/// A Custom filter's Kind and a row per kind of object and ray, each with
+/// Ignore, Overlap and Block and an arrow back to what `usual` (the filter it has
+/// by default) does.
+fn custom_collision_rows(ui: &mut egui::Ui, own: &mut CollisionFilter, usual: &CollisionFilter, project: &ProjectCollision) {
+    let hint = "What it is to the filters of others";
+    field(ui, "Kind", hint, &mut own.kind, &usual.kind, |ui, kind| {
+        project_collision::kind_list(ui, "collision kind", kind, &project.object_kind_names());
+    });
+    for (group, kinds) in [("Objects", project.object_kind_names()), ("Rays", project.ray_kind_names())] {
+        ui.label(egui::RichText::new(group).small().color(theme::TEXT_DIM));
+        ui.end_row();
+        for kind in &kinds {
+            let mut response = own.response_to(kind, project);
+            let default = usual.response_to(kind, project);
+            field(ui, kind, project_collision::kind_hint(kind), &mut response, &default, project_collision::response_radios);
+            project_collision::set_response(own, kind, response, project.default_response(kind));
+        }
+    }
+}
+
+/// What a filter does, in a line: what it does with most kinds, and the others
+/// by name: "Blocks everything", "Blocks everything but Sight (Ignore)",
+/// "Ignores everything but Character (Overlap)".
+fn responses_in_words(filter: &CollisionFilter, project: &ProjectCollision) -> String {
+    let kinds: Vec<String> = project.object_kind_names().into_iter().chain(project.ray_kind_names()).collect();
+    let groups = CollisionResponse::ALL.map(|response| {
+        let these: Vec<&str> = kinds.iter().filter(|k| filter.response_to(k, project) == response).map(String::as_str).collect();
+        (response, these)
+    });
+    // The most; Block where as many.
+    let Some((most, _)) = groups.iter().max_by_key(|(response, these)| (these.len(), *response)) else { return String::new() };
+    let verb = match most {
+        CollisionResponse::Block => "Blocks",
+        CollisionResponse::Overlap => "Overlaps",
+        CollisionResponse::Ignore => "Ignores",
+    };
+    let others: Vec<String> = groups
+        .iter()
+        .filter(|(response, these)| response != most && !these.is_empty())
+        .map(|(response, these)| format!("{} ({})", these.join(", "), response.name()))
+        .collect();
+    match others.is_empty() {
+        true => format!("{verb} everything"),
+        false => format!("{verb} everything but {}", others.join(", ")),
+    }
+}
+
 /// Things with collision.
 fn is_solid(kind: &ObjectKind) -> bool {
     matches!(kind, ObjectKind::Primitive { .. } | ObjectKind::Model { .. } | ObjectKind::Tv { .. })
@@ -2440,6 +2531,10 @@ pub(crate) fn copy_changes_to(to: &mut LevelObjectData, before: &LevelObjectData
     }
     copy_kind_changes(&mut to.kind, &before.kind, &after.kind);
     copy_changes!(to, before, after, flicker hidden_in_game);
+    if has_surface(&to.kind) {
+        let (own, was, now) = (&mut to.collision, &before.collision, &after.collision);
+        copy_changes!(own, was, now, filter custom overlap_events hit_events);
+    }
     copy_volume_changes(&mut to.volume, &before.volume, &after.volume);
     if has_surface(&to.kind) {
         copy_changes!(to, before, after, static_geometry blob_shadow hide_beyond lightmap_resolution light_groups);
@@ -2468,7 +2563,7 @@ pub(crate) fn copy_changes_to(to: &mut LevelObjectData, before: &LevelObjectData
         to.copies = choices.0;
     }
     if is_solid(&to.kind) {
-        copy_changes!(to, before, after, footsteps no_collision);
+        copy_changes!(to, before, after, footsteps);
         match (&mut to.physics, &before.physics, &after.physics) {
             (Some(to), Some(before), Some(after)) => copy_changes!(
                 to, before, after,
@@ -2560,7 +2655,7 @@ fn copy_volume_changes(to: &mut Option<CollisionVolume>, before: &Option<Collisi
         }
     }
     axes(&mut to.offset, &before.offset, &after.offset);
-    copy_changes!(to, before, after, triggered_by only_tag);
+    copy_changes!(to, before, after, filter only_tag);
 }
 
 fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKind) {
@@ -4004,12 +4099,12 @@ mod tests {
         let before = zone(1.0);
         let mut after = before.clone();
         let volume = after.volume.as_mut().unwrap();
-        (volume.triggered_by, volume.only_tag) = ("Only Characters".into(), "Player".into());
+        (volume.filter, volume.only_tag) = ("Overlap Characters".into(), "Player".into());
         let mut other = zone(3.0);
         copy_changes_to(&mut other, &before, &after, false);
         let edited = other.volume.clone().unwrap();
         assert_eq!((edited.shape, edited.offset), (VolumeShape::Box { half_size: [3.0, 1.0, 2.0] }, [3.0, 0.0, 0.0]), "its own size and place");
-        assert!(edited.triggered_by == "Only Characters" && edited.only_tag == "Player");
+        assert!(edited.filter == "Overlap Characters" && edited.only_tag == "Player");
 
         // One axis of the extent: only that axis.
         let mut deeper = before.clone();
@@ -4240,6 +4335,54 @@ mod tests {
             failed = failed.or(fail);
         }
         (copied, failed)
+    }
+
+    /// Properties > Collision: Default and its filter's responses in a line;
+    /// Custom with its Kind and a row per kind of object and ray; the events.
+    #[test]
+    fn the_collision_section_shows_the_filter_and_custom_responses() {
+        use nos_engine::collision::{ObjectCollision, STATIC};
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let object = RefCell::new(cube().with_static());
+        let collision = |panel: &mut Panel, _: &mut Commands| panel.collision(&mut object.borrow_mut());
+        let files = Files::default();
+        let texts = |ctx: &egui::Context| {
+            panel_frame_input(ctx, "", default(), &files, collision);
+            panel_frame_input(ctx, "", default(), &files, collision).2.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let shown = texts(&ctx);
+        for row in ["Collision Filter", "Default", "Responses", "Blocks everything", "Overlap Events", "Hit Events"] {
+            assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == "Kind"), "only Custom shows its kind");
+        object.borrow_mut().collision = ObjectCollision {
+            filter: CollisionFilter::CUSTOM.into(),
+            custom: Some(CollisionFilter::new("", STATIC).with("Sight", CollisionResponse::Ignore)),
+            ..default()
+        };
+        let shown = texts(&ctx);
+        for row in ["Custom", "Kind", "Static", "Character", "Objects", "Rays", "Sight", "Camera", "Ignore", "Overlap", "Block"] {
+            assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
+        }
+        assert_eq!(object.borrow().collision.custom.as_ref().unwrap().responses.len(), 1, "drawing changes nothing");
+        // Pasted: the filter by name, the events.
+        on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Collision Filter=\"No Collision\"\nHit Events=false", collision);
+        let pasted = object.borrow().collision.clone();
+        assert_eq!((pasted.filter.as_str(), pasted.hit_events), ("No Collision", false));
+    }
+
+    #[test]
+    fn a_filters_responses_are_said_in_a_line() {
+        let project = ProjectCollision::default();
+        let line = |name: &str| responses_in_words(&project.filter(name).unwrap(), &project);
+        assert_eq!(line("Solid"), "Blocks everything");
+        assert_eq!(line("No Collision"), "Ignores everything");
+        assert_eq!(line("Overlap Characters"), "Ignores everything but Character (Overlap)");
+        assert_eq!(line("Overlap All Movable"), "Overlaps everything but Sight, Camera (Ignore)");
+        let bars = CollisionFilter::new("", "Static").with("Sight", CollisionResponse::Ignore).with("Camera", CollisionResponse::Overlap);
+        assert_eq!(responses_in_words(&bars, &project), "Blocks everything but Sight (Ignore), Camera (Overlap)");
     }
 
     #[test]
@@ -5417,7 +5560,7 @@ mod tests {
 
         let physics = |panel: &mut Panel, commands: &mut Commands| panel.physics(&mut object.borrow_mut(), commands);
         let copied = on_section(&ctx, "Physics", CopyAll, "", physics);
-        assert_eq!(copied, vec!["Simulate physics=false\nSolid=true\nFootsteps=\"\"".to_owned()]);
+        assert_eq!(copied, vec!["Simulate physics=false\nFootsteps=\"\"".to_owned()]);
         on_section(&ctx, "Physics", PasteAll, "Simulate physics=true\nMade of=Metal", physics);
         let prop = object.borrow().physics.clone().expect("simulates");
         assert_eq!((prop.friction, prop.bounciness), (0.35, 0.1));

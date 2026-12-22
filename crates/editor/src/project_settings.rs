@@ -8,7 +8,7 @@
 //! The game's own sections: Description (its name), Levels (the level the game
 //! opens first, and the editor; the classes a level's game runs with when its
 //! Level Settings > Game chooses none), Input (its keys: `project_input`), Collision
-//! (the trigger filters volumes choose from: `project_collision`), Rendering
+//! (object kinds, ray kinds and collision filters: `project_collision`), Rendering
 //! (the screen's defaults, the PS2 switches: `project_rendering`) and Sound (its
 //! sound groups: `project_sound`). A search box over the list keeps the
 //! sections whose title, description or rows have what's typed, as Unreal's
@@ -81,7 +81,10 @@ impl Section {
                 "The keys the game ships with: sets of them (contexts) that game code turns on and off, each \
                  action's keys. Game code reads an action by its name; players can still change its keys."
             }
-            Self::Collision => "What sets collision volumes off: the filters a volume's Triggered By chooses from.",
+            Self::Collision => {
+                "The game's kinds of object and ray, and its collision filters: what an object or volume is and what it \
+                 blocks, overlaps or ignores."
+            }
             Self::Rendering => {
                 "How levels are lit, the screen a player starts with, how textures and models are drawn, and a new \
                  level's colours."
@@ -96,7 +99,10 @@ impl Section {
             Self::Description => &["Game", "Name"],
             Self::Levels => &["Start Levels", "Start Level", "Editor Start Level", "Default Classes", "Rules Class", "Player Class", "HUD Class"],
             Self::Input => &["Add Context", "Name", "Priority", "On at Start", "Actions", "Add Action", "Value"],
-            Self::Collision => &["Trigger Filters", "Add Filter", "Characters", "Physics Objects", "Movable Objects", "Ignore", "Overlap"],
+            Self::Collision => &[
+                "Object Kinds", "Add Kind", "Ray Kinds", "Add Ray Kind", "Collision Filters", "Add Filter", "Kind",
+                "Static", "Movable", "Character", "Physics Object", "Sight", "Camera", "Ignore", "Overlap", "Block",
+            ],
             Self::Rendering => &[
                 "Lighting", "Lighting Method", "Shadow Quality", "Tone Mapping", "Bloom Quality", "Ambient Occlusion Quality", "Volumetric Fog Quality", "Lightmap Resolution", "Screen", "Resolution", "Window Mode", "Frame Rate Limit", "VSync", "Render Scale", "Textures and Models",
                 "Sharp Textures", "Mipmaps", "PS2 Materials", "New Levels", "Colour Levels", "Dither",
@@ -530,7 +536,7 @@ mod tests {
         }
 
         let texts = draw(Section::Collision, &mut project, &files);
-        for row in ["Collision", "TRIGGER FILTERS", "Add Filter", "Only Characters"] {
+        for row in ["Collision", "OBJECT KINDS", "RAY KINDS", "COLLISION FILTERS", "Add Filter", "Overlap Characters"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
 

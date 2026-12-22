@@ -11,9 +11,9 @@ class Inventory;
 /// until it's unlocked. With its `key` in the player's Inventory, "use" unlocks and
 /// opens it, and it stays unlocked. Waits while someone or something
 /// that can be pushed is in its way, instead of swinging through them: a
-/// collision volume it gives itself where it sweeps tells it (triggered by the
-/// game's "Door Sweep" filter: characters and physics objects, not other moving
-/// parts). Attach it to a door-shaped object tagged "Door".
+/// collision volume it gives itself where it sweeps tells it (with the game's
+/// "Door Sweep" collision filter: characters and physics objects, not other
+/// moving parts). Attach it to a door-shaped object tagged "Door".
 class Door : public nos::Actor {
 public:
     /// Degrees it opens.

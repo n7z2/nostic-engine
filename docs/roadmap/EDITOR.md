@@ -1951,15 +1951,31 @@ a game needs them:
 - [ ] Project Settings > Rendering: Resolution chosen from a list of common
       sizes (720p, 1080p, 1440p, 4K) beside its boxes (left out of roadmap
       item 22 part 3a)
-- [ ] Project Settings > Collision: object kinds of a game's own (Unreal's
+- [x] Project Settings > Collision: object kinds of a game's own (Unreal's
       custom Object Channels, an object choosing its kind) and trace channels
       for `physics.cast_ray` (Trace Channels); Block beside Overlap / Ignore
       for solid objects' presets: with the collision presets item (left out of roadmap
-      item 22 part 3b)
-- [ ] Project Settings > Collision: renaming a trigger filter renames it in
-      the levels' volumes too (Unreal's profile redirects); for now a volume
-      naming a removed or renamed filter shows it in the warning colour and
-      counts anything (left out of roadmap item 22 part 3b)
+      item 22 part 3b; done in roadmap item 40 part 1)
+- [ ] Project Settings > Collision: renaming a collision filter or a kind
+      renames it in the levels' objects and volumes too (Unreal's profile
+      redirects); for now one naming a removed or renamed filter shows it in the
+      warning colour (an object collides as its Default, a volume overlaps all
+      movable things) and a removed kind is left out (left out of roadmap item
+      22 part 3b and item 40 part 1)
+- [ ] Properties > Collision: a row that sets every response at once (Unreal's
+      Collision Responses' top row), and the responses as a table with Ignore,
+      Overlap and Block as columns rather than radio buttons in a row (left out
+      of roadmap item 40 part 1)
+- [ ] Properties > Collision: Collision Enabled (Unreal's Query Only, Physics
+      Only, Query and Physics: rays but no pushing, or the other way round);
+      for now a filter's responses do both (left out of roadmap item 40 part 1)
+- [ ] Properties > Collision and Project Settings > Collision: a filter's
+      description (Unreal's preset Description) shown as its hint (left out of
+      roadmap item 40 part 1)
+- [ ] Physics: a kind of ray of its own for sound through walls and for the
+      senses (for now Sight's), and `physics.set_collision_kind` to change only
+      an object's kind from code (for now `set_collision_response` and a Custom
+      filter; left out of roadmap item 40 part 1)
 - [ ] Project Settings > Sound: groups inside groups (Unreal's parent Sound
       Class, a parent's volume counting for its children) and a group's own
       pitch (left out of roadmap item 22 part 3c)

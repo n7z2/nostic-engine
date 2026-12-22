@@ -51,7 +51,8 @@ pub struct PhysicsPlugin;
 
 impl Plugin for PhysicsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(PhysicsPlugins::default().with_collision_hooks::<Carriers>())
+        // What collides with what (collision filters) goes with it, wherever physics is.
+        app.add_plugins((PhysicsPlugins::default().with_collision_hooks::<Carriers>(), crate::collision::CollisionPlugin))
             .init_resource::<CollisionReady>()
             .init_resource::<NotSimulatingWarned>()
             .init_resource::<StartedContacts>()
@@ -77,7 +78,15 @@ impl Plugin for PhysicsPlugin {
                 PostUpdate,
                 (
                     (move_props, play_hits, end_waiting).before(TransformSystem::TransformPropagate),
-                    (follow_sources, check_loaded, build_props, build_colliders, apply_not_solid)
+                    (
+                        follow_sources,
+                        check_loaded,
+                        build_props,
+                        build_again_when_colliding,
+                        build_colliders,
+                        apply_not_solid,
+                        crate::collision::apply_collision_layers,
+                    )
                         .chain()
                         .after(TransformSystem::TransformPropagate),
                 )
@@ -779,9 +788,11 @@ fn check_loaded(
     }
 }
 
-/// Which meshes things bump into in play: those of the level's objects, but not the
+/// Which meshes have colliders in play: those of the level's objects, but not the
 /// body of a character (it has a capsule), what's moved by bones, what's only an
-/// effect, what has No Collision (the object's, or its model's file's), and grass.
+/// effect, what collides with nothing (its collision filter: [`NoCollision`], or its
+/// model's file's), and grass. What blocks what is the colliders' layers
+/// ([`crate::collision`]).
 /// What physics moves has a body of its own shape instead of its meshes'.
 #[derive(SystemParam)]
 pub(crate) struct SolidMeshes<'w, 's> {
@@ -791,6 +802,7 @@ pub(crate) struct SolidMeshes<'w, 's> {
     left_out: Query<'w, 's, (), Or<(With<SkinnedMesh>, With<Effect>)>>,
     copies: Query<'w, 's, &'static ModelCopy>,
     files: Option<Res<'w, ModelImports>>,
+    filters: Query<'w, 's, &'static crate::collision::ResolvedCollision>,
 }
 
 impl SolidMeshes<'_, '_> {
@@ -799,8 +811,13 @@ impl SolidMeshes<'_, '_> {
         object_of(mesh, |e| self.parents.get(e).ok().map(ChildOf::parent), |e| self.objects.contains(e))
     }
 
-    pub(crate) fn is_solid(&self, mesh: Entity) -> bool {
-        self.shape(mesh) != ModelCollision::None
+    /// What `mesh` is solid as to a character: as [`Self::shape`], but none if its
+    /// object's collision filter doesn't block characters (they walk through it).
+    pub(crate) fn shape_for_characters(&self, mesh: Entity) -> ModelCollision {
+        let blocks = self.filters.get(self.object(mesh)).map_or(true, |filter| {
+            filter.response_to(crate::collision::CHARACTER_LAYER) == crate::collision::CollisionResponse::Block
+        });
+        if blocks { self.shape(mesh) } else { ModelCollision::None }
     }
 
     /// What `mesh` is solid as.
@@ -994,6 +1011,27 @@ fn build_colliders(
         }
         if !switched.contains(object) {
             ready.steps = 0;
+        }
+    }
+}
+
+/// An object that collides with something again (its collision filter was No
+/// Collision while playing) gets colliders for its meshes.
+fn build_again_when_colliding(
+    mut commands: Commands,
+    mut colliding: RemovedComponents<NoCollision>,
+    children: Query<&Children>,
+    objects: Query<(), With<LevelObject>>,
+    built: Query<(), With<ColliderBuilt>>,
+) {
+    for object in colliding.read() {
+        if !objects.contains(object) {
+            continue; // removed with its object
+        }
+        for part in parts_of(object, |e| children.get(e).map(|c| c.to_vec()).unwrap_or_default(), |e| objects.contains(e)) {
+            if built.contains(part) {
+                commands.entity(part).remove::<ColliderBuilt>();
+            }
         }
     }
 }

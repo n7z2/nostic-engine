@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 
 use avian3d::prelude::{
-    Collider, ComputedCenterOfMass, ComputedMass, ExternalImpulse, LinearVelocity, RigidBody,
+    Collider, CollisionLayers, ComputedCenterOfMass, ComputedMass, ExternalImpulse, LayerMask, LinearVelocity, RigidBody,
     ShapeCastConfig, SpatialQuery, SpatialQueryFilter,
 };
 use bevy::prelude::*;
@@ -24,6 +24,7 @@ pub use place::{place_to_stand, NoPlace};
 
 use crate::{
     actor::{PlaySet, StopSet},
+    collision::ResolvedCollision,
     physics::{Carriers, CharacterHitsFromPhysics, ColliderOwner, CollisionReady, PropBody, SolidHit},
     teleport::ObjectHeld,
     world_rules::{WorldRules, STANDARD_GRAVITY},
@@ -306,6 +307,7 @@ pub(crate) fn move_characters(
     mut hits: EventWriter<SolidHit>,
     mut from_physics: ResMut<CharacterHitsFromPhysics>,
     rules: Option<Res<WorldRules>>,
+    (filters, layers): (Query<&ResolvedCollision>, Query<&CollisionLayers>),
 ) {
     let from_physics = std::mem::take(&mut from_physics.0);
     let gravity = rules.as_ref().map_or(STANDARD_GRAVITY, |r| r.gravity());
@@ -326,9 +328,16 @@ pub(crate) fn move_characters(
             motion.grounded = false;
         }
 
-        // What it carries isn't in its way.
-        let others = |collider: Entity| !carriers.carries(me, collider);
-        let body = CapsuleMover::new(&query, p, gravity, motion.body, &others);
+        // What it carries isn't in its way, nor what its collision filter and
+        // the other's don't both block.
+        let mine = filters.get(me).ok().map(|f| (f.layers.filters, f.kind));
+        let blocked_by = |collider: Entity| match (mine, layers.get(collider)) {
+            (Some((_, kind)), Ok(theirs)) => (theirs.filters & kind) != LayerMask::NONE,
+            _ => true,
+        };
+        let others = |collider: Entity| !carriers.carries(me, collider) && blocked_by(collider);
+        let blocks = mine.map_or(LayerMask::ALL, |(blocks, _)| blocks);
+        let body = CapsuleMover::new(&query, p, gravity, motion.body, blocks, &others);
         if !motion.placed {
             transform.translation = body.unstick(transform.translation);
             motion.placed = true;
@@ -401,12 +410,20 @@ struct CapsuleMover<'a, 'w, 's> {
 
 impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
     /// `gravity`: the level's, along the up axis.
-    fn new(query: &'a SpatialQuery<'w, 's>, p: &Character, gravity: f32, own_body: Entity, others: &'a dyn Fn(Entity) -> bool) -> Self {
+    /// `blocks`: the object kinds (layers) it's stopped by.
+    fn new(
+        query: &'a SpatialQuery<'w, 's>,
+        p: &Character,
+        gravity: f32,
+        own_body: Entity,
+        blocks: LayerMask,
+        others: &'a dyn Fn(Entity) -> bool,
+    ) -> Self {
         Self {
             query,
             shape: p.capsule(),
             center: p.center(),
-            filter: SpatialQueryFilter::from_excluded_entities([own_body]),
+            filter: SpatialQueryFilter::from_mask(blocks).with_excluded_entities([own_body]),
             others,
             touched: default(),
             step_height: p.step_height,
@@ -479,7 +496,7 @@ impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
         let inwards = -Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
         let origin = hit.point + inwards * 0.02 + Vec3::Y * 0.1;
         self.query
-            .cast_ray(origin, Dir3::NEG_Y, 0.15, true, &self.filter)
+            .cast_ray_predicate(origin, Dir3::NEG_Y, 0.15, true, &self.filter, self.others)
             .is_some_and(|ray| ray.normal.y.abs() >= self.min_ground_y)
     }
 
@@ -692,6 +709,30 @@ mod tests {
         app.world_mut().resource_mut::<Walking>().0 = Vec3::ZERO;
         let at = feet(&app, player);
         assert!(at.x < -1.0 && (at.z + 1.6).abs() < 0.05, "{at}");
+    }
+
+    /// A wall whose filter ignores characters (or that the player's ignores) is
+    /// walked through; one that overlaps them too; a Solid one stops them.
+    #[test]
+    fn walls_that_dont_block_characters_are_walked_through() {
+        use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision, CHARACTER};
+        let (mut app, player) = build(60.0, 0.0, &[]);
+        let wall = |z: f32, collision: ObjectCollision| LevelObjectData {
+            collision,
+            ..solid(Shape::Cuboid { size: [8.0, 3.0, 1.0] }, Transform::from_xyz(0.0, 1.5, z))
+        };
+        let own = |response| ObjectCollision {
+            filter: CollisionFilter::CUSTOM.into(),
+            custom: Some(CollisionFilter::new("", "Static").with(CHARACTER, response)),
+            ..default()
+        };
+        spawn_object(app.world_mut(), &wall(-2.5, own(CollisionResponse::Ignore)));
+        spawn_object(app.world_mut(), &wall(-5.5, own(CollisionResponse::Overlap)));
+        spawn_object(app.world_mut(), &wall(-8.5, ObjectCollision::default()));
+        run(&mut app, 0.5);
+        walk(&mut app, 3.0);
+        let at = feet(&app, player);
+        assert!((at.z + 7.6).abs() < 0.05, "through the first two, stopped by the third: {at}");
     }
 
     #[test]

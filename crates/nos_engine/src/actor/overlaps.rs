@@ -14,12 +14,10 @@ use super::{
     ActorData, BeforePlay, Begun, Call, PlaySet, StopSet,
 };
 use crate::{
-    bake::StaticGeometry,
-    character::Pawn,
+    collision::{resolved_of, CollisionChannels, CollisionFilter, CollisionResponse, ResolvedCollision},
     level::{tag_matches, Tags},
-    physics::{CollisionReady, PhysicsProp},
-    project::{ProjectCollision, ProjectSettings},
-    volume::{CollisionKind, CollisionVolume, TriggerFilter},
+    physics::CollisionReady,
+    volume::CollisionVolume,
     EngineMode,
 };
 
@@ -38,23 +36,24 @@ struct Overlaps(Vec<Entity>);
 #[derive(Component)]
 struct VolumeSetInPlay;
 
-/// The objects in a volume now: solid ones that aren't its own object, removed
-/// or Static (the level's walls and floors: Unreal's static meshes have Generate
-/// Overlap Events off), of a kind its `filter` lets in, and with its `only_tag`.
-/// Turning overlap events on and off per object, and kinds of a game's own,
-/// come with the roadmap's collision presets item.
-fn inside(world: &World, owner: Entity, volume: &CollisionVolume, filter: &TriggerFilter) -> Vec<Entity> {
+/// The objects in a volume now: those whose colliders are in it, but not its
+/// own object or removed ones; that its `filter` and theirs don't ignore
+/// ([`ResolvedCollision::with`]: a Block counts, as a volume blocks nothing);
+/// that set off volumes (overlap events: Static ones, the level's walls and
+/// floors, don't unless set to, as Unreal's static meshes); and with its
+/// `only_tag`.
+fn inside(world: &World, owner: Entity, volume: &CollisionVolume, filter: &ResolvedCollision) -> Vec<Entity> {
     let Some(pipeline) = world.get_resource::<SpatialQueryPipeline>() else { return Vec::new() };
     let placed = volume.placed(&world_transform(world, owner));
     let query = SpatialQueryFilter::default();
     let mut found: Vec<Entity> = Vec::new();
     for collider in pipeline.shape_intersections(&placed.collider(), placed.center, placed.rotation, &query) {
         let object = root_of(world, collider);
-        let left_out = world.get::<Disabled>(object).is_some() || world.get::<StaticGeometry>(object).is_some();
-        if object == owner || found.contains(&object) || left_out {
+        if object == owner || found.contains(&object) || world.get::<Disabled>(object).is_some() {
             continue;
         }
-        if !filter.counts(kind_of(world, object)) {
+        let theirs = resolved_of(world, object);
+        if !theirs.overlap_events || filter.with(&theirs) == CollisionResponse::Ignore {
             continue;
         }
         let tagged = |tags: &Tags| tags.0.iter().any(|tag| tag_matches(tag, &volume.only_tag));
@@ -66,32 +65,18 @@ fn inside(world: &World, owner: Entity, volume: &CollisionVolume, filter: &Trigg
     found
 }
 
-/// What kind of object `object` (not Static) is, for a trigger filter: a
-/// character, one with Simulate Physics on, or another movable one.
-fn kind_of(world: &World, object: Entity) -> CollisionKind {
-    if world.get::<Pawn>(object).is_some() {
-        CollisionKind::Character
-    } else if world.get::<PhysicsProp>(object).is_some() {
-        CollisionKind::PhysicsObject
-    } else {
-        CollisionKind::Movable
-    }
-}
-
-/// The filter a volume's Triggered By names, from the project's; Anything for a
-/// name there's none of, said in the log once per name (`unknown`).
-fn filter_of(world: &World, volume: &CollisionVolume, unknown: &mut Vec<String>) -> TriggerFilter {
-    let found = match world.get_resource::<ProjectSettings>() {
-        Some(project) => project.collision.trigger_filter(&volume.triggered_by),
-        None => ProjectCollision::default().trigger_filter(&volume.triggered_by),
-    };
-    found.unwrap_or_else(|| {
-        let name = volume.triggered_by.trim().to_owned();
-        if !unknown.contains(&name) {
-            warn!("No trigger filter called \"{name}\" (Project Settings > Collision): its volumes count anything");
-            unknown.push(name);
+/// The collision filter a volume names, in layers, as `channels` worked it out
+/// once; Overlap All Movable for a name there's none of, said in the log once
+/// per name (`unknown`).
+fn filter_of(channels: &CollisionChannels, volume: &CollisionVolume, unknown: &mut Vec<String>) -> ResolvedCollision {
+    let named = |name: &str| channels.filter(name).map(|(_, resolved)| *resolved);
+    named(&volume.filter).unwrap_or_else(|| {
+        let name = volume.filter.trim();
+        if !unknown.iter().any(|known| known == name) {
+            warn!("No collision filter called \"{name}\" (Project Settings > Collision): its volumes overlap all movable things");
+            unknown.push(name.to_owned());
         }
-        TriggerFilter::built_in()[0].clone()
+        named(CollisionFilter::OVERLAP_ALL_MOVABLE).expect("built in")
     })
 }
 
@@ -128,7 +113,10 @@ fn update_overlaps(
         if entity.contains::<Disabled>() || (entity.contains::<ActorData>() && !entity.contains::<Begun>()) {
             continue;
         }
-        let filter = filter_of(world, &volume, &mut unknown_filters);
+        let filter = match world.get_resource::<CollisionChannels>() {
+            Some(channels) => filter_of(channels, &volume, &mut unknown_filters),
+            None => filter_of(&CollisionChannels::default(), &volume, &mut unknown_filters),
+        };
         let now = inside(world, e, &volume, &filter);
         let before = world.get::<Overlaps>(e).map(|o| o.0.clone()).unwrap_or_default();
         let left: Vec<Entity> = before.iter().copied().filter(|o| !now.contains(o)).collect();
@@ -274,7 +262,7 @@ mod tests {
     }
 
     fn only_characters(volume: CollisionVolume) -> CollisionVolume {
-        CollisionVolume { triggered_by: TriggerFilter::ONLY_CHARACTERS.into(), ..volume }
+        CollisionVolume { filter: CollisionFilter::OVERLAP_CHARACTERS.into(), ..volume }
     }
 
     fn gate(name: &str, at: Vec3, volume: CollisionVolume) -> LevelObjectData {
@@ -448,24 +436,38 @@ mod tests {
     }
 
     #[test]
-    fn the_projects_trigger_filters_choose_what_counts() {
+    fn collision_filters_and_overlap_events_choose_what_counts() {
+        use crate::{
+            collision::{CollisionResponse::*, ObjectCollision, ProjectCollision, CHARACTER, MOVABLE, PHYSICS_OBJECT, STATIC},
+            project::ProjectSettings,
+        };
         let mut app = test_app_with(60.0, |app: &mut App| {
             app.add_actor::<Gate>();
         });
-        let props = TriggerFilter { name: "Props".into(), characters: false, physics_objects: true, movable_objects: false };
-        let project = ProjectSettings { collision: ProjectCollision { trigger_filters: vec![props] }, ..default() };
+        let props = CollisionFilter::new("Props", MOVABLE)
+            .with(STATIC, Ignore)
+            .with(MOVABLE, Ignore)
+            .with(CHARACTER, Ignore)
+            .with(PHYSICS_OBJECT, Overlap);
+        let project = ProjectSettings { collision: ProjectCollision { filters: vec![props], ..default() }, ..default() };
         app.insert_resource(project);
         spawn_object(app.world_mut(), &floor().with_static());
-        let filtered = |name: &str| CollisionVolume { triggered_by: name.into(), ..CollisionVolume::cuboid(Vec3::new(2.0, 1.0, 2.0)) };
+        let filtered = |name: &str| CollisionVolume { filter: name.into(), ..CollisionVolume::cuboid(Vec3::new(2.0, 1.0, 2.0)) };
         let props = spawn_object(app.world_mut(), &gate("Props", Vec3::Y, filtered("Props")));
         let ghosts = spawn_object(app.world_mut(), &gate("Ghosts", Vec3::Y, filtered("Ghosts")));
+        let characters = spawn_object(app.world_mut(), &gate("Characters", Vec3::Y, only_characters(filtered(""))));
         spawn_object(app.world_mut(), &crate_at("Box", Vec3::new(-1.0, 0.25, 0.0)).with_physics(5.0));
         spawn_object(app.world_mut(), &crate_at("Shelf", Vec3::new(1.0, 1.0, 0.0)));
+        let events = |on: bool| ObjectCollision { overlap_events: Some(on), ..default() };
+        spawn_object(app.world_mut(), &LevelObjectData { collision: events(false), ..crate_at("Quiet", Vec3::new(0.0, 1.0, -1.0)) });
+        spawn_object(app.world_mut(), &LevelObjectData { collision: events(true), ..crate_at("Wall", Vec3::new(1.0, 1.0, -1.5)).with_static() });
         spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 1.0), ObjectKind::Player));
         run(&mut app, 0.5);
         assert_eq!(seen(&app, props), ["+Box"], "only the physics object");
+        assert_eq!(seen(&app, characters), ["+Player"]);
         let mut everything = seen(&app, ghosts);
         everything.sort();
-        assert_eq!(everything, ["+Box", "+Player", "+Shelf"], "no such filter: anything");
+        // Not the floor nor Quiet: no overlap events. The Wall is Static, but has them.
+        assert_eq!(everything, ["+Box", "+Player", "+Shelf", "+Wall"], "no such filter: Overlap All Movable");
     }
 }

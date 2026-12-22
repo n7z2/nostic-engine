@@ -279,8 +279,10 @@ fn door_doesnt_wait_for_other_moving_parts() {
     // characters and physics objects stop a door, other movable objects don't
     // (another door swinging into it would leave both waiting).
     let project = ProjectSettings::load(&project_file());
-    let sweep = project.collision.trigger_filter("Door Sweep").expect("the Apartment's filter");
-    assert_eq!(nos_engine::volume::CollisionKind::ALL.map(|k| sweep.counts(k)), [true, true, false]);
+    let sweep = project.collision.filter("Door Sweep").expect("the Apartment's filter");
+    let does = |kind: &str| sweep.response_to(kind, &project.collision);
+    use nos_engine::collision::CollisionResponse::{Ignore, Overlap};
+    assert_eq!(["Character", "Physics Object", "Movable", "Static"].map(does), [Overlap, Overlap, Ignore, Ignore]);
 
     let mut app = app(&[floor(), player(Vec3::ZERO), hands(), door(&[])]);
     walk(&mut app, 0.6);
@@ -318,7 +320,7 @@ fn nothing_movable_is_in_an_apartment_doors_swing() {
         let toward_door = at.rotation * Vec3::X * -hinge.signum();
         let reach = hinge.abs() * 2.0 + 0.2;
         for other in &level.objects {
-            let left_out = other.name == door.name || other.static_geometry || other.physics.is_some() || other.no_collision;
+            let left_out = other.name == door.name || other.static_geometry || other.physics.is_some() || other.collision_settings().filter == "No Collision";
             if left_out || !solid(&other.kind) {
                 continue;
             }
@@ -332,7 +334,7 @@ fn nothing_movable_is_in_an_apartment_doors_swing() {
 
 /// The box an EventZone is given in Details: 2 x 3 x 2 m, only characters.
 fn zone_volume() -> CollisionVolume {
-    CollisionVolume { triggered_by: "Only Characters".into(), ..CollisionVolume::cuboid(Vec3::new(1.0, 1.5, 1.0)) }
+    CollisionVolume { filter: "Overlap Characters".into(), ..CollisionVolume::cuboid(Vec3::new(1.0, 1.5, 1.0)) }
 }
 
 #[test]
@@ -626,7 +628,7 @@ fn apartment_event_zones_have_volumes() {
     assert_eq!(zones.len(), 8);
     for zone in zones {
         let volume = zone.volume.as_ref().unwrap_or_else(|| panic!("{} has no volume", zone.name));
-        assert_eq!(volume.triggered_by, "Only Characters", "{}: only the player and characters", zone.name);
+        assert_eq!(volume.filter, "Overlap Characters", "{}: only the player and characters", zone.name);
     }
 }
 
@@ -1207,6 +1209,8 @@ extern "C" {
     fn world_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// Built from `cpp/ClassReader.cpp`.
     fn class_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/CollisionProbe.cpp.
+    fn collision_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -1277,6 +1281,39 @@ fn cpp_senses_say_what_is_drawn_and_in_sight() {
     app.world_mut().entity_mut(view).insert(Transform::from_xyz(0.0, 1.5, 0.0).looking_to(Vec3::Z, Vec3::Y));
     run(&mut app, 0.5);
     assert_eq!(tags(&mut app), ["SeesFromAbove"]);
+}
+
+/// Collision filters from C++: what Bars (Sight ignored, as the Apartment's
+/// window bar) and a Wall behind them collide as, rays of each kind, a response,
+/// a filter and the events set from code; all as before after Stop.
+#[test]
+fn cpp_collision_filters_and_rays_of_a_kind() {
+    use nos_engine::collision::{CollisionFilter, CollisionResponse, ObjectCollision, STATIC};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(collision_probe_test_classes);
+    let block = |name: &str, z: f32| LevelObjectData {
+        name: name.into(),
+        ..solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(0.0, 1.0, z)).with_static()
+    };
+    let probe = spawn_object(app.world_mut(), &block("Probe", 0.0).with_actor(actor("CollisionProbe", &[])));
+    let see_through = ObjectCollision {
+        filter: CollisionFilter::CUSTOM.into(),
+        custom: Some(CollisionFilter::new("", STATIC).with("Sight", CollisionResponse::Ignore)),
+        ..Default::default()
+    };
+    spawn_object(app.world_mut(), &LevelObjectData { collision: see_through, ..block("Bars", -3.0) });
+    let wall = spawn_object(app.world_mut(), &block("Wall", -6.0));
+    run(&mut app, 0.7);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    let expected = [
+        "BarsCustom", "CameraStopped", "KeptOnUnknown", "Overlaps", "Quiet", "SawWall", "SelfCustom", "SightIgnored", "SolidWall",
+        "WallGone", "WallNoCollision",
+    ];
+    assert_eq!(tags, expected);
+    stop(&mut app);
+    assert!(app.world().get::<ObjectCollision>(wall).is_none(), "the Wall is Default again after Stop");
+    assert!(app.world().get::<ObjectCollision>(probe).is_none(), "and the probe");
 }
 
 #[test]
@@ -2618,8 +2655,23 @@ fn the_apartment_starts_in_its_project_start_level() {
     assert!(Level::load(&start).is_ok(), "{} opens", start.display());
     assert_eq!(project.editor_start_level(), Some(start), "the editor opens the same one first");
     // As the editor's Project Settings window saves it: the file is unchanged.
-    let text = std::fs::read_to_string(project_file()).unwrap();
-    assert_eq!(text.replace("\r\n", "\n"), project.to_ron());
+    let text = std::fs::read_to_string(project_file()).unwrap().replace("\r\n", "\n");
+    assert_eq!(ProjectSettings::from_ron(&project.to_ron()).unwrap(), project, "saved, it reads back the same");
+    // To the letter, but its collision section: until it's saved again the file
+    // may keep its older trigger filters (read as collision filters).
+    let saved = project.to_ron();
+    if text.contains("trigger_filters:") {
+        assert_eq!(without_collision(&text), without_collision(&saved));
+    } else {
+        assert_eq!(text, saved);
+    }
+}
+
+/// A project file's text without its `collision: ( ... ),` section.
+fn without_collision(text: &str) -> String {
+    let start = text.find("\n    collision: (").expect("a collision section");
+    let end = start + 1 + text[start + 1..].find("\n    ),").expect("its end") + "\n    ),".len();
+    format!("{}{}", &text[..start], &text[end..])
 }
 
 #[test]

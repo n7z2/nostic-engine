@@ -5,6 +5,80 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 169, collision filters with object and ray kinds (item 40 part 1 of 4)
+
+**Done**
+- Item 40 split in four (OBJECTS.md "Roadmap item 40 in parts", mirrored in its ROADMAP line): 1 collision
+  filters; 2 simple collision shapes and the Collision view mode; 3 components with + Add, made by C++ too, attach
+  in Properties and Scene (several classes on one object is on no other item, so it comes here); 4 the Apartment
+  built with them and example classes. Physical materials and constraints are section 1's, not item 40's; the
+  Outliner's columns stay in "after that" (EDITOR.md 3)
+- Part 1, engine (`collision.rs`, new): the trigger filters grown into **collision filters** (Unreal's presets):
+  an object kind (Static, Movable, Character, Physics Object and a game's own: object channels) and Ignore /
+  Overlap / Block per object kind and **ray kind** (Sight, Camera and a game's own: trace channels); two things do
+  the lesser of what each does with the other's kind. Built in: No Collision, Solid, Solid Movable, Character,
+  Physics Object, Overlap All, Overlap All Movable (was Anything), Overlap Characters (was Only Characters).
+  Worked out into avian's layers per object (`ResolvedCollision`), followed by physics, characters' movement
+  (they pass what doesn't block them), volumes, hits, `physics.cast_ray` (Sight), sound through walls (Sight),
+  senses and world widgets (Sight), the third-person arm (Camera: camera collision)
+- An object's `collision` (`ObjectCollision`: filter, Custom's own kind and responses, Overlap Events, Hit Events),
+  written only when not as by default; a volume's `triggered_by` is now `filter`
+- Game code, Rust and C++ (C API 63, pinned): `physics.set_collision_filter` / `collision_filter_of`,
+  `set_collision_response` / `collision_response_of` (`nos::CollisionResponse`), `set_overlap_events` /
+  `overlap_events_of`, `set_hit_events` / `hit_events_of`, `cast_ray_of_kind`; all undone on Stop
+- Older files: a level's `no_collision: true` is No Collision (saved so), `triggered_by` / `only_pawns` the
+  matching filter, `project.ron`'s `trigger_filters` filters of Movable things (Static and rays ignored)
+- Editor: Properties > Collision (Collision Filter dropdown with radio buttons: Default, the filters, Custom; a
+  filter's responses as a line, Custom's Kind and a row of Ignore / Overlap / Block per kind; Overlap Events, Hit
+  Events; Physics' Solid box gone); a volume's Triggered By is Collision Filter (pinned rows follow the rename);
+  Project Settings > Collision with Object Kinds, Ray Kinds and Collision Filters, built-in ones greyed
+- The Apartment: zones and the Event Zone prefab Overlap Characters, the woods No Collision, the Window Bar a
+  Custom filter ignoring Sight (seen through, still holding the camera), the Door's sweep `filter`
+- After review: every filter with a name worked out once into `CollisionChannels` (made again only as the
+  project's collision settings change; volumes and objects look theirs up there, no clones a frame); a built-in
+  filter made alone when asked by name; placing a character (click in the viewport) and `physics.overlap_box`
+  ask the filter whether it blocks characters; the Apartment's project test compares the file to the letter but
+  its collision section while that's the older form; missing `///` lines; overlap events between plain meshes
+  under Later in OBJECTS.md 2 (with part 3's components)
+- Tests: engine (filters, layers, older trigger filters, a level's Solid off, characters through walls that
+  don't block them, hits off / ignored, volumes by filter and overlap events, the C table), editor (both pages,
+  the line of responses, paste), the Apartment (C++ `CollisionProbe`, the door sweep filter, zones, woods)
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 643 passed and 1
+ignored, cpp_parity 3 (C API 63), every other engine file ok; editor 488, own_names 6; the Apartment's classes 121
+(new: C++ collision filters and rays of a kind), woods 4, editor_speed 2 (Windows awake: a 507 at 21:01 after the
+506 at 21:00), game_library 11, every other file ok; no warnings (after the review's fixes, run again in full)
+
+**Checked by eye** (`target/s128/i40p1`, on a copy of the project)
+- `1_window_bar.png`: Properties > Collision of the Window Bar: Custom, Kind Static, Objects all Block, Sight
+  Ignore with its arrow back, Camera Block, Overlap Events off, Hit Events on
+- `2_filter_list.png`: the Collision Filter dropdown, radio buttons Default, the eight built in, Door Sweep, Custom
+- `3_project_settings.png`, `5_project_filters.png`: Project Settings > Collision: Object Kinds and Ray Kinds with
+  the built-in ones, Add Kind / Add Ray Kind / Add Filter, the built-in filters folded, the project's older Door
+  Sweep read as Movable ignoring Static, Movable and rays, overlapping characters and physics objects
+- `4_woods.png`: Woods Ground's Collision Filter No Collision, "Ignores everything"
+- `6_zone_volume.png`: a zone's volume, Collision Filter Overlap Characters and its list (no Default / Custom)
+
+**Unverified**
+- By hand: walking the Apartment with the window bar seen through but blocking (the C++ probe checks the rays);
+  the third-person arm against No Collision things (now passes through them, before it stopped); choosing Custom
+  and clicking radio buttons with the mouse (the tests draw and paste)
+- `test_level/project.ron` keeps its older `trigger_filters` (read as before): left alone for the user's change;
+  `the_apartment_starts_in_its_project_start_level` checks all but that section to the letter until it's saved
+  in the new form (decided for the user: left as it is)
+
+**Decided myself**
+- Names: Collision Filter (preset), Object Kinds / Ray Kinds (channels), Kind (Object Type), Overlap Events, Hit
+  Events, Default / Custom; Overlap All Movable overlaps Static too (Static has overlap events off, so the old
+  Anything behaves the same); Hit Events on by default (as before) and quiets every `on_hit` of the object
+- `CollisionPlugin` added by `PhysicsPlugin`; at most 26 kinds of a game's own (avian's 32 layers)
+
+**Next**
+- Item 40 part 2: simple collision shapes on import and from Blender's `UCX_` parts, the Collision view mode
+
+---
+
 ## 2026-12-22: Session 168, the Apartment baked per pixel (item 39 part 4 of 4; item 39 done)
 
 **Done**

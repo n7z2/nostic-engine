@@ -27,7 +27,7 @@
                     half_size: (1.0, 1.35, 1.75),
                 ),
                 offset: (0.0, 0.0, 0.0),
-                triggered_by: "Only Characters",
+                filter: "Overlap Characters",
                 only_tag: "",
             )),
         ),

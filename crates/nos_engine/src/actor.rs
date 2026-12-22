@@ -31,6 +31,7 @@ mod event_call;
 mod hot_reload;
 mod field_info;
 mod field_list;
+mod filters;
 mod game_values;
 mod forces;
 pub mod game_classes;
@@ -1245,8 +1246,8 @@ mod tests {
         spawn_object(app.world_mut(), &crate::testing::floor());
         // A volume right where the level has the player.
         let mut watcher = LevelObjectData::new("Watcher", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("Watcher"));
-        let triggered_by = crate::volume::TriggerFilter::ONLY_CHARACTERS.to_owned();
-        watcher.volume = Some(crate::volume::CollisionVolume { triggered_by, ..default() });
+        let filter = crate::collision::CollisionFilter::OVERLAP_CHARACTERS.to_owned();
+        watcher.volume = Some(crate::volume::CollisionVolume { filter, ..default() });
         spawn_object(app.world_mut(), &watcher);
         let turned = Transform::from_rotation(Quat::from_rotation_y(0.7));
         let player = spawn_object(app.world_mut(), &LevelObjectData::new("Player", turned, ObjectKind::Player));

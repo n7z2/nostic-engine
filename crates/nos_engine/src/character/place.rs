@@ -152,7 +152,7 @@ impl Solids<'_, '_> {
     fn find_simple(&mut self) {
         self.simple.clear();
         for (entity, mesh, at, _) in &self.meshes {
-            let collision = self.solid.shape(entity);
+            let collision = self.solid.shape_for_characters(entity);
             if matches!(collision, ModelCollision::Triangles | ModelCollision::None) {
                 continue;
             }
@@ -172,7 +172,7 @@ impl Solids<'_, '_> {
     fn hits(&mut self, from: Vec3, way: Dir3, visibility: RayCastVisibility, every: bool) -> Vec<(Entity, Vec3, Vec3)> {
         let simple = &self.simple;
         let solid = |mesh: Entity| {
-            self.solid.is_solid(mesh) && !simple.iter().any(|simple| simple.mesh == mesh) && self.meshes.get(mesh).is_ok_and(|(_, mesh, ..)| self.assets.get(&mesh.0).is_some_and(has_shape))
+            self.solid.shape_for_characters(mesh) != ModelCollision::None && !simple.iter().any(|simple| simple.mesh == mesh) && self.meshes.get(mesh).is_ok_and(|(_, mesh, ..)| self.assets.get(&mesh.0).is_some_and(has_shape))
         };
         let mut settings = MeshRayCastSettings::default().with_filter(&solid).with_visibility(visibility);
         if every {
@@ -226,7 +226,7 @@ impl Solids<'_, '_> {
                     let turned = at.affine().matrix3.abs() * bounds.half_extents;
                     (at.transform_point(bounds.center.into()) - middle).abs() - Vec3::from(turned) - half
                 });
-                if apart.max_element() <= 0.0 && self.solid.is_solid(entity) && !self.is_simple(entity) {
+                if apart.max_element() <= 0.0 && self.solid.shape_for_characters(entity) != ModelCollision::None && !self.is_simple(entity) {
                     if let Some(mesh) = self.assets.get(&mesh.0) {
                         triangles_near(mesh, at, (middle, half), &mut corners);
                     }
@@ -437,6 +437,13 @@ mod tests {
         app.update();
     }
 
+    /// A Custom filter that ignores characters and blocks all else.
+    fn walked_through() -> crate::collision::ObjectCollision {
+        use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision, CHARACTER, MOVABLE};
+        let own = CollisionFilter::new("", MOVABLE).with(CHARACTER, CollisionResponse::Ignore);
+        ObjectCollision { filter: CollisionFilter::CUSTOM.into(), custom: Some(own), ..default() }
+    }
+
     fn cube(size: [f32; 3], at: [f32; 3]) -> LevelObjectData {
         solid(Shape::Cuboid { size }, Transform::from_translation(at.into()))
     }
@@ -462,6 +469,8 @@ mod tests {
             cube([1.0, 3.0, 4.0], [-13.5, 1.5, 0.0]),                         // apart
             solid(Shape::Cuboid { size: [6.0, 0.2, 4.0] }, slope),            // 29 degrees
             LevelObjectData { no_collision: true, ..cube([1.0; 3], [0.0, 0.5, 12.0]) },
+            // Solid to all but characters.
+            LevelObjectData { collision: walked_through(), ..cube([1.0; 3], [2.0, 0.5, 12.0]) },
             LevelObjectData { locked: true, ..cube([1.0; 3], [8.0, 0.5, 12.0]) },
             cube([2.0, 0.1, 1.0], [14.0, 0.75, 12.0]),                        // a table
             cube([0.1, 0.7, 0.1], [14.5, 0.35, 12.0]),                        // and its leg
@@ -489,6 +498,7 @@ mod tests {
         assert!(on_slope.distance(Vec3::new(1.0, 0.66, -12.0)) < 0.01, "{on_slope}");
         // Through what's no obstacle or not seen; what's locked is a thing like others.
         stands(&mut app, [0.0, 5.0, 12.0], [0.0, 0.0, 12.0], [0.0, 0.0, 12.0]);
+        stands(&mut app, [2.0, 5.0, 12.0], [2.0, 0.0, 12.0], [2.0, 0.0, 12.0]);
         // (Hidden, but it's there in play: on top of it, as they'd be lifted.)
         stands(&mut app, [4.0, 5.0, 12.0], [4.0, 0.0, 12.0], [4.0, 1.0, 12.0]);
         stands(&mut app, [8.0, 5.0, 12.0], [8.0, 0.0, 12.0], [8.0, 1.0, 12.0]);

@@ -74,9 +74,9 @@ impl Actor for Example {
         self.spawned = ctx.world().spawn(&LevelObjectData::new("Ghost", at, kind));
 
         // ActorContext.md: CollisionVolume, physics.set_volume (it reaches the floor)
-        let volume = CollisionVolume { triggered_by: "Only Characters".into(), ..CollisionVolume::cuboid(Vec3::new(1.0, 1.35, 1.75)) };
+        let volume = CollisionVolume { filter: "Overlap Characters".into(), ..CollisionVolume::cuboid(Vec3::new(1.0, 1.35, 1.75)) };
         let volume = volume.at(Vec3::Y);
-        assert!(volume.triggered_by == "Only Characters" && volume.offset == [0.0, 1.0, 0.0]);
+        assert!(volume.filter == "Overlap Characters" && volume.offset == [0.0, 1.0, 0.0]);
         let me = ctx.me();
         ctx.physics().set_volume(me, CollisionVolume::cuboid(Vec3::new(0.3, 1.0, 0.05)).at(Vec3::new(-0.1, 0.0, 0.0)));
     }

@@ -18,9 +18,10 @@
 //!   one hit, the hardest contact's, never their sum (each estimates the whole
 //!   collision). Another face of the same mesh while still touching isn't a
 //!   new hit.
-//! - Every object with a class hears its hits; turning hit events off per
-//!   object (Unreal's Simulation Generates Hit Events) comes with collision
-//!   presets (`docs/roadmap/OBJECTS.md` 2).
+//! - Every object with a class hears its hits unless its hit events are off
+//!   (Properties > Collision, `physics.set_hit_events`; Unreal's Simulation
+//!   Generates Hit Events); the other is still told. Only what blocks each
+//!   other hits ([`crate::collision`]).
 
 use bevy::{
     ecs::{entity_disabling::Disabled, event::EventCursor},
@@ -28,7 +29,7 @@ use bevy::{
 };
 
 use super::{call_actor, looking::root_of, Call, PlaySet};
-use crate::physics::SolidHit;
+use crate::{collision::resolved_of, physics::SolidHit};
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(Update, tell_hits.in_set(PlaySet::Hits));
@@ -80,7 +81,7 @@ fn tell_hits(world: &mut World, mut cursor: Local<EventCursor<SolidHit>>) {
         let ObjectHit { objects: (a, b), point, normal, impulse } = hit;
         // Each told only while both are still there: an `on_hit` may remove one.
         for (me, other, normal) in [(a, b, normal), (b, a, -normal)] {
-            if !gone(world, me) && !gone(world, other) {
+            if !gone(world, me) && !gone(world, other) && resolved_of(world, me).hit_events {
                 call_actor(world, me, Call::Hit { other, point, normal, impulse });
             }
         }
@@ -169,6 +170,31 @@ mod tests {
         let [on_floor] = told(&app, floor)[..] else { panic!("{:?}", told(&app, floor)) };
         assert_eq!(on_floor.other, ball);
         assert_eq!((on_floor.point, on_floor.normal, on_floor.impulse), (on_ball.point, -on_ball.normal, on_ball.impulse));
+    }
+
+    /// With its hit events off a ball isn't told it landed; the floor still is.
+    /// One whose filter ignores physics objects is fallen through: no hit at all.
+    #[test]
+    fn hit_events_off_or_a_filter_that_ignores_it_tells_no_hit() {
+        use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision, PHYSICS_OBJECT, STATIC};
+        let mut app = app();
+        let floor = spawn_object(app.world_mut(), &recorded(floor()));
+        let quiet = ObjectCollision { hit_events: false, ..default() };
+        let quiet_ball = spawn_object(app.world_mut(), &LevelObjectData { collision: quiet, ..ball(Vec3::new(0.0, 1.25, 0.0), Vec3::ZERO, 1.0) });
+        let ghost_shelf = ObjectCollision {
+            filter: CollisionFilter::CUSTOM.into(),
+            custom: Some(CollisionFilter::new("", STATIC).with(PHYSICS_OBJECT, CollisionResponse::Ignore)),
+            ..default()
+        };
+        let shelf = solid(Shape::Cuboid { size: [1.0, 0.1, 1.0] }, Transform::from_xyz(3.0, 1.0, 0.0));
+        let shelf = spawn_object(app.world_mut(), &recorded(LevelObjectData { collision: ghost_shelf, ..shelf }));
+        let through = spawn_object(app.world_mut(), &ball(Vec3::new(3.0, 2.0, 0.0), Vec3::ZERO, 1.0));
+        run(&mut app, 2.0);
+        assert!(told(&app, quiet_ball).is_empty(), "{:?}", told(&app, quiet_ball));
+        let others: Vec<Entity> = told(&app, floor).iter().map(|t| t.other).collect();
+        assert_eq!(others, [quiet_ball, through], "the floor is told both; the second fell through the shelf");
+        assert!(told(&app, shelf).is_empty());
+        assert!(app.world().get::<Transform>(through).unwrap().translation.y < 0.5);
     }
 
     #[test]

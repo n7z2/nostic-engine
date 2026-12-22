@@ -453,12 +453,24 @@ enum class VolumeShape : uint32_t {
     Capsule = NOS_VOLUME_CAPSULE,
 };
 
+/// What a collision filter does with a kind of object or ray. Unreal:
+/// ECollisionResponse.
+enum class CollisionResponse : uint32_t {
+    /// Passes through it unnoticed.
+    Ignore = NOS_RESPONSE_IGNORE,
+    /// Passes through it, but sets off a volume.
+    Overlap = NOS_RESPONSE_OVERLAP,
+    /// Stopped by it; rays of that kind hit it.
+    Block = NOS_RESPONSE_BLOCK,
+};
+
 /// A space on an object that blocks nothing and tells its class what comes in
 /// and goes out (on_overlap_begin, on_overlap_end): physics.set_volume, or set in
-/// Details. One per object; it moves, turns and sizes with it. What its
-/// triggered_by filter lets in counts, never the object itself or Static walls
-/// and floors (as Unreal's static meshes, which don't generate overlaps), and
-/// only objects tagged only_tag if that's set.
+/// Properties. One per object; it moves, turns and sizes with it. What its
+/// collision filter doesn't ignore counts, if it doesn't ignore the filter's kind
+/// and sets off volumes (Static walls and floors don't unless set to, as Unreal's
+/// static meshes), never the object itself, and only objects tagged only_tag if
+/// that's set.
 /// Unreal: UBoxComponent, USphereComponent, UCapsuleComponent.
 struct CollisionVolume {
     VolumeShape shape = VolumeShape::Box;
@@ -470,11 +482,11 @@ struct CollisionVolume {
     float half_height = 1.0f;
     /// Where its middle is, from the object's position in its own directions.
     Vec3 offset;
-    /// The trigger filter saying which kinds of object count: "Anything",
-    /// "Only Characters" or one of the game's (Project Settings > Collision);
-    /// a name there's none of counts as Anything. Unreal: the component's
+    /// The collision filter saying what sets it off: "Overlap All Movable",
+    /// "Overlap Characters" or one of the game's (Project Settings > Collision);
+    /// a name there's none of is Overlap All Movable. Unreal: the component's
     /// collision preset, SetCollisionProfileName.
-    std::string triggered_by = "Anything";
+    std::string filter = "Overlap All Movable";
     /// Only objects with this tag (or one under it) count; empty for any.
     std::string only_tag;
 
@@ -1779,9 +1791,10 @@ public:
         api().physics_set_collision_enabled(ctx(), of.bits(), enabled);
     }
     /// The first solid thing on the line from `start` to `end`: what the player
-    /// looks at (from camera.view_point()), whether a shot hits. This actor's
-    /// object and those in `ignore` are left out. Nothing if it hits nothing.
-    /// Unreal: LineTraceSingleByChannel with FCollisionQueryParams.
+    /// looks at (from camera.view_point()), whether a shot hits. A Sight ray:
+    /// what Blocks Sight in its collision filter stops it. This actor's object
+    /// and those in `ignore` are left out. Nothing if it hits nothing.
+    /// Unreal: LineTraceSingleByChannel on Visibility with FCollisionQueryParams.
     std::optional<Hit> cast_ray(Vec3 start, Vec3 end, const std::vector<Entity>& ignore = {}) {
         std::vector<NosEntity> left_out = detail::bits_of(ignore);
         NosHit out{};
@@ -1790,12 +1803,64 @@ public:
             return std::nullopt;
         return detail::hit(out);
     }
+    /// As cast_ray, a ray of the kind `kind`: "Sight", "Camera" or one of Project
+    /// Settings > Collision (an unknown one is cast as Sight). Unreal:
+    /// LineTraceSingleByChannel with a trace channel.
+    std::optional<Hit> cast_ray_of_kind(Vec3 start, Vec3 end, const std::string& kind,
+                                        const std::vector<Entity>& ignore = {}) {
+        std::vector<NosEntity> left_out = detail::bits_of(ignore);
+        NosHit out{};
+        if (!api().physics_cast_ray_of_kind(ctx(), detail::c(start), detail::c(end), kind.c_str(), left_out.data(),
+                                            static_cast<uint32_t>(left_out.size()), &out))
+            return std::nullopt;
+        return detail::hit(out);
+    }
+    /// Gives `of` the collision filter called `filter` until play stops: a built-in
+    /// one ("Solid", "No Collision", "Overlap All"...), the game's, "Default" (the
+    /// one for what it is) or "Custom" (its own). An unknown name is left out.
+    /// Unreal: UPrimitiveComponent::SetCollisionProfileName.
+    void set_collision_filter(Entity of, const std::string& filter) {
+        api().physics_set_collision_filter(ctx(), of.bits(), filter.c_str());
+    }
+    /// The name of the filter `of` collides as ("Solid", "Character", "Custom"...).
+    /// Unreal: GetCollisionProfileName.
+    std::string collision_filter_of(Entity of) const {
+        std::string name(32, '\0');
+        uint32_t length = api().physics_collision_filter_of(ctx(), of.bits(), name.data(), static_cast<uint32_t>(name.size()));
+        if (length >= name.size()) {
+            name.assign(length + 1, '\0');
+            api().physics_collision_filter_of(ctx(), of.bits(), name.data(), static_cast<uint32_t>(name.size()));
+        }
+        name.resize(length);
+        return name;
+    }
+    /// Makes the filter of `of` Custom (a copy of the one it had) with `response`
+    /// to the object or ray kind `kind`, until play stops. Unreal:
+    /// SetCollisionResponseToChannel.
+    void set_collision_response(Entity of, const std::string& kind, CollisionResponse response) {
+        api().physics_set_collision_response(ctx(), of.bits(), kind.c_str(), static_cast<uint32_t>(response));
+    }
+    /// What the filter of `of` does with the object or ray kind `kind`; Ignore for
+    /// a kind there's none of. Unreal: GetCollisionResponseToChannel.
+    CollisionResponse collision_response_of(Entity of, const std::string& kind) const {
+        return static_cast<CollisionResponse>(api().physics_collision_response_of(ctx(), of.bits(), kind.c_str()));
+    }
+    /// Whether `of` sets off the volumes whose filter overlaps it, until play
+    /// stops. Unreal: SetGenerateOverlapEvents.
+    void set_overlap_events(Entity of, bool on) { api().physics_set_overlap_events(ctx(), of.bits(), on); }
+    /// As set, else all but Static objects. Unreal: GetGenerateOverlapEvents.
+    bool overlap_events_of(Entity of) const { return api().physics_overlap_events_of(ctx(), of.bits()); }
+    /// Whether the class of `of` hears its hits (on_hit), until play stops.
+    /// Unreal: SetNotifyRigidBodyCollision.
+    void set_hit_events(Entity of, bool on) { api().physics_set_hit_events(ctx(), of.bits(), on); }
+    /// On unless turned off. Unreal: bNotifyRigidBodyCollision.
+    bool hit_events_of(Entity of) const { return api().physics_hit_events_of(ctx(), of.bits()); }
     /// Gives `of` a collision volume, or changes its one, until play stops; its
     /// class hears what comes in and goes out from the next frame. Unreal:
     /// adding a UBoxComponent (USphereComponent, UCapsuleComponent).
     void set_volume(Entity of, const CollisionVolume& volume) {
         NosVolume v{static_cast<uint32_t>(volume.shape), detail::c(volume.half_size), volume.radius,
-                    volume.half_height, detail::c(volume.offset), volume.triggered_by.c_str(),
+                    volume.half_height, detail::c(volume.offset), volume.filter.c_str(),
                     volume.only_tag.c_str()};
         api().physics_set_volume(ctx(), of.bits(), &v);
     }

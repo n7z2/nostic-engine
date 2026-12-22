@@ -203,7 +203,7 @@ pub(crate) fn panel_on_line(world: &mut World, start: Vec3, end: Vec3, ignore: &
         }
     }
     let (distance, object, camera, point) = best?;
-    let hidden = crate::actor::cast(world, start, line, distance, ignore).is_some_and(|hit| hit.distance < distance - 0.02);
+    let hidden = crate::actor::cast(world, start, line, distance, ignore, crate::collision::SIGHT_LAYER).is_some_and(|hit| hit.distance < distance - 0.02);
     (!hidden).then_some((object, camera, point))
 }
 

@@ -271,9 +271,9 @@ fn quoted(text: &str) -> Vec<Quoted<'_>> {
 /// What a level or prefab says in quotes that is no asset's path, also in a list
 /// or a `Some(...)`. All else [`LevelObjectData::asset_paths_mut`] gives; a test
 /// compares the two for every text a level can have.
-const NAMES: [&str; 16] = [
-    "autoplay", "camera", "class", "folder", "folders", "group", "hud_class", "mesh", "name", "only_tag", "player_class",
-    "rules_class", "tags", "triggered_by", "values", "vectors",
+const NAMES: [&str; 18] = [
+    "autoplay", "camera", "class", "filter", "folder", "folders", "group", "hud_class", "kind", "mesh", "name", "only_tag",
+    "player_class", "responses", "rules_class", "tags", "values", "vectors",
 ];
 
 /// The texts of `text`, a `.ron` file's, that are the path `path`, or that of
@@ -939,6 +939,8 @@ mod tests {
             // read, never written: they become objects as it loads (`Level::from_ron`).
             let _ = level.environment.old_world_light();
             let _ = level.environment.old_picture();
+            // An older object's Solid off too: it's the No Collision filter as it loads.
+            level.objects.iter_mut().for_each(|object| object.no_collision = false);
             let text = ron::ser::to_string_pretty(&level, default()).unwrap();
             // All there is is in the file.
             assert_eq!(format!("{:?}", ron::from_str::<Level>(&text).unwrap()), format!("{level:?}"));

@@ -18,7 +18,7 @@ mod tests;
 
 use std::{collections::HashMap, io::Cursor, sync::Arc};
 
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{CollisionLayers, LayerMask, SpatialQuery, SpatialQueryFilter};
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext},
     ecs::system::SystemParam,
@@ -826,7 +826,8 @@ fn update_voices(
     project: Option<Res<ProjectSettings>>,
 ) {
     let ears = listeners.ears();
-    let bodies = SpatialQueryFilter::from_excluded_entities(characters.iter().map(|c| c.body));
+    // What blocks Sight muffles sound (Unreal's occlusion goes by Visibility too).
+    let bodies = SpatialQueryFilter::from_mask(crate::collision::SIGHT_LAYER).with_excluded_entities(characters.iter().map(|c| c.body));
     for (entity, mut voice) in &mut voices {
         let voice = &mut *voice;
         match voice.place {
@@ -970,6 +971,7 @@ fn footsteps(
     owners: Query<&ColliderOwner>,
     surfaces: Query<&Footsteps>,
     parents: Query<&ChildOf>,
+    layers: Query<&CollisionLayers>,
 ) {
     for (entity, transform, character, motion, stride) in &mut characters {
         let feet = transform.translation;
@@ -997,8 +999,11 @@ fn footsteps(
         stride.walked = 0.0;
 
         // What is it standing on?
-        let filter = SpatialQueryFilter::from_excluded_entities([motion.body]);
-        let Some(hit) = solid.cast_ray(feet + Vec3::Y * 0.3, Dir3::NEG_Y, 0.8, true, &filter) else {
+        // What it can stand on: what its collision filter and the other's both block.
+        let mine = layers.get(motion.body).copied().unwrap_or_default();
+        let filter = SpatialQueryFilter::from_mask(mine.filters).with_excluded_entities([motion.body]);
+        let stands_on = |e: Entity| layers.get(e).is_ok_and(|theirs| (theirs.filters & mine.memberships) != LayerMask::NONE);
+        let Some(hit) = solid.cast_ray_predicate(feet + Vec3::Y * 0.3, Dir3::NEG_Y, 0.8, true, &filter, &stands_on) else {
             continue;
         };
         let Ok(owner) = owners.get(hit.entity) else {

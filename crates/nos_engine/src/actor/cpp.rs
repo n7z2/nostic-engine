@@ -42,7 +42,8 @@ use crate::{
     },
     settings::WindowMode,
     sound::{Attenuation, FalloffCurve, SoundPlace, SoundShape, SoundSource},
-    volume::{CollisionVolume, TriggerFilter},
+    collision::{CollisionFilter, CollisionResponse},
+    volume::CollisionVolume,
     widget::{element::Listen, Align, Anchor, Ease, WidgetSays, WidgetType, WidgetValue},
     EngineMode,
 };
@@ -50,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 62;
+pub const NOS_API_VERSION: u32 = 63;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -238,6 +239,11 @@ impl From<NosAttachRules> for AttachRules {
     }
 }
 
+/// [`CollisionResponse`] as a number (`CollisionResponse::index`).
+pub const NOS_RESPONSE_IGNORE: u32 = 0;
+pub const NOS_RESPONSE_OVERLAP: u32 = 1;
+pub const NOS_RESPONSE_BLOCK: u32 = 2;
+
 /// `NosVolume::shape`: [`VolumeShape`] as a number.
 pub const NOS_VOLUME_BOX: u32 = 0;
 pub const NOS_VOLUME_SPHERE: u32 = 1;
@@ -253,8 +259,8 @@ pub struct NosVolume {
     pub radius: f32,
     pub half_height: f32,
     pub offset: NosVec3,
-    /// A trigger filter's name; null or "" for Anything.
-    pub triggered_by: *const c_char,
+    /// A collision filter's name; null or "" for Overlap All Movable.
+    pub filter: *const c_char,
     /// May be null for none.
     pub only_tag: *const c_char,
 }
@@ -269,11 +275,11 @@ impl NosVolume {
             _ => return None,
         };
         let only_tag = text(self.only_tag).trim().to_owned();
-        let triggered_by = match text(self.triggered_by).trim() {
-            "" => TriggerFilter::ANYTHING.to_owned(),
+        let filter = match text(self.filter).trim() {
+            "" => CollisionFilter::OVERLAP_ALL_MOVABLE.to_owned(),
             name => name.to_owned(),
         };
-        Some(CollisionVolume { triggered_by, only_tag, ..volume.at(self.offset.into()) })
+        Some(CollisionVolume { filter, only_tag, ..volume.at(self.offset.into()) })
     }
 }
 
@@ -896,6 +902,21 @@ pub struct NosApi {
     /// Start, end, `ignore_count` objects to leave out at `ignore`; fills `out`
     /// and gives true if it hit something.
     pub physics_cast_ray: extern "C" fn(Ctx, NosVec3, NosVec3, *const u64, u32, *mut NosHit) -> bool,
+    /// As `physics_cast_ray`, a ray of the kind named (null or "" for Sight).
+    pub physics_cast_ray_of_kind: extern "C" fn(Ctx, NosVec3, NosVec3, Text, *const u64, u32, *mut NosHit) -> bool,
+    /// Of, the filter's name.
+    pub physics_set_collision_filter: extern "C" fn(Ctx, u64, Text),
+    /// Of; copies the filter's name into `out` (`size` bytes with the NUL), cut
+    /// if it doesn't fit; gives its whole length without the NUL.
+    pub physics_collision_filter_of: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
+    /// Of, the object or ray kind, a `NOS_RESPONSE_*`; nothing for another number.
+    pub physics_set_collision_response: extern "C" fn(Ctx, u64, Text, u32),
+    /// Of, the kind; a `NOS_RESPONSE_*`.
+    pub physics_collision_response_of: extern "C" fn(Ctx, u64, Text) -> u32,
+    pub physics_set_overlap_events: extern "C" fn(Ctx, u64, bool),
+    pub physics_overlap_events_of: extern "C" fn(Ctx, u64) -> bool,
+    pub physics_set_hit_events: extern "C" fn(Ctx, u64, bool),
+    pub physics_hit_events_of: extern "C" fn(Ctx, u64) -> bool,
     /// Of, the volume; nothing for an unknown shape.
     pub physics_set_volume: extern "C" fn(Ctx, u64, *const NosVolume),
     pub physics_remove_volume: extern "C" fn(Ctx, u64),
@@ -1696,6 +1717,55 @@ extern "C" fn api_physics_cast_ray(
     }
     true
 }
+#[allow(clippy::too_many_arguments)]
+extern "C" fn api_physics_cast_ray_of_kind(
+    ctx: Ctx,
+    start: NosVec3,
+    end: NosVec3,
+    kind: Text,
+    ignore: *const u64,
+    ignore_count: u32,
+    out: *mut NosHit,
+) -> bool {
+    let ignore = entities(ignore, ignore_count);
+    let kind = match text(kind).trim() {
+        "" => crate::collision::SIGHT,
+        kind => kind,
+    };
+    let Some(hit) = with(ctx, |ctx| ctx.physics().cast_ray_of_kind(start.into(), end.into(), kind, &ignore)) else { return false };
+    if !out.is_null() {
+        // SAFETY: C++ passes a pointer to its own NosHit.
+        unsafe { *out = (&hit).into() };
+    }
+    true
+}
+extern "C" fn api_physics_set_collision_filter(ctx: Ctx, of: u64, filter: Text) {
+    with(ctx, |ctx| entity(of).map(|e| ctx.physics().set_collision_filter(e, text(filter))));
+}
+extern "C" fn api_physics_collision_filter_of(ctx: Ctx, of: u64, out: *mut c_char, size: u32) -> u32 {
+    let name = with(ctx, |ctx| entity(of).map(|e| ctx.physics().collision_filter_of(e)).unwrap_or_default());
+    put_text(&name, out, size)
+}
+extern "C" fn api_physics_set_collision_response(ctx: Ctx, of: u64, kind: Text, response: u32) {
+    let Some(response) = CollisionResponse::from_index(response) else { return };
+    with(ctx, |ctx| entity(of).map(|e| ctx.physics().set_collision_response(e, text(kind), response)));
+}
+extern "C" fn api_physics_collision_response_of(ctx: Ctx, of: u64, kind: Text) -> u32 {
+    let response = with(ctx, |ctx| entity(of).map(|e| ctx.physics().collision_response_of(e, text(kind))));
+    response.unwrap_or(CollisionResponse::Ignore).index()
+}
+extern "C" fn api_physics_set_overlap_events(ctx: Ctx, of: u64, on: bool) {
+    with(ctx, |ctx| entity(of).map(|e| ctx.physics().set_overlap_events(e, on)));
+}
+extern "C" fn api_physics_overlap_events_of(ctx: Ctx, of: u64) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|e| ctx.physics().overlap_events_of(e)))
+}
+extern "C" fn api_physics_set_hit_events(ctx: Ctx, of: u64, on: bool) {
+    with(ctx, |ctx| entity(of).map(|e| ctx.physics().set_hit_events(e, on)));
+}
+extern "C" fn api_physics_hit_events_of(ctx: Ctx, of: u64) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|e| ctx.physics().hit_events_of(e)))
+}
 
 extern "C" fn api_physics_set_volume(ctx: Ctx, of: u64, volume: *const NosVolume) {
     // SAFETY: C++ passes a pointer to its own NosVolume, or null.
@@ -2375,6 +2445,15 @@ static API: NosApi = NosApi {
     physics_overlap_box: api_physics_overlap_box,
     physics_set_collision_enabled: api_physics_set_collision_enabled,
     physics_cast_ray: api_physics_cast_ray,
+    physics_cast_ray_of_kind: api_physics_cast_ray_of_kind,
+    physics_set_collision_filter: api_physics_set_collision_filter,
+    physics_collision_filter_of: api_physics_collision_filter_of,
+    physics_set_collision_response: api_physics_set_collision_response,
+    physics_collision_response_of: api_physics_collision_response_of,
+    physics_set_overlap_events: api_physics_set_overlap_events,
+    physics_overlap_events_of: api_physics_overlap_events_of,
+    physics_set_hit_events: api_physics_set_hit_events,
+    physics_hit_events_of: api_physics_hit_events_of,
     physics_set_volume: api_physics_set_volume,
     physics_remove_volume: api_physics_remove_volume,
     physics_overlapping_of: api_physics_overlapping_of,
@@ -3891,6 +3970,55 @@ mod tests {
         let ctx = &mut actx as *mut ActorContext as Ctx;
         assert!((API.physics_cast_ray)(ctx, eyes.into(), ahead(10.0), std::ptr::null(), 0, &mut hit));
         assert_eq!(hit.object, behind.to_bits(), "through it");
+    }
+
+    #[test]
+    fn collision_filters_responses_and_rays_of_a_kind_from_cpp() {
+        let mut app = test_app(60.0);
+        let shape = crate::level::Shape::Cuboid { size: [1.0; 3] };
+        let block = |z: f32| crate::testing::solid(shape.clone(), Transform::from_xyz(0.0, 1.0, z)).with_static();
+        let bars = spawn_object(app.world_mut(), &block(-3.0));
+        let wall = spawn_object(app.world_mut(), &block(-6.0));
+        run(&mut app, 0.2);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: bars };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let t = |s: &str| CString::new(s).unwrap();
+        let filter_of = |ctx: Ctx, of: Entity| {
+            let mut out = [0 as c_char; 32];
+            let length = (API.physics_collision_filter_of)(ctx, of.to_bits(), out.as_mut_ptr(), 32);
+            let name = unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap().to_owned();
+            assert_eq!(length as usize, name.len());
+            name
+        };
+        assert_eq!(filter_of(ctx, bars), "Solid", "a Static object's own");
+        assert_eq!((API.physics_collision_filter_of)(ctx, bars.to_bits(), std::ptr::null_mut(), 0), 5, "its length with no room");
+        assert_eq!((API.physics_collision_response_of)(ctx, bars.to_bits(), t("Sight").as_ptr()), NOS_RESPONSE_BLOCK);
+        (API.physics_set_collision_response)(ctx, bars.to_bits(), t("Sight").as_ptr(), NOS_RESPONSE_IGNORE);
+        (API.physics_set_collision_response)(ctx, bars.to_bits(), t("Sight").as_ptr(), 7);
+        assert_eq!(filter_of(ctx, bars), "Custom");
+        assert_eq!((API.physics_collision_response_of)(ctx, bars.to_bits(), t("Sight").as_ptr()), NOS_RESPONSE_IGNORE, "7 is no response");
+        assert_eq!((API.physics_collision_response_of)(ctx, bars.to_bits(), t("Character").as_ptr()), NOS_RESPONSE_BLOCK);
+        assert!(!(API.physics_overlap_events_of)(ctx, bars.to_bits()), "Static: off");
+        (API.physics_set_overlap_events)(ctx, bars.to_bits(), true);
+        assert!((API.physics_overlap_events_of)(ctx, bars.to_bits()));
+        (API.physics_set_hit_events)(ctx, bars.to_bits(), false);
+        assert!(!(API.physics_hit_events_of)(ctx, bars.to_bits()));
+        (API.physics_set_collision_filter)(ctx, wall.to_bits(), t("Overlap All").as_ptr());
+        assert_eq!(filter_of(ctx, wall), "Overlap All");
+        run(&mut app, 0.1);
+
+        // As another's class: a ray leaves out the object whose class casts it.
+        let eye = app.world_mut().spawn_empty().id();
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: eye };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let (from, to) = (NosVec3 { x: 0.0, y: 1.0, z: 0.0 }, NosVec3 { x: 0.0, y: 1.0, z: -20.0 });
+        let mut hit = NosHit::default();
+        let none = std::ptr::null();
+        assert!(!(API.physics_cast_ray)(ctx, from, to, none, 0, &mut hit), "Sight through the bars, the wall only overlaps it");
+        assert!((API.physics_cast_ray_of_kind)(ctx, from, to, t("Camera").as_ptr(), none, 0, &mut hit));
+        assert_eq!(hit.object, bars.to_bits(), "the bars still stop the camera");
+        assert!(!(API.physics_cast_ray_of_kind)(ctx, from, to, t("Sight").as_ptr(), none, 0, &mut hit));
+        assert!(!(API.physics_cast_ray_of_kind)(ctx, from, to, std::ptr::null(), none, 0, &mut hit), "no kind: Sight");
     }
 
     #[test]

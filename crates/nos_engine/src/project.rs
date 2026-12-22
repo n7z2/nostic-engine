@@ -18,7 +18,8 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{level::EnvironmentData, render::{lighting::{LightingMethod, ShadowQuality}, picture::EffectQuality}, settings::WindowMode, volume::TriggerFilter};
+use crate::{level::EnvironmentData, render::{lighting::{LightingMethod, ShadowQuality}, picture::EffectQuality}, settings::WindowMode};
+pub use crate::collision::ProjectCollision;
 
 /// The project file's name, in the folder that holds `assets/`.
 pub const PROJECT_FILE: &str = "project.ron";
@@ -201,43 +202,6 @@ impl ProjectSound {
 /// A group's volume kept between 0 and 1; nonsense becomes 1.
 pub fn clamp_group_volume(volume: f32) -> f32 {
     if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 }
-}
-
-/// Project Settings > Collision: the game's own trigger filters, which a
-/// collision volume's Triggered By can name beside the built-in Anything and
-/// Only Characters ([`TriggerFilter::built_in`]). Unreal: Project Settings >
-/// Collision's presets (`DefaultEngine.ini`'s `CollisionProfile` section).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ProjectCollision {
-    pub trigger_filters: Vec<TriggerFilter>,
-}
-
-impl ProjectCollision {
-    /// The filter called `name` (spaces around it left out): a built-in one,
-    /// else the project's first of that name; an empty name is Anything. None
-    /// if there's no such filter. Unreal: `UCollisionProfile::GetProfileTemplate`.
-    pub fn trigger_filter(&self, name: &str) -> Option<TriggerFilter> {
-        let name = match name.trim() {
-            "" => TriggerFilter::ANYTHING,
-            name => name,
-        };
-        let built_in = TriggerFilter::built_in().into_iter().find(|f| f.name == name);
-        built_in.or_else(|| self.trigger_filters.iter().find(|f| f.name.trim() == name).cloned())
-    }
-
-    /// Every filter's name a volume can choose, the built-in ones first, each
-    /// once (a nameless one left out).
-    pub fn trigger_filter_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = TriggerFilter::built_in().into_iter().map(|f| f.name).collect();
-        for filter in &self.trigger_filters {
-            let name = filter.name.trim();
-            if !name.is_empty() && !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
-            }
-        }
-        names
-    }
 }
 
 /// Project Settings > Input: the keys the game ships with, as mapping contexts
@@ -758,7 +722,8 @@ mod tests {
             },
             screen: ProjectScreen { window_mode: WindowMode::Fullscreen, ..default() },
             collision: ProjectCollision {
-                trigger_filters: vec![TriggerFilter { name: "Props".into(), characters: false, ..default() }],
+                filters: vec![crate::collision::CollisionFilter::new("Props", "Movable").with("Character", crate::collision::CollisionResponse::Ignore)],
+                ..default()
             },
             sound: ProjectSound {
                 default_group: "Effects".into(),
@@ -781,20 +746,15 @@ mod tests {
     }
 
     #[test]
-    fn trigger_filters_are_found_by_name() {
-        use crate::volume::CollisionKind;
-        let text = "(collision: (trigger_filters: [(name: \"Pushable\", movable_objects: false), (name: \"Anything\", characters: false)]))";
+    fn trigger_filters_of_older_projects_are_read_as_collision_filters() {
+        use crate::collision::{CollisionResponse, CHARACTER, MOVABLE};
+        let text = "(collision: (trigger_filters: [(name: \"Pushable\", characters: true, physics_objects: true, movable_objects: false)]))";
         let project = ProjectSettings::from_ron(text).unwrap();
         let collision = &project.collision;
-        let sweep = collision.trigger_filter(" Pushable ").unwrap();
-        assert!(sweep.counts(CollisionKind::Character) && sweep.counts(CollisionKind::PhysicsObject));
-        assert!(!sweep.counts(CollisionKind::Movable));
-        let anything = collision.trigger_filter("Anything").unwrap();
-        assert!(anything.counts(CollisionKind::Character), "the built-in one comes first");
-        assert_eq!(collision.trigger_filter(""), Some(anything), "empty is Anything");
-        assert!(collision.trigger_filter("Only Characters").is_some());
-        assert_eq!(collision.trigger_filter("Ghosts"), None);
-        assert_eq!(collision.trigger_filter_names(), ["Anything", "Only Characters", "Pushable"]);
+        let pushable = collision.filter(" Pushable ").unwrap();
+        assert_eq!(pushable.response_to(CHARACTER, collision), CollisionResponse::Overlap);
+        assert_eq!(pushable.response_to(MOVABLE, collision), CollisionResponse::Ignore);
+        assert_eq!(collision.filter_names().last().map(String::as_str), Some("Pushable"));
         assert_eq!(ProjectSettings::from_ron(&project.to_ron()).unwrap(), project, "saved and read back");
     }
 

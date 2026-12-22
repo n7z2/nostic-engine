@@ -24,8 +24,11 @@ use bevy::{
 use crate::{
     actor::PlaySet,
     character::{Character, Pawn},
+    collision::{ResolvedCollision, CAMERA_LAYER},
     detached_view::{view_detached, ViewDetached},
     game_window::{games_window, is_input_away, own_window, GamesWindow, InputAway, OwnWindow},
+    level::LevelObject,
+    physics::object_of,
     shadows::Effect,
     widget::WidgetSet,
     EngineMode,
@@ -511,6 +514,7 @@ fn player_camera(
     mut arms: Query<&mut Transform, (With<PlayerViewArm>, Without<PlayerController>, Without<PlayerCamera>)>,
     children: Query<&Children>,
     decals: Query<(), With<Effect>>,
+    (parents, objects, filters): (Query<&ChildOf>, Query<(), With<LevelObject>>, Query<&ResolvedCollision>),
 ) {
     let Some((player_entity, player, p, character, pawn)) = players.iter().next() else {
         return;
@@ -529,7 +533,12 @@ fn player_camera(
         let mut distance = p.arm_length;
         let mut excluded: HashSet<Entity> = children.iter_descendants(player_entity).collect();
         excluded.insert(player_entity);
-        let filter = |e: Entity| !excluded.contains(&e) && !decals.contains(e);
+        // What Blocks Camera rays in its collision filter (camera collision).
+        let blocks_camera = |e: Entity| {
+            let object = object_of(e, |e| parents.get(e).ok().map(ChildOf::parent), |e| objects.contains(e));
+            filters.get(object).is_ok_and(|f| f.blocks_ray(CAMERA_LAYER))
+        };
+        let filter = |e: Entity| !excluded.contains(&e) && !decals.contains(e) && blocks_camera(e);
         // Every mesh that's shown, not only those in view: once the view is
         // pulled in front of a wall the wall is behind it, and it must still
         // hold the view in. Hidden ones never do.
