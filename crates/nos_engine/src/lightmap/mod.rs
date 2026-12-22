@@ -533,12 +533,14 @@ pub fn level_of_lightmap_file(name: &str) -> Option<String> {
 }
 
 /// An object showing its lightmap: the mesh it had, the copy of it it shows (with
-/// its place on the lightmaps as second UVs), and the lightmaps' version it shows.
+/// its place on the lightmaps as second UVs), the lightmaps' version it shows, and
+/// where it was when last found on them ([`bits_of`]).
 #[derive(Component, Clone, Debug)]
 pub(crate) struct Lightmapped {
     original: Handle<Mesh>,
     shown: AssetId<Mesh>,
     version: u32,
+    at: Option<[u32; 12]>,
 }
 
 impl Lightmapped {
@@ -561,7 +563,7 @@ impl Lightmapped {
 
     #[cfg(test)]
     pub(crate) fn for_test(original: Handle<Mesh>, shown: AssetId<Mesh>) -> Self {
-        Self { original, shown, version: 0 }
+        Self { original, shown, version: 0, at: None }
     }
 
     #[cfg(test)]
@@ -827,12 +829,18 @@ pub(crate) fn show_lightmaps(
     let mut objects = objects.p0();
     for entity in todo {
         let Ok((_, mut mesh3d, at, lightmapped, on, is_static)) = objects.get_mut(entity) else { continue };
-        if lightmapped.is_some_and(|l| l.shows(&mesh3d.0) && l.version == lightmaps.version) && on.is_some() {
-            // As it is, unless it moved or was made movable.
+        if let Some(l) = lightmapped.filter(|l| l.shows(&mesh3d.0) && l.version == lightmaps.version && on.is_some()) {
+            // As it is, unless it moved or was made movable. Just where it was found
+            // last, it's not looked up again: Bevy marks a mesh changed each time
+            // its material changes, and the lookup reads all its corners.
             let affine = at.affine();
-            let original = Lightmapped::original(lightmapped, &mesh3d.0);
-            let still = wanted && is_static && meshes.get(&original).is_some_and(|mesh| lightmaps.place_of(mesh, &affine).is_some());
+            let here = bits_of(&affine);
+            if wanted && is_static && l.at == Some(here) {
+                continue;
+            }
+            let still = wanted && is_static && meshes.get(&l.original).is_some_and(|mesh| lightmaps.place_of(mesh, &affine).is_some());
             if still {
+                commands.entity(entity).insert(Lightmapped { at: Some(here), ..l.clone() });
                 continue;
             }
         }
@@ -870,7 +878,7 @@ pub(crate) fn show_lightmaps(
             continue;
         };
         mesh3d.0 = shown_mesh.clone();
-        let lightmapped = Lightmapped { original, shown: shown_mesh.id(), version: lightmaps.version };
+        let lightmapped = Lightmapped { original, shown: shown_mesh.id(), version: lightmaps.version, at: Some(bits_of(&affine)) };
         commands.entity(entity).insert((lightmapped, OnLightmap(place.page as u8)));
     }
 }
@@ -1634,6 +1642,29 @@ mod tests {
         app.update();
         assert_eq!(shows(&app, floor), None, "made movable");
         assert_eq!(app.world().get::<Mesh3d>(floor).unwrap().0, floor_mesh);
+    }
+
+    #[test]
+    fn a_mesh_only_marked_changed_keeps_its_lightmap_without_looking_it_up_again() {
+        let mut app = lightmap_app(LightingMethod::PerPixel, None);
+        let (floor, _) = lit_floor(&mut app);
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.update();
+        let shown = shows(&app, floor).expect("its lightmap");
+        // The mesh it had made another shape in place, so a lookup no longer finds
+        // it, and its mesh marked changed, as Bevy does as its material changes:
+        // still where it was found last, it isn't looked up again.
+        let had = app.world().get::<Lightmapped>(floor).unwrap().original.clone();
+        app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&had).unwrap().translate_by(Vec3::Y * 0.5);
+        app.world_mut().get_mut::<Mesh3d>(floor).unwrap().set_changed();
+        app.update();
+        assert_eq!(shows(&app, floor), Some(shown), "kept, not looked up");
+        // Moved by a hair: looked up again, and no longer found.
+        app.world_mut().entity_mut(floor).insert(GlobalTransform::from_xyz(0.0, 0.0, 1e-5));
+        app.update();
+        assert_eq!(shows(&app, floor), None);
+        assert_eq!(app.world().get::<Mesh3d>(floor).unwrap().0, had, "the mesh it had");
     }
 
     #[test]

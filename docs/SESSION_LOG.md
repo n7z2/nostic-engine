@@ -5,6 +5,89 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 168, the Apartment baked per pixel (item 39 part 4 of 4; item 39 done)
+
+**Done**
+- The Apartment's lights checked: Baked / Both / Dynamic all kept as they are. Dynamic: the Ceiling Tube Light
+  (flickers; "Zone: kitchen lights out" turns it off), the TV Light (flickers), the Moonlight (the Night Sky's time
+  of day moves it) and the flashlight (game code's); the rest Baked (both neons, the sign's four tubes, the bedside
+  and standby lamps, the four fill lights). `Apartment.level.ron` unchanged, per vertex unchanged
+- Found measuring, fixed (engine, `lightmap/mod.rs`): in the game every lightmapped object was looked up on the
+  lightmaps again every frame (its mesh's corners hashed: about 1 ms a frame, 85 objects), because Bevy marks every
+  static mesh changed each frame there (not their transforms, not their mesh assets: most likely Bevy's
+  `mark_meshes_as_changed_if_their_materials_changed`, unverified which material changes). `Lightmapped` now keeps
+  where it was last found, and one still just there isn't looked up again
+- The README: "Baked per pixel (lightmaps)" after "Per-vertex vs per-pixel": the living room from the same spot,
+  per vertex, live per pixel and baked per pixel, 480 px wide each in a three-column table with captions as the
+  section above, and the frame times in a sentence (`docs/images/lightmaps-living-*-2026-12.png`)
+- Item 39 ticked in ROADMAP.md and RENDERING.md (its first and last bullets, part 2 and part 4); the hitch, the
+  editor's frames while baking, the meshes marked changed each frame and the sign's choice under Later
+
+**Measured** (`target/s128/i39p4`, on copies of the project; the game hidden at its start in the living room,
+1600x900, vsync off through `--user-settings`, the user's project settings (Per-pixel at High), `--frame-times`,
+frames 120 to 595, the dev build (optimized + debuginfo); **no Unreal Editor running** (Epic Games Launcher,
+Steam, Discord, Brave and VS Code were); three rounds back to back, each per vertex, live, baked, sign Both)
+- Frame times: per vertex 11.0 / 12.2 / 12.6 ms; live per pixel 28.8 / 28.1 / 28.2; baked per pixel 19.3 / 21.2 /
+  20.9 (about 8 ms, 28%, less than live; the render world's time is most of each); the VHS sign's tubes Both (option
+  b) 25.3 / 25.8 / 26.5, about 5 ms a frame more than baked
+- The bake: 83 objects, 999,843 texels, 720 light probes, the light of 12 Baked lights, 7.3 to 8.3 s over 9 bakes
+- Lightmaps: one page 1408 texels across (Rgb9e5): 7.9 MB on the graphics card and the same kept in memory (the
+  pages); the light probes 17 KB; the file 1.08 MB
+- The copied meshes: 83 copies, 222,660 corners (74,220 triangles, none shared), 10.1 MB with their triangle
+  lists, against the 2.4 MB (46,740 corners) of the meshes they're copied from, which are kept too; in memory and
+  on the graphics card (Bevy keeps both). Batching: no two lightmapped objects shared a mesh (83 meshes for 83
+  objects), so no instancing is lost in the Apartment; the vertex shader runs 4.8 times as often on them
+- The hitch as lightmaps are first shown: in the editor, the frame a bake lands takes 77 ms (writing the file 31
+  ms, its bytes 7, the textures 5 to 7, the meshes' copies 11 to 14), the next 29 ms (the render world sending
+  them), then about 10 ms frames; in the game they're read and shown while it loads: its first 5 frames 1.32 to
+  1.48 s against 1.28 to 1.33 s live. Part 1's "about 0.2 s" was a picture run, which compiles shaders in the
+  frame. Not fixed: the file's writing on a thread of its own and the copies made with the bake are no small
+  change (the file must still be there as the bake lands: tests, Save As, Play in Its Own Program); under Later
+- Also seen: while a bake runs the editor's frames take 100 to 300 ms now and then (the bake uses every core):
+  under Later
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 634 passed and 1 ignored
+(new: a mesh only marked changed keeps its lightmap without being looked up again, and one moved by a hair is;
+fails without the fix), lightmaps 3, texture_layers 3, cpp_parity 3 (C API 62), every other engine file ok; editor
+486; the Apartment's classes 120, woods 4, editor_speed 2, game_library 11, every other file ok; no warnings
+
+**Checked by eye** (`target/s128/i39p4`)
+- `readme_pv.png`, `readme_live.png`, `readme_baked.png` (`readme_strip.png`): the editor's viewport from the
+  README's living-room spot on a copy with the committed project settings: per vertex as before; live with the
+  sofa's and table's sharp shadows; baked with softer ones, the sign's pink bounced on the wall and ceiling, the
+  door (movable) lit from the probes; the README's three are these at 480 px
+- `sign_options.png` (from `sign_live_pp`, `sign_c_asis_pp`, `sign_a_static_pp`, `sign_b_both_pp`,
+  `sign_c_asis_pv`, `sign_a_static_pv`): the VHS sign from the README's neon spot: live per pixel the board glows
+  pink round the letters; (c) as now, baked: the board dark, no halo; (a) the board static, baked: the halo back
+  (its lightmap; the bake 84 objects); (b) the tubes Both, baked: the halo back, live; per vertex (c) as before,
+  (a) the board darker with deeper pink letters and a dimmer blue underline. Nothing in the Apartment's C++ or the
+  level's events moves, hides or switches the board or its tubes (the only light any event changes is the Ceiling
+  Tube Light; the board has no class, tag or physics), so (a) is possible
+- `t0_baked.png` and the rounds' `r*_*.png`: the game's start in the living room in each case
+
+**Unverified**
+- Which material changes every frame in the Apartment's game, marking every static mesh changed (Later): the
+  lookup it caused is fixed, Bevy sending those meshes again each frame isn't
+- The frame times in a release build; on a weaker graphics card; the hitch's numbers are of one run each
+- By hand: none of this needed the mouse; the README's pictures are the editor's viewport, not the game
+
+**Decided myself**
+- The lamps' mobilities left as they were (each Dynamic one is changed while playing); the README's pictures from
+  the editor's viewport at the committed project settings (as the section above), the frame times at the user's
+  High; the hitch left for Later (measured, about a third of what part 1 said); the lookup fixed, as it cost about
+  1 ms in every baked frame
+
+**Questions for the user** (the VHS sign's board, `sign_options.png`)
+- (a) the board static: its halo back baked per pixel, nothing moves or switches it, but per vertex its letters
+  turn deeper pink and the underline dimmer; (b) its four tubes Both: the halo back, about 5 ms a frame more in the
+  game (25.8 against 20.5 ms on average); (c) as now: no halo per pixel baked
+
+**Next**
+- Item 40: object settings, components and collision presets
+
+---
+
 ## 2026-12-22: Session 167, the rest of per level (item 39 part 3b of 4)
 
 **Done**

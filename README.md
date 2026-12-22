@@ -61,6 +61,22 @@ Camera spots (`--camera x,y,z,turn,tilt`, with `--lighting per-vertex` or
 `-1.1,1.55,1.6,-90,2`, window `0.4,1.6,0.6,130,-8` (with the Player hidden in
 Scene, as its stand-in is in the way).
 
+### Baked per pixel (lightmaps)
+
+Lit per pixel, Build > Bake Lighting bakes the Baked lights into lightmaps, with
+soft shadows and light bounced off the walls, and into light probes that light
+what moves; once baked they cost nothing while playing, and only the Dynamic
+lights (the flashlight, the flickering kitchen tube and TV, the moonlight) stay
+real time. The living room from the same spot, the same settings as above:
+
+| Per-vertex | Per-pixel, live | Per-pixel, baked |
+|---|---|---|
+| ![Living room, per-vertex](docs/images/lightmaps-living-per-vertex-2026-12.png) | ![Living room, per-pixel, live](docs/images/lightmaps-living-live-2026-12.png) | ![Living room, per-pixel, baked](docs/images/lightmaps-living-baked-2026-12.png) |
+| Light baked into the vertices | Every lamp real time, with sharp shadows | Lamps from the lightmaps: softer shadows, the sign's light bounced onto the walls |
+
+In the Apartment's game (a development build, 1600x900, the effects at High) a frame takes about
+12 ms per vertex, 28 ms live per pixel and 20 ms baked per pixel.
+
 ## What's in it
 
 | Feature | Where | Notes |

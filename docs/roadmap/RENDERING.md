@@ -716,7 +716,7 @@ per-pixel lighting costs little while playing (Unreal: Static lights, Lightmass,
 Build Lighting). Per vertex, Baked lights are already baked into vertex colours;
 this gives the per-pixel method the same, with sharper baked shadows on big flat
 walls and floors than their few vertices can hold.
-- [ ] A light's Mobility **Baked** (Light section) also means baked per pixel: its
+- [x] A light's Mobility **Baked** (Light section) also means baked per pixel: its
       direct light, soft shadows and bounce go into lightmaps, a texture per object
       (Bevy: `Lightmap`), made by Build > Bake Lighting as the vertex colours are.
       Nothing of it is worked out while playing. **Dynamic** lights (the
@@ -741,9 +741,9 @@ walls and floors than their few vertices can hold.
       without reflection captures); Both keeps them where wanted (part 2b)
 - [x] Each Mobility from game code as it is now; baked lights refuse moving or
       changing while playing with a warning, as Unreal's Static lights (part 3a)
-- [ ] The Apartment: its lamps baked per pixel, the flashlight live; frame times
+- [x] The Apartment: its lamps baked per pixel, the flashlight live; frame times
       measured against live per-pixel and per-vertex lighting; bake time and
-      lightmap memory written down; the README's pictures
+      lightmap memory written down; the README's pictures (part 4)
 
 ### Roadmap item 39 in parts (planned 2026-12-21)
 Per vertex nothing changes in any part: the vertex colours bake stays as it is.
@@ -768,7 +768,7 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       diffuse (its shiny spots stay); Baked Lighting shows the lightmap. What has
       none (moving things) is lit by them in real time as before
       (`lightmap/`)
-- [ ] **Part 2: bounce and light probes.** Light bounced off what it lands on,
+- [x] **Part 2: bounce and light probes.** Light bounced off what it lands on,
       as the vertex bake's (each light's Bounce, a spot's too), and ambient
       occlusion, in the lightmaps instead of the 20% from the room; a grid of light
       probes over the level baked with them (Unreal: Volumetric Lightmap; Bevy:
@@ -838,17 +838,30 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       needing baking; Effect Volume > Fog baked light; volumetric fog past the
       probe grid fading out as surfaces do. Denser probes and lightmaps for copies:
       Later, below)
-- [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
-      the VHS sign's board (movable, just behind its four Baked tubes) loses their
-      pink halo per pixel, as the 1 m probes can't hold it: the user to choose (a)
-      the board made static (halo back in its lightmap, its letters change per
-      vertex; only if nothing moves or switches it), (b) its tubes Both (44 live
-      tube parts back, the speed lost) or (c) left without the halo;
-      frame times against live per-pixel and per-vertex; bake time and lightmap
-      memory, with the memory of the meshes copied for them (corners no longer
-      shared) and what's lost in batching; the hitch of about 0.2 s as they're
-      first shown; the README's pictures (the same place, small and side by side: per
-      vertex, live per pixel, baked per pixel)
+- [x] **Part 4: the Apartment** (done: its lamps' Baked / Both / Dynamic choices
+      checked and kept (the Ceiling Tube Light and TV Light flicker and an event
+      turns the first off, the Moonlight's time of day moves it, the flashlight is
+      game code's: Dynamic; the rest Baked), per vertex unchanged. Measured (the
+      game hidden at its start in the living room, 1600x900, no vsync, the
+      user's Per-pixel at High, frames 120 to 595, dev build, no Unreal Editor
+      running, three rounds back to back): per vertex 11.0 / 12.2 / 12.6 ms,
+      live per pixel 28.8 / 28.1 / 28.2, baked per pixel 19.3 / 21.2 / 20.9;
+      the bake 7.3 to 8.3 s (83 objects, 999,843 texels, 720 probes); lightmaps
+      one 1408-texel page, 7.9 MB on the graphics card and as much kept in
+      memory, 17 KB of probes, 1.08 MB on disk; the copied meshes 222,660
+      corners, 10.1 MB (the meshes they're copied from 46,740, 2.4 MB, kept
+      too), on the card and in memory; no batching lost (no two lightmapped
+      objects shared a mesh). The hitch as they're first shown: 77 ms then 29
+      ms in the editor as a bake lands (writing the file 31 ms and its bytes 7,
+      the copies 11, the textures 6), about 0.1 s more while a game loads; the
+      0.2 s was a picture run compiling shaders in the frame; left for Later.
+      Fixed: each frame in the game every lightmapped object was looked up
+      again (about 1 ms a frame), as Bevy marks every static mesh changed then;
+      one where it was found last isn't. The README's three pictures (per
+      vertex, live, baked). The VHS sign's board: still the user's choice,
+      (c) as now; (a) made static, nothing in the C++ or the level's events
+      moves or switches it; (b) its tubes Both, about 5 ms a frame more
+      (25.3 / 25.8 / 26.5))
 
 Later, for item 39 (left out of part 3b, with why):
 - Light probes denser near surfaces (less light leaking through walls and
@@ -868,3 +881,25 @@ Later, for item 39 (left out of part 3b, with why):
   change to Unreal's rule; for now it behaves as before
 - A Directional Light is Dynamic unless set, so older levels look as they did;
   Unreal's default is Stationary
+- The hitch as lightmaps are first shown (part 4): in the editor 77 ms in the
+  frame a bake lands, then 29 ms; the lightmaps file's bytes and writing (38 ms)
+  could go to a thread of their own, and the meshes' copies (11 ms) be made
+  with the bake; in a game it's part of loading (about 0.1 s more)
+- The editor's frames while a bake runs: 100 to 300 ms each now and then (the
+  bake takes every core; Unreal's Lightmass runs as a program of its own); a
+  bake that leaves a core or two to the editor
+- In the Apartment's game Bevy marks every static mesh changed every frame:
+  Passing Night moves the moon every frame, and `sync_material_uniforms` puts
+  the level's sun direction and colour, ambient and fog colour in every
+  `NosMaterial`'s own uniform, so every material is changed (`get_mut`), and
+  Bevy then marks every mesh using it changed: all materials prepared and all
+  meshes sent to the graphics card again each frame, in both lighting
+  methods. The fix: the level-wide lighting values in one shared uniform (or
+  the view's), not in each material; measure first how much of the 12 / 20 ms
+  it is (for item 47, Speed 2). Part 4 stopped the lightmap lookup that
+  followed it
+- A model reimported in place (the same handle, the asset changed) keeps
+  showing its old lightmapped copy until the object moves or the lightmaps
+  change (it holds the copy, not the original)
+- The VHS sign's board (part 4): the user to choose (a) static, (b) its tubes
+  Both, or (c) as now (pictures in session 168)
