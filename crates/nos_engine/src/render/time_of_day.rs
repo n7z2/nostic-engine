@@ -198,6 +198,8 @@ pub fn day_at(hours: f32, sky: &Sky, level: &NosEnvironment) -> Day {
         sun_direction: -to_light,
         sun_color: if is_moon { Color::srgb_from_array(MOONLIGHT_COLOR) } else { tinted(level.sun_color, low_sun) },
         sun_intensity: level.sun_intensity * if is_moon { MOONLIGHT * disc } else { ease(0.0, FULL_SUN, up) },
+        // It moves: never baked, whatever its Directional Light's Mobility.
+        sun_mobility: super::LightMobility::Dynamic,
         // As the horizon's changes: the level's own by day; the horizon's
         // itself for a fog that takes its colour from the sky.
         fog_color: if level.fog_colour_from_sky { Color::srgb_from_array(horizon) } else { tinted(level.fog_color, share(horizon, day.horizon)) },

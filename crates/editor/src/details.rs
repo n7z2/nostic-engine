@@ -1724,7 +1724,7 @@ impl Panel<'_, '_> {
             });
         });
         let words = "picture colour color levels dither PS2 16-bit exposure brightness tone mapping curve toe shoulder film bloom glow \
-            threshold ambient occlusion radius corners volumetric fog brightness scattering distance shafts mist";
+            threshold ambient occlusion radius corners volumetric fog brightness scattering distance shafts mist baked light probes";
         self.section("Picture", words, |ui, _| {
             grid(ui, "post_process_volume_picture", |ui| {
                 let everywhere = volume.unbound;
@@ -1850,7 +1850,7 @@ impl Panel<'_, '_> {
     fn world_light(&mut self, object: &mut LevelObjectData, timed: bool) {
         match &mut object.kind {
             ObjectKind::DirectionalLight(sun) => {
-                let words = "sun moon directional light colour color intensity brightness shadows cast fog glow volumetric scattering";
+                let words = "sun moon directional light colour color intensity brightness shadows cast fog glow volumetric scattering mobility baked static";
                 self.section("Directional light", words, |ui, _| {
                     let normal = NosDirectionalLight::default();
                     grid(ui, "directional light", |ui| {
@@ -1861,6 +1861,14 @@ impl Panel<'_, '_> {
                         field(ui, "Shadows", SUN_SHADOWS_HINT, &mut sun.shadows, &normal.shadows, |ui, v| drop(ui.checkbox(v, "")));
                         field(ui, "Fog glow", SUN_FOG_GLOW_HINT, &mut sun.fog_glow, &normal.fog_glow, |ui, v| {
                             ui.add(number(ui, v, 0.02, 0.0..=MOST_FOG_GLOW, ""));
+                        });
+                        let hint = if timed { SUN_MOBILITY_TIMED_HINT } else { SUN_MOBILITY_HINT };
+                        field_where(ui, !timed, "Mobility", hint, &mut sun.mobility, &normal.mobility, |ui, mode| {
+                            egui::ComboBox::from_id_salt("sun_mobility").selected_text(format!("{mode:?}")).show_ui(ui, |ui| {
+                                for choice in [LightMobility::Baked, LightMobility::Dynamic, LightMobility::Both] {
+                                    ui.selectable_value(mode, choice, format!("{choice:?}"));
+                                }
+                            });
                         });
                     });
                     let turned = if timed { "The Sky's Time of day turns it, from where its sun or moon is." } else { "It shines the way its arrow points: turn it with the gizmo (E)." };
@@ -2617,7 +2625,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
             copy_changes!(
                 to, before, after,
                 exposure toe shoulder bloom bloom_threshold ambient_occlusion occlusion_radius
-                volumetric_fog fog_brightness fog_scattering fog_distance color_levels dither
+                volumetric_fog fog_brightness fog_scattering fog_distance fog_baked_light color_levels dither
             );
         }
         (Model { path: p, autoplay: a, .. }, Model { path: p0, .. }, Model { path: p1, autoplay: a1, .. }) => {
@@ -3540,7 +3548,7 @@ const PICTURE_ROWS: [PictureRow; 7] = [
 ];
 
 /// The rows of the fog that light shows up in.
-const FOG_ROWS: [PictureRow; 4] = [
+const FOG_ROWS: [PictureRow; 5] = [
     PictureRow {
         setting: PictureSetting::VolumetricFog,
         name: "Volumetric fog",
@@ -3572,6 +3580,15 @@ const FOG_ROWS: [PictureRow; 4] = [
                when that's nearer",
         unit: " m",
         speed: 0.5,
+    },
+    PictureRow {
+        setting: PictureSetting::FogBakedLight,
+        name: "Fog baked light",
+        hint: "How much of the baked light the volumetric fog shows: once Build > Bake Lighting has baked them, Baked \
+               lights (and a Baked sun or moon) glow in it from the light probes instead of in real time, with what \
+               bounces off the level. 1 as it is, 0 none, more brighter",
+        unit: "",
+        speed: 0.01,
     },
 ];
 
@@ -3661,6 +3678,14 @@ const WIND_DIRECTION_HINT: &str = "Where it blows to, in degrees as on a compass
 const SUN_SHADOWS_HINT: &str = "Things cast shadows in the sun's light: in real time when lit per pixel (how far and \
      how sharp: Project Settings > Rendering > Shadow Quality). Lit per vertex, baked surfaces change with the next \
      bake, moving objects at once. Off, the sun shines through roofs and walls.";
+
+/// What a Directional Light's Mobility says about itself, and while a Sky's time
+/// of day moves it.
+const SUN_MOBILITY_HINT: &str = "Lit per pixel. Dynamic: shines in real time. Baked: baked into the lightmaps and light \
+     probes by Build > Bake Lighting; then nothing of it is worked out while playing (what moves takes its light from \
+     the probes and casts no shadow in it) and game code can't change or turn it. Both: baked onto what stays, in real \
+     time on what moves, with its shiny spots. Lit per vertex it's baked into static objects whatever this says";
+const SUN_MOBILITY_TIMED_HINT: &str = "The Sky's Time of day moves it, so it's lit as Dynamic, whatever this says";
 
 /// What Sun fog glow says about itself.
 const SUN_FOG_GLOW_HINT: &str = "How much the sun's or moon's light shows in volumetric fog, when lit per pixel: 1 as \

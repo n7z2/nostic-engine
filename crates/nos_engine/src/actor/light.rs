@@ -6,7 +6,7 @@
 //! are lights too: switched, made brighter or another colour the same way, and
 //! the Directional Light's shadows and fog glow (Unreal: the same
 //! `ULightComponent` setters on a directional or sky light). A Baked light's
-//! light is in the lightmaps, so its setters (but switching it off) and moving it
+//! light (a Baked Directional Light's too) is in the lightmaps, so its setters (but switching it off) and moving it
 //! refuse while playing, with a warning, as Unreal's do on a Static light
 //! (`light.mobility` says which a light is). Guide:
 //! `docs/manual/ActorContext.md`, "light".
@@ -21,6 +21,7 @@ use crate::{
         NosPointLight, NosSpotLight, MOST_TUBE_LENGTH, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES,
     },
     level::{LevelObject, ObjectKind},
+    render::{lighting::SunInLightmaps, time_of_day::DayNow},
     EngineMode,
 };
 
@@ -40,11 +41,13 @@ fn forget_refused(mut refused: ResMut<RefusedChanges>) {
 
 /// Whether `of` is a Baked light, which game code can't change or move: its light
 /// is baked into the level (per vertex into its static objects' colours, per
-/// pixel into lightmaps and light probes), so a change would show nowhere. Says
-/// so once a play for each light and function `what` (as Unreal's Static
-/// lights' setters, and moving a Static component, do nothing but warn).
+/// pixel into lightmaps and light probes), so a change would show nowhere. A
+/// Directional Light set to Baked too, unless a Sky's time of day moves it (it's
+/// lit as Dynamic then). Says so once a play for each light and function `what`
+/// (as Unreal's Static lights' setters, and moving a Static component, do
+/// nothing but warn).
 pub(super) fn refuses_change(world: &mut World, of: Entity, what: &'static str) -> bool {
-    let baked = world.get::<NosPointLight>(of).is_some_and(|light| light.mode == LightMobility::Baked);
+    let baked = world.get::<NosPointLight>(of).is_some_and(|light| light.mode == LightMobility::Baked) || sun_mobility(world, of) == Some(LightMobility::Baked);
     if !baked {
         return false;
     }
@@ -52,7 +55,7 @@ pub(super) fn refuses_change(world: &mut World, of: Entity, what: &'static str) 
     if world.get_resource_or_insert_with(RefusedChanges::default).0.insert((of, what)) {
         warn!(
             "{what} on {name} does nothing: it's a Baked light, its light baked into the level. To change or move it \
-             while playing, make its Mobility Dynamic or Both (Properties > Light)"
+             while playing, make its Mobility Dynamic or Both (Properties > Light, or > Directional light)"
         );
     }
     true
@@ -93,6 +96,33 @@ pub(super) fn is_light(world: &World, of: Entity) -> bool {
 /// stops with the object.
 fn is_world_light(world: &World, of: Entity) -> bool {
     world.get::<LevelObject>(of).is_some_and(|o| matches!(o.0, ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_)))
+}
+
+/// A Directional Light's Mobility as it's lit: Baked while its light is baked
+/// and kept so ([`SunInLightmaps::probes`]: in play it stays so even if game code
+/// gives the Sky a time of day, as Unreal's Static light can't be turned);
+/// otherwise Dynamic while a Sky's time of day moves it ([`DayNow`]), else its
+/// own. `None` if `of` isn't one.
+fn sun_mobility(world: &World, of: Entity) -> Option<LightMobility> {
+    let ObjectKind::DirectionalLight(sun) = &world.get::<LevelObject>(of)?.0 else { return None };
+    let kept = world.get_resource::<SunInLightmaps>().is_some_and(|baked| baked.probes);
+    let timed = world.get_resource::<DayNow>().is_some_and(|day| day.0.is_some());
+    Some(if kept { LightMobility::Baked } else if timed { LightMobility::Dynamic } else { sun.mobility })
+}
+
+/// Warns once a play, for `sky`, that the level's sun is baked and kept so
+/// ([`SunInLightmaps::probes`]), so a time of day game code gives the sky won't
+/// turn it or its light (the sky's own sun disc, colours and fog follow).
+pub(super) fn warn_sun_stays_baked(world: &mut World, sky: Entity) {
+    if !world.get_resource::<SunInLightmaps>().is_some_and(|baked| baked.probes) {
+        return;
+    }
+    if world.get_resource_or_insert_with(RefusedChanges::default).0.insert((sky, "sky.set_time_of_day")) {
+        warn!(
+            "sky.set_time_of_day doesn't turn the sun: it's a Baked light, its light baked into the level. For a sun \
+             that moves with the time of day, make its Mobility Dynamic (Properties > Directional light) and bake again"
+        );
+    }
 }
 
 /// Changes a Directional or Ambient Light's settings with `change`, the object
@@ -740,13 +770,18 @@ impl LightGroup<'_, '_> {
         .unwrap_or(0.0)
     }
 
-    /// Its Mobility (Properties > Light), which game code can't change: Baked
-    /// (only baked, so it can't be changed or moved while playing: its setters and
-    /// moving it do nothing but warn once), Both (baked, and live on what moves) or
-    /// Dynamic (live only). Dynamic for a spot light game code added, the level's
-    /// Directional and Ambient Light, and anything that isn't a light. Unreal:
-    /// `USceneComponent::Mobility` (`GetMobility`).
+    /// Its Mobility (Properties > Light, or > Directional light), which game code
+    /// can't change: Baked (only baked, so it can't be changed or moved while
+    /// playing: its setters and moving it do nothing but warn once), Both (baked,
+    /// and live on what moves) or Dynamic (live only). A Directional Light's as
+    /// it's lit: Dynamic while a Sky's time of day moves it, but Baked while its
+    /// baked light is kept (a time of day given in play doesn't turn it). Dynamic for a spot
+    /// light game code added, the level's Ambient Light, and anything that isn't
+    /// a light. Unreal: `USceneComponent::Mobility` (`GetMobility`).
     pub fn mobility(self, of: Entity) -> LightMobility {
+        if let Some(sun) = sun_mobility(self.ctx.ecs, of) {
+            return sun;
+        }
         self.ctx.ecs.get::<NosPointLight>(of).map_or(LightMobility::Dynamic, |light| light.mode)
     }
 }
@@ -923,6 +958,32 @@ mod tests {
         assert_eq!(refused.0.len(), 14);
         stop(&mut app);
         assert!(app.world().resource::<RefusedChanges>().0.is_empty());
+    }
+
+    /// A sun baked and kept so stays Baked in play, a time of day given to the
+    /// sky or not: its setters refuse, and the sky's time of day says once that
+    /// it won't turn it.
+    #[test]
+    fn a_baked_sun_stays_baked_when_play_gives_the_sky_a_time_of_day() {
+        use crate::render::{sky::Sky, time_of_day::day_at, world_light::NosDirectionalLight, NosEnvironment};
+        let mut app = test_app(60.0);
+        let placed = NosDirectionalLight { mobility: LightMobility::Baked, ..default() };
+        let sun = spawn_object(app.world_mut(), &LevelObjectData::new("Sun", Transform::IDENTITY, ObjectKind::DirectionalLight(placed)));
+        let sky = spawn_object(app.world_mut(), &LevelObjectData::new("Sky", Transform::IDENTITY, ObjectKind::Sky(default())));
+        let crate_ = spawn_object(app.world_mut(), &LevelObjectData::new("Crate", Transform::IDENTITY, ObjectKind::Empty));
+        run(&mut app, 0.1);
+        app.insert_resource(SunInLightmaps { lightmaps: true, probes: true, version: 1 });
+        app.insert_resource(DayNow(Some(day_at(9.0, &Sky::default(), &NosEnvironment::default()))));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: crate_ };
+        assert_eq!(ctx.light().mobility(sun), LightMobility::Baked, "kept baked, the time of day or not");
+        assert!(!ctx.light().set_intensity(sun, 3.0) && ctx.light().intensity(sun) == 0.9);
+        assert!(ctx.sky().set_time_of_day(15.0), "the sky's own time still set");
+        assert!(app.world().resource::<RefusedChanges>().0.contains(&(sky, "sky.set_time_of_day")), "said once");
+        // Not kept baked: a time of day makes it Dynamic.
+        app.insert_resource(SunInLightmaps::default());
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: crate_ };
+        assert_eq!(ctx.light().mobility(sun), LightMobility::Dynamic);
+        assert!(ctx.light().set_intensity(sun, 3.0));
     }
 
     #[test]

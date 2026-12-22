@@ -5,6 +5,74 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 167, the rest of per level (item 39 part 3b of 4)
+
+**Done**
+- A Directional Light's Mobility (`NosDirectionalLight::mobility`, Dynamic unless set, so older levels look as they
+  did; `NosEnvironment::sun_mobility`; Properties > Directional light > Mobility, greyed with its own hint while the
+  Sky's Time of day moves it). Lit per pixel, Build > Bake Lighting bakes a Baked or Both sun or moon (`SunLamp`:
+  Bevy's real-time sun on a matte surface, soft shadows over its disc, its bounce) into the lightmaps, a Baked one's
+  own light into the probes too; the file names it (way and look). Once baked (`lighting::SunInLightmaps`) a Baked
+  one has no real-time light (what moves takes it from the probes, volumetric fog too), a Both one gives lightmapped
+  surfaces only its shiny spots (`affects_lightmapped_mesh_diffuse`, the shader's directional loop) and stays live on
+  what moves; a time of day keeps it Dynamic (`day_at`); per vertex unchanged
+- `light.mobility` gives a Directional Light's as lit (Dynamic under a time of day, but Baked while its baked light
+  is kept, so a time of day game code gives the Sky in play doesn't make it Dynamic); a Baked one refuses its setters
+  and moves in play with the warning, as a Baked lamp, and `sky.set_time_of_day` then warns once that the sun won't
+  turn (Rust, C++ comments; C API 62, pinned)
+- After review: a baked sun changed since (turned, recoloured, brighter) no longer lights lightmapped surfaces twice:
+  while the lightmaps hold a sun and the level's is Baked or Both, the live sun gives them no diffuse light (as
+  last baked until baked again, as a changed Baked lamp); only its probes / no-real-time-light state needs it as baked
+- Smaller lightmaps files (version 5; 4 still read): pages sized in 64-texel steps, not a power of two, and empty
+  texels written as runs. SunTest: 1.8 MB, a page 1152 across; the Apartment: 1.08 MB, a page 1408 across, baked in
+  7.4 s (both would have been a page 2048 across written whole before, 16.8 MB)
+- "Lighting needs baking" also counts a material changed (colour, texture files, layers, unlit, glow: each object's
+  look, kept in the file), Lightmap Resolution, Light groups, Blocks light and the project's texels a metre, Bake
+  Bounds moved, resized, added or gone ("1 Bake Bounds not as baked"), and the sun as a light
+- Effect Volume > Picture > Fog baked light (`PictureSetting::FogBakedLight`, 11, 0 to 8; Unreal: Static Lighting
+  Scattering Intensity); volumetric fog just past the probe grid takes the nearest edge's light, fading out over one
+  probe spacing, as surfaces do
+- 3a's review: the fade's explanation moved to `light_probes_light`'s comment, the cluster comment kept above its loop;
+  "a Both light may move, unlike Unreal's Stationary" written under Later in RENDERING.md
+- The Apartment: its Moonlight stays Dynamic (the Night Sky's time of day moves it; test `the_moon_moves_so_it_stays_dynamic`)
+- Tests: the file's round trip with everything, runs, bad runs, version 4 read; a baked sun lit, shadowed, bounced and
+  in the probes, Both not in them, keys; a page only as big as needed; counting a material, a resolution, Bake Bounds
+  and the sun, and `SunInLightmaps` for Baked, Both, Dynamic, a time of day and a sun turned since (still off the
+  lightmaps); the per-pixel sun for each `SunInLightmaps`; a baked sun kept Baked when play gives the Sky a time of
+  day, with the warning; `light.mobility` and refusal through the C API table (`cpp.rs`) and in compiled C++
+  (`LightProbe`'s "BakedSun"), Fog baked light set from compiled C++ (`EffectProbe`); the fog's numbers; the sign's words
+- Later in RENDERING.md: denser probes near surfaces (Bevy's volume is one grid), lightmaps for copies (would break
+  their one draw), a texture's pixels edited on disk, a Both light moving, Directional Light default Dynamic
+
+**Tests** (full run, Windows `cargo.exe`): nos_engine 633 passed, 1 ignored; editor 486; the Apartment's classes 120,
+woods 4 (1 new), editor_speed 2; all others pass; no warnings
+
+**Checked by eye** (`target/s128/i39p3b`, on a copy of the project)
+- `1_sun_baked.png`: SunTest with its sun Baked, baked per pixel: the houses' and posts' shadows on the ground, soft;
+  Properties > Directional light > Mobility "Baked" with its reset arrow
+- `4_dynamic_baked_both.png` (`2_sun_dynamic.png`, `3_sun_both.png`): live, Baked and Both side by side: the near
+  ground 98 / 94 / 98, the white wall 162 / 162 / 163; live is brighter towards the horizon (127 against 94), Bevy's
+  Burley diffuse brightening at grazing angles, which a lightmap can't hold (as Unreal's)
+- `5_moon_mobility_timed.png`: the Apartment's Moonlight: Mobility greyed "Dynamic", its hint about the time of day
+- `6_fog_baked_light_and_sign.png`: Bake Bounds: Flat moved 0.5 m in the copy's file after a bake: "Lighting needs
+  baking 1 Bake Bounds not as baked: Build > Bake Lighting"; Effect Volume: Living's Picture with "Fog baked light"
+- `7_fog_baked_0_1_4.png`: the game in the living room, Effect Volume: Living's Fog baked light 0, 1 (not set) and 4:
+  the fog's pink by the VHS sign and teal over the kitchen fainter, as before, stronger (mean 73 / 76 / 83)
+
+**Unverified**
+- A material edited in place (the same material asset changed) isn't counted until it's given to the object again
+  or the level is reopened; only a different material is (texture pixels never)
+- By hand: changing Mobility in Properties and baking again; a Baked sun's warning in Messages while playing
+- Volumetric fog just past the probe grid's edge fading out: not seen (no level with fog there); the shader is the
+  surfaces' fade, which was seen in part 3a
+- A Baked sun kept baked while game code gives the Sky a time of day: the sky's disc, colours and fog follow the time,
+  the sun's baked light doesn't (warned once); seen in tests only
+
+**Next**
+- Item 39 part 4: the Apartment baked per pixel, frame times, memory, the README's pictures
+
+---
+
 ## 2026-12-22: Session 166, lightmaps per object and per level (item 39 part 3a of 4)
 
 **Done**

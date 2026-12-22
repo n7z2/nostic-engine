@@ -50,7 +50,9 @@ impl SkyGroup<'_, '_> {
     /// of the level gets it, so one shown later has it too. How fast time goes
     /// by is the game's: call it as often as it should change. Lit per vertex,
     /// the light baked into static objects stays as it was baked; the sky, the
-    /// fog, moving objects and what isn't baked follow. False if the level has
+    /// fog, moving objects and what isn't baked follow; lit per pixel, a sun
+    /// whose light is baked (its Mobility Baked) doesn't turn either, and says
+    /// so once (`light.mobility` reads Baked). False if the level has
     /// no Sky, or `hours` isn't a number. Unreal: the directional light's
     /// `SetActorRotation` with the sky following it, or the Sun and Sky actor's
     /// Solar Time.
@@ -60,16 +62,21 @@ impl SkyGroup<'_, '_> {
         }
         let time = Some(within_a_day(hours));
         let mut found = false;
-        let mut objects = self.ctx.ecs.query::<&mut LevelObject>();
-        for mut object in objects.iter_mut(self.ctx.ecs) {
+        let mut objects = self.ctx.ecs.query::<(Entity, &mut LevelObject)>();
+        let mut skies = Vec::new();
+        for (entity, mut object) in objects.iter_mut(self.ctx.ecs) {
             let ObjectKind::Sky(Sky { time: now, .. }) = &object.0 else { continue };
             found = true;
+            skies.push(entity);
             // Changed only if it is: others look at objects that changed.
             if *now != time {
                 if let ObjectKind::Sky(sky) = &mut object.0 {
                     sky.time = time;
                 }
             }
+        }
+        if let Some(sky) = skies.first() {
+            super::light::warn_sun_stays_baked(self.ctx.ecs, *sky);
         }
         found
     }

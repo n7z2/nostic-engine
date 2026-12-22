@@ -80,7 +80,7 @@
     ambient as pbr_ambient,
     clustered_forward,
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
-    mesh_view_types::{POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT},
+    mesh_view_types::{POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT},
     mesh_view_bindings::{clusterable_objects, lights},
     shadows,
 }
@@ -854,7 +854,12 @@ fn lightmap_light(in: NosVertexOutput) -> vec3<f32> {
 // The light probes' light on a surface at this pixel facing `n`, through the
 // view's exposure as `lightmap_light`, to multiply by its colour; its alpha 1
 // where there are probes, 0 where there are none or the surface has a lightmap
-// (which has their light already).
+// (which has their light already). Just past every volume's edge, the nearest's
+// edge probes, fading out over one probe spacing: what moves out of the grid
+// isn't cut off from their light at once, and what's far outside (a level's
+// woods past its Bake Bounds) doesn't take a room's light from the probes
+// inside its walls. (Unreal clamps all the way, and expects its Lightmass
+// Importance Volume round everything seen.)
 fn light_probes_light(in: NosVertexOutput, n: vec3<f32>) -> vec4<f32> {
 #ifdef IRRADIANCE_VOLUME
     if !lightmapped(in) {
@@ -863,12 +868,6 @@ fn light_probes_light(in: NosVertexOutput, n: vec3<f32>) -> vec4<f32> {
         // lights and decals are given an index), so `query_light_probe` reads a
         // light's index as a volume's. Recheck on upgrading Bevy: go back to
         // `query_light_probe` once clusters list them.
-        // Just past every volume's edge, the nearest's edge probes, fading out
-        // over one probe spacing: what moves out of the grid isn't cut off from
-        // their light at once, and what's far outside (a level's woods past its
-        // Bake Bounds) doesn't take a room's light from the probes inside its walls.
-        // (Unreal clamps all the way, and expects its Lightmass Importance Volume
-        // round everything seen.)
         var nearest = -1;
         var nearest_at = vec3<f32>(0.0);
         var nearest_off = 3.4e38;
@@ -1145,10 +1144,14 @@ fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     }
     for (var i = 0u; i < lights.n_directional_lights; i = i + 1u) {
         var lit = 1.0;
-        if receives && (lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+        let flags = lights.directional_lights[i].flags;
+        if receives && (flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             lit = mix(shadows::fetch_directional_shadow(i, world_position, shadow_side(n, lights.directional_lights[i].direction_to_light), view_z), 1.0, past_shadows(i, view_z));
         }
-        direct = direct + lighting::directional_light(i, &input, true) * lit;
+        // A sun whose light is baked gives what has a lightmap only its shiny
+        // spots (`lighting::SunInLightmaps`).
+        let matte = !on_lightmap || (flags & DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT) != 0u;
+        direct = direct + lighting::directional_light(i, &input, matte) * lit;
     }
     let arrives = from_all_around(in);
     let indirect = pbr_ambient::ambient_light(world_position, N, V, NdotV, diffuse_color, F0, perceptual_roughness, vec3<f32>(1.0));

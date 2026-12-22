@@ -788,6 +788,7 @@ enum class DrawMode : uint32_t {
 
 /// A light's Mobility: light.mobility. Unreal: EComponentMobility (Movable,
 /// Static, Stationary).
+/// A Directional Light's is as it's lit: Dynamic while a Sky's time of day moves it.
 enum class LightMobility : uint32_t {
     /// Live only: game code may change and move it.
     Dynamic = 0,
@@ -855,6 +856,10 @@ enum class PictureSetting : uint32_t {
     /// How far from the eye it's worked out, metres, 1 to 500; less is finer.
     /// Unreal: VolumetricFogDistance.
     FogDistance = 10,
+    /// How much of the baked light it shows, 0 to 8: the light probes' (Baked
+    /// lights', a baked sun's, what bounces), which it takes in place of their
+    /// real-time light; 1 as it is. Unreal: Static Lighting Scattering Intensity.
+    FogBakedLight = 11,
 };
 
 /// What screen.set_show_flag turns on and off (Unreal: show flags).
@@ -2111,12 +2116,13 @@ public:
     bool set_tube_length(Entity of, float metres) { return api().light_set_tube_length(ctx(), of.bits(), metres); }
     /// 0 if it isn't a point light, or is a bulb. Unreal: SourceLength.
     float tube_length(Entity of) const { return api().light_tube_length(ctx(), of.bits()); }
-    /// Its Mobility (Properties > Light), which game code can't change. A Baked
-    /// light's light is baked into the level, so it can't be changed or moved
-    /// while playing: its set_ functions (but set_visible), transform.set_of (to
-    /// another place), teleport and attach_to give false and warn once. Dynamic for a spot light game code
-    /// added, the Directional and Ambient Light, and what isn't a light. Unreal:
-    /// USceneComponent::Mobility.
+    /// Its Mobility (Properties > Light, or > Directional light), which game code
+    /// can't change. A Baked light's light is baked into the level, so it can't be
+    /// changed or moved while playing: its set_ functions (but set_visible),
+    /// transform.set_of (to another place), teleport and attach_to give false and
+    /// warn once. A Directional Light's as it's lit: Dynamic while a Sky's time of
+    /// day moves it. Dynamic for a spot light game code added, the Ambient Light,
+    /// and what isn't a light. Unreal: USceneComponent::Mobility.
     LightMobility mobility(Entity of) const { return static_cast<LightMobility>(api().light_mobility(ctx(), of.bits())); }
 };
 
@@ -2132,9 +2138,11 @@ public:
     /// round: 25 is 1): the sky's sun or moon, colours and stars, and the
     /// level's sun, ambient light, fog and clouds are those of that time from
     /// the next frame. How fast time goes by is the game's: call it as often as
-    /// it should change. The light baked into static objects (per vertex, and
-    /// per pixel in their lightmaps) stays as it was baked; the sky, the fog,
-    /// moving objects and what isn't baked follow. False if the level has no Sky, or `hours` isn't a number.
+    /// it should change. Lit per vertex, the light baked into static objects
+    /// stays as it was baked; the sky, the fog, moving objects and what isn't
+    /// baked follow; lit per pixel, a sun whose light is baked (its Mobility
+    /// Baked) doesn't turn either, and says so once (`light.mobility` reads
+    /// Baked). False if the level has no Sky, or `hours` isn't a number.
     /// Unreal: the directional light's SetActorRotation, or the Sun and Sky
     /// actor's Solar Time.
     bool set_time_of_day(float hours) { return api().sky_set_time_of_day(ctx(), hours); }

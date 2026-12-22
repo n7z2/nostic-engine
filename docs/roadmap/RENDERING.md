@@ -732,8 +732,8 @@ walls and floors than their few vertices can hold.
       lights through light probes in a grid over the level, baked at the same time
       (Unreal: Volumetric Lightmap; Bevy: irradiance volumes), so they don't stand
       out unlit or wrongly lit (parts 2a and 2b)
-- [ ] The sun and moon: time of day moves them, so a level using it keeps them
-      Dynamic; a fixed sky can bake them
+- [x] The sun and moon: time of day moves them, so a level using it keeps them
+      Dynamic; a fixed sky can bake them (part 3b)
 - [x] Each light's Bounce and Fade curve (item 33) in the lightmaps as in the
       vertex bake, a spot light's Bounce too, which per pixel does nothing yet
       (part 2a)
@@ -829,16 +829,15 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       Bounds (Unreal: Lightmass Importance Volume), round the Apartment's flat;
       surfaces just past the probe grid's edge take its edge's light, fading out
       over one probe spacing)
-- [ ] **Part 3b: the rest of per level.** A fixed sky's sun and moon baked when
-      Baked, time of day keeping them Dynamic; pages a power of two across leave
-      much of a file empty: smaller files (pages cut to what they hold, or packed)
-      for version control; light probes denser near surfaces, so less light leaks
-      through walls and floors; copies (foliage, scattered meshes) given lightmaps,
-      as Unreal's instanced static meshes, not only the 1 m probes; a material's
-      change, or an object's Lightmap Resolution, counted as needing baking; a
-      Bake Bounds moved or resized counted too; a setting for how much baked light the fog
-      takes (Unreal: Static Lighting Scattering Intensity) if wanted; volumetric fog
-      past the probe grid taking its edge's light as surfaces do (fading out)
+- [x] **Part 3b: the rest of per level** (done: a Directional Light's Mobility,
+      Dynamic unless set, baked when Baked or Both and no time of day moves it, a
+      Baked one with no real-time light once baked, `light.mobility` and refusals
+      for it (C API 62); pages sized in 64-texel steps and empty texels written as
+      runs (file version 5); a material, Lightmap Resolution, Light groups, Blocks
+      light, the project's texels a metre, Bake Bounds and the sun counted as
+      needing baking; Effect Volume > Fog baked light; volumetric fog past the
+      probe grid fading out as surfaces do. Denser probes and lightmaps for copies:
+      Later, below)
 - [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
       the VHS sign's board (movable, just behind its four Baked tubes) loses their
       pink halo per pixel, as the 1 m probes can't hold it: the user to choose (a)
@@ -850,3 +849,22 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       shared) and what's lost in batching; the hitch of about 0.2 s as they're
       first shown; the README's pictures (the same place, small and side by side: per
       vertex, live per pixel, baked per pixel)
+
+Later, for item 39 (left out of part 3b, with why):
+- Light probes denser near surfaces (less light leaking through walls and
+  floors, Unreal's Volumetric Lightmap bricks): Bevy 0.16's irradiance volume is
+  one regular grid a texture, so it needs bricks of our own in the shader or
+  several nested volumes; measure the leaking in the Apartment first (part 4)
+- Lightmaps for copies (foliage, scattered meshes, Unreal's instanced static
+  meshes' per-instance lightmaps): each copy would need its own lightmap place
+  passed per instance, which breaks the one draw for all copies; until then they
+  take their light from the probes
+- A texture's pixels edited on disk isn't counted as needing baking (only which
+  file a material uses): a hash of every texture would cost each frame something
+  changes; Unreal counts a texture reimport
+- A Both light may be moved and changed by game code while playing, though its
+  light is baked, as Unreal's Stationary lights can't be moved (they may change
+  colour and brightness, which their baked light then doesn't follow). This may
+  change to Unreal's rule; for now it behaves as before
+- A Directional Light is Dynamic unless set, so older levels look as they did;
+  Unreal's default is Stationary

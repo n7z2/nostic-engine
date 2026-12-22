@@ -42,8 +42,9 @@ struct Fog {
     samples: u32,
     // Times the sun's light.
     sun_glow: f32,
-    unused_a: u32,
-    unused_b: u32,
+    // Times the light probes' light (an Effect Volume's Fog baked light).
+    baked_glow: f32,
+    unused: u32,
 }
 
 // One of Bevy's lights, at its place in their list (`fog_lamp`).
@@ -78,34 +79,55 @@ const BAKED_EXPOSURE: f32 = 0.001001907888464288;
 // bounces off the level. Light from all around turns towards the eye evenly
 // (1 / 4π of it), and a light shining from one way gives the six ways about 4/π
 // times its light between them (from 1 to √3), so the fog takes their average.
-// Before the view's exposure; none outside them. As `light_probes_light` there,
-// the view's own list of volumes, not Bevy's clusters.
+// Before the view's exposure, times the fog's `baked_glow`. As `light_probes_light`
+// there, the view's own list of volumes, not Bevy's clusters, and just past every
+// volume's edge the nearest's edge probes, fading out over one probe spacing, so
+// fog leaving the grid isn't cut off from their light along a line.
 fn light_probes_in_fog(at: vec3<f32>) -> vec3<f32> {
 #ifdef IRRADIANCE_VOLUMES_ARE_USABLE
+    var nearest = -1;
+    var nearest_at = vec3<f32>(0.0);
+    var nearest_off = 3.4e38;
     for (var i = 0; i < light_probes.irradiance_volume_count; i = i + 1) {
         let volume = light_probes.irradiance_volumes[i];
         let inside = (transpose_affine_matrix(volume.light_from_world_transposed) * vec4<f32>(at, 1.0)).xyz;
-        if all(abs(inside) <= vec3<f32>(0.5)) {
-#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
-            let texture = probe_textures[volume.cubemap_index];
-#else
-            let texture = probe_texture;
-#endif
-            let atlas = vec3<f32>(textureDimensions(texture));
-            let probes = vec3<f32>(textureDimensions(texture) / vec3<u32>(1u, 2u, 3u));
-            let uvw = clamp((inside + 0.5) * probes, vec3<f32>(0.5), probes - vec3<f32>(0.5)) / atlas;
-            var sum = vec3<f32>(0.0);
-            for (var axis = 0; axis < 3; axis = axis + 1) {
-                for (var half = 0; half < 2; half = half + 1) {
-                    let offset = vec3<f32>(0.0, f32(half) * 0.5, f32(axis) / 3.0);
-                    sum = sum + textureSampleLevel(texture, irradiance_volume_sampler, uvw + offset, 0.0).rgb;
-                }
-            }
-            return sum / 6.0 * volume.intensity / BAKED_EXPOSURE;
+        let off = max(max(abs(inside.x), abs(inside.y)), abs(inside.z));
+        if off < nearest_off {
+            nearest = i;
+            nearest_at = inside;
+            nearest_off = off;
         }
     }
+    if nearest < 0 {
+        return vec3<f32>(0.0);
+    }
+    let volume = light_probes.irradiance_volumes[nearest];
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let texture = probe_textures[volume.cubemap_index];
+#else
+    let texture = probe_texture;
 #endif
+    let atlas = vec3<f32>(textureDimensions(texture));
+    let probes = vec3<f32>(textureDimensions(texture) / vec3<u32>(1u, 2u, 3u));
+    // How many probe spacings past the edge, along the furthest way out.
+    let past = max(abs(nearest_at) - vec3<f32>(0.5), vec3<f32>(0.0)) * probes;
+    let fade = clamp(1.0 - max(max(past.x, past.y), past.z), 0.0, 1.0);
+    if fade <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let inside = clamp(nearest_at, vec3<f32>(-0.5), vec3<f32>(0.5));
+    let uvw = clamp((inside + 0.5) * probes, vec3<f32>(0.5), probes - vec3<f32>(0.5)) / atlas;
+    var sum = vec3<f32>(0.0);
+    for (var axis = 0; axis < 3; axis = axis + 1) {
+        for (var half = 0; half < 2; half = half + 1) {
+            let offset = vec3<f32>(0.0, f32(half) * 0.5, f32(axis) / 3.0);
+            sum = sum + textureSampleLevel(texture, irradiance_volume_sampler, uvw + offset, 0.0).rgb;
+        }
+    }
+    return sum / 6.0 * volume.intensity * fade * fog.baked_glow / BAKED_EXPOSURE;
+#else
     return vec3<f32>(0.0);
+#endif
 }
 
 // How much of the light going one way turns towards the eye (`towards`: the

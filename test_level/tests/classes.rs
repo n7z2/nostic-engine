@@ -2305,7 +2305,7 @@ fn the_flashlight_switches_with_f_and_follows_the_view() {
 fn cpp_lights_are_added_set_and_read_back() {
     let mut app = test_app_with(60.0, GamePlugin);
     app.add_cpp_game(light_probe_test_classes);
-    let fields = [("other", "\"Box\""), ("lamp", "\"Bar\""), ("baked", "\"Neon\"")];
+    let fields = [("other", "\"Box\""), ("lamp", "\"Bar\""), ("baked", "\"Neon\""), ("sun", "\"Sun\"")];
     let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("LightProbe", &fields));
     let probe = spawn_object(app.world_mut(), &probe);
     let mut thing = solid(Shape::Cuboid { size: [0.2; 3] }, Transform::IDENTITY);
@@ -2340,9 +2340,14 @@ fn cpp_lights_are_added_set_and_read_back() {
     };
     let neon = spawn_object(app.world_mut(), &LevelObjectData::new("Neon", Transform::IDENTITY, neon));
     let bar = spawn_object(app.world_mut(), &LevelObjectData::new("Bar", Transform::IDENTITY, bar));
+    // A Baked sun, no Sky's time of day moving it.
+    let sun = nos_engine::render::world_light::NosDirectionalLight { mobility: nos_engine::render::LightMobility::Baked, ..Default::default() };
+    let sun = spawn_object(app.world_mut(), &LevelObjectData::new("Sun", Transform::IDENTITY, ObjectKind::DirectionalLight(sun)));
     run(&mut app, 0.1);
     let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
-    assert_eq!(tags, ["Added", "OneLight", "Settings", "Hidden", "NotALight", "Warmth", "Tube", "Looks", "Shadows", "Groups", "Baked"]);
+    assert_eq!(tags, ["Added", "OneLight", "Settings", "Hidden", "NotALight", "Warmth", "Tube", "Looks", "Shadows", "Groups", "Baked", "BakedSun"]);
+    let ObjectKind::DirectionalLight(placed) = &app.world().get::<nos_engine::level::LevelObject>(sun).unwrap().0 else { unreachable!() };
+    assert_eq!(placed.intensity, 0.9, "a Baked sun, as placed");
     assert_eq!(app.world().get::<NosPointLight>(neon).unwrap().intensity, 1.0, "a Baked light, as placed");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().length, 1.25, "the bar's tube, from C++");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().bulb_size, 0.5, "and how thick it is");
@@ -2432,8 +2437,8 @@ fn cpp_screen_effect_vectors_are_set_and_read_back() {
     let own = app.world().get::<nos_engine::render::picture::CameraPicture>(camera).expect("set from C++").0;
     assert_eq!((own.exposure, own.bloom), (Some(-1.0), None));
     assert_eq!((own.ambient_occlusion, own.occlusion_radius), (Some(2.0), Some(0.75)));
-    let fog = (own.volumetric_fog, own.fog_brightness, own.fog_scattering, own.fog_distance);
-    assert_eq!(fog, (Some(0.05), Some(0.5), Some(-0.25), Some(30.0)));
+    let fog = (own.volumetric_fog, own.fog_brightness, own.fog_scattering, own.fog_distance, own.fog_baked_light);
+    assert_eq!(fog, (Some(0.05), Some(0.5), Some(-0.25), Some(30.0), Some(2.0)));
     let effects = app.world().get::<ScreenEffects>(camera).expect("put on from C++");
     let vignette = effects.get("Shaders/Vignette.wgsl").unwrap();
     assert_eq!(vignette.vector("edge_colour"), Some([0.1, 0.2, 0.9, 0.0]));

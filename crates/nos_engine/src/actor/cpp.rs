@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 61;
+pub const NOS_API_VERSION: u32 = 62;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -4012,6 +4012,8 @@ mod tests {
             (PictureSetting::FogBrightness, 7.0, 1.0),
             (PictureSetting::FogScattering, -2.0, -0.9),
             (PictureSetting::FogDistance, 25.0, 25.0),
+            (PictureSetting::FogBakedLight, 0.5, 0.5),
+            (PictureSetting::FogBakedLight, 20.0, 8.0),
         ];
         for (setting, value, kept) in set {
             assert!((API.screen_set_picture_value)(ctx, v, setting as u32, value));
@@ -4073,6 +4075,24 @@ mod tests {
         assert!((API.light_set_fog_glow)(ctx, sun, 5.0) && (API.light_fog_glow)(ctx, sun) == 5.0);
         assert!((API.light_set_intensity)(ctx, sun, 3.0) && (API.light_intensity)(ctx, sun) == 3.0);
         assert!((API.light_set_visible)(ctx, sun, false) && !(API.light_is_visible)(ctx, sun));
+        use crate::{level::LevelObject, render::LightMobility};
+        assert_eq!((API.light_mobility)(ctx, sun), LightMobility::Dynamic.index());
+        // A Baked one is as placed: its setters refuse; while a time of day moves it, it's Dynamic.
+        let entity = Entity::from_bits(sun);
+        if let ObjectKind::DirectionalLight(light) = &mut app.world_mut().get_mut::<LevelObject>(entity).unwrap().0 {
+            light.mobility = LightMobility::Baked;
+        }
+        use crate::render::{sky::Sky, time_of_day::{day_at, DayNow}, NosEnvironment};
+        app.world_mut().insert_resource(DayNow(Some(day_at(18.5, &Sky::default(), &NosEnvironment::default()))));
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert_eq!((API.light_mobility)(ctx, sun), LightMobility::Dynamic.index(), "the sky's time of day moves it");
+        assert!((API.light_set_intensity)(ctx, sun, 2.0));
+        app.world_mut().insert_resource(DayNow(None));
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert_eq!((API.light_mobility)(ctx, sun), LightMobility::Baked.index());
+        assert!(!(API.light_set_intensity)(ctx, sun, 1.0) && (API.light_intensity)(ctx, sun) == 2.0, "refused");
     }
 
     #[test]

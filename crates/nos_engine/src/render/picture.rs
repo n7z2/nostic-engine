@@ -161,10 +161,11 @@ pub enum PictureSetting {
     FogBrightness = 8,
     FogScattering = 9,
     FogDistance = 10,
+    FogBakedLight = 11,
 }
 
 impl PictureSetting {
-    pub const ALL: [PictureSetting; 11] = [
+    pub const ALL: [PictureSetting; 12] = [
         PictureSetting::Exposure,
         PictureSetting::Toe,
         PictureSetting::Shoulder,
@@ -176,6 +177,7 @@ impl PictureSetting {
         PictureSetting::FogBrightness,
         PictureSetting::FogScattering,
         PictureSetting::FogDistance,
+        PictureSetting::FogBakedLight,
     ];
 
     pub fn from_index(index: u32) -> Option<Self> {
@@ -193,6 +195,7 @@ impl PictureSetting {
             PictureSetting::VolumetricFog | PictureSetting::FogBrightness => (0.0, 1.0),
             PictureSetting::FogScattering => (-0.9, 0.9),
             PictureSetting::FogDistance => (1.0, 500.0),
+            PictureSetting::FogBakedLight => (0.0, 8.0),
         }
     }
 
@@ -263,6 +266,12 @@ pub struct PictureSettings {
     /// Unreal: `VolumetricFogDistance`, its View Distance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fog_distance: Option<f32>,
+    /// How much of the baked light that fog shows, lit per pixel: the light
+    /// probes' (Baked lights', a baked sun's and what bounces), which it takes in
+    /// place of their real-time light; 1 as it is, 0 none, more brighter.
+    /// Unreal: an Exponential Height Fog's Static Lighting Scattering Intensity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog_baked_light: Option<f32>,
     /// Levels per colour channel the whole level is drawn in, 0 to 255: 31 is
     /// the PS2's 16-bit colour, 0 full colour. Unlike the others it counts in
     /// both lighting methods, and only in an Effect Volume set to Everywhere, as
@@ -296,6 +305,7 @@ impl PictureSettings {
             PictureSetting::FogBrightness => self.fog_brightness,
             PictureSetting::FogScattering => self.fog_scattering,
             PictureSetting::FogDistance => self.fog_distance,
+            PictureSetting::FogBakedLight => self.fog_baked_light,
         }
     }
 
@@ -312,6 +322,7 @@ impl PictureSettings {
             PictureSetting::FogBrightness => &mut self.fog_brightness,
             PictureSetting::FogScattering => &mut self.fog_scattering,
             PictureSetting::FogDistance => &mut self.fog_distance,
+            PictureSetting::FogBakedLight => &mut self.fog_baked_light,
         } = value;
     }
 }
@@ -331,6 +342,7 @@ pub struct Picture {
     pub fog_brightness: f32,
     pub fog_scattering: f32,
     pub fog_distance: f32,
+    pub fog_baked_light: f32,
 }
 
 impl Default for Picture {
@@ -352,6 +364,7 @@ impl Default for Picture {
             fog_brightness: 1.0,
             fog_scattering: 0.2,
             fog_distance: 60.0,
+            fog_baked_light: 1.0,
         }
     }
 }
@@ -370,6 +383,7 @@ impl Picture {
             PictureSetting::FogBrightness => self.fog_brightness,
             PictureSetting::FogScattering => self.fog_scattering,
             PictureSetting::FogDistance => self.fog_distance,
+            PictureSetting::FogBakedLight => self.fog_baked_light,
         }
     }
 
@@ -390,6 +404,7 @@ impl Picture {
                 PictureSetting::FogBrightness => &mut self.fog_brightness,
                 PictureSetting::FogScattering => &mut self.fog_scattering,
                 PictureSetting::FogDistance => &mut self.fog_distance,
+                PictureSetting::FogBakedLight => &mut self.fog_baked_light,
             };
             // Exactly `to` all the way there, so a value set reads back as set.
             *now = *now * (1.0 - amount) + to * amount;
@@ -1019,6 +1034,7 @@ mod tests {
             brightness: normal.fog_brightness,
             scattering: normal.fog_scattering,
             sun_glow: 1.0,
+            baked_glow: normal.fog_baked_light,
             reach: normal.fog_distance,
             quality: EffectQuality::Medium,
         };

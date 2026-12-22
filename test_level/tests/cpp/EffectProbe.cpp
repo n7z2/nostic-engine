@@ -35,6 +35,7 @@ public:
         screen.set_picture_value(self, nos::PictureSetting::FogBrightness, 0.5f);
         screen.set_picture_value(self, nos::PictureSetting::FogScattering, -0.25f);
         screen.set_picture_value(self, nos::PictureSetting::FogDistance, 30.0f);
+        screen.set_picture_value(self, nos::PictureSetting::FogBakedLight, 2.0f);
     }
 };
 

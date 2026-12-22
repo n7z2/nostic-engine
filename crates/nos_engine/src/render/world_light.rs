@@ -21,7 +21,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{clamp_fog_glow, time_of_day::work_out_day, LightHidden, NosEnvironment};
+use super::{clamp_fog_glow, time_of_day::work_out_day, LightHidden, LightMobility, NosEnvironment};
 use crate::level::{is_one, CurrentLevel, Level, LevelCommandSet, LevelObject, ListOrder, ObjectKind};
 
 pub struct WorldLightPlugin;
@@ -35,8 +35,9 @@ impl Plugin for WorldLightPlugin {
 /// A Directional Light's settings: the sun or moon, lighting the whole level from
 /// one direction, the object's forward (−Z), from far away. Lit per vertex, baked
 /// into static objects with their shadows and lighting moving ones; per pixel,
-/// in real time with shadows. Unreal: `ADirectionalLight` (its Intensity, Light
-/// Color, Cast Shadows, Volumetric Scattering Intensity).
+/// in real time with shadows, or from the lightmaps when Baked or Both
+/// ([`mobility`](Self::mobility)). Unreal: `ADirectionalLight` (its Intensity,
+/// Light Color, Cast Shadows, Volumetric Scattering Intensity, Mobility).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NosDirectionalLight {
@@ -50,12 +51,27 @@ pub struct NosDirectionalLight {
     /// not written at 1. Unreal: Volumetric Scattering Intensity.
     #[serde(skip_serializing_if = "is_one")]
     pub fog_glow: f32,
+    /// Lit per pixel: Dynamic shines in real time; Baked is baked into the
+    /// lightmaps and light probes by Build > Bake Lighting, after which it has
+    /// no real-time light (what moves takes it from the probes and casts no
+    /// shadow in it) and game code can't change or turn it; Both is baked onto
+    /// what stays and shines in real time on what moves, with its shiny spots
+    /// everywhere. A Sky's time of day moves it, so it's lit as Dynamic then
+    /// whatever this says. Lit per vertex it's baked into static objects
+    /// whatever this says, as before. Not written when Dynamic. Unreal: a
+    /// Directional Light's Mobility (Static, Stationary, Movable).
+    #[serde(skip_serializing_if = "is_dynamic")]
+    pub mobility: LightMobility,
+}
+
+fn is_dynamic(mobility: &LightMobility) -> bool {
+    *mobility == LightMobility::Dynamic
 }
 
 impl Default for NosDirectionalLight {
-    /// The engine's own sun: a warm white, a little less than full.
+    /// The engine's own sun: a warm white, a little less than full, live.
     fn default() -> Self {
-        Self { color: [1.0, 0.9, 0.75], intensity: 0.9, shadows: true, fog_glow: 1.0 }
+        Self { color: [1.0, 0.9, 0.75], intensity: 0.9, shadows: true, fog_glow: 1.0, mobility: LightMobility::Dynamic }
     }
 }
 
@@ -165,8 +181,9 @@ impl Placed {
                 env.sun_intensity = sun.intensity.max(0.0);
                 env.sun_shadows = sun.shadows;
                 env.sun_fog_glow = clamp_fog_glow(sun.fog_glow);
+                env.sun_mobility = sun.mobility;
             }
-            None if none_left[0] => env.sun_intensity = 0.0,
+            None if none_left[0] => (env.sun_intensity, env.sun_mobility) = (0.0, LightMobility::Dynamic),
             None => {}
         }
         match &self.ambient {

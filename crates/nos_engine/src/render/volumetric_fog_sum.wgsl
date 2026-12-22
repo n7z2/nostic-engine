@@ -19,8 +19,9 @@ struct Fog {
     viewport: vec4<f32>,
     samples: u32,
     sun_glow: f32,
-    unused_a: u32,
-    unused_b: u32,
+    // Times the light probes' light.
+    baked_glow: f32,
+    unused: u32,
 }
 
 @group(0) @binding(0) var<uniform> fog: Fog;

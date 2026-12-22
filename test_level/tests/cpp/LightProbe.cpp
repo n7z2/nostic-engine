@@ -8,7 +8,8 @@
 // "Looks" if Fade curve, Shine and Bounce (the placed one's only) read back;
 // "Shadows" if Bulb size, both shadow offsets and Shadows in fog do; "Baked" if a
 // placed Baked light (`baked`, by name) says so and refuses to change or move,
-// while its own spot and the bar are Dynamic.
+// while its own spot and the bar are Dynamic; "BakedSun" if a placed Directional
+// Light set to Baked (`sun`, by name) says so and refuses to change.
 #include <nos/actor.hpp>
 
 class LightProbe : public nos::Actor {
@@ -17,11 +18,13 @@ public:
     std::string other;
     std::string lamp;
     std::string baked;
+    std::string sun;
 
     static void fields(nos::Fields<LightProbe>& f) {
         f.add("other", &LightProbe::other);
         f.add("lamp", &LightProbe::lamp);
         f.add("baked", &LightProbe::baked);
+        f.add("sun", &LightProbe::sun);
     }
 
     void on_begin() override {
@@ -84,6 +87,11 @@ public:
             !transform.set_of(neon, nos::Transform{nos::Vec3(4.0f, 0.0f, 0.0f), nos::Quat()}) &&
             transform.location_of(neon) && transform.location_of(neon)->x == 0.0f) {
             tags.add(self, "Baked");
+        }
+        nos::Entity moon = world.find(sun.c_str());
+        if (moon && light.mobility(moon) == nos::LightMobility::Baked && !light.set_intensity(moon, 3.0f) &&
+            light.intensity(moon) == 0.9f && !light.set_colour(moon, nos::Colour(0.2f, 0.2f, 1.0f))) {
+            tags.add(self, "BakedSun");
         }
     }
 };

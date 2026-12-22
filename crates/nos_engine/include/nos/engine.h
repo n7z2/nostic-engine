@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 61
+#define NOS_API_VERSION 62
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -769,10 +769,12 @@ struct NosApi {
        and 0 for any other light. Unreal: SetSourceLength. */
     bool (*light_set_tube_length)(void*, NosEntity of, float metres);
     float (*light_tube_length)(void*, NosEntity of);
-    /* Its Mobility: 0 Dynamic, 1 Baked, 2 Both; 0 for what isn't a placed lamp.
-       A Baked light can't be changed or moved by game code: its light_set_
-       functions (but light_set_visible), transform_set_of (to another place),
-       transform_teleport and transform_attach_to give false and warn once. Unreal: USceneComponent::Mobility. */
+    /* Its Mobility: 0 Dynamic, 1 Baked, 2 Both; 0 for what isn't a placed lamp
+       or Directional Light. A Directional Light's as it's lit: 0 while a Sky's
+       time of day moves it. A Baked light can't be changed or moved by game code:
+       its light_set_ functions (but light_set_visible), transform_set_of (to
+       another place), transform_teleport and transform_attach_to give false and
+       warn once. Unreal: USceneComponent::Mobility. */
     uint32_t (*light_mobility)(void*, NosEntity of);
 
     /* The time of day in hours, 0 to 24 (more or less goes round), until play
@@ -827,7 +829,8 @@ struct NosApi {
        5 ambient occlusion (0 to 4), 6 its radius (metres, 0.05 to 5),
        7 volumetric fog (the share of light lost in a metre, 0 to 1), 8 its
        brightness (0 to 1), 9 its scattering (-0.9 to 0.9), 10 how far from the
-       eye it's worked out (metres, 1 to 500).
+       eye it's worked out (metres, 1 to 500), 11 how much of the baked light
+       (the light probes') it shows (0 to 8).
        False for an unknown setting, not a camera, or not a number. Unreal: a
        camera's PostProcessSettings. */
     bool (*screen_set_picture_value)(void*, NosEntity camera, uint32_t setting, float value);

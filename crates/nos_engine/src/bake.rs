@@ -757,13 +757,30 @@ pub(crate) struct SurfaceInput {
     /// ([`crate::lightmap::LightmapResolution`]); `None` for the bake's. Filled in by
     /// the lightmap bake.
     pub(crate) lightmap_texels: Option<f32>,
+    /// What of it, but its place and shape, changes what's baked
+    /// ([`StaticScene::look_of`]): to know it changed since.
+    pub(crate) look: u64,
+}
+
+impl SurfaceInput {
+    /// [`Self::look`] with the texels a metre its lightmap is made at (its own,
+    /// else `settings`'): what a lightmap bake keeps of how it looked.
+    pub(crate) fn look_with(&self, settings: &BakeSettings) -> u64 {
+        look_with_texels(self.look, self.lightmap_texels.unwrap_or(settings.lightmap_texels_per_metre))
+    }
+}
+
+/// A surface's look ([`StaticScene::look_of`]) with the texels a metre its
+/// lightmap is made at.
+pub(crate) fn look_with_texels(look: u64, texels: f32) -> u64 {
+    hash_of([look, u64::from(texels.to_bits())].into_iter())
 }
 
 #[cfg(test)]
 impl SurfaceInput {
     /// A white surface in group 1 that stops light and shows it.
     pub(crate) fn for_test(entity: Entity, mesh: Arc<Mesh>, affine: Affine3A) -> Self {
-        Self { entity, shown: AssetId::default(), mesh, affine, blocks: true, groups: default(), colors: vec![Vec3::ONE], lit: true, lightmap_texels: None }
+        Self { entity, shown: AssetId::default(), mesh, affine, blocks: true, groups: default(), colors: vec![Vec3::ONE], lit: true, lightmap_texels: None, look: 0 }
     }
 }
 
@@ -820,11 +837,38 @@ impl StaticScene<'_, '_> {
                 let lit = material.is_none_or(|m| !m.unlit && m.own_light.is_none());
                 let blocks = casts_shadow(entity, switched_off, parents);
                 let groups = self.groups.of(entity);
-                Some(SurfaceInput { entity, shown: handle.id(), mesh, affine: transform.affine(), blocks, groups, colors, lit, lightmap_texels: None })
+                let look = look_of(material, blocks, groups);
+                Some(SurfaceInput { entity, shown: handle.id(), mesh, affine: transform.affine(), blocks, groups, colors, lit, lightmap_texels: None, look })
             })
             .collect();
         (surfaces, shading)
     }
+
+    /// What of the static object `entity`, but its place and shape, changes what
+    /// a bake makes of it: its material's colour, its texture and blended
+    /// textures (by their files), unlit or lit by a light of its own; whether it
+    /// stops light; its Light groups. `None` if it isn't static. The same number
+    /// from one run to the next.
+    pub(crate) fn look_of(&self, entity: Entity) -> Option<u64> {
+        let (_, _, _, material) = self.statics.get(entity).ok()?;
+        let material = material.and_then(|m| self.materials.get(&m.0));
+        Some(look_of(material, casts_shadow(entity, &self.switched_off, &self.parents), self.groups.of(entity)))
+    }
+}
+
+/// [`StaticScene::look_of`] from what it's made of.
+fn look_of(material: Option<&NosMaterial>, blocks: bool, groups: LightGroups) -> u64 {
+    // A texture by its file (a handle's number differs from run to run).
+    let file = |texture: Option<&Handle<Image>>| texture.and_then(|t| t.path()).map_or(0, |path| hash_of(path.to_string().bytes().map(u64::from)));
+    let mut numbers = vec![u64::from(blocks), u64::from(groups.other_than_usual())];
+    if let Some(m) = material {
+        numbers.extend(linear_rgb(m.base_color).to_array().map(|c| u64::from(c.to_bits())));
+        numbers.extend([file(m.texture.as_ref()), u64::from(m.unlit), u64::from(m.own_light.is_some())]);
+        if let Some(layers) = &m.layers {
+            numbers.extend(layers.textures.iter().map(|t| file(t.as_ref())).chain([file(layers.mask.as_ref()), 1]));
+        }
+    }
+    hash_of(numbers.into_iter())
 }
 
 /// What a bake needs, taken from the level when it starts: the rest is worked

@@ -122,6 +122,23 @@ fn the_moon_shines_in_at_the_window_through_a_gap_in_the_woods() {
     assert!(trees > 150, "a wood, not a few trees: {trees}");
 }
 
+/// The moon is the level's Directional Light, which the Night Sky's time of day
+/// moves (Passing Night): so it stays Dynamic, lit live per pixel, never baked
+/// into the lightmaps (a moving sun can't be).
+#[test]
+fn the_moon_moves_so_it_stays_dynamic() {
+    let level = apartment();
+    let mut suns = level.objects.iter().filter_map(|o| match &o.kind {
+        ObjectKind::DirectionalLight(sun) => Some(sun),
+        _ => None,
+    });
+    let moon = suns.next().expect("a moon");
+    assert!(suns.next().is_none(), "one");
+    assert_eq!(moon.mobility, LightMobility::Dynamic);
+    let ways = ways_to_the_moon(&level);
+    assert!(ways.first().unwrap().distance(*ways.last().unwrap()) > 0.05, "it moves: {ways:?}");
+}
+
 #[test]
 fn the_window_shows_ground_below_the_horizon_and_rain_falls_on_it() {
     let level = apartment();

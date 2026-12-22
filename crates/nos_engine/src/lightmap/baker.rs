@@ -39,9 +39,9 @@ use super::unwrap::{in_rows, texels_of, unwrap, Texel, Unwrapped};
 use crate::{
     bake::{bits_of, disc, hash_of, hemisphere_dirs, per_vertex, shape_of, surface_points, BakeProgress, BakeSettings, Shading, StaticOccluders, SurfaceInput},
     render::{
-        lighting::{even_fade, lumens, tube_light_part_offset, tube_light_parts},
+        lighting::{even_fade, lumens, sun_lux, tube_light_part_offset, tube_light_parts},
         light_groups::LightGroups,
-        linear_rgb, LightMobility, NosPointLight,
+        linear_rgb, LightMobility, NosEnvironment, NosPointLight,
     },
 };
 
@@ -51,7 +51,10 @@ pub(crate) fn baked_exposure() -> f32 {
 }
 
 /// The smallest page lightmaps are packed on, in texels across.
-const LEAST_PAGE: u32 = 256;
+const LEAST_PAGE: u32 = 64;
+/// Pages are as wide as their objects' squares need, in steps of this many
+/// texels (a row of them is then 256 bytes, as graphics cards copy rows).
+const PAGE_STEP: u32 = 64;
 /// The biggest.
 pub(crate) const MOST_PAGE: u32 = 2048;
 
@@ -119,6 +122,83 @@ impl LightKey {
         let numbers = [light.intensity, light.range, light.fade_curve, light.bounce, light.bulb_size].map(|v| u64::from(v.to_bits()));
         let switches = [u64::from(light.fades_evenly), u64::from(light.shadows), u64::from(light.groups.other_than_usual()), light.mode as u64];
         hash_of(colour.into_iter().chain(numbers).chain(switches))
+    }
+}
+
+/// The level's sun or moon as the lightmap bake takes it: its Directional Light
+/// when it's Baked or Both and no Sky's time of day moves it
+/// ([`NosEnvironment::sun_mobility`]), lighting everything (it has no Light
+/// groups), from far away along one way, with shadows a little soft at their
+/// edge ([`SUN_SPREAD`]), giving back all its light (it has no Bounce).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SunLamp {
+    /// Towards it.
+    to_sun: Vec3,
+    /// What it gives a matte surface facing it, as lit per pixel through the
+    /// usual exposure: Bevy's sun of [`sun_lux`] on a surface of `1 / π`.
+    light: Vec3,
+    shadows: bool,
+    /// Which sun it is and how it looks ([`SunKey`]).
+    pub(crate) key: SunKey,
+    /// Its own light goes into the light probes too: Baked (Both stays live on
+    /// what moves).
+    pub(crate) in_probes: bool,
+}
+
+/// A baked sun, as an object knows its lightmap: the way to it, and how its light
+/// looks (its colour and brightness, Shadows and Mobility). Another: changed since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SunKey {
+    pub way: [u32; 3],
+    pub look: u64,
+}
+
+impl SunKey {
+    /// Whether `other` is this sun: the way to it within `near`, the same look.
+    pub(crate) fn is(&self, other: &SunKey, near: f32) -> bool {
+        let off = self.way.iter().zip(other.way).map(|(a, b)| (f32::from_bits(*a) - f32::from_bits(b)).abs()).fold(0.0, f32::max);
+        off <= near && self.look == other.look
+    }
+}
+
+/// How far, as a share of the way, a ray towards the sun may be turned: about
+/// its disc's size seen from here (Unreal's Source Angle, 0.5357°), so its
+/// shadows are a little soft far from what casts them.
+const SUN_SPREAD: f32 = 0.0047;
+/// How far a ray towards the sun looks for something in the way, metres.
+const SUN_REACH: f32 = 1.0e4;
+
+impl SunLamp {
+    /// The sun `env` gives, if it's baked: `None` for a Dynamic one (also one
+    /// a time of day moves) or one that gives no light.
+    pub(crate) fn new(env: &NosEnvironment) -> Option<Self> {
+        if env.sun_mobility == LightMobility::Dynamic || env.sun_intensity <= 0.0 {
+            return None;
+        }
+        let to_sun = (-env.sun_direction).try_normalize()?;
+        let light = linear_rgb(env.sun_color) * (sun_lux(env.sun_intensity) / PI * baked_exposure());
+        let look = hash_of(light.to_array().map(|c| u64::from(c.to_bits())).into_iter().chain([u64::from(env.sun_shadows), env.sun_mobility as u64]));
+        let key = SunKey { way: to_sun.to_array().map(f32::to_bits), look };
+        Some(Self { to_sun, light, shadows: env.sun_shadows, key, in_probes: env.sun_mobility == LightMobility::Baked })
+    }
+
+    /// How much of the sun is seen from `starts` (rays towards it, each turned a
+    /// little over its disc): 1 without shadows.
+    fn seen_from(&self, starts: &[Vec3], spread: &[Vec2], occluders: &StaticOccluders, bias: f32) -> f32 {
+        if !self.shadows || starts.is_empty() {
+            return 1.0;
+        }
+        let (t, b) = self.to_sun.any_orthonormal_pair();
+        let seen = starts
+            .iter()
+            .enumerate()
+            .filter(|(i, start)| {
+                let over = spread.get((i * 7 + 3) % spread.len().max(1)).copied().unwrap_or_default() * SUN_SPREAD;
+                let way = (self.to_sun + t * over.x + b * over.y).normalize();
+                !occluders.hit_within(**start + way * bias, way, SUN_REACH)
+            })
+            .count();
+        seen as f32 / starts.len() as f32
     }
 }
 
@@ -226,6 +306,8 @@ pub(crate) struct LightmapInput {
     pub surfaces: Vec<SurfaceInput>,
     pub shading: Shading,
     pub lamps: Vec<PixelLamp>,
+    /// The sun or moon, when it's baked.
+    pub sun: Option<SunLamp>,
     pub settings: BakeSettings,
     /// The level's Bake Bounds, each from a box 1 across around the middle to
     /// where it is ([`BakeBounds`](super::BakeBounds)): the light probes fill
@@ -236,7 +318,7 @@ pub(crate) struct LightmapInput {
 impl LightmapInput {
     /// The same level, the same order, the same light ([`crate::bake`]'s reasons).
     fn put_in_order(&mut self) {
-        self.surfaces.sort_by_cached_key(|s| (bits_of(&s.affine), shape_of(&s.mesh), s.blocks, s.lit, s.groups, s.lightmap_texels.map(f32::to_bits)));
+        self.surfaces.sort_by_cached_key(|s| (bits_of(&s.affine), shape_of(&s.mesh), s.blocks, s.lit, s.groups, s.lightmap_texels.map(f32::to_bits), s.look));
         self.bounds.sort_by_cached_key(bits_of);
         let mut first: bevy::platform::collections::HashMap<Entity, [u32; 12]> = default();
         for (copy, _, affine) in &self.shading {
@@ -280,6 +362,11 @@ pub(crate) struct LightmapOutput {
     /// The static objects taken that got no lightmap (unlit ones, those it
     /// couldn't lay out), in order: with those in `placed`, what was baked.
     pub others: Vec<SurfaceKey>,
+    /// How each in `placed`, then each in `others`, looked
+    /// ([`SurfaceInput::look`](crate::bake::SurfaceInput), with its texels a metre).
+    pub looks: Vec<u64>,
+    /// The sun baked, and whether its own light is in the probes too.
+    pub sun: Option<(SunKey, bool)>,
     /// Of every page's texels, where each object is, the probes and those lights:
     /// the same light, the same number.
     pub fingerprint: u64,
@@ -379,7 +466,8 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
     let mut direct = Vec::with_capacity(unwrapped.len());
     for (surface, unwrapped) in &unwrapped {
         let lamps: Vec<&PixelLamp> = input.lamps.iter().filter(|lamp| lamp.groups.shares(surface.groups)).collect();
-        direct.push(direct_light(surface, unwrapped, &lamps, &occluders, &spread, settings, progress)?);
+        let lights = Lights { lamps: &lamps, sun: input.sun.as_ref() };
+        direct.push(direct_light(surface, unwrapped, lights, &occluders, &spread, settings, progress)?);
     }
     // The same at the corners of what has no lightmap. What comes back from
     // anything goes to everything, whatever its groups.
@@ -390,7 +478,8 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
             continue;
         }
         let lamps: Vec<&PixelLamp> = input.lamps.iter().filter(|lamp| lamp.groups.shares(surface.groups)).collect();
-        let back = per_vertex(points, |origin, normal| lamps_light(origin, normal, &lamps, &occluders, &spread, settings.shadow_spread, settings).1, progress)?;
+        let lights = Lights { lamps: &lamps, sun: input.sun.as_ref() };
+        let back = per_vertex(points, |origin, normal| lamps_light(origin, normal, lights, &occluders, &spread, settings.shadow_spread, settings).1, progress)?;
         let colours = surface.colors.iter().chain(std::iter::repeat(&surface.colors[0]));
         bounced.extend(back.into_iter().zip(colours).map(|(light, colour)| light * *colour));
     }
@@ -405,26 +494,40 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
     for ((surface, unwrapped), direct) in unwrapped.iter().zip(&direct) {
         baked.push(surface_light(surface, unwrapped, direct, &given, &around, &inside, settings, progress)?);
     }
-    // Baked lights' own light too, where what moves takes it from the probes.
+    // Baked lights' own light too (a Baked sun's), where what moves takes it from the probes.
     let in_probes: Vec<&PixelLamp> = input.lamps.iter().filter(|lamp| lamp.key.is_some()).collect();
+    let sun_in_probes = input.sun.as_ref().filter(|sun| sun.in_probes);
     let probes = match grid {
         Some(grid) => {
-            let direct = |at: Vec3| probe_direct(at, &in_probes, given.occluders, &spread, settings);
+            let direct = |at: Vec3| probe_direct(at, &in_probes, sun_in_probes, given.occluders, &spread, settings);
             Some(probe_light(grid, &given, &around, direct, progress)?)
         }
         None => None,
     };
     // Without probes their light is nowhere but on the lightmaps: they stay live.
     let lights = if probes.is_some() { in_probes.iter().filter_map(|lamp| lamp.key).collect() } else { Vec::new() };
+    let looks: bevy::platform::collections::HashMap<SurfaceKey, u64> = input.surfaces.iter().map(|s| (SurfaceKey::of(&s.mesh, &s.affine), s.look_with(settings))).collect();
     let mut output = packed(baked, probes, lights);
     output.lamps = input.lamps.iter().map(|lamp| lamp.id).collect();
     output.lamps.sort_unstable();
     output.others = input.surfaces.iter().zip(&lightmapped).filter(|(_, l)| !**l).map(|(s, _)| SurfaceKey::of(&s.mesh, &s.affine)).collect();
     output.others.sort_unstable();
+    output.looks = output.placed.iter().map(|(key, _)| key).chain(&output.others).map(|key| looks.get(key).copied().unwrap_or_default()).collect();
+    output.sun = input.sun.as_ref().map(|sun| (sun.key, sun.in_probes && output.probes.is_some()));
     let more = output.lamps.iter().flat_map(|(key, look)| key.at.into_iter().map(u64::from).chain([key.shape, *look]));
-    let more: Vec<u64> = more.chain(output.others.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape]))).collect();
+    let more = more.chain(output.others.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape])));
+    let sun = output.sun.iter().flat_map(|(key, in_probes)| key.way.into_iter().map(u64::from).chain([key.look, u64::from(*in_probes)]));
+    let more: Vec<u64> = more.chain(output.looks.iter().copied()).chain(sun).collect();
     output.fingerprint = hash_of([output.fingerprint].into_iter().chain(more));
     Some(output)
+}
+
+/// The lights that reach a surface: its lamps (those of its Light groups), and
+/// the sun when it's baked.
+#[derive(Clone, Copy)]
+struct Lights<'a> {
+    lamps: &'a [&'a PixelLamp],
+    sun: Option<&'a SunLamp>,
 }
 
 /// Whether `at` is in a Bake Bounds: `into` takes it from the world into the
@@ -447,7 +550,7 @@ struct DirectLight {
 fn direct_light(
     surface: &SurfaceInput,
     unwrapped: &Unwrapped,
-    lamps: &[&PixelLamp],
+    lamps: Lights,
     occluders: &StaticOccluders,
     spread: &[Vec2],
     settings: &BakeSettings,
@@ -690,13 +793,21 @@ fn probe_light(mut grid: ProbeGrid, given: &GivenBack, around: &Around, direct: 
     Some(grid)
 }
 
-/// The light straight from `lamps` at a probe at `at` facing each of the six
-/// [`WAYS`], as [`lamps_light`] gives a texel: each lamp's light on a surface
-/// facing it times how much of the lamp is seen from there (rays to points over
-/// it), then times how much each way faces it. Their Light groups aren't asked:
-/// only lamps in group 1 alone are in the probes ([`LightKey::of`]).
-fn probe_direct(at: Vec3, lamps: &[&PixelLamp], occluders: &StaticOccluders, spread: &[Vec2], settings: &BakeSettings) -> [Vec3; 6] {
+/// The light straight from `lamps` (and a Baked `sun`) at a probe at `at`
+/// facing each of the six [`WAYS`], as [`lamps_light`] gives a texel: each
+/// lamp's light on a surface facing it times how much of the lamp is seen from
+/// there (rays to points over it), then times how much each way faces it. Their
+/// Light groups aren't asked: only lamps in group 1 alone are in the probes
+/// ([`LightKey::of`]).
+fn probe_direct(at: Vec3, lamps: &[&PixelLamp], sun: Option<&SunLamp>, occluders: &StaticOccluders, spread: &[Vec2], settings: &BakeSettings) -> [Vec3; 6] {
     let mut light = [Vec3::ZERO; 6];
+    if let Some(sun) = sun {
+        let starts = vec![at; spread.len().clamp(1, 4)];
+        let seen = sun.seen_from(&starts, spread, occluders, 0.0);
+        for (i, facing) in WAYS.iter().enumerate() {
+            light[i] += sun.light * (seen * facing.dot(sun.to_sun).max(0.0));
+        }
+    }
     for lamp in lamps {
         let rays = (spread.len() / lamp.parts.len()).max(4.min(spread.len())).max(1);
         for (p, part) in lamp.parts.iter().enumerate() {
@@ -768,11 +879,12 @@ fn filled_probes(mut light: Vec<Option<[Vec3; 6]>>, count: UVec3) -> Vec<[Vec3; 
     }
 }
 
-/// The light at a surface at `origin` facing `normal` from `lamps`, each times
+/// The light at a surface at `origin` facing `normal` from `lights`, each times
 /// how much of it is seen, with rays starting up to `size` around it; and the
-/// same times each lamp's Bounce, which is what the surface gives back (before
-/// its colour).
-fn lamps_light(origin: Vec3, normal: Vec3, lamps: &[&PixelLamp], occluders: &StaticOccluders, spread: &[Vec2], size: f32, settings: &BakeSettings) -> (Vec3, Vec3) {
+/// same times each lamp's Bounce (all of the sun's), which is what the surface
+/// gives back (before its colour).
+fn lamps_light(origin: Vec3, normal: Vec3, lights: Lights, occluders: &StaticOccluders, spread: &[Vec2], size: f32, settings: &BakeSettings) -> (Vec3, Vec3) {
+    let Lights { lamps, sun } = lights;
     let bias = settings.shadow_bias;
     let (t, b) = normal.any_orthonormal_pair();
     // Not past a wall it touches.
@@ -789,6 +901,13 @@ fn lamps_light(origin: Vec3, normal: Vec3, lamps: &[&PixelLamp], occluders: &Sta
         })
         .collect();
     let (mut light, mut back) = (Vec3::ZERO, Vec3::ZERO);
+    if let Some(sun) = sun {
+        let facing = normal.dot(sun.to_sun);
+        if facing > 0.0 {
+            let lit = sun.light * (facing * sun.seen_from(&starts, spread, occluders, bias));
+            (light, back) = (lit, lit);
+        }
+    }
     for lamp in lamps {
         // A tube's parts share the rays.
         let rays = (starts.len() / lamp.parts.len()).max(4.min(starts.len()));
@@ -867,7 +986,13 @@ fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: V
     let cell = |s: &BakedSurface| s.resolution + 2 * BORDER;
     let area: u64 = baked.iter().map(|s| u64::from(cell(s)).pow(2)).sum();
     let biggest = baked.first().map_or(0, cell);
-    let side = ((area as f64 * 1.1).sqrt().ceil() as u32).max(biggest).next_power_of_two().clamp(LEAST_PAGE, MOST_PAGE);
+    // As small as holds them all, in steps (not the next power of two, which can
+    // leave three quarters of it empty), else as big as a page can be.
+    let least = ((area as f64).sqrt().ceil() as u32).max(biggest);
+    let mut side = least.div_ceil(PAGE_STEP).saturating_mul(PAGE_STEP).clamp(LEAST_PAGE, MOST_PAGE);
+    while side < MOST_PAGE && in_rows(baked.iter().map(|s| UVec2::splat(cell(s))), side).is_none() {
+        side = (side + PAGE_STEP).min(MOST_PAGE);
+    }
     let mut pages: Vec<Vec<usize>> = Vec::new();
     let mut placed = Vec::with_capacity(baked.len());
     for (i, surface) in baked.iter().enumerate() {
@@ -910,7 +1035,7 @@ fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: V
     });
     let light_bits = lights.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape]));
     let fingerprint = hash_of(pages.iter().flat_map(|p| p.texels.iter().map(|t| u64::from(*t))).chain(places.collect::<Vec<_>>()).chain(probe_bits).chain(light_bits));
-    LightmapOutput { pages, placed, texels, probes, lights, lamps: Vec::new(), others: Vec::new(), fingerprint }
+    LightmapOutput { pages, placed, texels, probes, lights, lamps: Vec::new(), others: Vec::new(), looks: Vec::new(), sun: None, fingerprint }
 }
 
 /// The most light a texel can keep (Rgb9e5's).
@@ -998,7 +1123,70 @@ mod tests {
         }
         let light = NosPointLight { color: Color::WHITE, intensity: 1.0, range: 6.0, mode: LightMobility::Baked, ..default() };
         let lamps = vec![PixelLamp::new(&light, &GlobalTransform::from_xyz(0.0, 2.0, 0.0), &settings).unwrap()];
-        LightmapInput { surfaces, shading: Vec::new(), lamps, settings, bounds: Vec::new() }
+        LightmapInput { surfaces, shading: Vec::new(), lamps, sun: None, settings, bounds: Vec::new() }
+    }
+
+    /// A sun straight down onto [`floor_and_lamp`], of `mobility`, the lamp gone.
+    fn under_the_sun(mobility: LightMobility) -> LightmapInput {
+        let mut input = floor_and_lamp(true);
+        input.lamps.clear();
+        let env = NosEnvironment { sun_direction: Vec3::NEG_Y, sun_color: Color::WHITE, sun_intensity: 0.8, sun_mobility: mobility, ..default() };
+        input.sun = SunLamp::new(&env);
+        input
+    }
+
+    #[test]
+    fn a_baked_sun_lights_and_shadows_what_stays_and_its_probes() {
+        let output = bake_lightmaps(under_the_sun(LightMobility::Baked), &BakeProgress::new(0)).unwrap();
+        let input = under_the_sun(LightMobility::Baked);
+        let sun = input.sun.as_ref().unwrap();
+        // As per pixel in real time: Bevy's sun on a matte surface facing it.
+        assert!((sun.light - Vec3::splat(0.8)).abs().max_element() < 1e-4, "{}", sun.light);
+        let open = floor_light(&output, &input, Vec3::new(1.8, 0.0, 1.8));
+        assert!((open.x / sun.light.x - 1.0).abs() < 0.05, "{open} against {}", sun.light);
+        let shaded = floor_light(&output, &input, Vec3::ZERO);
+        assert!(shaded.x < open.x * 0.2, "in the board's shadow: {shaded}");
+        // What bounces off the lit floor reaches the board's underside.
+        let under = light_of(&output, &input, 1, Vec3::new(0.0, 0.95, 0.0));
+        assert!(under.x > open.x * 0.002 && under.x < open.x * 0.5, "{under}");
+        assert_eq!(output.sun, Some((sun.key, true)));
+        // Both: on the lightmaps, its own light not in the probes (live on what moves);
+        // Baked: its own light in them too, on a probe beside the board facing up,
+        // none facing down (both have what bounces off the floor).
+        let both = bake_lightmaps(under_the_sun(LightMobility::Both), &BakeProgress::new(0)).unwrap();
+        assert!((floor_light(&both, &input, Vec3::new(1.8, 0.0, 1.8)) - open).abs().max_element() < open.x * 0.01);
+        assert!(matches!(both.sun, Some((_, false))));
+        let beside = Vec3::new(1.0, 0.525, 0.0);
+        let probe = |output: &LightmapOutput, facing| output.probes.as_ref().unwrap().light_at(beside, facing).x;
+        let own = probe(&output, Vec3::Y) - probe(&both, Vec3::Y);
+        assert!((own / sun.light.x - 1.0).abs() < 0.3, "{own}");
+        assert!((probe(&output, Vec3::NEG_Y) - probe(&both, Vec3::NEG_Y)).abs() < sun.light.x * 0.05);
+        // Dynamic, moved by a time of day or giving no light: not baked.
+        let env = NosEnvironment { sun_mobility: LightMobility::Baked, ..default() };
+        assert!(SunLamp::new(&NosEnvironment { sun_mobility: LightMobility::Dynamic, ..env.clone() }).is_none());
+        assert!(SunLamp::new(&NosEnvironment { sun_intensity: 0.0, ..env.clone() }).is_none());
+        // Its key: the way to it and its look.
+        let key = SunLamp::new(&env).unwrap().key;
+        let turned = SunLamp::new(&NosEnvironment { sun_direction: Vec3::new(0.1, -1.0, 0.0), ..env.clone() }).unwrap().key;
+        let brighter = SunLamp::new(&NosEnvironment { sun_intensity: 2.0, ..env.clone() }).unwrap().key;
+        assert!(key.is(&key, 1e-4) && !key.is(&turned, 1e-4) && !key.is(&brighter, 1e-4));
+        assert_eq!(bake_lightmaps(under_the_sun(LightMobility::Baked), &BakeProgress::new(0)).unwrap().fingerprint, output.fingerprint, "the same every time");
+    }
+
+    #[test]
+    fn a_page_is_only_as_big_as_its_squares_need() {
+        let surface = |resolution: u32| BakedSurface {
+            key: SurfaceKey { at: [0; 12], shape: u64::from(resolution) },
+            resolution,
+            texels_per_metre: 8.0,
+            light: vec![Vec3::ONE; (resolution * resolution) as usize],
+            shown: 1,
+        };
+        // 302 across with its border: a page 320 across, not 512.
+        let output = packed(vec![surface(300)], None, Vec::new());
+        assert_eq!((output.pages.len(), output.pages[0].side), (1, 320));
+        let small = packed(vec![surface(8)], None, Vec::new());
+        assert_eq!(small.pages[0].side, LEAST_PAGE);
     }
 
     /// The floor's light under the lamp and 1.8 m out, from its lightmap.

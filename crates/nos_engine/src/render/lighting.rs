@@ -224,6 +224,22 @@ pub struct InLightmaps {
     pub(crate) version: u32,
 }
 
+/// Whether the level's sun or moon is baked into its lightmaps, lit per pixel
+/// ([`crate::lightmap`] says): `lightmaps`, they hold a sun's light and the
+/// level's is Baked or Both (even changed since: then they're as last baked
+/// until baked again), so the real-time sun gives what has a lightmap no
+/// diffuse light (only its shiny spots), never lighting it twice; `probes`, a
+/// Baked one's own light is in the light probes too, as it is now, so it has no
+/// real-time light at all, as Unreal's Static directional light: what moves
+/// takes it from the probes and casts no shadow in it, and volumetric fog takes
+/// it from them. `version`: of the lightmaps that hold it.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SunInLightmaps {
+    pub lightmaps: bool,
+    pub probes: bool,
+    pub(crate) version: u32,
+}
+
 pub struct LightingMethodPlugin;
 
 impl Plugin for LightingMethodPlugin {
@@ -605,7 +621,7 @@ fn sun_transform(direction: Vec3) -> Transform {
 /// Per-pixel lighting: every light of ours as a Bevy light on the same object,
 /// kept up with them (colour, brightness, range, angle, switched off), but one
 /// whose light is all baked ([`InLightmaps`]); the level's sun and ambient light
-/// as Bevy's.
+/// as Bevy's, but a sun whose light is baked ([`SunInLightmaps`]).
 #[allow(clippy::type_complexity)]
 fn light_per_pixel(
     mut commands: Commands,
@@ -617,6 +633,7 @@ fn light_per_pixel(
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, &mut CascadeShadowConfig), With<PerPixelSun>>,
     ambient: Option<ResMut<AmbientLight>>,
     mut before: ResMut<AmbientBefore>,
+    sun_baked: Option<Res<SunInLightmaps>>,
 ) {
     let quality = shadow_quality(project.as_deref());
     for (entity, light, hidden, point, spot_now, baked) in &lamps {
@@ -664,11 +681,14 @@ fn light_per_pixel(
         }
     }
 
-    let sun = (env.sun_intensity > 0.0).then(|| {
+    // None once all its light is baked; without its light on lightmaps once that is.
+    let baked = sun_baked.map(|baked| *baked).unwrap_or_default();
+    let sun = (env.sun_intensity > 0.0 && !baked.probes).then(|| {
         let light = DirectionalLight {
             color: env.sun_color,
             illuminance: sun_lux(env.sun_intensity),
             shadows_enabled: env.sun_shadows && quality.casts(),
+            affects_lightmapped_mesh_diffuse: !baked.lightmaps,
             ..default()
         };
         (light, sun_transform(env.sun_direction))
@@ -680,6 +700,7 @@ fn light_per_pixel(
             if light.color != wanted.color
                 || light.illuminance != wanted.illuminance
                 || light.shadows_enabled != wanted.shadows_enabled
+                || light.affects_lightmapped_mesh_diffuse != wanted.affects_lightmapped_mesh_diffuse
             {
                 *light = wanted;
             }
@@ -1355,6 +1376,25 @@ mod tests {
         app.world_mut().resource_mut::<ProjectSettings>().rendering.shadow_quality = ShadowQuality::Off;
         app.update();
         assert!(!sun(&mut app).0, "no real-time shadows at all");
+    }
+
+    /// A sun whose light the lightmaps hold gives what has a lightmap none of
+    /// its diffuse light (changed since or not: never twice), and one baked into
+    /// the probes as it is now no real-time light at all.
+    #[test]
+    fn a_baked_sun_leaves_the_lightmaps_alone_and_a_kept_one_is_gone() {
+        let mut app = app(LightingMethod::PerPixel);
+        app.update();
+        let mut sun = |baked: SunInLightmaps| {
+            app.insert_resource(baked);
+            app.update();
+            let world = app.world_mut();
+            world.query_filtered::<&DirectionalLight, With<PerPixelSun>>().single(world).ok().map(|light| light.affects_lightmapped_mesh_diffuse)
+        };
+        assert_eq!(sun(SunInLightmaps::default()), Some(true), "nothing baked: live everywhere");
+        assert_eq!(sun(SunInLightmaps { lightmaps: true, probes: false, version: 1 }), Some(false), "Both, or a Baked one changed since");
+        assert_eq!(sun(SunInLightmaps { lightmaps: true, probes: true, version: 1 }), None, "Baked as it is: all baked");
+        assert_eq!(sun(SunInLightmaps::default()), Some(true));
     }
 
     #[test]

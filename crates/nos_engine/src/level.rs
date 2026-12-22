@@ -254,6 +254,7 @@ impl EnvironmentData {
                 intensity: old.sun_intensity.unwrap_or(sun.intensity),
                 shadows: old.sun_shadows.unwrap_or(true),
                 fog_glow: old.sun_fog_glow.unwrap_or(1.0),
+                ..sun
             };
             let along = old.sun_direction.map(Vec3::from_array).unwrap_or(NosEnvironment::default().sun_direction);
             objects.push(LevelObjectData::new("Directional Light", sun_placed(along), ObjectKind::DirectionalLight(light)));
@@ -356,6 +357,7 @@ impl From<&EnvironmentData> for NosEnvironment {
             sun_intensity: d.sun_intensity.unwrap_or(0.0),
             sun_shadows: d.sun_shadows.unwrap_or(true),
             sun_fog_glow: clamp_fog_glow(d.sun_fog_glow.unwrap_or(1.0)),
+            sun_mobility: LightMobility::Dynamic,
             fog_enabled: d.fog_enabled.unwrap_or(false),
             fog_color: d.fog_color.map_or(Color::BLACK, from_srgb3),
             fog_start: d.fog_start.unwrap_or(usual.fog_start),
@@ -2289,7 +2291,7 @@ mod tests {
         let names: Vec<_> = level.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, ["Directional Light", "Ambient Light", "Height Fog", "Effect Volume", "Box"]);
         let ObjectKind::DirectionalLight(sun) = level.objects[0].kind else { panic!() };
-        assert_eq!(sun, NosDirectionalLight { color: [1.0, 0.5, 0.25], intensity: 2.0, shadows: false, fog_glow: 4.0 });
+        assert_eq!(sun, NosDirectionalLight { color: [1.0, 0.5, 0.25], intensity: 2.0, shadows: false, fog_glow: 4.0, ..default() });
         let ObjectKind::HeightFog(fog) = level.objects[2].kind else { panic!() };
         assert_eq!((fog.color, fog.start, fog.end, fog.thinning, fog.strength), ([0.1, 0.2, 0.3], 5.0, 20.0, 0.0, 1.0), "as it was");
         let env = environment_of(&level);

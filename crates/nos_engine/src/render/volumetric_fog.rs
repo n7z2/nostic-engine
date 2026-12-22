@@ -120,6 +120,8 @@ pub struct VolumetricFog {
     pub scattering: f32,
     /// Times the sun's (or moon's) light ([`NosEnvironment::sun_fog_glow`](super::NosEnvironment::sun_fog_glow)).
     pub sun_glow: f32,
+    /// Times the light probes' light, the baked light ([`Picture::fog_baked_light`]).
+    pub baked_glow: f32,
     /// How far from the eye it's worked out, metres.
     pub reach: f32,
     pub quality: EffectQuality,
@@ -137,6 +139,7 @@ impl VolumetricFog {
             brightness: picture.fog_brightness,
             scattering: picture.fog_scattering,
             sun_glow,
+            baked_glow: picture.fog_baked_light,
             reach,
             quality,
         })
@@ -200,7 +203,7 @@ fn shader_numbers(fog: &VolumetricFog, grid: Grid, viewport: Vec4) -> Vec<u8> {
     let [.., samples] = effort(fog.quality);
     let Grid { columns, lines, slices, across } = grid;
     let look = [fog.reach, fog.density, fog.brightness, fog.scattering].map(f32::to_bits);
-    let numbers = [[columns, lines, slices, across], look, viewport.to_array().map(f32::to_bits), [samples, fog.sun_glow.to_bits(), 0, 0]];
+    let numbers = [[columns, lines, slices, across], look, viewport.to_array().map(f32::to_bits), [samples, fog.sun_glow.to_bits(), fog.baked_glow.to_bits(), 0]];
     numbers.into_iter().flatten().flat_map(u32::to_le_bytes).collect()
 }
 
@@ -734,8 +737,10 @@ mod tests {
     fn there_when_there_is_something_to_see() {
         let picture = Picture { volumetric_fog: 0.05, fog_distance: 40.0, fog_scattering: -0.3, fog_brightness: 0.7, ..default() };
         let fog = VolumetricFog::of(&picture, EffectQuality::Low, None, 3.0).unwrap();
-        let wanted = VolumetricFog { density: 0.05, brightness: 0.7, scattering: -0.3, sun_glow: 3.0, reach: 40.0, quality: EffectQuality::Low };
+        let wanted = VolumetricFog { density: 0.05, brightness: 0.7, scattering: -0.3, sun_glow: 3.0, baked_glow: 1.0, reach: 40.0, quality: EffectQuality::Low };
         assert_eq!(fog, wanted);
+        let less = Picture { fog_baked_light: 0.25, ..picture };
+        assert_eq!(VolumetricFog::of(&less, EffectQuality::Low, None, 3.0).unwrap().baked_glow, 0.25, "its baked light");
         assert!(VolumetricFog::of(&picture, EffectQuality::Off, None, 1.0).is_none());
         assert!(VolumetricFog::of(&Picture::default(), EffectQuality::High, None, 1.0).is_none(), "clear air unless set");
         // The distance fog hides the rest.
@@ -779,18 +784,18 @@ mod tests {
         let light = include_str!("volumetric_fog.wgsl");
         let wanted = [
             "columns: u32", "lines: u32", "slices: u32", "across: u32", "reach: f32", "density: f32", "brightness: f32",
-            "scattering: f32", "viewport: vec4<f32>", "samples: u32", "sun_glow: f32", "unused_a: u32", "unused_b: u32",
+            "scattering: f32", "viewport: vec4<f32>", "samples: u32", "sun_glow: f32", "baked_glow: f32", "unused: u32",
         ];
         assert_eq!(fields(light), wanted);
         assert_eq!(fields(include_str!("volumetric_fog_sum.wgsl")), wanted);
-        let fog = VolumetricFog { density: 0.05, brightness: 0.7, scattering: -0.3, sun_glow: 2.5, reach: 40.0, quality: EffectQuality::Medium };
+        let fog = VolumetricFog { density: 0.05, brightness: 0.7, scattering: -0.3, sun_glow: 2.5, baked_glow: 0.5, reach: 40.0, quality: EffectQuality::Medium };
         let grid = Grid { columns: 7, lines: 5, slices: 64, across: 9 };
         let bytes = shader_numbers(&fog, grid, Vec4::new(1.0, 2.0, 3.0, 4.0));
         assert_eq!(bytes.len(), 64);
         let at = |i: usize| <[u8; 4]>::try_from(&bytes[i * 4..i * 4 + 4]).unwrap();
         assert_eq!([0, 1, 2, 3].map(|i| u32::from_le_bytes(at(i))), [7, 5, 64, 9]);
         assert_eq!([4, 5, 6, 7, 8, 9, 10, 11].map(|i| f32::from_le_bytes(at(i))), [40.0, 0.05, 0.7, -0.3, 1.0, 2.0, 3.0, 4.0]);
-        assert_eq!((u32::from_le_bytes(at(12)), f32::from_le_bytes(at(13))), (4, 2.5));
+        assert_eq!((u32::from_le_bytes(at(12)), f32::from_le_bytes(at(13)), f32::from_le_bytes(at(14))), (4, 2.5, 0.5));
 
         assert!(light.contains("const NO_SHADOW: u32 = 0xffffffffu;") && NO_SHADOW == 0xffff_ffff);
         assert!(light.contains(&format!("const AMBIENT_SHARE: f32 = {};", super::super::lighting::AMBIENT_SHARE)));

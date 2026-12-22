@@ -209,6 +209,11 @@ pub struct NosEnvironment {
     /// How much the sun's (or moon's) light shows in volumetric fog, as
     /// [`NosPointLight::fog_glow`].
     pub sun_fog_glow: f32,
+    /// Its Directional Light's Mobility ([`world_light::NosDirectionalLight::mobility`]):
+    /// lit per pixel, Baked or Both bake it into the lightmaps. Dynamic where a
+    /// Sky's time of day moves it ([`time_of_day::EnvironmentNow`]). Lit per vertex
+    /// it's baked into static objects whatever this says.
+    pub sun_mobility: LightMobility,
     pub fog_enabled: bool,
     pub fog_color: Color,
     pub fog_start: f32,
@@ -247,6 +252,7 @@ impl Default for NosEnvironment {
             sun_intensity: 0.9,
             sun_shadows: true,
             sun_fog_glow: 1.0,
+            sun_mobility: LightMobility::Dynamic,
             fog_enabled: true,
             fog_color: Color::srgb(0.32, 0.36, 0.45),
             fog_start: 12.0,

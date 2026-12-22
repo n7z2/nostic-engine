@@ -223,8 +223,14 @@ fn unbaked_words(unbaked: &nos_engine::lightmap::UnbakedLighting) -> String {
         1 => Some(format!("1 {one}")),
         _ => Some(format!("{count} {one}s")),
     };
-    let what: Vec<String> = [many(unbaked.parts, "static part"), many(unbaked.lights, "light")].into_iter().flatten().collect();
-    format!("{} not as baked: Build > Bake Lighting", what.join(" and "))
+    let bounds = (unbaked.bounds > 0).then(|| format!("{} Bake Bounds", unbaked.bounds));
+    let what: Vec<String> = [many(unbaked.parts, "static part"), many(unbaked.lights, "light"), bounds].into_iter().flatten().collect();
+    let what = match what.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        None => String::new(),
+    };
+    format!("{what} not as baked: Build > Bake Lighting")
 }
 
 #[cfg(test)]
@@ -235,10 +241,13 @@ mod tests {
     #[test]
     fn the_unbaked_sign_says_how_many_and_what_to_do_at_the_top_left() {
         use nos_engine::lightmap::UnbakedLighting;
-        let words = |parts, lights| unbaked_words(&UnbakedLighting { parts, lights });
+        let words = |parts, lights| unbaked_words(&UnbakedLighting { parts, lights, bounds: 0 });
         assert_eq!(words(4, 0), "4 static parts not as baked: Build > Bake Lighting");
         assert_eq!(words(1, 2), "1 static part and 2 lights not as baked: Build > Bake Lighting");
         assert_eq!(words(0, 1), "1 light not as baked: Build > Bake Lighting");
+        let bounds = |parts, bounds| unbaked_words(&UnbakedLighting { parts, lights: 1, bounds });
+        assert_eq!(bounds(0, 1), "1 light and 1 Bake Bounds not as baked: Build > Bake Lighting");
+        assert_eq!(bounds(3, 2), "3 static parts, 1 light and 2 Bake Bounds not as baked: Build > Bake Lighting");
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let picture = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(640.0, 360.0));
@@ -246,7 +255,7 @@ mod tests {
         for _ in 0..2 {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    shown = [UnbakedLighting::default(), UnbakedLighting { parts: 4, lights: 1 }].map(|unbaked| unbaked_sign(ui, picture, &unbaked));
+                    shown = [UnbakedLighting::default(), UnbakedLighting { parts: 4, lights: 1, bounds: 0 }].map(|unbaked| unbaked_sign(ui, picture, &unbaked));
                 });
             });
         }
