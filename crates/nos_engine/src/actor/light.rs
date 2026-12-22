@@ -289,7 +289,8 @@ impl LightGroup<'_, '_> {
     /// Lit per pixel they're drawn in real time, as the project's Shadow
     /// Quality says (a tube light's from its middle); lit per vertex, a baked light's
     /// shadows stay in the walls as they were baked and dynamic lights cast
-    /// none. A Directional Light's too (lit per vertex, moving objects follow);
+    /// none; a Baked light baked into the level's lightmaps casts none in real
+    /// time either (what moves casts no shadow in it). A Directional Light's too (lit per vertex, moving objects follow);
     /// not an Ambient Light's, which has none. False if `of` isn't a light that
     /// can cast them. Unreal: `ULightComponent::SetCastShadows`.
     pub fn set_cast_shadows(self, of: Entity, on: bool) -> bool {
@@ -322,7 +323,9 @@ impl LightGroup<'_, '_> {
     /// How much its light shows in volumetric fog, as a share of what it'd be (0
     /// for none, 1 as it is, at most 100), until play stops: a stronger shaft or
     /// glow without lighting the room more. Counts when lit per pixel, where
-    /// there is such fog. A Directional Light's too: stronger shafts through a
+    /// there is such fog, but not for a Baked light baked into the level's
+    /// lightmaps: its light in fog comes from their light probes, as it was
+    /// baked. A Directional Light's too: stronger shafts through a
     /// window without lighting the level more. False if `of` isn't a light
     /// shining from somewhere (an Ambient Light isn't). Unreal:
     /// `ULightComponent::SetVolumetricScatteringIntensity`.

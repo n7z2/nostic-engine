@@ -728,17 +728,17 @@ walls and floors than their few vertices can hold.
       made by the engine when a model has none; shapes get their own (part 1)
 - [ ] Lightmap resolution per object (Unreal: Light Map Resolution), with a
       project default, and a view mode showing how dense it is
-- [ ] Moving things (the player, doors, props with physics) lit by the baked
+- [x] Moving things (the player, doors, props with physics) lit by the baked
       lights through light probes in a grid over the level, baked at the same time
       (Unreal: Volumetric Lightmap; Bevy: irradiance volumes), so they don't stand
-      out unlit or wrongly lit
+      out unlit or wrongly lit (parts 2a and 2b)
 - [ ] The sun and moon: time of day moves them, so a level using it keeps them
       Dynamic; a fixed sky can bake them
 - [x] Each light's Bounce and Fade curve (item 33) in the lightmaps as in the
       vertex bake, a spot light's Bounce too, which per pixel does nothing yet
       (part 2a)
-- [ ] Shiny spots: baked lights give none per pixel (as Unreal's Static lights
-      without reflection captures); Both keeps them where wanted
+- [x] Shiny spots: baked lights give none per pixel (as Unreal's Static lights
+      without reflection captures); Both keeps them where wanted (part 2b)
 - [ ] Each Mobility from game code as it is now; baked lights refuse moving or
       changing while playing with a warning, as Unreal's Static lights
 - [ ] The Apartment: its lamps baked per pixel, the flashlight live; frame times
@@ -793,17 +793,31 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
         light where the probes are, in place of the share Baked and Both lights
         give back in real time; their own light stays live on it. Baked Lighting
         shows the probes' light on it
-  - [ ] **2b: Baked lights off the graphics card.** Their own light in the probes
-        too (Baked lights', not Both lights', which stay live on what moves), and
-        each Baked light that was baked (the file saying which, as an object knows
-        its lightmap) with no real-time light or shadow map per pixel, so what
-        moves loses its real-time shadows from them (as Unreal's Static lights);
-        frame times before and after in the Apartment. Volumetric fog, decided
-        (the coordinator for the user, as Unreal: Static lights add no live light
-        to volumetric fog): the fog takes Baked lights' light from the probes, so
-        their live glow in it goes; a lamp whose sharp beam in fog matters is set
-        to Both. Check the Apartment's lamp with Fog glow 6.0 and set it to Both if
-        its beam matters to the look
+  - [x] **2b: Baked lights off the graphics card.** Their own light in the probes
+        too (Baked lights' in group 1 alone; not Both lights', which stay live on
+        what moves), and each Baked light that was baked (the file, version 3,
+        naming them by where they were and their cone and tube length, as an
+        object knows its lightmap) with no real-time light or shadow map per
+        pixel (`InLightmaps`), so what moves loses its real-time shadows from
+        them (as Unreal's Static lights); one not baked (no bake, a version 2
+        file, added or moved in the editor since, other Light groups) stays live;
+        while playing one baked stays so whatever game code does but make it
+        Dynamic. Volumetric fog, decided (the coordinator for the user, as Unreal:
+        Static lights add no live light to volumetric fog): the fog takes the
+        probes' light (the six ways' average, Baked lights' and the bounce), so
+        their live glow in it goes, whatever their Fog glow; a lamp whose sharp
+        beam in fog matters is set to Both. The Apartment's Fog glow 6.0 is the
+        Moonlight's, a Directional Light, never baked: nothing to change; its 5
+        Baked lamps of Fog glow 0.15 look the same in fog (pictures). Frame times
+        (the game hidden at the start in the living room, 1600x900, no vsync,
+        Per-pixel at High, frames 120 to 595, the dev build as before, Unreal
+        Editor open, three rounds back to back): live per pixel 21.6 / 25.7 / 26.9
+        ms, baked as in 2a 22.2 / 27.3 / 27.0, baked now 19.2 / 19.3 / 23.9:
+        about 4 to 5 ms a frame (some 18%) less than 2a, which had cost a little
+        more than live. Found: the neon sign's board, a movable model
+        right behind the sign's four Baked tubes, loses their pink halo (from the
+        probes, 1 m apart); made static it gets it back in its lightmap but its
+        letters change per vertex, so it's left for the user (part 4)
 - [ ] **Part 3: per object and per level.** Lightmap resolution per object
       (Properties > Rendering; Unreal: Overridden Light Map Res) with the project's
       texels a metre (Project Settings > Rendering), and a view mode showing how
@@ -818,8 +832,21 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
       a bake-bounds volume (our own name; Unreal: Lightmass Importance Volume)
       that the light probes and the bounce keep to (the Apartment's woods are
       most of its 18,525 probes and of the longer bake); light probes denser
-      near surfaces, so less light leaks through walls and floors
+      near surfaces, so less light leaks through walls and floors; what moves past the edge of the probe grid takes the nearest
+      edge probes' light (Unreal clamps to its Volumetric Lightmap's edge), not none;
+      copies (foliage, scattered meshes) given lightmaps, as Unreal's instanced
+      static meshes, not only the 1 m probes; "needs rebuilding" also for a Baked
+      light's colour, brightness or reach changed since the bake (stale until then),
+      not only a move; the per-frame match of lights against the baked ones kept by
+      shape (it grows with the square of the lights in the editor); a setting for
+      how much baked light the fog takes (Unreal: Static Lighting Scattering
+      Intensity) if wanted
 - [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
+      the VHS sign's board (movable, just behind its four Baked tubes) loses their
+      pink halo per pixel, as the 1 m probes can't hold it: the user to choose (a)
+      the board made static (halo back in its lightmap, its letters change per
+      vertex; only if nothing moves or switches it), (b) its tubes Both (44 live
+      tube parts back, the speed lost) or (c) left without the halo;
       frame times against live per-pixel and per-vertex; bake time and lightmap
       memory, with the memory of the meshes copied for them (corners no longer
       shared) and what's lost in batching; the hitch of about 0.2 s as they're

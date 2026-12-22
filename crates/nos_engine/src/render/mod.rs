@@ -284,7 +284,10 @@ pub enum LightMobility {
     /// Only evaluated at runtime (per vertex). Moves, flickers, etc.
     #[default]
     Dynamic,
-    /// Only baked into vertex colours of [`crate::bake::StaticGeometry`].
+    /// Only baked: into vertex colours of [`crate::bake::StaticGeometry`], and
+    /// lit per pixel into the level's lightmaps and light probes
+    /// ([`crate::lightmap`]), after which it has no real-time light at all
+    /// (until then, it's lit in real time per pixel).
     Baked,
     /// Baked AND evaluated at runtime (lights static geometry twice;
     /// use for lights that must also light characters).
@@ -307,10 +310,13 @@ pub struct NosPointLight {
     pub angle: Option<f32>,
     /// Whether things cast shadows in it (Properties' Shadows, on by
     /// default). Per vertex, baked into the walls: dynamic lights never cast
-    /// any. Per pixel, in real time whatever its mobility, except a tube's.
+    /// any. Per pixel, in real time whatever its mobility, except a tube's, and
+    /// a Baked light's once baked into the lightmaps (baked there).
     pub shadows: bool,
     /// How much its light shows in volumetric fog (per pixel), as a share of
-    /// what it'd be: 0 for none. Unreal: Volumetric Scattering Intensity.
+    /// what it'd be: 0 for none. Not a Baked light's once baked into the
+    /// lightmaps: the fog takes its light from their light probes. Unreal:
+    /// Volumetric Scattering Intensity.
     pub fog_glow: f32,
     /// Lit per pixel: its light fades evenly to its range, as lit per vertex
     /// ([`Lamp::reaching`]), instead of as a real lamp's (with the square of the

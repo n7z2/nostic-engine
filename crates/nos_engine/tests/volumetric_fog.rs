@@ -257,3 +257,38 @@ fn tubes_and_bulbs_glow_and_are_cut_too() {
         assert!(through > open * 1.8, "length {length}: {through} from {open}, shining three times as much through it");
     }
 }
+
+/// A Baked lamp glows in fog live; once baked into the level's lightmaps it has
+/// no real-time light, and the fog takes its light from the light probes
+/// instead: still a glow there, if a softer one (Unreal: a Static light's light
+/// in volumetric fog from the volumetric lightmap).
+#[test]
+fn a_baked_lamp_glows_in_fog_from_the_light_probes() {
+    use nos_engine::{
+        bake::StaticGeometry,
+        lightmap::{BakeLightmapsRequest, LevelLightmaps, LightmapPlugin},
+        render::LightMobility,
+    };
+    let environment = NosEnvironment { ambient_intensity: 0.0, sun_intensity: 0.0, fog_enabled: false, color_levels: 0.0, ..default() };
+    let picture = PictureSettings { volumetric_fog: Some(0.3), bloom: Some(0.0), ambient_occlusion: Some(0.0), ..default() };
+    let mut view = Drawing::with((environment, picture), |app| {
+        app.add_plugins(LightmapPlugin);
+    });
+    // Black, so only fog is seen; static, so the probes reach all round the lamp.
+    let black = NosMaterial { base_color: Color::BLACK, ..default() };
+    for (size, at) in [(Vec3::new(12.0, 0.2, 12.0), Vec3::new(0.0, -1.1, -5.0)), (Vec3::new(12.0, 8.0, 0.2), Vec3::new(0.0, 2.9, -11.0))] {
+        let object = view.solid(size, at, black.clone());
+        view.app.world_mut().entity_mut(object).insert(StaticGeometry);
+    }
+    let light = NosPointLight { color: Color::WHITE, intensity: 0.5, range: 8.0, mode: LightMobility::Baked, ..default() };
+    let lamp = view.app.world_mut().spawn((light, Transform::from_xyz(0.0, 2.0, -5.0))).id();
+    let live = at(&view.draw(), OPEN);
+    assert!(live > 0.02, "{live}");
+    view.app.world_mut().send_event(BakeLightmapsRequest);
+    view.draw();
+    let baked = at(&view.draw(), OPEN);
+    assert_eq!(view.app.world().resource::<LevelLightmaps>().baked_lights(), 1);
+    assert!(view.app.world().get::<PointLight>(lamp).is_none(), "no real-time light");
+    eprintln!("a Baked lamp in fog: live {live}, from the light probes {baked}");
+    assert!(baked > live * 0.2 && baked < live * 2.0, "{baked} against {live}");
+}

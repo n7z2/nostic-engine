@@ -26,8 +26,15 @@
 //!   baked with them, in a grid over the level, and kept in the same file: shown
 //!   per pixel as one of Bevy's irradiance volumes ([`show_light_probes`]), they
 //!   give what has no lightmap (moving things) the light bounced off the level,
-//!   in place of the share a light gives back from the room in real time. The
-//!   lamps' own light stays live on those as before.
+//!   in place of the share a light gives back from the room in real time, and
+//!   the Baked lights' own light (Both lights' stays live on them).
+//! * **Baked lights off the graphics card**: lit per pixel, a Baked light the
+//!   file says was baked into them ([`find_baked_lights`], known by where it is
+//!   and its shape, as an object knows its lightmap) has no real-time light and
+//!   no shadow map ([`InLightmaps`]): what moves takes its light from the probes,
+//!   and casts no shadow in it (as Unreal's Static lights), and volumetric fog
+//!   takes it from them too. One the file doesn't name (no bake, a light added
+//!   or moved since) is lit in real time as before, so nothing goes dark.
 //!
 //! The level's sun and ambient light aren't baked into lightmaps: time of day
 //! moves them.
@@ -55,15 +62,18 @@ use bevy::{
 };
 
 pub use baker::SurfaceKey;
-use baker::PixelLamp;
-use baker::{bake_lightmaps, LightmapInput, LightmapOutput, Page, Placed, ProbeGrid};
+use baker::{bake_lightmaps, LightKey, LightmapInput, LightmapOutput, Page, PixelLamp, Placed, ProbeGrid};
 pub use unwrap::{LEAST_RESOLUTION, MOST_RESOLUTION};
 
 use crate::{
     bake::{bake_vertex_lighting, BakeEnd, BakeJob, BakeProgress, BakeSettings, StaticGeometry, StaticScene},
     level::{CurrentLevel, LEVEL_EXTENSION},
     look::LooksApplied,
-    render::{lighting, lighting::ActiveLightingMethod, NosMaterial, NosPointLight, OnLightmap},
+    render::{
+        lighting::{self, ActiveLightingMethod, InLightmaps, RealTimeLights},
+        NosMaterial, NosPointLight, OnLightmap,
+    },
+    EngineMode,
 };
 
 /// The ending of a level's lightmaps file, beside its own ([`lightmap_file`]).
@@ -82,7 +92,11 @@ impl Plugin for LightmapPlugin {
             // After a changed look has made its mesh, which is what's lightmapped.
             .add_systems(
                 Update,
-                (follow_level, bake_when_asked, show_lightmaps, give_materials_lightmaps, show_light_probes).chain().after(LooksApplied).before(bake_vertex_lighting),
+                (follow_level, bake_when_asked, show_lightmaps, give_materials_lightmaps, show_light_probes, find_baked_lights)
+                    .chain()
+                    .after(LooksApplied)
+                    .before(bake_vertex_lighting)
+                    .before(RealTimeLights),
             );
     }
 }
@@ -143,6 +157,8 @@ pub struct LevelLightmaps {
     probes: Option<ProbeGrid>,
     /// `probes` as Bevy's irradiance volumes have them ([`probe_image`]).
     probe_texture: Option<Handle<Image>>,
+    /// The Baked lights whose own light `probes` hold.
+    lights: Vec<LightKey>,
     /// The file is there but not read yet: lit per vertex they aren't needed.
     unread: bool,
     /// The level they're for ([`CurrentLevel::generation`]).
@@ -176,11 +192,29 @@ impl LevelLightmaps {
         (self.side * self.side * 4) as usize * self.pages.len() + self.light_probes() * 6 * 4
     }
 
-    fn replace(&mut self, pages: Vec<Page>, placed: Vec<(SurfaceKey, Placed)>, probes: Option<ProbeGrid>, images: &mut Assets<Image>) {
+    /// How many Baked lights are baked into them (the light probes hold their own light).
+    pub fn baked_lights(&self) -> usize {
+        self.lights.len()
+    }
+
+    /// Whether `light`, where `at` puts it, is one of the Baked lights baked into
+    /// them: within [`NEAR`] of where it was, the same shape.
+    fn holds_light(&self, light: &NosPointLight, at: &GlobalTransform) -> bool {
+        if self.lights.is_empty() || LightKey::of(light, at).is_none() {
+            return false;
+        }
+        let affine = at.affine();
+        let now = LightKey::at(light, &affine);
+        let cols = affine.to_cols_array();
+        self.lights.iter().any(|key| key.shape == now.shape && key.at.iter().zip(cols).all(|(bits, now)| (f32::from_bits(*bits) - now).abs() <= NEAR))
+    }
+
+    fn replace(&mut self, (pages, placed, probes, lights): Lightmaps, images: &mut Assets<Image>) {
         self.side = pages.iter().map(|page| page.side).max().unwrap_or(0);
         self.texture = (!pages.is_empty()).then(|| images.add(image_of(&pages, self.side)));
         self.probe_texture = probes.as_ref().map(|grid| images.add(probe_image(grid)));
         self.probes = probes;
+        self.lights = lights;
         self.pages = pages;
         self.placed = placed.into_iter().collect();
         self.by_shape = default();
@@ -209,9 +243,9 @@ impl LevelLightmaps {
     }
 
     fn clear(&mut self) {
-        if !self.placed.is_empty() || !self.pages.is_empty() {
+        if !self.placed.is_empty() || !self.pages.is_empty() || self.probes.is_some() || !self.lights.is_empty() {
             (self.pages, self.placed, self.by_shape, self.texture, self.side) = (Vec::new(), default(), default(), None, 0);
-            (self.probes, self.probe_texture) = (None, None);
+            (self.probes, self.probe_texture, self.lights) = (None, None, Vec::new());
             self.version += 1;
         }
         (self.file, self.unread) = (None, false);
@@ -401,7 +435,7 @@ fn read_lightmaps(lightmaps: &mut LevelLightmaps, images: &mut Assets<Image>) {
     lightmaps.unread = false;
     let Some(file) = lightmaps.file.clone() else { return };
     match std::fs::read(&file).map_err(|e| e.to_string()).and_then(|bytes| from_bytes(&bytes)) {
-        Ok((pages, placed, probes)) => lightmaps.replace(pages, placed, probes, images),
+        Ok(read) => lightmaps.replace(read, images),
         Err(why) => {
             warn!("{}: lightmaps not read ({why}): the Baked lights light it in real time until baked again", file.display());
             lightmaps.file = None;
@@ -413,7 +447,7 @@ fn write_lightmaps(lightmaps: &mut LevelLightmaps, file: PathBuf) {
     let pages: Vec<&Page> = lightmaps.pages.iter().collect();
     let mut placed: Vec<(&SurfaceKey, &Placed)> = lightmaps.placed.iter().collect();
     placed.sort_by_key(|(key, _)| **key);
-    match write_safely(&file, &to_bytes(&pages, &placed, lightmaps.probes.as_ref())) {
+    match write_safely(&file, &to_bytes(&pages, &placed, lightmaps.probes.as_ref(), &lightmaps.lights)) {
         Ok(()) => {
             info!("Wrote the lightmaps to {}", file.display());
             lightmaps.file = Some(file);
@@ -479,7 +513,10 @@ fn bake_when_asked(
         return;
     }
     let report = LightmapReport { objects: output.placed.len(), texels: output.texels, pages: output.pages.len(), millis: started.elapsed().as_secs_f32() * 1000.0 };
-    let probes = output.probes.as_ref().map_or_else(|| "no light probes".to_string(), |g| format!("{} light probes {} m apart", g.light.len(), g.spacing));
+    let probes = output.probes.as_ref().map_or_else(
+        || "no light probes".to_string(),
+        |g| format!("{} light probes {} m apart, with the light of {} Baked lights", g.light.len(), g.spacing, output.lights.len()),
+    );
     info!(
         "Baked lightmaps: {} objects, {} texels on {} textures, {probes}, in {:.1} ms",
         report.objects, report.texels, report.pages, report.millis
@@ -489,7 +526,7 @@ fn bake_when_asked(
     commands.queue(move |world: &mut World| {
         *world.resource_mut::<LightmapReport>() = report;
         world.resource_scope(|world, mut lightmaps: Mut<LevelLightmaps>| {
-            lightmaps.replace(output.pages, output.placed, output.probes, &mut world.resource_mut::<Assets<Image>>());
+            lightmaps.replace((output.pages, output.placed, output.probes, output.lights), &mut world.resource_mut::<Assets<Image>>());
             lightmaps.file = None;
             if let Some(file) = file {
                 write_lightmaps(&mut lightmaps, file);
@@ -599,19 +636,51 @@ fn give_materials_lightmaps(lightmaps: Res<LevelLightmaps>, method: Option<Res<A
     }
 }
 
+/// Lit per pixel, marks each Baked light whose own light is in the level's
+/// lightmaps and light probes ([`InLightmaps`]), so it gets no real-time light or
+/// shadow map: one the lightmaps file names ([`LevelLightmaps::holds_light`]),
+/// still Baked and in group 1 alone. While playing, one marked stays so as long
+/// as it's Baked, whatever game code does to it (its light stays as baked, as lit
+/// per vertex); in the editor one moved, or made another shape, is lit in real
+/// time again until the next bake. None lit per vertex, or with no lights baked.
+fn find_baked_lights(
+    mut commands: Commands,
+    lightmaps: Res<LevelLightmaps>,
+    method: Option<Res<ActiveLightingMethod>>,
+    mode: Option<Res<State<EngineMode>>>,
+    lights: Query<(Entity, &NosPointLight, &GlobalTransform, Option<&InLightmaps>)>,
+) {
+    let per_pixel = lighting::per_pixel(method);
+    let playing = mode.is_some_and(|mode| *mode.get() == EngineMode::Playing);
+    for (entity, light, at, marked) in &lights {
+        let stays = playing && light.mode == crate::render::LightMobility::Baked && marked.is_some_and(|m| m.version == lightmaps.version);
+        let wanted = per_pixel && (stays || lightmaps.holds_light(light, at));
+        let now = InLightmaps { version: lightmaps.version };
+        if wanted && marked != Some(&now) {
+            commands.entity(entity).insert(now);
+        } else if !wanted && marked.is_some() {
+            commands.entity(entity).remove::<InLightmaps>();
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The file
 // ---------------------------------------------------------------------------
 
 const MAGIC: &[u8; 8] = b"NOSLMAPS";
-/// 2: with light probes.
-const FILE_VERSION: u32 = 2;
+/// 2: with light probes; 3: with the Baked lights whose own light they hold
+/// (a 2 is still read, as holding none).
+const FILE_VERSION: u32 = 3;
+/// The most Baked lights a file may name.
+const MOST_LIGHTS: u32 = 65_536;
 
 /// A level's lightmaps as their file has them: little-endian, the pages (side,
 /// then their texels), then where each object's is, then the light probes (how
 /// many along x, y and z, 0 for none; the grid's corner and spacing; each probe's
-/// six lights).
-fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)], probes: Option<&ProbeGrid>) -> Vec<u8> {
+/// six lights), then the Baked lights whose own light the probes hold (how many,
+/// then where each was and its shape).
+fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)], probes: Option<&ProbeGrid>, lights: &[LightKey]) -> Vec<u8> {
     let mut bytes = MAGIC.to_vec();
     let put = |value: u32, bytes: &mut Vec<u8>| bytes.extend(value.to_le_bytes());
     put(FILE_VERSION, &mut bytes);
@@ -643,11 +712,18 @@ fn to_bytes(pages: &[&Page], placed: &[(&SurfaceKey, &Placed)], probes: Option<&
         }
         None => (0..3).for_each(|_| put(0, &mut bytes)),
     }
+    put(lights.len() as u32, &mut bytes);
+    for key in lights {
+        for bits in key.at {
+            put(bits, &mut bytes);
+        }
+        bytes.extend(key.shape.to_le_bytes());
+    }
     bytes
 }
 
 /// What a lightmaps file holds.
-type Lightmaps = (Vec<Page>, Vec<(SurfaceKey, Placed)>, Option<ProbeGrid>);
+type Lightmaps = (Vec<Page>, Vec<(SurfaceKey, Placed)>, Option<ProbeGrid>, Vec<LightKey>);
 
 /// [`to_bytes`] read back, every number checked: a file that isn't one, or that
 /// says anything it can't, is refused whole.
@@ -663,7 +739,7 @@ fn from_bytes(bytes: &[u8]) -> Result<Lightmaps, String> {
     }
     let mut number = || -> Result<u32, String> { Ok(u32::from_le_bytes(take(4)?.try_into().expect("four"))) };
     let version = number()?;
-    if version != FILE_VERSION {
+    if !(2..=FILE_VERSION).contains(&version) {
         return Err(format!("made by another version of the engine ({version})"));
     }
     let count = number()?;
@@ -711,10 +787,25 @@ fn from_bytes(bytes: &[u8]) -> Result<Lightmaps, String> {
         let light = (0..probes).map(|_| Ok([number()?, number()?, number()?, number()?, number()?, number()?])).collect::<Result<Vec<_>, String>>()?;
         Some(ProbeGrid { count, corner, spacing, light })
     };
+    let mut lights = Vec::new();
+    if version >= 3 {
+        let count = number()?;
+        if count > MOST_LIGHTS {
+            return Err(format!("{count} lights"));
+        }
+        for _ in 0..count {
+            let mut key = LightKey { at: [0; 12], shape: 0 };
+            for bits in &mut key.at {
+                *bits = number()?;
+            }
+            key.shape = u64::from(number()?) | u64::from(number()?) << 32;
+            lights.push(key);
+        }
+    }
     if at != bytes.len() {
         return Err("more after its end".into());
     }
-    Ok((pages, placed, probes))
+    Ok((pages, placed, probes, lights))
 }
 
 #[cfg(test)]
@@ -740,13 +831,13 @@ mod tests {
     #[test]
     fn lightmaps_are_read_back_as_written_and_a_bad_file_is_refused() {
         let (pages, placed) = some_lightmaps();
-        let written = |probes: Option<&ProbeGrid>| to_bytes(&pages.iter().collect::<Vec<_>>(), &placed.iter().map(|(k, p)| (k, p)).collect::<Vec<_>>(), probes);
-        let bytes = written(None);
-        assert_eq!(from_bytes(&bytes), Ok((pages.clone(), placed.clone(), None)));
+        let written = |probes: Option<&ProbeGrid>, lights: &[LightKey]| to_bytes(&pages.iter().collect::<Vec<_>>(), &placed.iter().map(|(k, p)| (k, p)).collect::<Vec<_>>(), probes, lights);
+        let bytes = written(None, &[]);
+        assert_eq!(from_bytes(&bytes), Ok((pages.clone(), placed.clone(), None, Vec::new())));
         assert!(from_bytes(&bytes[..bytes.len() - 1]).is_err(), "cut short");
         assert!(from_bytes(b"NOSLMAPX").is_err());
         let mut off = bytes.clone();
-        let corner = off.len() - 12 - 16;
+        let corner = off.len() - 12 - 16 - 4;
         off[corner..corner + 4].copy_from_slice(&12u32.to_le_bytes());
         assert_eq!(from_bytes(&off), Err("an object's lightmap off its page".into()));
         let mut later = bytes.clone();
@@ -758,12 +849,28 @@ mod tests {
 
         // With light probes.
         let grid = ProbeGrid { count: UVec3::new(2, 1, 3), corner: Vec3::new(-1.0, 0.5, 2.0), spacing: 0.75, light: (0..6).map(|i| [i; 6]).collect() };
-        let bytes = written(Some(&grid));
-        assert_eq!(from_bytes(&bytes), Ok((pages, placed, Some(grid))));
+        let bytes = written(Some(&grid), &[]);
+        assert_eq!(from_bytes(&bytes), Ok((pages.clone(), placed.clone(), Some(grid.clone()), Vec::new())));
         let mut many = bytes.clone();
-        let count = bytes.len() - 6 * 6 * 4 - 7 * 4;
+        let count = bytes.len() - 6 * 6 * 4 - 7 * 4 - 4;
         many[count..count + 4].copy_from_slice(&100_000u32.to_le_bytes());
         assert!(from_bytes(&many).unwrap_err().contains("light probes"));
+
+        // With the Baked lights whose own light the probes hold.
+        let lights = [LightKey { at: [3; 12], shape: 0xfeed_beef_0000_0001 }, LightKey { at: [4; 12], shape: 2 }];
+        let bytes = written(Some(&grid), &lights);
+        assert_eq!(from_bytes(&bytes), Ok((pages.clone(), placed.clone(), Some(grid.clone()), lights.to_vec())));
+        let mut too_many = bytes.clone();
+        let count = bytes.len() - 2 * 14 * 4 - 4;
+        too_many[count..count + 4].copy_from_slice(&(MOST_LIGHTS + 1).to_le_bytes());
+        assert!(from_bytes(&too_many).unwrap_err().contains("lights"));
+
+        // A file of version 2 (part 2a's, its probes with bounced light only): read,
+        // naming no lights, so all of them stay live.
+        let mut older = written(Some(&grid), &[]);
+        older.truncate(older.len() - 4);
+        older[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(from_bytes(&older), Ok((pages, placed, Some(grid), Vec::new())));
     }
 
     #[test]
@@ -1037,6 +1144,103 @@ mod tests {
         let mut broken = lightmap_app(LightingMethod::PerPixel, Some(level));
         broken.update();
         assert_eq!(broken.world().resource::<LevelLightmaps>().objects(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether `light` is taken as all baked ([`InLightmaps`]).
+    fn all_baked(app: &App, light: Entity) -> bool {
+        app.world().get::<InLightmaps>(light).is_some()
+    }
+
+    /// A light at `at` above the lit floor.
+    fn lamp(app: &mut App, light: NosPointLight, at: Vec3) -> Entity {
+        app.world_mut().spawn((light, GlobalTransform::from_translation(at))).id()
+    }
+
+    #[test]
+    fn baked_lights_named_by_the_lightmaps_have_no_real_time_light_and_others_stay_live() {
+        let dir = std::env::temp_dir().join(format!("nos-lightmaps-lights-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let level = dir.join("Lights.level.ron");
+        let mut app = lightmap_app(LightingMethod::PerPixel, Some(level.clone()));
+        app.add_plugins(bevy::state::app::StatesPlugin).insert_state(EngineMode::Editing);
+        lit_floor(&mut app);
+        let baked = NosPointLight { mode: LightMobility::Baked, ..default() };
+        let spot = lamp(&mut app, NosPointLight { angle: Some(40.0), ..baked.clone() }, Vec3::new(1.0, 2.0, 0.0));
+        let both = lamp(&mut app, NosPointLight { mode: LightMobility::Both, ..default() }, Vec3::new(-1.0, 2.0, 0.0));
+        let grouped = lamp(&mut app, NosPointLight { groups: crate::render::LightGroups::new(false, true, false), ..baked.clone() }, Vec3::new(0.0, 2.0, -1.0));
+        let dynamic = lamp(&mut app, NosPointLight::default(), Vec3::new(0.0, 2.0, 1.5));
+        app.update();
+        assert!(!all_baked(&app, spot), "no bake yet: live");
+        app.world_mut().send_event(BakeLightmapsRequest);
+        app.update();
+        app.update();
+        // The spot and the lit floor's own lamp: their light in the probes.
+        assert_eq!(app.world().resource::<LevelLightmaps>().baked_lights(), 2);
+        assert!(all_baked(&app, spot));
+        assert!(!all_baked(&app, both) && !all_baked(&app, grouped) && !all_baked(&app, dynamic), "Both, groups of its own, Dynamic: live");
+        // Added after the bake, even just where one was baked as another shape: live.
+        let added = lamp(&mut app, NosPointLight { angle: Some(20.0), ..baked.clone() }, Vec3::new(1.0, 2.0, 0.0));
+        app.update();
+        assert!(!all_baked(&app, added));
+
+        // In the editor: moved, it's lit live again; back where it was, baked.
+        app.world_mut().entity_mut(spot).insert(GlobalTransform::from_xyz(1.0, 2.5, 0.0));
+        app.update();
+        assert!(!all_baked(&app, spot), "moved since");
+        app.world_mut().entity_mut(spot).insert(GlobalTransform::from_xyz(1.0, 2.0 + 1e-6, 0.0));
+        app.update();
+        assert!(all_baked(&app, spot), "within a hair of where it was");
+        // Made Dynamic it's live; lit per vertex none is marked.
+        app.world_mut().get_mut::<NosPointLight>(spot).unwrap().mode = LightMobility::Dynamic;
+        app.update();
+        assert!(!all_baked(&app, spot));
+        app.world_mut().get_mut::<NosPointLight>(spot).unwrap().mode = LightMobility::Baked;
+        app.update();
+        assert!(all_baked(&app, spot));
+        app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerVertex;
+        app.update();
+        assert!(!all_baked(&app, spot), "per vertex: nothing of it");
+        app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerPixel;
+        app.update();
+        assert!(all_baked(&app, spot));
+
+        // Playing: game code moving it or making it brighter leaves its light as
+        // baked (as lit per vertex), making it Dynamic doesn't.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        app.world_mut().entity_mut(spot).insert(GlobalTransform::from_xyz(3.0, 2.0, 0.0));
+        app.world_mut().get_mut::<NosPointLight>(spot).unwrap().intensity = 9.0;
+        app.update();
+        assert!(all_baked(&app, spot), "as baked while playing");
+        let made_live = lamp(&mut app, baked.clone(), Vec3::new(5.0, 2.0, 0.0));
+        app.update();
+        assert!(!all_baked(&app, made_live), "one made while playing isn't baked");
+        // Stopped, put back as it was: nothing left of it.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Editing);
+        app.world_mut().despawn(made_live);
+        app.update();
+        assert!(!all_baked(&app, spot), "where game code left it, not baked");
+        app.world_mut().entity_mut(spot).insert(GlobalTransform::from_xyz(1.0, 2.0, 0.0));
+        app.world_mut().get_mut::<NosPointLight>(spot).unwrap().intensity = baked.intensity;
+        app.update();
+        assert!(all_baked(&app, spot), "put back at Stop: baked again");
+
+        // Read with the level: the same lights baked.
+        let mut again = lightmap_app(LightingMethod::PerPixel, Some(level));
+        lit_floor(&mut again);
+        let spot_again = lamp(&mut again, NosPointLight { angle: Some(40.0), ..baked.clone() }, Vec3::new(1.0, 2.0, 0.0));
+        let both_again = lamp(&mut again, NosPointLight { mode: LightMobility::Both, ..default() }, Vec3::new(-1.0, 2.0, 0.0));
+        again.update();
+        again.update();
+        assert!(all_baked(&again, spot_again) && !all_baked(&again, both_again));
+        // Another level: no lightmaps, all live.
+        {
+            let mut current = again.world_mut().resource_mut::<CurrentLevel>();
+            (current.generation, current.path) = (current.generation + 1, None);
+        }
+        again.update();
+        assert!(!all_baked(&again, spot_again));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

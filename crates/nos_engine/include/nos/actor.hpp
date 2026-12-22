@@ -1993,14 +1993,17 @@ public:
     /// Whether things cast shadows in its light (every light does unless set
     /// otherwise): in real time when lit per pixel, a tube light's from its
     /// middle; baked shadows (per vertex, and per pixel in lightmaps) stay as
-    /// baked. Unreal: SetCastShadows.
+    /// baked, and a Baked light baked into the level's lightmaps casts none in
+    /// real time (what moves casts no shadow in it). Unreal: SetCastShadows.
     bool set_cast_shadows(Entity of, bool on) { return api().light_set_cast_shadows(ctx(), of.bits(), on); }
     /// False if it isn't a light. Unreal: CastShadows.
     bool casts_shadows(Entity of) const { return api().light_casts_shadows(ctx(), of.bits()); }
     /// How much its light shows in volumetric fog, as a share of what it'd be (0
     /// for none, 1 as it is, at most 100), until play stops: a stronger shaft or
     /// glow without lighting the room more. Counts when lit per pixel, where
-    /// there is such fog. Unreal: SetVolumetricScatteringIntensity.
+    /// there is such fog, but not for a Baked light baked into the level's
+    /// lightmaps: its light in fog comes from their light probes, as baked.
+    /// Unreal: SetVolumetricScatteringIntensity.
     bool set_fog_glow(Entity of, float share) { return api().light_set_fog_glow(ctx(), of.bits(), share); }
     /// 0 if it isn't a light. Unreal: VolumetricScatteringIntensity.
     float fog_glow(Entity of) const { return api().light_fog_glow(ctx(), of.bits()); }

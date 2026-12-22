@@ -13,6 +13,15 @@
     mesh_view_types::{POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT, POINT_LIGHT_FLAGS_SPOT_LIGHT_Y_NEGATIVE, POINT_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT, DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT},
 }
 #import nos::volumetric_fog::{FogGrid, slice_start, tile_corner}
+#ifdef IRRADIANCE_VOLUMES_ARE_USABLE
+#import bevy_pbr::mesh_view_bindings::{light_probes, irradiance_volume_sampler}
+#import bevy_pbr::light_probe::transpose_affine_matrix
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+#import bevy_pbr::mesh_view_bindings::irradiance_volumes as probe_textures
+#else
+#import bevy_pbr::mesh_view_bindings::irradiance_volume as probe_texture
+#endif
+#endif
 
 // `shader_numbers` in `volumetric_fog.rs`.
 struct Fog {
@@ -59,6 +68,45 @@ const AMBIENT_IN_FOG: f32 = 0.25;
 // As in `nos_vertex_lit.wgsl`.
 const MOST_LIGHT: f32 = 64.0;
 const PI: f32 = 3.14159265;
+// The cameras' usual exposure, which the light probes' light has been through
+// (`lightmap::baked_exposure`, as in `nos_vertex_lit.wgsl`).
+const BAKED_EXPOSURE: f32 = 0.001001907888464288;
+
+// The light of the level's light probes at `at` (`lightmap::show_light_probes`):
+// the Baked lights' own light, which have no real-time light (Unreal: a Static
+// light's light in volumetric fog comes from the volumetric lightmap), and what
+// bounces off the level. Light from all around turns towards the eye evenly
+// (1 / 4π of it), and a light shining from one way gives the six ways about 4/π
+// times its light between them (from 1 to √3), so the fog takes their average.
+// Before the view's exposure; none outside them. As `light_probes_light` there,
+// the view's own list of volumes, not Bevy's clusters.
+fn light_probes_in_fog(at: vec3<f32>) -> vec3<f32> {
+#ifdef IRRADIANCE_VOLUMES_ARE_USABLE
+    for (var i = 0; i < light_probes.irradiance_volume_count; i = i + 1) {
+        let volume = light_probes.irradiance_volumes[i];
+        let inside = (transpose_affine_matrix(volume.light_from_world_transposed) * vec4<f32>(at, 1.0)).xyz;
+        if all(abs(inside) <= vec3<f32>(0.5)) {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+            let texture = probe_textures[volume.cubemap_index];
+#else
+            let texture = probe_texture;
+#endif
+            let atlas = vec3<f32>(textureDimensions(texture));
+            let probes = vec3<f32>(textureDimensions(texture) / vec3<u32>(1u, 2u, 3u));
+            let uvw = clamp((inside + 0.5) * probes, vec3<f32>(0.5), probes - vec3<f32>(0.5)) / atlas;
+            var sum = vec3<f32>(0.0);
+            for (var axis = 0; axis < 3; axis = axis + 1) {
+                for (var half = 0; half < 2; half = half + 1) {
+                    let offset = vec3<f32>(0.0, f32(half) * 0.5, f32(axis) / 3.0);
+                    sum = sum + textureSampleLevel(texture, irradiance_volume_sampler, uvw + offset, 0.0).rgb;
+                }
+            }
+            return sum / 6.0 * volume.intensity / BAKED_EXPOSURE;
+        }
+    }
+#endif
+    return vec3<f32>(0.0);
+}
 
 // How much of the light going one way turns towards the eye (`towards`: the
 // cosine of the turn, 1 straight on), for each unit of it (Henyey-Greenstein).
@@ -216,6 +264,14 @@ fn light_fog(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         arriving = arriving + color * sum;
     }
+
+    // The Baked lights' light from the light probes, at the cell's middle: they're
+    // further apart than its places.
+    var middle = vec3<f32>(0.0);
+    for (var s = 0u; s < fog.samples; s = s + 1u) {
+        middle = middle + places[s];
+    }
+    arriving = arriving + light_probes_in_fog(middle / f32(fog.samples)) * f32(fog.samples);
 
     // Ambient light comes from all around and goes on all around.
     let from_around = lights.ambient_color.rgb * (AMBIENT_SHARE * AMBIENT_IN_FOG);

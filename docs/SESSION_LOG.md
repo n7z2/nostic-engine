@@ -5,6 +5,90 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 165, Baked lights off the graphics card (item 39 part 2b of 4)
+
+**Done**
+- Engine, `lightmap/baker.rs`: the light probes also hold each Baked light's own light (`probe_direct`: each lamp's
+  light on a surface facing it, times how much of the lamp is seen from the probe, then times how much each of the
+  six ways faces it), only of Baked lights in group 1 alone (`LightKey::of`: the probes light everything whatever
+  its groups, so a light kept to some objects stays live; Both lights' own light stays live on what moves). The bake
+  names those lights (`LightKey`: where each was and its cone and tube length, as `SurfaceKey` an object)
+- `lightmap/mod.rs`: the file at version 3 with those lights (a version 2 file, part 2a's, still read, naming none,
+  so its lights stay live and nothing is counted twice); `find_baked_lights` marks each Baked light the file names,
+  still within a ten-thousandth of where it was, the same shape, still Baked and in group 1 alone
+  (`render::lighting::InLightmaps`); `LevelLightmaps::baked_lights()`. In the editor a light moved or reshaped since
+  is live again; while playing one marked stays so whatever game code does to it (its light stays as baked, as lit
+  per vertex), unless made Dynamic. Lit per vertex none is marked
+- `render/lighting.rs`: a marked light gets no Bevy light (so no shadow map), a marked tube no row of parts
+  (`RealTimeLights`, the set they're made in, after the marking). What moves takes such a light from the probes and
+  casts no shadow in it, as with Unreal's Static lights
+- Volumetric fog (`volumetric_fog.wgsl`): takes the probes' light (the average of the six ways: light from all round,
+  scattered evenly), so a baked lamp still glows in fog, from the probes, whatever its Fog glow (as Unreal's
+  volumetric fog takes Static lights from the volumetric lightmap); the fog's pipeline reads the view's light probes
+  as Bevy's surfaces do
+- The comments of `light.set_cast_shadows` and `light.set_fog_glow` (Rust and C++), `LightMobility::Baked` and
+  `NosPointLight::shadows` / `fog_glow` say what a baked Baked light no longer does per pixel. Nothing new for game
+  code: C API stays 60
+- The Apartment: its Fog glow 6.0 is the Moonlight's, a Directional Light (Dynamic, never baked): nothing to set to
+  Both. Its 5 Baked lamps of Fog glow 0.15 (the kitchen neon, the VHS sign's four tubes) show in fog about as before
+  (pictures below): left Baked. `Apartment.level.ron` unchanged
+- Decided myself: only Baked lights in group 1 alone go into the probes (others stay live); the light's identity is
+  its place and its cone and tube length, not its colour, brightness or reach (changed in the editor it stays baked
+  and stale until the next bake, as lit per vertex); sticky only while playing; the fog takes the probes' bounced
+  light too (it had none before) at full strength, with no setting of its own (Unreal's fog has Static Lighting
+  Scattering Intensity: an extra for later); a light moved in the editor after a bake is live and its old light is
+  still in the probes, so what moves near both gets both until baked again (part 3's "needs rebuilding" warning)
+- Found reviewing myself: a level's light probes (and now its baked lights) weren't dropped as another level opened
+  when it had no lightmapped object (probes over unlit static things only); they are now
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 617 passed and 1 ignored (new: a Baked light named by the lightmaps has no real-time light, one
+added or moved since, a Both, a grouped or a Dynamic one stays live, sticky while playing, put back at Stop, read with
+the level, gone with another level; the file with its lights, too many refused, a version 2 file read naming none;
+the probes with a Baked light's own light, its shadow, a Both light's not, the light's key; no real-time light, shadow
+or tube row for a baked light, back when no longer), lightmaps 3 (new, drawn: a moving box under a baked lamp lit from
+the probes at 0.089 against 0.102 live, the lamp with no real-time light, live again once moved), volumetric_fog 6
+(new, drawn: a baked lamp glows in fog from the probes, 0.067 against 0.078 live), texture_layers 3 (still 16 of 16),
+every other engine file ok; editor 484; the Apartment's classes 120, editor_speed 2, game_library 11, every other
+file ok; no warnings
+
+**Measured** (the game hidden at its start in the living room, 1600x900, vsync off through `--user-settings`, the
+project's Per-pixel at High, `--frame-times`, frames 120 to 595, the dev build as earlier measurements; **Unreal Editor
+was open** on the PC, about 3 GB, so the numbers are noisy; three rounds back to back, each live, 2a's file, 2b's file)
+- Live per pixel (no lightmaps): 21.6 / 25.7 / 26.9 ms a frame
+- Baked as in 2a (its version 2 file: every light still live): 22.2 / 27.3 / 27.0
+- Baked now: 19.2 / 19.3 / 23.9: about 4 to 5 ms a frame less than 2a (some 18%), and less than live; the render
+  world's time is most of each frame
+- Earlier the same day with the code before this part (Unreal also running, smaller): live 22.8 / 24.6, 2a 28.0 /
+  29.3 / 30.0. Per vertex, the same place: 12.8 / 13.3
+- The bake: 83 objects, 18525 probes "with the light of 12 Baked lights" in 10.8 s and 14.9 s (14.5 s in 2a); the
+  same file both times
+
+**Checked by eye** (`target/s128/i39p2b`, on a copy of the project)
+- `r1_live.png`, `r1_2a.png`, `r1_2b.png` (and rounds 2, 3): the living room and kitchen live, baked as in 2a and
+  baked now: 2b against 2a a mean difference of 6, 3 and 4 / 255; the stools (one moving) the same, the fog by the
+  VHS sign the same (204 against 204 red), over the kitchen a little brighter (65 against 60), the Moonlight's shaft
+  on the floor the same. "Lightmaps shown on 83 of the 83 objects baked" in every baked run
+- `sign_live_2a_2b.png`: what changed: the VHS sign's board (a movable model right behind its four Baked tubes)
+  loses their pink halos (now from the probes, 1 m apart). Made static on the copy it gets them back in its lightmap
+  (`sign_2a_2b_static.png`), but its letters and underline change per vertex (`sign_vertex_asis_static.png`), so the
+  level is left as it is: a question for the user
+- `3_editor_baked.png`: Bake Lighting in the editor, the toast "Lightmaps baked: 83 objects, 999843 texels in 10.8 s";
+  `9_editor_play_2b.png`: Play in the editor with them, the room as in the game
+
+**Unverified**
+- Light leaking through walls: the probes now hold direct light too, so a probe inside a wall averages a lit room with the dark one beside it, and what moves (and the fog) within about 1 m of that wall in the dark room takes some of the lit room's light, much more than with bounce alone; not measured (part 3: denser probes near surfaces).
+- By hand: game code moving or switching a Baked lamp while playing (tested in code), moving one in the editor after a
+  bake; the probes' light on the player's hands or a carried prop
+- A weak graphics card (the surface shader still reads 16 textures; the fog's one more is its own)
+- The frame times with nothing else running, and in a release build
+
+**Next**
+- Item 39 part 3: per object and per level (resolution, density view, the stale-lightmaps warning, Baked lights
+  refusing to change while playing with a warning...)
+
+---
+
 ## 2026-12-22: Session 164, bounced light and light probes (item 39 part 2a of 4)
 
 **Done**

@@ -209,6 +209,21 @@ pub fn per_vertex(method: Option<Res<ActiveLightingMethod>>) -> bool {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ChooseLightingMethod;
 
+/// When our lights are made Bevy's real-time lights each frame, lit per pixel:
+/// mark a light [`InLightmaps`] before it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RealTimeLights;
+
+/// A light whose light is all baked: the level's lightmaps and light probes hold
+/// it ([`crate::lightmap`], which puts this on and takes it off). Lit per pixel it
+/// has no real-time light, so no shadow map either, as Unreal's Static lights:
+/// what moves takes its light from the probes. `version`: of the lightmaps that
+/// hold it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InLightmaps {
+    pub(crate) version: u32,
+}
+
 pub struct LightingMethodPlugin;
 
 impl Plugin for LightingMethodPlugin {
@@ -223,7 +238,7 @@ impl Plugin for LightingMethodPlugin {
                 Update,
                 (
                     choose_lighting_method.in_set(ChooseLightingMethod),
-                    (light_per_pixel, light_tubes_per_pixel, follow_shadow_quality, cast_shadows_as_told)
+                    ((light_per_pixel, light_tubes_per_pixel).in_set(RealTimeLights), follow_shadow_quality, cast_shadows_as_told)
                         .run_if(per_pixel),
                     end_per_pixel_lights.run_if(per_vertex),
                 )
@@ -588,23 +603,26 @@ fn sun_transform(direction: Vec3) -> Transform {
 }
 
 /// Per-pixel lighting: every light of ours as a Bevy light on the same object,
-/// kept up with them (colour, brightness, range, angle, switched off); the
-/// level's sun and ambient light as Bevy's.
+/// kept up with them (colour, brightness, range, angle, switched off), but one
+/// whose light is all baked ([`InLightmaps`]); the level's sun and ambient light
+/// as Bevy's.
 #[allow(clippy::type_complexity)]
 fn light_per_pixel(
     mut commands: Commands,
     env: EnvironmentNow,
     (draw, show): (Option<Res<DrawMode>>, Option<Res<ShowFlags>>),
     project: Option<Res<ProjectSettings>>,
-    lamps: Query<(Entity, &NosPointLight, Has<LightHidden>, Option<&PointLight>, Option<&SpotLight>)>,
+    lamps: Query<(Entity, &NosPointLight, Has<LightHidden>, Option<&PointLight>, Option<&SpotLight>, Has<InLightmaps>)>,
     spots: Query<(Entity, &NosSpotLight, Has<LightHidden>, Option<&SpotLight>), Without<NosPointLight>>,
     mut suns: Query<(Entity, &mut DirectionalLight, &mut Transform, &mut CascadeShadowConfig), With<PerPixelSun>>,
     ambient: Option<ResMut<AmbientLight>>,
     mut before: ResMut<AmbientBefore>,
 ) {
     let quality = shadow_quality(project.as_deref());
-    for (entity, light, hidden, point, spot_now) in &lamps {
-        let wanted = if tube_light_parts(light.length) > 1 {
+    for (entity, light, hidden, point, spot_now, baked) in &lamps {
+        let wanted = if baked {
+            None
+        } else if tube_light_parts(light.length) > 1 {
             // A row of lights instead ([`light_tubes_per_pixel`]); this one
             // only casts their shadows.
             tube_shadow_light(light, hidden, quality, tube_shadow_key(entity))
@@ -694,12 +712,13 @@ fn light_per_pixel(
 
 /// Per-pixel lighting: a tube light as a row of lights along its length
 /// ([`tube_light_parts`]), sharing its light, each following it, shadowed by
-/// the tube's [`tube_shadow_light`] when it casts shadows.
+/// the tube's [`tube_shadow_light`] when it casts shadows. None for one whose
+/// light is all baked ([`InLightmaps`]).
 #[allow(clippy::type_complexity)]
 fn light_tubes_per_pixel(
     mut commands: Commands,
     project: Option<Res<ProjectSettings>>,
-    tubes: Query<(Entity, &NosPointLight, Has<LightHidden>, &GlobalTransform, &InheritedVisibility)>,
+    tubes: Query<(Entity, &NosPointLight, Has<LightHidden>, &GlobalTransform, &InheritedVisibility), Without<InLightmaps>>,
     mut parts: Query<(
         Entity,
         &TubeLightPart,
@@ -1104,6 +1123,40 @@ mod tests {
         app.world_mut().resource_mut::<NosEnvironment>().lighting_method = Some(LightingMethod::PerVertex);
         app.update();
         assert!(parts(&mut app).is_empty() && app.world().get::<PointLight>(tube).is_none());
+    }
+
+    #[test]
+    fn a_light_whose_light_is_all_baked_has_no_real_time_light_or_shadow_map() {
+        let mut app = app(LightingMethod::PerPixel);
+        let shown = (GlobalTransform::IDENTITY, InheritedVisibility::VISIBLE);
+        let lamp = NosPointLight { mode: super::super::LightMobility::Baked, shadows: true, ..default() };
+        let baked = app.world_mut().spawn((lamp.clone(), InLightmaps { version: 1 })).id();
+        let spot = app.world_mut().spawn((NosPointLight { angle: Some(40.0), ..lamp.clone() }, InLightmaps { version: 1 })).id();
+        let tube = app.world_mut().spawn((NosPointLight { length: 2.6, ..lamp.clone() }, InLightmaps { version: 1 }, shown)).id();
+        let unbaked = app.world_mut().spawn(lamp.clone()).id();
+        let unbaked_tube = app.world_mut().spawn((NosPointLight { length: 2.6, ..lamp }, shown)).id();
+        app.update();
+        let world = app.world_mut();
+        assert!(world.get::<PointLight>(baked).is_none() && world.get::<SpotLight>(spot).is_none() && world.get::<PointLight>(tube).is_none());
+        let parts: Vec<Entity> = world.query::<&TubeLightPart>().iter(world).map(|part| part.light).collect();
+        assert_eq!(parts, vec![unbaked_tube; 11], "only the unbaked tube's row");
+        // Not baked (no lightmaps, a light added since): lit and shadowed live.
+        assert!(world.get::<PointLight>(unbaked).is_some_and(|light| light.shadows_enabled && light.intensity > 0.0));
+        assert!(world.get::<PointLight>(unbaked_tube).is_some_and(|light| light.shadows_enabled), "its row's shadow");
+
+        // No longer baked (moved since, or made Dynamic): live again.
+        app.world_mut().entity_mut(baked).remove::<InLightmaps>();
+        app.world_mut().entity_mut(tube).remove::<InLightmaps>();
+        app.update();
+        let world = app.world_mut();
+        assert!(world.get::<PointLight>(baked).is_some_and(|light| light.shadows_enabled));
+        assert_eq!(world.query::<&TubeLightPart>().iter(world).filter(|part| part.light == tube).count(), 11);
+        // Baked again: its row goes.
+        app.world_mut().entity_mut(tube).insert(InLightmaps { version: 2 });
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.query::<&TubeLightPart>().iter(world).filter(|part| part.light == tube).count(), 0);
+        assert!(world.get::<PointLight>(tube).is_none());
     }
 
     #[test]

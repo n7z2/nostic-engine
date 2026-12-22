@@ -21,9 +21,11 @@
 //! ([`crate::render::lighting::BOUNCED_LIGHT`]).
 //!
 //! Light probes ([`ProbeGrid`], Unreal: Volumetric Lightmap): a grid over the
-//! static objects, each probe the bounced light a matte surface there would get
-//! facing each of the six ways along the axes (what moves keeps the lamps' own
-//! light live): probes inside something take their neighbours'.
+//! static objects, each probe the light a matte surface there would get facing
+//! each of the six ways along the axes: bounced, and straight from each Baked
+//! light in group 1 alone ([`LightKey`]: those need no real-time light per pixel
+//! then; Both lights' own light stays live on what moves). Probes inside
+//! something take their neighbours'.
 //!
 //! The light is kept as it is after the cameras' usual exposure (as the engine's
 //! own light numbers are), so the per-pixel shader multiplies it by the view's
@@ -75,6 +77,36 @@ pub(crate) struct PixelLamp {
     /// How far from its middle the rays end, over the lamp.
     radius: f32,
     pub(crate) groups: LightGroups,
+    /// Which light it is, if its own light goes into the light probes too: a
+    /// Baked light in group 1 only ([`LightKey::of`]).
+    pub(crate) key: Option<LightKey>,
+}
+
+/// A Baked light whose own light the light probes hold, so that lit per pixel it
+/// needs no real-time light (Unreal: a Static light): known by where it was and
+/// what shape its light is (a spot's cone, a tube's length), as an object knows
+/// its lightmap ([`SurfaceKey`]). One moved since, or made another shape, isn't
+/// it any longer and is lit in real time again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct LightKey {
+    pub at: [u32; 12],
+    pub shape: u64,
+}
+
+impl LightKey {
+    /// The key of `light` where `at` puts it, if its own light goes into the
+    /// light probes: a Baked light (not Both, whose light stays live on what
+    /// moves) in group 1 only (the probes light everything, whatever its groups,
+    /// so a light kept to some objects stays live).
+    pub(crate) fn of(light: &NosPointLight, at: &GlobalTransform) -> Option<Self> {
+        (light.mode == LightMobility::Baked && light.groups.is_default()).then(|| Self::at(light, &at.affine()))
+    }
+
+    pub(crate) fn at(light: &NosPointLight, affine: &Affine3A) -> Self {
+        let cone = light.angle.map_or(u64::MAX, |angle| u64::from(angle.to_bits()));
+        Self { at: bits_of(affine), shape: hash_of([cone, u64::from(light.length.to_bits())].into_iter()) }
+    }
+
 }
 
 impl PixelLamp {
@@ -106,6 +138,7 @@ impl PixelLamp {
             shadows: light.shadows,
             radius: (crate::render::clamp_bulb_size(light.bulb_size) / 2.0).max(settings.light_radius),
             groups: light.groups,
+            key: LightKey::of(light, at),
         })
     }
 
@@ -113,7 +146,7 @@ impl PixelLamp {
     fn order(&self) -> Vec<u32> {
         let mut key: Vec<u32> = self.parts.iter().flat_map(|p| p.to_array()).chain(self.along.to_array()).chain(self.colour.to_array()).map(f32::to_bits).collect();
         key.extend([self.lumens, self.range, self.curve, self.bounce, self.radius].map(f32::to_bits));
-        key.extend([u32::from(self.fades_evenly), u32::from(self.shadows), self.groups.other_than_usual()]);
+        key.extend([u32::from(self.fades_evenly), u32::from(self.shadows), self.groups.other_than_usual(), u32::from(self.key.is_some())]);
         key
     }
 
@@ -221,8 +254,10 @@ pub(crate) struct LightmapOutput {
     /// Texels that show part of an object.
     pub texels: usize,
     pub probes: Option<ProbeGrid>,
-    /// Of every page's texels, where each object is and the probes: the same
-    /// light, the same number.
+    /// The lights whose own light the probes hold ([`LightKey`]), in order.
+    pub lights: Vec<LightKey>,
+    /// Of every page's texels, where each object is, the probes and those lights:
+    /// the same light, the same number.
     pub fingerprint: u64,
 }
 
@@ -344,11 +379,18 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
     for ((surface, unwrapped), direct) in unwrapped.iter().zip(&direct) {
         baked.push(surface_light(surface, unwrapped, direct, &given, &around, settings, progress)?);
     }
+    // Baked lights' own light too, where what moves takes it from the probes.
+    let in_probes: Vec<&PixelLamp> = input.lamps.iter().filter(|lamp| lamp.key.is_some()).collect();
     let probes = match grid {
-        Some(grid) => Some(probe_light(grid, &given, &around, progress)?),
+        Some(grid) => {
+            let direct = |at: Vec3| probe_direct(at, &in_probes, given.occluders, &spread, settings);
+            Some(probe_light(grid, &given, &around, direct, progress)?)
+        }
         None => None,
     };
-    Some(packed(baked, probes))
+    // Without probes their light is nowhere but on the lightmaps: they stay live.
+    let lights = if probes.is_some() { in_probes.iter().filter_map(|lamp| lamp.key).collect() } else { Vec::new() };
+    Some(packed(baked, probes, lights))
 }
 
 /// What reaches one object's texels straight from the lamps ([`lamps_light`]),
@@ -568,15 +610,61 @@ fn probe_grid(surfaces: &[SurfaceInput], settings: &BakeSettings) -> Option<Prob
     Some(ProbeGrid { count, corner, spacing, light: Vec::new() })
 }
 
-/// The light of each probe of `grid`: the light bounced off the level, each way
-/// it faces, whatever Light groups it came from (as bounced light goes to
-/// everything). A probe inside something takes its neighbours' light.
-fn probe_light(mut grid: ProbeGrid, given: &GivenBack, around: &Around, progress: &BakeProgress) -> Option<ProbeGrid> {
+/// The six ways a probe's light is kept for, in its order.
+const WAYS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+
+/// The light of each probe of `grid`, each way it faces: the light bounced off the
+/// level, whatever Light groups it came from (as bounced light goes to
+/// everything), and what `direct` gives there straight from the lamps. A probe
+/// inside something takes its neighbours' light.
+fn probe_light(mut grid: ProbeGrid, given: &GivenBack, around: &Around, direct: impl Fn(Vec3) -> [Vec3; 6] + Sync, progress: &BakeProgress) -> Option<ProbeGrid> {
     let points: Vec<(Vec3, Vec3)> = (0..grid.count.element_product() as usize).map(|i| (grid.at(i), Vec3::ZERO)).collect();
-    const WAYS: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
-    let lit = per_vertex(&points, |at, _| (!given.occluders.is_inside(at)).then(|| WAYS.map(|way| around.bounced(at, way, given, None))), progress)?;
+    let light_at = |at: Vec3| {
+        let direct = direct(at);
+        std::array::from_fn(|i| around.bounced(at, WAYS[i], given, None) + direct[i])
+    };
+    let lit = per_vertex(&points, |at, _| (!given.occluders.is_inside(at)).then(|| light_at(at)), progress)?;
     grid.light = filled_probes(lit, grid.count).into_iter().map(|light| light.map(rgb9e5)).collect();
     Some(grid)
+}
+
+/// The light straight from `lamps` at a probe at `at` facing each of the six
+/// [`WAYS`], as [`lamps_light`] gives a texel: each lamp's light on a surface
+/// facing it times how much of the lamp is seen from there (rays to points over
+/// it), then times how much each way faces it. Their Light groups aren't asked:
+/// only lamps in group 1 alone are in the probes ([`LightKey::of`]).
+fn probe_direct(at: Vec3, lamps: &[&PixelLamp], occluders: &StaticOccluders, spread: &[Vec2], settings: &BakeSettings) -> [Vec3; 6] {
+    let mut light = [Vec3::ZERO; 6];
+    for lamp in lamps {
+        let rays = (spread.len() / lamp.parts.len()).max(4.min(spread.len())).max(1);
+        for (p, part) in lamp.parts.iter().enumerate() {
+            let Some(way) = (*part - at).try_normalize() else { continue };
+            let full = lamp.light_at(*part, at, way);
+            if full == Vec3::ZERO {
+                continue;
+            }
+            let seen = if lamp.shadows {
+                let (lt, lb) = way.any_orthonormal_pair();
+                let seen = (0..rays)
+                    .filter(|r| {
+                        let j = (r * lamp.parts.len() + p) % spread.len().max(1);
+                        let over = spread.get(j).copied().unwrap_or_default() * lamp.radius;
+                        let along = (j as f32 + 0.5) / spread.len().max(1) as f32 * 2.0 - 1.0;
+                        let to = *part + lamp.along * along + lt * over.x + lb * over.y - at;
+                        let length = to.length().max(1e-4);
+                        !occluders.hit_within(at, to / length, length - settings.shadow_bias)
+                    })
+                    .count();
+                seen as f32 / rays as f32
+            } else {
+                1.0
+            };
+            for (i, facing) in WAYS.iter().enumerate() {
+                light[i] += full * (seen * facing.dot(way).max(0.0));
+            }
+        }
+    }
+    light
 }
 
 /// `light` with each probe that has none (inside something) given the average of
@@ -704,7 +792,9 @@ fn filled_in(mut light: Vec<Option<Vec3>>, side: usize, passes: usize) -> Vec<Ve
 }
 
 /// The objects' squares on pages, the biggest first, as few pages as they fit on.
-fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>) -> LightmapOutput {
+fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: Vec<LightKey>) -> LightmapOutput {
+    lights.sort_unstable();
+    lights.dedup();
     baked.sort_by_key(|s| (std::cmp::Reverse(s.resolution), s.key));
     let area: u64 = baked.iter().map(|s| u64::from(s.resolution).pow(2)).sum();
     let biggest = baked.first().map_or(0, |s| s.resolution);
@@ -747,8 +837,9 @@ fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>) -> LightmapOu
     let probe_bits = probes.iter().flat_map(|g| {
         g.count.to_array().into_iter().chain(g.corner.to_array().map(f32::to_bits)).chain([g.spacing.to_bits()]).chain(g.light.iter().flatten().copied()).map(u64::from)
     });
-    let fingerprint = hash_of(pages.iter().flat_map(|p| p.texels.iter().map(|t| u64::from(*t))).chain(places.collect::<Vec<_>>()).chain(probe_bits));
-    LightmapOutput { pages, placed, texels, probes, fingerprint }
+    let light_bits = lights.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape]));
+    let fingerprint = hash_of(pages.iter().flat_map(|p| p.texels.iter().map(|t| u64::from(*t))).chain(places.collect::<Vec<_>>()).chain(probe_bits).chain(light_bits));
+    LightmapOutput { pages, placed, texels, probes, lights, fingerprint }
 }
 
 /// The most light a texel can keep (Rgb9e5's).
@@ -930,6 +1021,8 @@ mod tests {
     fn light_probes_have_what_bounces_off_the_level() {
         let grid = |change: &dyn Fn(&mut LightmapInput)| {
             let mut input = floor_and_lamp(true);
+            // A Both light: its own light stays live on what moves.
+            input.lamps[0].key = None;
             change(&mut input);
             bake_lightmaps(input, &BakeProgress::new(0)).unwrap().probes.unwrap()
         };
@@ -958,6 +1051,42 @@ mod tests {
         // Nothing static, no probes.
         let empty = LightmapInput { surfaces: Vec::new(), ..floor_and_lamp(false) };
         assert!(bake_lightmaps(empty, &BakeProgress::new(0)).unwrap().probes.is_none());
+    }
+
+    #[test]
+    fn light_probes_have_a_baked_lights_own_light_and_name_it() {
+        let output = bake_lightmaps(floor_and_lamp(true), &BakeProgress::new(0)).unwrap();
+        let probes = output.probes.as_ref().unwrap();
+        let lamp = &floor_and_lamp(false).lamps[0];
+        assert_eq!(output.lights, vec![lamp.key.unwrap()], "the light whose light they hold");
+        // Beside the board, facing up: the lamp's own light, as a surface there
+        // gets it (seen from there), and not what it is facing down.
+        let beside = Vec3::new(1.0, 0.525, 0.0);
+        let up = probes.light_at(beside, Vec3::Y);
+        let lamp_at = Vec3::new(0.0, 2.0, 0.0);
+        let own = lamp.light_at(lamp_at, beside, Vec3::Y);
+        assert!(up.x > own.x * 0.9 && up.x < own.x * 1.3, "{up} against {own} (and a little bounced)");
+        let down = probes.light_at(beside, Vec3::NEG_Y);
+        assert!(down.x < own.x * 0.5, "{down}");
+        // Under the board, its shadow: less.
+        let under = probes.light_at(Vec3::new(0.0, 0.525, 0.0), Vec3::Y);
+        assert!(under.x < up.x * 0.5, "{under} in the board's shadow against {up}");
+        // A Both light's own light isn't in them, nor is it named.
+        let mut both = floor_and_lamp(true);
+        both.lamps[0].key = None;
+        let output = bake_lightmaps(both, &BakeProgress::new(0)).unwrap();
+        assert!(output.lights.is_empty());
+        assert!(output.probes.unwrap().light_at(beside, Vec3::Y).x < own.x * 0.3);
+        // The key: a Baked light in group 1 alone; another place or shape isn't it.
+        let light = NosPointLight { mode: LightMobility::Baked, ..default() };
+        let at = GlobalTransform::from_xyz(0.0, 2.0, 0.0);
+        assert!(LightKey::of(&NosPointLight { mode: LightMobility::Both, ..light.clone() }, &at).is_none());
+        assert!(LightKey::of(&NosPointLight { groups: LightGroups::new(true, true, false), ..light.clone() }, &at).is_none());
+        let key = LightKey::of(&light, &at).unwrap();
+        assert_ne!(LightKey::of(&light, &GlobalTransform::from_xyz(0.0, 2.1, 0.0)), Some(key));
+        assert_ne!(LightKey::of(&NosPointLight { length: 1.0, ..light.clone() }, &at).unwrap().shape, key.shape);
+        assert_ne!(LightKey::of(&NosPointLight { angle: Some(30.0), ..light.clone() }, &at).unwrap().shape, key.shape);
+        assert_eq!(LightKey::of(&NosPointLight { intensity: 9.0, ..light }, &at), Some(key), "its brightness isn't its shape");
     }
 
     #[test]
@@ -1010,12 +1139,12 @@ mod tests {
             light: vec![Vec3::ONE; (resolution * resolution) as usize],
             shown: 1,
         };
-        let output = packed(vec![surface(64, 1), surface(128, 2), surface(64, 3)], None);
+        let output = packed(vec![surface(64, 1), surface(128, 2), surface(64, 3)], None, Vec::new());
         assert_eq!(output.pages.len(), 1);
         assert_eq!(output.pages[0].side, 256);
         let corners: Vec<UVec2> = output.placed.iter().map(|(_, p)| p.corner).collect();
         assert_eq!(corners, [UVec2::ZERO, UVec2::new(128, 0), UVec2::new(192, 0)], "the biggest first");
-        let many = packed((0..6).map(|i| surface(1024, i)).collect(), None);
+        let many = packed((0..6).map(|i| surface(1024, i)).collect(), None, Vec::new());
         assert_eq!((many.pages.len(), many.pages[0].side), (2, MOST_PAGE));
     }
 }

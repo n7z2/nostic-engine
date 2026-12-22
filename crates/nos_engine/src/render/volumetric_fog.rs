@@ -22,7 +22,12 @@
 //!    shadows surfaces: not at all when its shadows, or the project's, are off.
 //!    Nor when its Shadows in fog are ([`NosPointLight::shadows_in_fog`]), which
 //!    saves looking them up in every cell it reaches. A tube light's parts share
-//!    its one shadow map.
+//!    its one shadow map. A Baked light whose light is baked
+//!    ([`InLightmaps`](super::lighting::InLightmaps)) has no real-time light: its
+//!    light comes from the level's light probes, with what bounces off the level,
+//!    whatever its Fog glow (Unreal: a Static light's light in volumetric fog
+//!    comes from the volumetric lightmap); a lamp whose own beam in fog matters is
+//!    made a Both light.
 //! 2. `add_up` (`volumetric_fog_sum.wgsl`) adds the cells up from the eye
 //!    outwards: the light the fog up to there sends, and how much it hides.
 //!
@@ -70,7 +75,7 @@ use bevy::{
     },
     ecs::query::QueryItem,
     pbr::{
-        graph::NodePbr, ExtractedPointLight, GlobalClusterableObjectMeta, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts,
+        graph::NodePbr, ExtractedPointLight, GlobalClusterableObjectMeta, MeshPipeline, MeshPipelineViewLayoutKey, MeshPipelineViewLayouts,
         MeshViewBindGroup, ViewEnvironmentMapUniformOffset, ViewFogUniformOffset, ViewLightProbesUniformOffset,
         ViewLightsUniformOffset, ViewScreenSpaceReflectionsUniformOffset,
     },
@@ -576,6 +581,9 @@ impl ViewNode for BehindNode {
 struct LightPipeline {
     view_layouts: MeshPipelineViewLayouts,
     layout: BindGroupLayout,
+    /// Whether the view's light probes are a list of textures, as Bevy's
+    /// surfaces have them (`MULTIPLE_LIGHT_PROBES_IN_ARRAY`).
+    probes_in_array: bool,
 }
 
 impl FromWorld for LightPipeline {
@@ -587,7 +595,8 @@ impl FromWorld for LightPipeline {
                 (uniform_buffer_sized(false, None), storage_buffer_read_only_sized(false, None)),
             ),
         );
-        Self { view_layouts: world.resource::<MeshPipelineViewLayouts>().clone(), layout }
+        let probes_in_array = world.get_resource::<MeshPipeline>().is_some_and(|mesh| mesh.binding_arrays_are_usable);
+        Self { view_layouts: world.resource::<MeshPipelineViewLayouts>().clone(), layout, probes_in_array }
     }
 }
 
@@ -599,6 +608,14 @@ impl SpecializedRenderPipeline for LightPipeline {
         let mut shader_defs: Vec<ShaderDefVal> = vec!["SHADOW_FILTER_METHOD_HARDWARE_2X2".into()];
         if key.contains(MeshPipelineViewLayoutKey::MULTISAMPLED) {
             shader_defs.push("MULTISAMPLED".into());
+        }
+        // The level's light probes, as Bevy's own shaders read them (its
+        // `IRRADIANCE_VOLUMES_ARE_USABLE`: everywhere but the web).
+        if !cfg!(target_arch = "wasm32") {
+            shader_defs.push("IRRADIANCE_VOLUMES_ARE_USABLE".into());
+            if self.probes_in_array {
+                shader_defs.push("MULTIPLE_LIGHT_PROBES_IN_ARRAY".into());
+            }
         }
         RenderPipelineDescriptor {
             label: Some("volumetric_fog_light_pipeline".into()),

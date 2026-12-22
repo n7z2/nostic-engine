@@ -2,7 +2,8 @@
 //! by a Baked light per pixel looks about as it does in real time once its
 //! lightmap is baked, and its light then comes from the lightmap alone; what
 //! moves gets the light bounced off the level from the light probes baked with
-//! them.
+//! them, and a Baked light's own light from them too, which then has no
+//! real-time light.
 
 mod drawing;
 
@@ -126,3 +127,42 @@ fn what_moves_gets_the_light_bounced_off_the_level_from_the_light_probes() {
     assert!(further > 0.0 && further < baked, "{further} against {baked}");
 }
 
+
+/// A box that moves, its front lit by a Baked lamp in front of and above it. Once
+/// baked, the lamp has no real-time light: the box's front takes its light from
+/// the light probes, about as it was live (not dark, nor counted twice). Moved
+/// since in the editor, the lamp is lit live again.
+#[test]
+fn what_moves_under_a_baked_lamp_gets_its_light_from_the_light_probes() {
+    let limits = WgpuLimits { max_storage_buffers_per_shader_stage: u32::MAX, ..default() };
+    let mut view = Drawing::with_limits_and((dark(), no_effects()), limits, |app| {
+        app.add_plugins(LightmapPlugin);
+    });
+    let grey = NosMaterial { base_color: Color::srgb(0.5, 0.5, 0.5), ..default() };
+    let floor = view.solid(Vec3::new(12.0, 0.2, 12.0), Vec3::new(0.0, -1.1, -4.0), grey.clone());
+    view.app.world_mut().entity_mut(floor).insert(StaticGeometry);
+    view.solid(Vec3::ONE, Vec3::new(0.0, -0.5, -4.0), grey);
+    // No bounce, so the box's front gets the lamp's own light alone.
+    let light = NosPointLight { color: Color::WHITE, intensity: 1.0, range: 6.0, mode: LightMobility::Baked, shine: 0.0, bounce: 0.0, ..default() };
+    let lamp = view.app.world_mut().spawn((light, Transform::from_xyz(0.0, 0.5, -2.0))).id();
+    let front = |view: &mut Drawing| {
+        view.draw();
+        color_at(&view.draw(), 0.5, 0.6).x
+    };
+
+    let live = front(&mut view);
+    assert!(live > 0.05, "lit in real time: {live}");
+    assert!(view.app.world().get::<PointLight>(lamp).is_some_and(|light| light.shadows_enabled));
+    view.app.world_mut().send_event(BakeLightmapsRequest);
+    let baked = front(&mut view);
+    assert_eq!(view.app.world().resource::<LevelLightmaps>().baked_lights(), 1);
+    assert!(view.app.world().get::<PointLight>(lamp).is_none(), "no real-time light, so no shadow map");
+    eprintln!("the box's front live {live}, from the light probes {baked}");
+    assert!(baked > live * 0.6 && baked < live * 1.4, "about as live, not twice: {baked} against {live}");
+
+    // Moved since: lit live again, not dark.
+    view.app.world_mut().get_mut::<Transform>(lamp).unwrap().translation.x = 0.3;
+    let moved = front(&mut view);
+    assert!(view.app.world().get::<PointLight>(lamp).is_some());
+    assert!(moved > live * 0.6, "{moved}");
+}
