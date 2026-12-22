@@ -5,6 +5,92 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-22: Session 166, lightmaps per object and per level (item 39 part 3a of 4)
+
+**Done**
+- Lightmap Resolution: Properties > Rendering > Lightmap Resolution (texels a metre for all of an object's parts,
+  0.25 to 256, 0 the project's; `LevelObjectData::lightmap_resolution`, `lightmap::LightmapResolution`) and Project
+  Settings > Rendering > Lightmap Resolution (`ProjectRendering::lightmap_texels_per_metre`, 16, copied into
+  `BakeSettings` as it changes); View Mode > Lightmap Texels (`DrawMode::LightmapTexels`, 9 in C++ too): each
+  lightmapped surface in a check of its texels, blue half or fewer of the project's, green as many, red twice or
+  more, grey what has none (no texture more: still 16 of 16)
+- Baked lights refusing in play: every `light.set_*` but `set_visible`, and `transform.set_of` (to another place),
+  `teleport`, `attach_to` give false on a Baked light, with a warning once a light and function until Stop
+  (`RefusedChanges`); `light.mobility` in Rust, the C API (`light_mobility`, `NOS_API_VERSION` 61, pinned) and
+  `actor.hpp` (`nos::LightMobility`)
+- "Lighting needs baking": a sign at the viewport's top left while editing lit per pixel, "N static parts and M
+  lights not as baked: Build > Bake Lighting" (`lightmap::UnbakedLighting`, `find_unbaked`): parts moved, added,
+  gone, made movable or another model; Baked and Both lights added, moved, gone or changed (colour, brightness,
+  reach, cone, tube, bounce, bulb, shadows, groups, mobility). The file at version 4 keeps each baked light's look
+  and the parts baked with no lightmap (a 3 is still read: its lights, and its parts baked without a lightmap,
+  counted unbaked until baked again, its lightmapped parts still matching); objects are
+  looked at again only as they change, lights every frame, matched by shape (the per-shape matching from 3b's list)
+- Lightmaps: a one-texel border round each object's square (`baker::BORDER`, its own edge light; `MOST_RESOLUTION`
+  1020 so four of the biggest still fit a page); Bake Bounds (`ObjectKind::BakeBounds`, Create > Lights > Bake
+  Bounds, Properties > Bake Bounds > Size, a yellow box in the viewport): the probe grid kept to the boxes' bounds
+  and bounce gathered only inside them; surfaces just past the probe grid take its edge's light, fading out over one probe spacing (the fog doesn't)
+- Assets: a level's `.lightmaps` deleted and duplicated with it and listed as the level's (as import settings are
+  an asset's; levels can't be renamed or moved in Assets)
+- The Apartment: "Bake Bounds: Flat" round the flat (10.6 x 3.4 x 10.6 m): on a copy, 18525 light probes in 13.1 s
+  before, 720 in 7.3 s after (83 objects, 999843 texels both)
+- The Apartment's NightPassing (C++): its comment says its light source is Dynamic or Both (the Apartment's is the
+  Dynamic Moonlight; the test's spot light was Baked and is now Both)
+- Mishap: the first screenshot run on the copy opened `test_level`'s own level (the copy's `.editor/last_level`
+  names it by a path from the repo) and wrote `test_level/assets/levels/Apartment.lightmaps`; deleted at once, nothing
+  else changed (`test_level/.editor` untouched); the copy's `last_level` pointed at the copy for the other runs
+- After review: a Baked or Both light with Flicker is baked and matched at its steady brightness
+  (`DemoFlicker::base_intensity`; flicker changes it every frame, also while editing, so the sign never went away);
+  the probe grid's edge light fades out over one probe spacing past it (with the flat's Bake Bounds, all the woods'
+  copies took the edge probes', pink on the grass by the walls in View Mode > Baked Lighting; in the lit picture
+  only 2/255 on average); a refusal's warning names the function called (`transform.set`, `transform.attach`);
+  `screen_set_draw_mode`'s comment in engine.h lists 9; texts corrected (own second UV maps are sized by Lightmap
+  Resolution too; Lightmap Texels full red from twice; `set_visible` on a Baked light changes nothing baked)
+- Decided myself: resolution in texels a metre, not Unreal's texels across (models have many parts; it also sizes a
+  model's own second UV map's square, from its area); the sign counts parts (a model's meshes, as Unreal counts components), and a part
+  moved counts once (the more of those not baked and those baked not found); Both lights' changes count too;
+  refusals only for Baked (not Both); fog not clamped to the probe grid's edge
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 628 passed and 1 ignored
+(new: a flickering Baked light baked and matched at its steady brightness; what changed since the bake counted (a part moved and back, added, gone, made movable; a Baked light's colour,
+brightness, reach, place; a Both light added; a Baked one gone; nothing per vertex, while playing or with nothing to
+bake); an object's resolution and Bake Bounds through the bake, the project's texels copied and kept to the most;
+both kept in the level; the border round each square; bounds keeping the probes and the bounce; the file's lamps
+and others; a Baked light refusing every setter and move, once each, named as called, a Both one not; Lightmap Texels' number; the
+project's resolution written only when set), cpp_parity 3 (pinned at 61), texture_layers 3 (still 16 of 16), every
+other engine file ok; editor 486 (new: the unbaked sign's words and place; a level's lightmaps deleted, duplicated and
+listed with it); the Apartment's classes 120 (new: C++ `light.mobility` and a Baked light refusing; the night's
+spot light now Both), editor_speed 2, game_library 11, every other file ok; no warnings
+
+**Checked by eye** (`target/s128/i39p3`, on a copy of the project)
+- `1_before_bounds_baked.png`: the Apartment baked per pixel without Bake Bounds ("13.1 s"), no sign
+- `2_bake_bounds_baked.png`: Bake Bounds: Flat selected, its yellow box round the flat, Properties > Bake Bounds > Size,
+  baked "in 7.3 s", no sign
+- `3_lightmap_texels_view.png`: playing, View Mode > Lightmap Texels: the living room green, its floor (set to 64 on
+  the copy) red with a finer check, moving things grey
+- `4_lighting_needs_baking.png`: the Counter moved 40 px: "Lighting needs baking 4 static parts not as baked: Build >
+  Bake Lighting" at the viewport's top left
+- `5_lightmap_resolution_row.png`: Properties > Rendering > Lightmap Resolution "64.0 texels/m" with its reset arrow
+- `6_project_lightmap_resolution.png`: Project Settings searched for "lightmap": Rendering > Lightmap Resolution
+- `8_baked_view_clamp.png` / `8_baked_view_fade.png`: View Mode > Baked Lighting per pixel, before and after the
+  fade: before, the woods dark with the edge probes' light and the grass by the front wall pink; after, the woods
+  without probe light (shown in their own colour, as anything without probes in that view)
+- `7_clamp_inside.png` / `9_fade_inside.png`: the game, the living room's window: the same both ways;
+  `11_clamp_vs_fade.png`: the editor lit per pixel, the woods the same both ways (2/255 on average)
+
+**Unverified**
+- By hand: dragging a Baked light in play and reading the warning in Messages (tested, not seen); a Bake Bounds turned
+  (its box is turned, the grid is its axis-aligned bounds); the border on a real seam up close
+- A material's change, an object's Lightmap Resolution or a Bake Bounds moved isn't counted as needing baking (3b)
+- From outside in the woods in the game: the player started there (`--start-at`) fell through the ground in most
+  runs (long first frames), so only one picture from outside (`7_clamp_outside.png`, before the fade)
+
+**Next**
+- Item 39 part 3b: a fixed sky's sun and moon baked, smaller files, denser probes near surfaces, lightmaps for copies,
+  materials, resolutions and Bake Bounds counted, the fog's baked-light setting and its edge light
+
+---
+
 ## 2026-12-22: Session 165, Baked lights off the graphics card (item 39 part 2b of 4)
 
 **Done**

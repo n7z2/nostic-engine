@@ -2305,7 +2305,7 @@ fn the_flashlight_switches_with_f_and_follows_the_view() {
 fn cpp_lights_are_added_set_and_read_back() {
     let mut app = test_app_with(60.0, GamePlugin);
     app.add_cpp_game(light_probe_test_classes);
-    let fields = [("other", "\"Box\""), ("lamp", "\"Bar\"")];
+    let fields = [("other", "\"Box\""), ("lamp", "\"Bar\""), ("baked", "\"Neon\"")];
     let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("LightProbe", &fields));
     let probe = spawn_object(app.world_mut(), &probe);
     let mut thing = solid(Shape::Cuboid { size: [0.2; 3] }, Transform::IDENTITY);
@@ -2331,10 +2331,19 @@ fn cpp_lights_are_added_set_and_read_back() {
         colour_from_warmth: false,
         groups: Default::default(),
     };
+    let neon = match bar.clone() {
+        ObjectKind::PointLight { mode: _, color, intensity, range, length, shadows, fog_glow, fades_evenly, fade_curve, shine, bounce, bulb_size, shadow_offset, shadow_offset_on_slopes, shadows_in_fog, warmth, colour_from_warmth, groups } => {
+            let mode = nos_engine::render::LightMobility::Baked;
+            ObjectKind::PointLight { mode, color, intensity, range, length, shadows, fog_glow, fades_evenly, fade_curve, shine, bounce, bulb_size, shadow_offset, shadow_offset_on_slopes, shadows_in_fog, warmth, colour_from_warmth, groups }
+        }
+        _ => unreachable!(),
+    };
+    let neon = spawn_object(app.world_mut(), &LevelObjectData::new("Neon", Transform::IDENTITY, neon));
     let bar = spawn_object(app.world_mut(), &LevelObjectData::new("Bar", Transform::IDENTITY, bar));
     run(&mut app, 0.1);
     let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
-    assert_eq!(tags, ["Added", "OneLight", "Settings", "Hidden", "NotALight", "Warmth", "Tube", "Looks", "Shadows", "Groups"]);
+    assert_eq!(tags, ["Added", "OneLight", "Settings", "Hidden", "NotALight", "Warmth", "Tube", "Looks", "Shadows", "Groups", "Baked"]);
+    assert_eq!(app.world().get::<NosPointLight>(neon).unwrap().intensity, 1.0, "a Baked light, as placed");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().length, 1.25, "the bar's tube, from C++");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().bulb_size, 0.5, "and how thick it is");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().groups, nos_engine::render::LightGroups::new(false, false, true), "and what it lights");
@@ -2649,7 +2658,8 @@ fn night(hours: Option<f32>, fields: &[(&str, &str)]) -> Vec<LevelObjectData> {
         intensity: 2.0,
         range: 30.0,
         angle: 18.0,
-        mode: LightMobility::Baked,
+        // Both: a Baked light can't be moved or changed while playing.
+        mode: LightMobility::Both,
         shadows: true,
         fog_glow: 1.0,
         fades_evenly: false,

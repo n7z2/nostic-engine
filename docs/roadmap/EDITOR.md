@@ -2118,3 +2118,7 @@ a game needs them:
 - [ ] Lightmaps (item 39 part 1): Build > Bake Lighting Only and Build > Bake Lightmaps as
       separate entries (one entry bakes what the lighting method needs now); a bake of the
       selected objects only; a Lighting Quality (Preview / Production) choice
+- [ ] Lightmaps (item 39 part 3): the "Lighting needs baking" sign's objects listed or
+      selected by a click; Lightmap Texels' colours explained over the viewport; a Bake
+      Bounds' box sized by dragging its faces (now its Size and the scale gizmo); Lightmap
+      Resolution for several parts of one model apart

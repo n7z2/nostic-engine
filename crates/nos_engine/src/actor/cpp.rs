@@ -50,7 +50,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 60;
+pub const NOS_API_VERSION: u32 = 61;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -974,6 +974,8 @@ pub struct NosApi {
     pub light_in_group: extern "C" fn(Ctx, u64, i32) -> bool,
     pub light_set_tube_length: extern "C" fn(Ctx, u64, f32) -> bool,
     pub light_tube_length: extern "C" fn(Ctx, u64) -> f32,
+    /// 0 Dynamic, 1 Baked, 2 Both.
+    pub light_mobility: extern "C" fn(Ctx, u64) -> u32,
     /// Hours; false if the level has no Sky.
     pub sky_set_time_of_day: extern "C" fn(Ctx, f32) -> bool,
     /// Hours; -1 without one.
@@ -1883,6 +1885,9 @@ extern "C" fn api_light_set_tube_length(ctx: Ctx, of: u64, metres: f32) -> bool 
 extern "C" fn api_light_tube_length(ctx: Ctx, of: u64) -> f32 {
     with(ctx, |ctx| entity(of).map_or(0.0, |e| ctx.light().tube_length(e)))
 }
+extern "C" fn api_light_mobility(ctx: Ctx, of: u64) -> u32 {
+    with(ctx, |ctx| entity(of).map_or(0, |e| ctx.light().mobility(e).index()))
+}
 
 // sky
 extern "C" fn api_sky_set_time_of_day(ctx: Ctx, hours: f32) -> bool {
@@ -2430,6 +2435,7 @@ static API: NosApi = NosApi {
     light_in_group: api_light_in_group,
     light_set_tube_length: api_light_set_tube_length,
     light_tube_length: api_light_tube_length,
+    light_mobility: api_light_mobility,
     sky_set_time_of_day: api_sky_set_time_of_day,
     sky_time_of_day: api_sky_time_of_day,
     sky_set_wind_strength: api_sky_set_wind_strength,

@@ -5,7 +5,10 @@
 //! built from these (rule 13). The level's Directional Light and Ambient Light
 //! are lights too: switched, made brighter or another colour the same way, and
 //! the Directional Light's shadows and fog glow (Unreal: the same
-//! `ULightComponent` setters on a directional or sky light). Guide:
+//! `ULightComponent` setters on a directional or sky light). A Baked light's
+//! light is in the lightmaps, so its setters (but switching it off) and moving it
+//! refuse while playing, with a warning, as Unreal's do on a Static light
+//! (`light.mobility` says which a light is). Guide:
 //! `docs/manual/ActorContext.md`, "light".
 
 use bevy::prelude::*;
@@ -14,7 +17,7 @@ use super::{group::LightGroup, StopSet};
 use crate::{
     demo::DemoFlicker,
     render::{
-        clamp_bounce, clamp_bulb_size, clamp_fade_curve, clamp_fog_glow, clamp_shadow_offset, clamp_shadow_offset_on_slopes, clamp_shine, clamp_warmth, LightGroups, LightHidden,
+        LightMobility, clamp_bounce, clamp_bulb_size, clamp_fade_curve, clamp_fog_glow, clamp_shadow_offset, clamp_shadow_offset_on_slopes, clamp_shine, clamp_warmth, LightGroups, LightHidden,
         NosPointLight, NosSpotLight, MOST_TUBE_LENGTH, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES,
     },
     level::{LevelObject, ObjectKind},
@@ -22,7 +25,37 @@ use crate::{
 };
 
 pub(super) fn build(app: &mut App) {
-    app.add_systems(OnExit(EngineMode::Playing), put_lights_back.in_set(StopSet::Cleanup));
+    app.init_resource::<RefusedChanges>()
+        .add_systems(OnExit(EngineMode::Playing), (put_lights_back, forget_refused).in_set(StopSet::Cleanup));
+}
+
+/// The Baked lights game code was told it can't change or move, and with what:
+/// each said once a play ([`refuses_change`]).
+#[derive(Resource, Default)]
+struct RefusedChanges(bevy::platform::collections::HashSet<(Entity, &'static str)>);
+
+fn forget_refused(mut refused: ResMut<RefusedChanges>) {
+    refused.0.clear();
+}
+
+/// Whether `of` is a Baked light, which game code can't change or move: its light
+/// is baked into the level (per vertex into its static objects' colours, per
+/// pixel into lightmaps and light probes), so a change would show nowhere. Says
+/// so once a play for each light and function `what` (as Unreal's Static
+/// lights' setters, and moving a Static component, do nothing but warn).
+pub(super) fn refuses_change(world: &mut World, of: Entity, what: &'static str) -> bool {
+    let baked = world.get::<NosPointLight>(of).is_some_and(|light| light.mode == LightMobility::Baked);
+    if !baked {
+        return false;
+    }
+    let name = world.get::<Name>(of).map_or_else(|| format!("{of}"), |name| name.as_str().to_owned());
+    if world.get_resource_or_insert_with(RefusedChanges::default).0.insert((of, what)) {
+        warn!(
+            "{what} on {name} does nothing: it's a Baked light, its light baked into the level. To change or move it \
+             while playing, make its Mobility Dynamic or Both (Properties > Light)"
+        );
+    }
+    true
 }
 
 /// A spot light game code added; taken away when play stops.
@@ -157,6 +190,9 @@ impl LightGroup<'_, '_> {
     /// what's baked into static objects stays). False if `of` isn't a light.
     /// Unreal: `ULightComponent::SetIntensity`, `USkyLightComponent::SetIntensity`.
     pub fn set_intensity(self, of: Entity, intensity: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_intensity") {
+            return false;
+        }
         let intensity = intensity.max(0.0);
         if change_world_light(self.ctx.ecs, of, |kind| match kind {
             ObjectKind::DirectionalLight(l) => l.intensity = intensity,
@@ -200,6 +236,9 @@ impl LightGroup<'_, '_> {
     /// Ambient Light's too. False if `of` isn't a light. Unreal:
     /// `ULightComponent::SetLightColor`.
     pub fn set_colour(self, of: Entity, colour: Color) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_colour") {
+            return false;
+        }
         let colour = colour.with_alpha(1.0);
         let srgb = colour.to_srgba();
         let srgb = [srgb.red, srgb.green, srgb.blue];
@@ -237,6 +276,9 @@ impl LightGroup<'_, '_> {
     /// How far it reaches, in metres (at least 0.01), until play stops. False
     /// if `of` isn't a light. Unreal: `ULocalLightComponent::SetAttenuationRadius`.
     pub fn set_range(self, of: Entity, metres: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_range") {
+            return false;
+        }
         let metres = metres.max(0.01);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.range = metres,
@@ -259,6 +301,9 @@ impl LightGroup<'_, '_> {
     /// added one, or a Spot Light placed in the level). Unreal:
     /// `USpotLightComponent::SetOuterConeAngle`.
     pub fn set_cone_angle(self, of: Entity, degrees: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_cone_angle") {
+            return false;
+        }
         // NaN counts as 0, as below 0 does.
         let degrees = if degrees.is_nan() { 0.0 } else { degrees.clamp(0.0, 89.0) };
         self.with(of, |light| match light {
@@ -294,6 +339,9 @@ impl LightGroup<'_, '_> {
     /// not an Ambient Light's, which has none. False if `of` isn't a light that
     /// can cast them. Unreal: `ULightComponent::SetCastShadows`.
     pub fn set_cast_shadows(self, of: Entity, on: bool) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_cast_shadows") {
+            return false;
+        }
         if let Some(sun) = self.sun(of) {
             return change_world_light(self.ctx.ecs, sun, |kind| {
                 if let ObjectKind::DirectionalLight(l) = kind {
@@ -330,6 +378,9 @@ impl LightGroup<'_, '_> {
     /// shining from somewhere (an Ambient Light isn't). Unreal:
     /// `ULightComponent::SetVolumetricScatteringIntensity`.
     pub fn set_fog_glow(self, of: Entity, share: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_fog_glow") {
+            return false;
+        }
         let share = clamp_fog_glow(share);
         if let Some(sun) = self.sun(of) {
             return change_world_light(self.ctx.ecs, sun, |kind| {
@@ -364,6 +415,9 @@ impl LightGroup<'_, '_> {
     /// every light fades so. False if `of` isn't a light. Unreal:
     /// `UPointLightComponent::SetUseInverseSquaredFalloff`, turned off.
     pub fn set_fades_evenly(self, of: Entity, on: bool) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_fades_evenly") {
+            return false;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.fades_evenly = on,
             AnyLight::Spot(mut l) => l.fades_evenly = on,
@@ -388,6 +442,9 @@ impl LightGroup<'_, '_> {
     /// in the walls as baked. False if `of` isn't a light. Unreal:
     /// `UPointLightComponent::SetLightFalloffExponent`.
     pub fn set_fade_curve(self, of: Entity, curve: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_fade_curve") {
+            return false;
+        }
         let curve = clamp_fade_curve(curve);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.fade_curve = curve,
@@ -410,6 +467,9 @@ impl LightGroup<'_, '_> {
     /// 0 for none, 1 as a real light's, at most 2 (NaN as 1), until play stops.
     /// False if `of` isn't a light. Unreal: `ULightComponent::SetSpecularScale`.
     pub fn set_shine(self, of: Entity, share: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_shine") {
+            return false;
+        }
         let share = clamp_shine(share);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.shine = share,
@@ -435,6 +495,9 @@ impl LightGroup<'_, '_> {
     /// `add_spot_light` has no bounce. Unreal:
     /// `ULightComponent::SetIndirectLightingIntensity`.
     pub fn set_bounce(self, of: Entity, share: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_bounce") {
+            return false;
+        }
         let share = clamp_bounce(share);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => {
@@ -463,6 +526,9 @@ impl LightGroup<'_, '_> {
     /// Soft edges take the graphics card longer. False if `of` isn't a light.
     /// Unreal: `UPointLightComponent::SetSourceRadius`, half of it.
     pub fn set_bulb_size(self, of: Entity, metres: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_bulb_size") {
+            return false;
+        }
         let metres = clamp_bulb_size(metres);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.bulb_size = metres,
@@ -486,6 +552,9 @@ impl LightGroup<'_, '_> {
     /// on lit surfaces, less where shadows don't touch what casts them. False if
     /// `of` isn't a light. Unreal: `ULightComponent::SetShadowBias`.
     pub fn set_shadow_offset(self, of: Entity, metres: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_shadow_offset") {
+            return false;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => {
                 let usual = if l.angle.is_some() { SPOT_SHADOW_OFFSET } else { SHADOW_OFFSET };
@@ -510,6 +579,9 @@ impl LightGroup<'_, '_> {
     /// shadow map, 0 to 10: against stripes where its light only grazes a surface.
     /// False if `of` isn't a light. Unreal: `ULightComponent::SetShadowSlopeBias`.
     pub fn set_shadow_offset_on_slopes(self, of: Entity, pixels: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_shadow_offset_on_slopes") {
+            return false;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => {
                 let usual = if l.angle.is_some() { SPOT_SHADOW_OFFSET_ON_SLOPES } else { SHADOW_OFFSET_ON_SLOPES };
@@ -535,6 +607,9 @@ impl LightGroup<'_, '_> {
     /// there goes through things, which saves time where nobody sees it. False if
     /// `of` isn't a light. Unreal: `ULightComponentBase::SetCastVolumetricShadow`.
     pub fn set_shadows_in_fog(self, of: Entity, on: bool) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_shadows_in_fog") {
+            return false;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.shadows_in_fog = on,
             AnyLight::Spot(mut l) => l.shadows_in_fog = on,
@@ -559,6 +634,9 @@ impl LightGroup<'_, '_> {
     /// walls as baked. False if `of` isn't a light. Unreal:
     /// `ULightComponent::SetTemperature`.
     pub fn set_warmth(self, of: Entity, kelvin: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_warmth") {
+            return false;
+        }
         let kelvin = clamp_warmth(kelvin);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.warmth = kelvin,
@@ -581,6 +659,9 @@ impl LightGroup<'_, '_> {
     /// colour alone, until play stops; both lighting methods. False if `of`
     /// isn't a light. Unreal: `ULightComponent::SetUseTemperature`.
     pub fn set_colour_from_warmth(self, of: Entity, on: bool) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_colour_from_warmth") {
+            return false;
+        }
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.colour_from_warmth = on,
             AnyLight::Spot(mut l) => l.colour_from_warmth = on,
@@ -607,6 +688,9 @@ impl LightGroup<'_, '_> {
     /// walls as baked. False if `of` isn't a light. Unreal:
     /// `ULightComponent::SetLightingChannels`.
     pub fn set_groups(self, of: Entity, one: bool, two: bool, three: bool) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_groups") {
+            return false;
+        }
         let groups = LightGroups::new(one, two, three);
         self.with(of, |light| match light {
             AnyLight::Point(mut l) => l.groups = groups,
@@ -632,6 +716,9 @@ impl LightGroup<'_, '_> {
     /// if `of` isn't a point light (a spot light has none). Unreal:
     /// `UPointLightComponent::SetSourceLength`.
     pub fn set_tube_length(self, of: Entity, metres: f32) -> bool {
+        if refuses_change(self.ctx.ecs, of, "light.set_tube_length") {
+            return false;
+        }
         let metres = if metres.is_nan() { 0.0 } else { metres.clamp(0.0, MOST_TUBE_LENGTH) };
         self.with(of, |light| match light {
             AnyLight::Point(mut l) if l.angle.is_none() => {
@@ -651,6 +738,16 @@ impl LightGroup<'_, '_> {
             AnyLight::Spot(_) => 0.0,
         })
         .unwrap_or(0.0)
+    }
+
+    /// Its Mobility (Properties > Light), which game code can't change: Baked
+    /// (only baked, so it can't be changed or moved while playing: its setters and
+    /// moving it do nothing but warn once), Both (baked, and live on what moves) or
+    /// Dynamic (live only). Dynamic for a spot light game code added, the level's
+    /// Directional and Ambient Light, and anything that isn't a light. Unreal:
+    /// `USceneComponent::Mobility` (`GetMobility`).
+    pub fn mobility(self, of: Entity) -> LightMobility {
+        self.ctx.ecs.get::<NosPointLight>(of).map_or(LightMobility::Dynamic, |light| light.mode)
     }
 }
 
@@ -786,6 +883,46 @@ mod tests {
         stop(&mut app);
         assert!(spot_query(&mut app).is_empty(), "taken away on Stop");
         assert!(app.world().get::<LightHidden>(torch).is_none());
+    }
+
+    #[test]
+    fn a_baked_light_refuses_to_change_or_move_and_says_so_once() {
+        let mut app = test_app(60.0);
+        let kind = |mode| ObjectKind::PointLight { color: [1.0; 3], intensity: 1.0, range: 5.0, mode, length: 0.0, shadows: true, fog_glow: 1.0, fades_evenly: false, fade_curve: crate::render::FADE_CURVE, shine: 1.0, bounce: 1.0, bulb_size: 0.0, shadow_offset: crate::render::SHADOW_OFFSET, shadow_offset_on_slopes: crate::render::SHADOW_OFFSET_ON_SLOPES, shadows_in_fog: true, warmth: WHITE_WARMTH, colour_from_warmth: false, groups: Default::default() };
+        let baked = spawn_object(app.world_mut(), &LevelObjectData::new("Baked Lamp", Transform::from_xyz(0.0, 2.0, 0.0), kind(LightMobility::Baked)));
+        let both = spawn_object(app.world_mut(), &LevelObjectData::new("Both Lamp", Transform::from_xyz(1.0, 2.0, 0.0), kind(LightMobility::Both)));
+        let crate_ = spawn_object(app.world_mut(), &LevelObjectData::new("Crate", Transform::IDENTITY, ObjectKind::Empty));
+        run(&mut app, 0.1);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: crate_ };
+        assert_eq!((ctx.light().mobility(baked), ctx.light().mobility(both), ctx.light().mobility(crate_)), (LightMobility::Baked, LightMobility::Both, LightMobility::Dynamic));
+        // Every setter: false, and the light as it was.
+        assert!(!ctx.light().set_intensity(baked, 5.0) && ctx.light().intensity(baked) == 1.0);
+        let colour = ctx.light().colour(baked);
+        assert!(!ctx.light().set_colour(baked, Color::srgb(1.0, 0.0, 0.0)) && ctx.light().colour(baked) == colour);
+        assert!(!ctx.light().set_range(baked, 1.0) && ctx.light().range(baked) == 5.0);
+        assert!(!ctx.light().set_cast_shadows(baked, false) && ctx.light().casts_shadows(baked));
+        assert!(!ctx.light().set_bounce(baked, 2.0) && !ctx.light().set_tube_length(baked, 1.0) && !ctx.light().set_groups(baked, false, true, false));
+        assert!(!ctx.light().set_fades_evenly(baked, true) && !ctx.light().set_warmth(baked, 2000.0) && !ctx.light().set_bulb_size(baked, 0.5));
+        // Switching it off still works (its baked light stays, as before).
+        assert!(ctx.light().set_visible(baked, false));
+        // It can't be moved, attached or teleported; put where it is, nothing changes.
+        let here = ctx.transform().get_of(baked).unwrap();
+        assert!(!ctx.transform().set_of(baked, here.with_translation(Vec3::new(3.0, 2.0, 0.0))));
+        assert!(ctx.transform().set_of(baked, here), "where it is: nothing to refuse");
+        assert!(!ctx.transform().teleport(baked, Transform::from_xyz(5.0, 0.0, 0.0), false));
+        assert!(!ctx.transform().attach_to(baked, crate_, "", Transform::IDENTITY, crate::actor::AttachRules::SNAP));
+        ctx.transform().attach(baked, crate_, Transform::IDENTITY);
+        assert_eq!(ctx.transform().get_of(baked), Some(here));
+        // A Both light can be changed (its baked light stays as baked).
+        assert!(ctx.light().set_intensity(both, 2.0) && ctx.light().intensity(both) == 2.0);
+        assert!(ctx.transform().set_of(both, Transform::from_xyz(1.0, 3.0, 0.0)));
+        // Said once a light and function, until play stops.
+        let refused = app.world().resource::<RefusedChanges>();
+        assert!(refused.0.contains(&(baked, "light.set_intensity")) && refused.0.contains(&(baked, "transform.set_of")));
+        assert!(refused.0.contains(&(baked, "transform.attach")), "named as called");
+        assert_eq!(refused.0.len(), 14);
+        stop(&mut app);
+        assert!(app.world().resource::<RefusedChanges>().0.is_empty());
     }
 
     #[test]

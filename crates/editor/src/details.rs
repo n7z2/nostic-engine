@@ -13,6 +13,7 @@ use nos_engine::{
     actor::{answered_by, display_name, set_part_transform, EventCall, EventInfo, FieldKind, FieldList, StopSet},
     anim::SkeletonBakeJob,
     level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, TransformData},
+    lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     look::{SwayProblem, TextureLayersProblem},
     prelude::*,
     project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
@@ -1071,6 +1072,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.camera(object);
     panel.post_process(object, entity, commands);
     panel.post_process_volume(object);
+    panel.bake_bounds(object);
     panel.placed_widget(object);
     panel.sky(object, commands);
     panel.clouds(object);
@@ -1687,6 +1689,20 @@ impl Panel<'_, '_> {
         });
     }
 
+    /// A Bake Bounds' box (Unreal: a Lightmass Importance Volume's brush).
+    fn bake_bounds(&mut self, object: &mut LevelObjectData) {
+        let ObjectKind::BakeBounds(bounds) = &mut object.kind else { return };
+        let normal = BakeBounds::default();
+        self.section("Bake Bounds", "bake bounds lightmap light probes bounce size box", |ui, _| {
+            grid(ui, "bake_bounds", |ui| {
+                let hint = "The box, turned and moved with it: put it round where play is. Lit per pixel, the next Bake Lighting \
+                    fills it with light probes and gathers bounced light only in it (outside, lightmaps get their direct light \
+                    alone), which makes the bake quicker. A level without one bakes everywhere";
+                field(ui, "Size", hint, &mut bounds.size, &normal.size, |ui, v| xyz(ui, v, 0.05, 0.1..=10_000.0, " m"));
+            });
+        });
+    }
+
     /// Unreal's Post Process Volume Settings, its Exposure, Film, Bloom and
     /// Ambient Occlusion (here Picture), then its Brush Settings (here the box's size).
     fn post_process_volume(&mut self, object: &mut LevelObjectData) {
@@ -2163,7 +2179,7 @@ impl Panel<'_, '_> {
 
     fn rendering(&mut self, object: &mut LevelObjectData) {
         let solid = has_surface(&object.kind);
-        self.section("Rendering", "blob shadow hidden in game visible blocks light cast shadow light groups lighting channels hide beyond draw distance cull far", |ui, _| {
+        self.section("Rendering", "blob shadow hidden in game visible blocks light cast shadow light groups lighting channels hide beyond draw distance cull far lightmap resolution texels density", |ui, _| {
             // Static is Transform's Mobility, as in Unreal.
             grid(ui, "rendering", |ui| {
                 if solid {
@@ -2208,6 +2224,17 @@ impl Panel<'_, '_> {
                         always drawn. Many copies of a mesh in a model have distances of their own";
                     field(ui, "Hide beyond", hint, &mut beyond, &0.0, |ui, v| drop(ui.add(number(ui, v, 0.2, 0.0..=10_000.0, " m"))));
                     object.hide_beyond = (beyond > 0.0).then_some(beyond);
+                }
+                if solid {
+                    let mut texels = object.lightmap_resolution.unwrap_or(0.0);
+                    let hint = "Lit per pixel: how many texels a metre its lightmaps get as lighting is baked, for all its parts \
+                        (Static objects only; Build > Bake Lighting). More: sharper baked shadows on it, a longer bake and more \
+                        memory. 0: the project's (Project Settings > Rendering > Lightmap Resolution). View Mode > Lightmap \
+                        Texels shows them";
+                    field(ui, "Lightmap Resolution", hint, &mut texels, &0.0, |ui, v| {
+                        drop(ui.add(number(ui, v, 0.25, 0.0..=LIGHTMAP_TEXELS.1, " texels/m")));
+                    });
+                    object.lightmap_resolution = (texels > 0.0).then(|| clamp_lightmap_texels(texels));
                 }
                 let hint = "Only shows while editing. Still solid: an invisible wall";
                 field(ui, "Hidden in game", hint, &mut object.hidden_in_game, &false, |ui, v| drop(ui.checkbox(v, "")));
@@ -2407,7 +2434,7 @@ pub(crate) fn copy_changes_to(to: &mut LevelObjectData, before: &LevelObjectData
     copy_changes!(to, before, after, flicker hidden_in_game);
     copy_volume_changes(&mut to.volume, &before.volume, &after.volume);
     if has_surface(&to.kind) {
-        copy_changes!(to, before, after, static_geometry blob_shadow hide_beyond light_groups);
+        copy_changes!(to, before, after, static_geometry blob_shadow hide_beyond lightmap_resolution light_groups);
         // On or off, kept as set only where it isn't the other's kind's own.
         if before.casts_shadow() != after.casts_shadow() {
             let on = after.casts_shadow();
@@ -2583,6 +2610,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
             copy!(v v0 v1, c c0 c1)
         }
         (Camera(to), Camera(before), Camera(after)) => copy_changes!(to, before, after, fov width far effects),
+        (BakeBounds(to), BakeBounds(before), BakeBounds(after)) => copy_changes!(to, before, after, size),
         (PostProcessVolume(to), PostProcessVolume(before), PostProcessVolume(after)) => {
             copy_changes!(to, before, after, size priority blend_radius blend_weight enabled unbound effects);
             let (to, before, after) = (&mut to.picture, &before.picture, &after.picture);

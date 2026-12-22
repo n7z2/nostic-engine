@@ -301,6 +301,11 @@ pub struct ProjectKeyBinding {
 /// A [`ProjectKeyBinding::value`] of a key that's simply pressed.
 pub const PLAIN_PRESS: [f32; 3] = [1.0, 0.0, 0.0];
 
+/// Whether it's the project's own default texels a metre ([`ProjectRendering`]).
+fn is_default_lightmap_texels(texels: &f32) -> bool {
+    *texels == crate::bake::BakeSettings::default().lightmap_texels_per_metre
+}
+
 fn is_plain_press(value: &[f32; 3]) -> bool {
     *value == PLAIN_PRESS
 }
@@ -434,6 +439,14 @@ pub struct ProjectRendering {
     /// with (game code: `settings.set_volumetric_fog_quality`). Unreal:
     /// `r.VolumetricFog`, `r.VolumetricFog.GridPixelSize`, `GridSizeZ`.
     pub volumetric_fog_quality: EffectQuality,
+    /// Lit per pixel, how many texels a metre an object's lightmap gets when
+    /// lighting is baked, unless the object has its own (Properties > Rendering >
+    /// Lightmap Resolution; [`crate::lightmap::LightmapResolution`]). More is
+    /// sharper baked shadows, a longer bake and more memory. Unreal has a
+    /// resolution per Static Mesh instead (Light Map Resolution, 64 by default).
+    /// Written only when not the default, so projects saved before keep their file.
+    #[serde(skip_serializing_if = "is_default_lightmap_texels")]
+    pub lightmap_texels_per_metre: f32,
     /// The 3D picture's size as a share of the screen's, 0.1 to 1 (Unreal: Manual
     /// Screen Percentage, `r.ScreenPercentage`, divided by 100). 1, the default,
     /// draws at the screen's own size; less gives the PS2's big pixels, sharp
@@ -467,6 +480,7 @@ impl Default for ProjectRendering {
             bloom_quality: EffectQuality::Medium,
             ambient_occlusion_quality: EffectQuality::Medium,
             volumetric_fog_quality: EffectQuality::Medium,
+            lightmap_texels_per_metre: crate::bake::BakeSettings::default().lightmap_texels_per_metre,
             render_scale: 1.0,
             force_nearest_textures: true,
             mipmaps: true,
@@ -616,6 +630,17 @@ mod tests {
         assert!(hands.on_at_start && hands.priority == 0, "on at start, priority 0");
         assert_eq!(hands.bindings, [ProjectKeyBinding::new("Use", "E", PLAIN_PRESS)]);
         assert!(ProjectSettings::default().input.contexts.is_empty(), "no keys of its own");
+    }
+
+    #[test]
+    fn the_lightmap_resolution_is_written_only_when_set() {
+        let mut rendering = ProjectRendering::default();
+        assert_eq!(rendering.lightmap_texels_per_metre, 16.0);
+        assert!(!ron::to_string(&rendering).unwrap().contains("lightmap"), "projects saved before keep their file");
+        rendering.lightmap_texels_per_metre = 32.0;
+        let text = ron::to_string(&rendering).unwrap();
+        assert!(text.contains("lightmap_texels_per_metre:32.0"), "{text}");
+        assert_eq!(ron::from_str::<ProjectRendering>(&text).unwrap(), rendering);
     }
 
     #[test]

@@ -115,7 +115,9 @@ pub struct BakeSettings {
     pub light_radius: f32,
     /// Lightmaps' texels to a metre of what they're on, where the engine lays
     /// out a model's lightmap UVs; fewer on an object that would need more than
-    /// [`crate::lightmap::MOST_RESOLUTION`] across ([`crate::lightmap`]).
+    /// [`crate::lightmap::MOST_RESOLUTION`] across ([`crate::lightmap`]). The
+    /// project's Lightmap Resolution, copied in as it changes; an object's own
+    /// ([`crate::lightmap::LightmapResolution`]) takes its place.
     pub lightmap_texels_per_metre: f32,
     /// Metres between the light probes baked with lightmaps, which light what
     /// moves per pixel; further apart in a level that would need too many
@@ -751,13 +753,17 @@ pub(crate) struct SurfaceInput {
     /// Whether light shows on it: its material isn't unlit, nor lit by a light
     /// of its own (a lightmap only for those).
     pub(crate) lit: bool,
+    /// Its lightmap's texels a metre where its object has its own
+    /// ([`crate::lightmap::LightmapResolution`]); `None` for the bake's. Filled in by
+    /// the lightmap bake.
+    pub(crate) lightmap_texels: Option<f32>,
 }
 
 #[cfg(test)]
 impl SurfaceInput {
     /// A white surface in group 1 that stops light and shows it.
     pub(crate) fn for_test(entity: Entity, mesh: Arc<Mesh>, affine: Affine3A) -> Self {
-        Self { entity, shown: AssetId::default(), mesh, affine, blocks: true, groups: default(), colors: vec![Vec3::ONE], lit: true }
+        Self { entity, shown: AssetId::default(), mesh, affine, blocks: true, groups: default(), colors: vec![Vec3::ONE], lit: true, lightmap_texels: None }
     }
 }
 
@@ -814,7 +820,7 @@ impl StaticScene<'_, '_> {
                 let lit = material.is_none_or(|m| !m.unlit && m.own_light.is_none());
                 let blocks = casts_shadow(entity, switched_off, parents);
                 let groups = self.groups.of(entity);
-                Some(SurfaceInput { entity, shown: handle.id(), mesh, affine: transform.affine(), blocks, groups, colors, lit })
+                Some(SurfaceInput { entity, shown: handle.id(), mesh, affine: transform.affine(), blocks, groups, colors, lit, lightmap_texels: None })
             })
             .collect();
         (surfaces, shading)

@@ -80,6 +80,9 @@ pub(crate) struct PixelLamp {
     /// Which light it is, if its own light goes into the light probes too: a
     /// Baked light in group 1 only ([`LightKey::of`]).
     pub(crate) key: Option<LightKey>,
+    /// Which light it is, whatever it is ([`LightKey::at`]), and how its light
+    /// looks ([`LightKey::look_of`]): to know it changed since.
+    pub(crate) id: (LightKey, u64),
 }
 
 /// A Baked light whose own light the light probes hold, so that lit per pixel it
@@ -107,6 +110,16 @@ impl LightKey {
         Self { at: bits_of(affine), shape: hash_of([cone, u64::from(light.length.to_bits())].into_iter()) }
     }
 
+    /// What the light a bake takes of `light` looks like, but where it is and
+    /// its shape: its colour (with its Warmth's), brightness, reach, Fades
+    /// evenly and its curve, Bounce, Bulb size, Shadows, Light groups and
+    /// Mobility. Another number: it was changed since it was baked.
+    pub(crate) fn look_of(light: &NosPointLight) -> u64 {
+        let colour = linear_rgb(light.shining_colour()).to_array().map(|c| u64::from(c.to_bits()));
+        let numbers = [light.intensity, light.range, light.fade_curve, light.bounce, light.bulb_size].map(|v| u64::from(v.to_bits()));
+        let switches = [u64::from(light.fades_evenly), u64::from(light.shadows), u64::from(light.groups.other_than_usual()), light.mode as u64];
+        hash_of(colour.into_iter().chain(numbers).chain(switches))
+    }
 }
 
 impl PixelLamp {
@@ -139,6 +152,7 @@ impl PixelLamp {
             radius: (crate::render::clamp_bulb_size(light.bulb_size) / 2.0).max(settings.light_radius),
             groups: light.groups,
             key: LightKey::of(light, at),
+            id: (LightKey::at(light, &at.affine()), LightKey::look_of(light)),
         })
     }
 
@@ -213,12 +227,17 @@ pub(crate) struct LightmapInput {
     pub shading: Shading,
     pub lamps: Vec<PixelLamp>,
     pub settings: BakeSettings,
+    /// The level's Bake Bounds, each from a box 1 across around the middle to
+    /// where it is ([`BakeBounds`](super::BakeBounds)): the light probes fill
+    /// them and the bounce is gathered only in them. None: everywhere.
+    pub bounds: Vec<Affine3A>,
 }
 
 impl LightmapInput {
     /// The same level, the same order, the same light ([`crate::bake`]'s reasons).
     fn put_in_order(&mut self) {
-        self.surfaces.sort_by_cached_key(|s| (bits_of(&s.affine), shape_of(&s.mesh), s.blocks, s.lit, s.groups));
+        self.surfaces.sort_by_cached_key(|s| (bits_of(&s.affine), shape_of(&s.mesh), s.blocks, s.lit, s.groups, s.lightmap_texels.map(f32::to_bits)));
+        self.bounds.sort_by_cached_key(bits_of);
         let mut first: bevy::platform::collections::HashMap<Entity, [u32; 12]> = default();
         for (copy, _, affine) in &self.shading {
             let at = bits_of(affine);
@@ -256,6 +275,11 @@ pub(crate) struct LightmapOutput {
     pub probes: Option<ProbeGrid>,
     /// The lights whose own light the probes hold ([`LightKey`]), in order.
     pub lights: Vec<LightKey>,
+    /// Every light baked, and how its light looked ([`PixelLamp::id`]), in order.
+    pub lamps: Vec<(LightKey, u64)>,
+    /// The static objects taken that got no lightmap (unlit ones, those it
+    /// couldn't lay out), in order: with those in `placed`, what was baked.
+    pub others: Vec<SurfaceKey>,
     /// Of every page's texels, where each object is, the probes and those lights:
     /// the same light, the same number.
     pub fingerprint: u64,
@@ -320,7 +344,7 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
     let mut not_own = 0;
     for surface in input.surfaces.iter().filter(|s| s.lit) {
         let scale = surface.affine.to_scale_rotation_translation().0;
-        match unwrap(&surface.mesh, scale, settings.lightmap_texels_per_metre) {
+        match unwrap(&surface.mesh, scale, surface.lightmap_texels.unwrap_or(settings.lightmap_texels_per_metre)) {
             Some(made) => {
                 not_own += usize::from(!made.own() && surface.mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
                 unwrapped.push((surface, made));
@@ -337,7 +361,7 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
              lightmap's: the engine made theirs"
         );
     }
-    let grid = probe_grid(&input.surfaces, settings);
+    let grid = probe_grid(&input.surfaces, &input.bounds, settings);
     let texels: usize = unwrapped.iter().map(|(_, u)| (u.resolution * u.resolution) as usize).sum();
     // Objects without a lightmap give back light from their corners.
     let lightmapped: Vec<bool> = input.surfaces.iter().map(|s| unwrapped.iter().any(|(u, _)| std::ptr::eq(*u, s))).collect();
@@ -375,9 +399,11 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
 
     // Then the light bounced to each texel, and to each probe.
     let around = Around::new(settings);
+    let into_bounds: Vec<Affine3A> = input.bounds.iter().map(Affine3A::inverse).collect();
+    let inside = |at: Vec3| into_bounds.is_empty() || into_bounds.iter().any(|into| in_box(into, at));
     let mut baked = Vec::new();
     for ((surface, unwrapped), direct) in unwrapped.iter().zip(&direct) {
-        baked.push(surface_light(surface, unwrapped, direct, &given, &around, settings, progress)?);
+        baked.push(surface_light(surface, unwrapped, direct, &given, &around, &inside, settings, progress)?);
     }
     // Baked lights' own light too, where what moves takes it from the probes.
     let in_probes: Vec<&PixelLamp> = input.lamps.iter().filter(|lamp| lamp.key.is_some()).collect();
@@ -390,7 +416,22 @@ pub(crate) fn bake_lightmaps(mut input: LightmapInput, progress: &BakeProgress) 
     };
     // Without probes their light is nowhere but on the lightmaps: they stay live.
     let lights = if probes.is_some() { in_probes.iter().filter_map(|lamp| lamp.key).collect() } else { Vec::new() };
-    Some(packed(baked, probes, lights))
+    let mut output = packed(baked, probes, lights);
+    output.lamps = input.lamps.iter().map(|lamp| lamp.id).collect();
+    output.lamps.sort_unstable();
+    output.others = input.surfaces.iter().zip(&lightmapped).filter(|(_, l)| !**l).map(|(s, _)| SurfaceKey::of(&s.mesh, &s.affine)).collect();
+    output.others.sort_unstable();
+    let more = output.lamps.iter().flat_map(|(key, look)| key.at.into_iter().map(u64::from).chain([key.shape, *look]));
+    let more: Vec<u64> = more.chain(output.others.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape]))).collect();
+    output.fingerprint = hash_of([output.fingerprint].into_iter().chain(more));
+    Some(output)
+}
+
+/// Whether `at` is in a Bake Bounds: `into` takes it from the world into the
+/// box 1 across around the middle the Bake Bounds is made from.
+pub(crate) fn in_box(into: &Affine3A, at: Vec3) -> bool {
+    let local = into.transform_point3(at);
+    local.is_finite() && local.abs().max_element() <= 0.5
 }
 
 /// What reaches one object's texels straight from the lamps ([`lamps_light`]),
@@ -556,12 +597,14 @@ impl Around {
 
 /// The light of one object's texels, straight from the lamps and bounced, its
 /// empty ones filled from beside them.
+#[allow(clippy::too_many_arguments)]
 fn surface_light(
     surface: &SurfaceInput,
     unwrapped: &Unwrapped,
     direct: &DirectLight,
     given: &GivenBack,
     around: &Around,
+    inside: &(dyn Fn(Vec3) -> bool + Sync),
     settings: &BakeSettings,
     progress: &BakeProgress,
 ) -> Option<BakedSurface> {
@@ -569,7 +612,9 @@ fn surface_light(
     progress.done.fetch_add(side * side - direct.shown.len(), std::sync::atomic::Ordering::Relaxed);
     let occlusion = Some((settings.ao_distance, settings.ao_strength));
     let points: Vec<(Vec3, Vec3)> = direct.shown.iter().map(|(_, p)| *p).collect();
-    let bounced = per_vertex(&points, |origin, normal| around.bounced(origin, normal, given, occlusion), progress)?;
+    // Gathered only within the Bake Bounds (Unreal: outside its Lightmass
+    // Importance Volume, only a little bounce): outside them, their direct light.
+    let bounced = per_vertex(&points, |origin, normal| if inside(origin) { around.bounced(origin, normal, given, occlusion) } else { Vec3::ZERO }, progress)?;
     let mut light = vec![None; side * side];
     for (((i, _), (lit, _)), bounced) in direct.shown.iter().zip(&direct.light).zip(bounced) {
         light[*i] = Some(*lit + bounced);
@@ -584,16 +629,33 @@ fn surface_light(
     })
 }
 
-/// The grid of light probes over `surfaces` (none without any), as close as
+/// The grid of light probes over `surfaces` (none without any), only where
+/// they're in the Bake Bounds `bounds` if there are any (Unreal: the Volumetric
+/// Lightmap fills the Lightmass Importance Volumes), as close as
 /// [`BakeSettings::light_probe_spacing`] says, further apart where that would
 /// make more than [`MOST_PROBES`]. It reaches half a spacing past them all round.
-fn probe_grid(surfaces: &[SurfaceInput], settings: &BakeSettings) -> Option<ProbeGrid> {
+fn probe_grid(surfaces: &[SurfaceInput], bounds: &[Affine3A], settings: &BakeSettings) -> Option<ProbeGrid> {
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
     for surface in surfaces {
         let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(positions)) = surface.mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { continue };
         for p in positions {
             let at = surface.affine.transform_point3(Vec3::from(*p));
             (low, high) = (low.min(at), high.max(at));
+        }
+    }
+    if !bounds.is_empty() {
+        // The box all the Bake Bounds fill, as far as there's anything static.
+        let (mut b_low, mut b_high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        for bounds in bounds {
+            for corner in 0..8u8 {
+                let local = Vec3::new(f32::from(corner & 1), f32::from(corner >> 1 & 1), f32::from(corner >> 2 & 1)) - 0.5;
+                let at = bounds.transform_point3(local);
+                (b_low, b_high) = (b_low.min(at), b_high.max(at));
+            }
+        }
+        (low, high) = (low.max(b_low), high.min(b_high));
+        if low.cmpgt(high).any() {
+            return None;
         }
     }
     if !low.is_finite() || !high.is_finite() {
@@ -791,21 +853,28 @@ fn filled_in(mut light: Vec<Option<Vec3>>, side: usize, passes: usize) -> Vec<Ve
     light.into_iter().map(Option::unwrap_or_default).collect()
 }
 
-/// The objects' squares on pages, the biggest first, as few pages as they fit on.
+/// Texels round each object's square on a page, its edge's light carried out
+/// into them: a linear sample at its edge reads its own light, never a
+/// neighbour's.
+pub(crate) const BORDER: u32 = 1;
+
+/// The objects' squares on pages, the biggest first, as few pages as they fit
+/// on, each with its [`BORDER`].
 fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: Vec<LightKey>) -> LightmapOutput {
     lights.sort_unstable();
     lights.dedup();
     baked.sort_by_key(|s| (std::cmp::Reverse(s.resolution), s.key));
-    let area: u64 = baked.iter().map(|s| u64::from(s.resolution).pow(2)).sum();
-    let biggest = baked.first().map_or(0, |s| s.resolution);
+    let cell = |s: &BakedSurface| s.resolution + 2 * BORDER;
+    let area: u64 = baked.iter().map(|s| u64::from(cell(s)).pow(2)).sum();
+    let biggest = baked.first().map_or(0, cell);
     let side = ((area as f64 * 1.1).sqrt().ceil() as u32).max(biggest).next_power_of_two().clamp(LEAST_PAGE, MOST_PAGE);
     let mut pages: Vec<Vec<usize>> = Vec::new();
     let mut placed = Vec::with_capacity(baked.len());
     for (i, surface) in baked.iter().enumerate() {
-        let size = UVec2::splat(surface.resolution);
+        let size = UVec2::splat(cell(surface));
         // On the last page if it fits, else on a new one.
-        let fits = |members: &Vec<usize>| in_rows(members.iter().map(|m| UVec2::splat(baked[*m].resolution)).chain([size]), side);
-        let corner = match pages.last_mut() {
+        let fits = |members: &Vec<usize>| in_rows(members.iter().map(|m| UVec2::splat(cell(&baked[*m]))).chain([size]), side);
+        let corner = UVec2::splat(BORDER) + match pages.last_mut() {
             Some(last) if fits(last).is_some() => {
                 let corner = *fits(last).expect("fits").last().expect("one");
                 last.push(i);
@@ -822,11 +891,13 @@ fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: V
     let mut pages: Vec<Page> = pages.iter().map(|_| Page { side, texels: vec![0; (side * side) as usize] }).collect();
     for (surface, (_, at)) in baked.iter().zip(&placed) {
         let page = &mut pages[at.page as usize];
-        let r = surface.resolution as usize;
-        for y in 0..r {
-            for x in 0..r {
-                let to = (at.corner.y as usize + y) * side as usize + at.corner.x as usize + x;
-                page.texels[to] = rgb9e5(surface.light[y * r + x]);
+        let (r, b) = (surface.resolution as i64, i64::from(BORDER));
+        // Its border too, each the nearest texel of its square.
+        for y in -b..r + b {
+            for x in -b..r + b {
+                let to = (at.corner.y as i64 + y) as usize * side as usize + (at.corner.x as i64 + x) as usize;
+                let from = y.clamp(0, r - 1) as usize * r as usize + x.clamp(0, r - 1) as usize;
+                page.texels[to] = rgb9e5(surface.light[from]);
             }
         }
     }
@@ -839,7 +910,7 @@ fn packed(mut baked: Vec<BakedSurface>, probes: Option<ProbeGrid>, mut lights: V
     });
     let light_bits = lights.iter().flat_map(|key| key.at.into_iter().map(u64::from).chain([key.shape]));
     let fingerprint = hash_of(pages.iter().flat_map(|p| p.texels.iter().map(|t| u64::from(*t))).chain(places.collect::<Vec<_>>()).chain(probe_bits).chain(light_bits));
-    LightmapOutput { pages, placed, texels, probes, lights, fingerprint }
+    LightmapOutput { pages, placed, texels, probes, lights, lamps: Vec::new(), others: Vec::new(), fingerprint }
 }
 
 /// The most light a texel can keep (Rgb9e5's).
@@ -927,7 +998,7 @@ mod tests {
         }
         let light = NosPointLight { color: Color::WHITE, intensity: 1.0, range: 6.0, mode: LightMobility::Baked, ..default() };
         let lamps = vec![PixelLamp::new(&light, &GlobalTransform::from_xyz(0.0, 2.0, 0.0), &settings).unwrap()];
-        LightmapInput { surfaces, shading: Vec::new(), lamps, settings }
+        LightmapInput { surfaces, shading: Vec::new(), lamps, settings, bounds: Vec::new() }
     }
 
     /// The floor's light under the lamp and 1.8 m out, from its lightmap.
@@ -940,7 +1011,7 @@ mod tests {
         let floor = &input.surfaces[which];
         let key = SurfaceKey::of(&floor.mesh, &floor.affine);
         let (_, placed) = output.placed.iter().find(|(k, _)| *k == key).unwrap();
-        let unwrapped = unwrap(&floor.mesh, Vec3::ONE, placed.texels_per_metre).unwrap();
+        let unwrapped = unwrap(&floor.mesh, floor.affine.to_scale_rotation_translation().0, placed.texels_per_metre).unwrap();
         let texels = texels_of(&floor.mesh, &unwrapped, &floor.affine);
         let r = placed.resolution as usize;
         let nearest = (0..texels.len()).filter(|i| texels[*i].is_some()).min_by(|a, b| {
@@ -1094,7 +1165,7 @@ mod tests {
         let mut input = floor_and_lamp(false);
         input.surfaces[0].affine = Affine3A::from_scale(Vec3::new(100.0, 1.0, 100.0));
         input.surfaces.push(SurfaceInput::for_test(Entity::from_raw(9), Arc::new(Cuboid::from_size(Vec3::ONE).mesh().build()), Affine3A::from_translation(Vec3::Y * 30.0)));
-        let grid = probe_grid(&input.surfaces, &input.settings).unwrap();
+        let grid = probe_grid(&input.surfaces, &[], &input.settings).unwrap();
         assert!(grid.count.element_product() <= MOST_PROBES && grid.spacing > 1.0, "{} at {}", grid.count, grid.spacing);
         assert!(grid.size().cmpge(Vec3::new(400.0, 30.5, 400.0)).all(), "covers it: {}", grid.size());
     }
@@ -1143,8 +1214,105 @@ mod tests {
         assert_eq!(output.pages.len(), 1);
         assert_eq!(output.pages[0].side, 256);
         let corners: Vec<UVec2> = output.placed.iter().map(|(_, p)| p.corner).collect();
-        assert_eq!(corners, [UVec2::ZERO, UVec2::new(128, 0), UVec2::new(192, 0)], "the biggest first");
-        let many = packed((0..6).map(|i| surface(1024, i)).collect(), None, Vec::new());
-        assert_eq!((many.pages.len(), many.pages[0].side), (2, MOST_PAGE));
+        // Each with a texel's border round it.
+        assert_eq!(corners, [UVec2::ONE, UVec2::new(131, 1), UVec2::new(1, 131)], "the biggest first");
+        let many = packed((0..6).map(|i| surface(super::super::MOST_RESOLUTION, i)).collect(), None, Vec::new());
+        assert_eq!((many.pages.len(), many.pages[0].side), (2, MOST_PAGE), "four of the biggest on a page");
+    }
+
+    #[test]
+    fn each_square_has_a_border_of_its_own_edges_light() {
+        // Two squares side by side, one dark and one bright: what's just past an
+        // edge is that square's own light, so a linear sample there never takes
+        // the other's.
+        let surface = |shape: u64, light: f32| BakedSurface {
+            key: SurfaceKey { at: [0; 12], shape },
+            resolution: 8,
+            texels_per_metre: 8.0,
+            light: (0..64).map(|i| Vec3::splat(light + (i % 8) as f32 * 0.01)).collect(),
+            shown: 64,
+        };
+        let output = packed(vec![surface(1, 0.1), surface(2, 4.0)], None, Vec::new());
+        let page = &output.pages[0];
+        let texel = |x: u32, y: u32| from_rgb9e5(page.texels[(y * page.side + x) as usize]);
+        for (key, at) in &output.placed {
+            let inside = |dx: u32, dy: u32| texel(at.corner.x + dx, at.corner.y + dy);
+            let base = if key.shape == 1 { 0.1 } else { 4.0 };
+            // Left of the square: its first column; right: its last.
+            assert!((texel(at.corner.x - 1, at.corner.y + 3) - inside(0, 3)).abs().max_element() < base * 0.01);
+            assert!((texel(at.corner.x + 8, at.corner.y + 3) - inside(7, 3)).abs().max_element() < base * 0.01);
+            assert!((texel(at.corner.x + 8, at.corner.y + 8) - inside(7, 7)).abs().max_element() < base * 0.01, "a corner's too");
+            assert!((texel(at.corner.x + 3, at.corner.y - 1) - inside(3, 0)).abs().max_element() < base * 0.01);
+        }
+        let (a, b) = (output.placed[0].1.corner, output.placed[1].1.corner);
+        assert!(a.x.abs_diff(b.x) >= 8 + 2 * BORDER || a.y.abs_diff(b.y) >= 8 + 2 * BORDER, "{a} {b}: apart by both borders");
+    }
+
+    #[test]
+    fn bake_bounds_keep_the_probes_and_the_bounce_to_them() {
+        // A floor 40 m across with the lamp's board in its middle; Bake Bounds 6 m
+        // across around the board.
+        let wide = |bounds: Vec<Affine3A>| {
+            let mut input = floor_and_lamp(true);
+            input.surfaces[0].affine = Affine3A::from_scale(Vec3::new(10.0, 1.0, 10.0));
+            input.settings.lightmap_texels_per_metre = 2.0;
+            input.bounds = bounds;
+            input
+        };
+        let everywhere = bake_lightmaps(wide(Vec::new()), &BakeProgress::new(0)).unwrap();
+        let around = Affine3A::from_scale_rotation_translation(Vec3::new(6.0, 4.0, 6.0), Quat::IDENTITY, Vec3::new(0.0, 1.0, 0.0));
+        let kept = bake_lightmaps(wide(vec![around]), &BakeProgress::new(0)).unwrap();
+        let (all, few) = (everywhere.probes.as_ref().unwrap(), kept.probes.as_ref().unwrap());
+        assert!(all.size().x >= 40.0 && few.size().x <= 7.0 && few.size().x >= 6.0, "{} against {}", all.size(), few.size());
+        assert!(few.light.len() * 10 < all.light.len(), "{} against {}", few.light.len(), all.light.len());
+        // The board's underside is in them: its bounce as before.
+        let input = wide(Vec::new());
+        let under = |output: &LightmapOutput| light_of(output, &input, 1, Vec3::new(0.0, 0.95, 0.0));
+        assert!((under(&kept) - under(&everywhere)).abs().max_element() <= under(&everywhere).x * 0.05);
+        // Out of them, only its direct light: none bounces to it.
+        let elsewhere = Affine3A::from_scale_rotation_translation(Vec3::splat(4.0), Quat::IDENTITY, Vec3::new(12.0, 0.5, 12.0));
+        let away = bake_lightmaps(wide(vec![elsewhere]), &BakeProgress::new(0)).unwrap();
+        assert!(under(&away).x < under(&everywhere).x * 0.01, "{} against {}", under(&away), under(&everywhere));
+        assert!(away.probes.unwrap().size().x <= 5.0);
+        // Bounds where nothing is: no probes.
+        let empty = Affine3A::from_translation(Vec3::new(100.0, 0.0, 0.0));
+        assert!(bake_lightmaps(wide(vec![empty]), &BakeProgress::new(0)).unwrap().probes.is_none());
+        assert!(in_box(&around.inverse(), Vec3::new(2.9, 2.9, -2.9)) && !in_box(&around.inverse(), Vec3::new(3.1, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn a_bake_says_what_it_took_and_how_its_lights_looked() {
+        let output = bake_lightmaps(floor_and_lamp(true), &BakeProgress::new(0)).unwrap();
+        let lamp = &floor_and_lamp(true).lamps[0];
+        assert_eq!(output.lamps, vec![lamp.id]);
+        assert!(output.others.is_empty(), "both lightmapped");
+        let mut unlit = floor_and_lamp(true);
+        unlit.surfaces[1].lit = false;
+        let board = SurfaceKey::of(&unlit.surfaces[1].mesh, &unlit.surfaces[1].affine);
+        assert_eq!(bake_lightmaps(unlit, &BakeProgress::new(0)).unwrap().others, vec![board], "taken, with no lightmap");
+        // Its look: what changes its light, not where it is.
+        let light = NosPointLight { mode: LightMobility::Baked, ..default() };
+        let look = LightKey::look_of(&light);
+        for other in [
+            NosPointLight { intensity: 2.0, ..light.clone() },
+            NosPointLight { range: 3.0, ..light.clone() },
+            NosPointLight { color: Color::srgb(1.0, 0.5, 0.5), ..light.clone() },
+            NosPointLight { bounce: 0.5, ..light.clone() },
+            NosPointLight { mode: LightMobility::Both, ..light.clone() },
+            NosPointLight { shadows: !light.shadows, ..light.clone() },
+        ] {
+            assert_ne!(LightKey::look_of(&other), look, "{other:?}");
+        }
+        assert_eq!(LightKey::look_of(&NosPointLight { length: 2.0, ..light }), look, "a tube's length is its shape");
+    }
+
+    #[test]
+    fn an_object_of_its_own_resolution_has_as_many_texels() {
+        let mut input = floor_and_lamp(false);
+        let normal = bake_lightmaps(floor_and_lamp(false), &BakeProgress::new(0)).unwrap().placed[0].1;
+        input.surfaces[0].lightmap_texels = Some(32.0);
+        let finer = bake_lightmaps(input, &BakeProgress::new(0)).unwrap().placed[0].1;
+        assert_eq!((normal.texels_per_metre, finer.texels_per_metre), (8.0, 32.0));
+        assert!(finer.resolution >= normal.resolution * 3, "{} against {}", finer.resolution, normal.resolution);
     }
 }

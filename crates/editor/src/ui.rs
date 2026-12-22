@@ -792,7 +792,7 @@ pub fn ui_viewport(
     // Where the mouse went down to drag a box.
     mut box_start: Local<Option<egui::Pos2>>,
     mut picture_cursor: ResMut<nos_engine::widget::PictureCursor>,
-    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at): (
+    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at, unbaked): (
         Option<Res<GamePause>>,
         Option<Res<ViewDetached>>,
         Option<Res<OwnWindow>>,
@@ -802,6 +802,7 @@ pub fn ui_viewport(
         Res<ButtonInput<KeyCode>>,
         // How the camera was as the right button went down over the picture.
         Local<Option<Option<Transform>>>,
+        Option<Res<nos_engine::lightmap::UnbakedLighting>>,
     ),
 ) {
     let editing = *mode.get() == EngineMode::Editing;
@@ -853,6 +854,9 @@ pub fn ui_viewport(
             let mut signs: Vec<egui::Rect> = fps_at.into_iter().collect();
             if let Some(pause) = pause.as_deref().filter(|_| !editing) {
                 signs.extend(crate::play_pause::pause_sign(ui, image_rect, &signs, pause));
+            }
+            if let Some(unbaked) = unbaked.as_deref().filter(|_| editing && !state.game_view) {
+                crate::play_pause::unbaked_sign(ui, image_rect, unbaked);
             }
             if detached {
                 let keymap = preferences.as_ref().map(|p| p.shortcuts.clone()).unwrap_or_default();

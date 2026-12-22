@@ -6,7 +6,9 @@
 // "Warmth" if its Warmth and Colour from warmth read back; "Tube" if a placed
 // point light (`lamp`, by name) takes a tube length and the spot refuses one;
 // "Looks" if Fade curve, Shine and Bounce (the placed one's only) read back;
-// "Shadows" if Bulb size, both shadow offsets and Shadows in fog do.
+// "Shadows" if Bulb size, both shadow offsets and Shadows in fog do; "Baked" if a
+// placed Baked light (`baked`, by name) says so and refuses to change or move,
+// while its own spot and the bar are Dynamic.
 #include <nos/actor.hpp>
 
 class LightProbe : public nos::Actor {
@@ -14,10 +16,12 @@ public:
     static constexpr bool ticks = false;
     std::string other;
     std::string lamp;
+    std::string baked;
 
     static void fields(nos::Fields<LightProbe>& f) {
         f.add("other", &LightProbe::other);
         f.add("lamp", &LightProbe::lamp);
+        f.add("baked", &LightProbe::baked);
     }
 
     void on_begin() override {
@@ -72,6 +76,14 @@ public:
             rendering.set_light_groups(thing, false, true, false) && !rendering.in_light_group(thing, 1) &&
             rendering.in_light_group(thing, 2) && !rendering.in_light_group(thing, 0)) {
             tags.add(self, "Groups");
+        }
+        nos::Entity neon = world.find(baked.c_str());
+        if (neon && light.mobility(neon) == nos::LightMobility::Baked && light.mobility(self) == nos::LightMobility::Dynamic &&
+            bulb && light.mobility(bulb) == nos::LightMobility::Dynamic && light.mobility(thing) == nos::LightMobility::Dynamic &&
+            !light.set_intensity(neon, 9.0f) && light.intensity(neon) == 1.0f && !light.set_range(neon, 1.0f) &&
+            !transform.set_of(neon, nos::Transform{nos::Vec3(4.0f, 0.0f, 0.0f), nos::Quat()}) &&
+            transform.location_of(neon) && transform.location_of(neon)->x == 0.0f) {
+            tags.add(self, "Baked");
         }
     }
 };

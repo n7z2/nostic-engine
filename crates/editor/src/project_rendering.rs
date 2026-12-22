@@ -97,6 +97,10 @@ pub fn lighting_method_list(
     });
 }
 
+const LIGHTMAP_RESOLUTION_HINT: &str = "Lit per pixel: how many texels a metre an object's lightmaps get as lighting is \
+    baked (Build > Bake Lighting), unless it has its own (Properties > Rendering). More: sharper baked shadows, a longer \
+    bake and more memory. View Mode > Lightmap Texels shows them";
+
 /// The Rendering page: Lighting, Screen, Textures and Models, New Levels.
 pub fn rendering_page(ui: &mut egui::Ui, rendering: &mut ProjectRendering, screen: &mut ProjectScreen) {
     let (default_screen, default) = (ProjectScreen::default(), ProjectRendering::default());
@@ -124,6 +128,11 @@ pub fn rendering_page(ui: &mut egui::Ui, rendering: &mut ProjectRendering, scree
             let (fog, normal) = (&mut rendering.volumetric_fog_quality, &default.volumetric_fog_quality);
             setting(ui, "Volumetric Fog Quality", VOLUMETRIC_FOG_QUALITY_HINT, fog, normal, |ui, quality| {
                 quality_list(ui, "Volumetric Fog Quality", quality, EffectQuality::ALL.map(|q| (q, q.name())));
+            });
+            let (texels, normal) = (&mut rendering.lightmap_texels_per_metre, &default.lightmap_texels_per_metre);
+            setting(ui, "Lightmap Resolution", LIGHTMAP_RESOLUTION_HINT, texels, normal, |ui, texels| {
+                let (least, most) = nos_engine::lightmap::LIGHTMAP_TEXELS;
+                ui.add(number_field::number(ui, texels, 0.25, least..=most, " texels/m"));
             });
         });
     });

@@ -726,8 +726,8 @@ walls and floors than their few vertices can hold.
 - [x] A second UV set per model for its lightmap (Unreal: Light Map Coordinate
       Index): from Blender (the [Blender guide](../blender_guide.md) says how), or
       made by the engine when a model has none; shapes get their own (part 1)
-- [ ] Lightmap resolution per object (Unreal: Light Map Resolution), with a
-      project default, and a view mode showing how dense it is
+- [x] Lightmap resolution per object (Unreal: Light Map Resolution), with a
+      project default, and a view mode showing how dense it is (part 3a)
 - [x] Moving things (the player, doors, props with physics) lit by the baked
       lights through light probes in a grid over the level, baked at the same time
       (Unreal: Volumetric Lightmap; Bevy: irradiance volumes), so they don't stand
@@ -739,8 +739,8 @@ walls and floors than their few vertices can hold.
       (part 2a)
 - [x] Shiny spots: baked lights give none per pixel (as Unreal's Static lights
       without reflection captures); Both keeps them where wanted (part 2b)
-- [ ] Each Mobility from game code as it is now; baked lights refuse moving or
-      changing while playing with a warning, as Unreal's Static lights
+- [x] Each Mobility from game code as it is now; baked lights refuse moving or
+      changing while playing with a warning, as Unreal's Static lights (part 3a)
 - [ ] The Apartment: its lamps baked per pixel, the flashlight live; frame times
       measured against live per-pixel and per-vertex lighting; bake time and
       lightmap memory written down; the README's pictures
@@ -818,29 +818,27 @@ Per vertex nothing changes in any part: the vertex colours bake stays as it is.
         right behind the sign's four Baked tubes, loses their pink halo (from the
         probes, 1 m apart); made static it gets it back in its lightmap but its
         letters change per vertex, so it's left for the user (part 4)
-- [ ] **Part 3: per object and per level.** Lightmap resolution per object
-      (Properties > Rendering; Unreal: Overridden Light Map Res) with the project's
-      texels a metre (Project Settings > Rendering), and a view mode showing how
-      dense it is; a fixed sky's sun and moon baked when Baked, time of day keeping
-      them Dynamic; Baked lights refusing to move or change while playing, with a
-      warning (Rust and C++); lightmaps that no longer fit the level said so
-      (Unreal: "Lighting needs to be rebuilt"); a level's lightmaps file renamed,
-      moved and deleted with it in Assets; a one-texel gap between objects'
-      squares on a page (none now, so a linear sample at an edge can take a
-      neighbour's light); pages a power of two across leave much of a file empty:
-      smaller files (pages cut to what they hold, or packed) for version control;
-      a bake-bounds volume (our own name; Unreal: Lightmass Importance Volume)
-      that the light probes and the bounce keep to (the Apartment's woods are
-      most of its 18,525 probes and of the longer bake); light probes denser
-      near surfaces, so less light leaks through walls and floors; what moves past the edge of the probe grid takes the nearest
-      edge probes' light (Unreal clamps to its Volumetric Lightmap's edge), not none;
-      copies (foliage, scattered meshes) given lightmaps, as Unreal's instanced
-      static meshes, not only the 1 m probes; "needs rebuilding" also for a Baked
-      light's colour, brightness or reach changed since the bake (stale until then),
-      not only a move; the per-frame match of lights against the baked ones kept by
-      shape (it grows with the square of the lights in the editor); a setting for
-      how much baked light the fog takes (Unreal: Static Lighting Scattering
-      Intensity) if wanted
+- [x] **Part 3a: per object and per level** (done: Properties > Rendering >
+      Lightmap Resolution in texels a metre, 0 the project's, Project Settings >
+      Rendering > Lightmap Resolution, View Mode > Lightmap Texels; Baked lights'
+      setters and moves refused in play with a warning, `light.mobility` (C API 61);
+      "Lighting needs baking" over the viewport for objects and Baked or Both lights
+      moved, added, gone or changed since the bake (file version 4), matched by shape;
+      the lightmaps file deleted, duplicated and listed with its level (levels can't
+      be renamed or moved in Assets); a one-texel border round each square; Bake
+      Bounds (Unreal: Lightmass Importance Volume), round the Apartment's flat;
+      surfaces just past the probe grid's edge take its edge's light, fading out
+      over one probe spacing)
+- [ ] **Part 3b: the rest of per level.** A fixed sky's sun and moon baked when
+      Baked, time of day keeping them Dynamic; pages a power of two across leave
+      much of a file empty: smaller files (pages cut to what they hold, or packed)
+      for version control; light probes denser near surfaces, so less light leaks
+      through walls and floors; copies (foliage, scattered meshes) given lightmaps,
+      as Unreal's instanced static meshes, not only the 1 m probes; a material's
+      change, or an object's Lightmap Resolution, counted as needing baking; a
+      Bake Bounds moved or resized counted too; a setting for how much baked light the fog
+      takes (Unreal: Static Lighting Scattering Intensity) if wanted; volumetric fog
+      past the probe grid taking its edge's light as surfaces do (fading out)
 - [ ] **Part 4: the Apartment.** Its lamps baked per pixel, the flashlight live;
       the VHS sign's board (movable, just behind its four Baked tubes) loses their
       pink halo per pixel, as the 1 m probes can't hold it: the user to choose (a)

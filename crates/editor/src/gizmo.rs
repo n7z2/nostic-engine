@@ -527,6 +527,7 @@ fn only_lines(kind: &ObjectKind) -> bool {
             | ObjectKind::Sound(_)
             | ObjectKind::SoundZone(_)
             | ObjectKind::PostProcessVolume(_)
+            | ObjectKind::BakeBounds(_)
             | ObjectKind::Particles(_)
             | ObjectKind::Camera(_)
             | ObjectKind::DirectionalLight(_)
@@ -596,6 +597,13 @@ pub fn draw_markers(
             ObjectKind::PostProcessVolume(volume) if show.volumes => {
                 let color = theme::shape::EFFECT_VOLUME.with_alpha(alpha);
                 let size = Transform::from_scale(Vec3::from(volume.size).abs().max(Vec3::splat(0.01)));
+                gizmos.cuboid(global.mul_transform(size), color);
+                (color, None)
+            }
+            // Its box always too (Unreal draws a Lightmass Importance Volume's brush).
+            ObjectKind::BakeBounds(bounds) if show.volumes => {
+                let color = theme::shape::BAKE_BOUNDS.with_alpha(alpha);
+                let size = Transform::from_scale(Vec3::from(bounds.size).abs().max(Vec3::splat(0.01)));
                 gizmos.cuboid(global.mul_transform(size), color);
                 (color, None)
             }

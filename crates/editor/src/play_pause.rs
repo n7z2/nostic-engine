@@ -194,10 +194,67 @@ pub fn sign(
     sign
 }
 
+/// While editing lit per pixel, a sign at the viewport's top left that the
+/// lighting needs baking again (Unreal: "LIGHTING NEEDS TO BE REBUILT"), with how
+/// many static objects' parts and lights changed since the last bake. Gives where it is.
+pub fn unbaked_sign(ui: &egui::Ui, picture: egui::Rect, unbaked: &nos_engine::lightmap::UnbakedLighting) -> Option<egui::Rect> {
+    if !unbaked.needs_baking() {
+        return None;
+    }
+    let more = unbaked_words(unbaked);
+    let format = |font_id, color| egui::TextFormat { font_id, color, valign: egui::Align::Center, ..Default::default() };
+    let mut text = egui::text::LayoutJob::default();
+    text.append(icons::WARNING, 0.0, format(egui::FontId::proportional(14.0), theme::WARNING));
+    text.append("Lighting needs baking", 6.0, format(theme::bold(13.0), theme::TEXT));
+    text.append(&more, 5.0, format(egui::FontId::proportional(13.0), theme::TEXT_DIM));
+    let words = ui.painter().layout_job(text);
+    let room = egui::vec2(10.0, 5.0);
+    let sign = egui::Rect::from_min_size(picture.left_top() + egui::vec2(10.0, 10.0), words.size() + room * 2.0);
+    let painter = ui.painter().with_clip_rect(picture);
+    painter.rect(sign, 6.0, theme::BG_BAR, egui::Stroke::new(1.0_f32, theme::WARNING), egui::StrokeKind::Inside);
+    painter.galley(sign.min + room, words, theme::TEXT);
+    Some(sign)
+}
+
+/// What [`unbaked_sign`] says after its title.
+fn unbaked_words(unbaked: &nos_engine::lightmap::UnbakedLighting) -> String {
+    let many = |count: usize, one: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{count} {one}s")),
+    };
+    let what: Vec<String> = [many(unbaked.parts, "static part"), many(unbaked.lights, "light")].into_iter().flatten().collect();
+    format!("{} not as baked: Build > Bake Lighting", what.join(" and "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nos_engine::{pause::set_paused, testing::test_app};
+
+    #[test]
+    fn the_unbaked_sign_says_how_many_and_what_to_do_at_the_top_left() {
+        use nos_engine::lightmap::UnbakedLighting;
+        let words = |parts, lights| unbaked_words(&UnbakedLighting { parts, lights });
+        assert_eq!(words(4, 0), "4 static parts not as baked: Build > Bake Lighting");
+        assert_eq!(words(1, 2), "1 static part and 2 lights not as baked: Build > Bake Lighting");
+        assert_eq!(words(0, 1), "1 light not as baked: Build > Bake Lighting");
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let picture = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(640.0, 360.0));
+        let mut shown = [None, None];
+        for _ in 0..2 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    shown = [UnbakedLighting::default(), UnbakedLighting { parts: 4, lights: 1 }].map(|unbaked| unbaked_sign(ui, picture, &unbaked));
+                });
+            });
+        }
+        assert_eq!(shown[0], None, "nothing to bake");
+        let sign = shown[1].unwrap();
+        assert_eq!(sign.left_top(), picture.left_top() + egui::vec2(10.0, 10.0));
+        assert!(picture.contains_rect(sign), "{sign:?}");
+    }
 
     /// The texts of the sign over a 640 by 360 viewport, and where it is.
     fn sign(pause: &GamePause) -> Option<(String, egui::Rect)> {

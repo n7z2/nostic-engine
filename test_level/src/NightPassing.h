@@ -6,7 +6,9 @@
 /// light shining in at a window goes round the window as the moon crosses the
 /// sky, and gets a little weaker as the moon sinks. Put it on an Empty.
 ///
-/// Lit per vertex, a Baked light's light stays in the walls and floor as it was
+/// Its light source is Dynamic or Both (Properties > Light > Mobility): a Baked
+/// light's light is baked into the level, so it can't be changed or moved while
+/// playing. A Both light's baked light stays in the walls and floor as it was
 /// baked: the sky, the moon and things that move follow.
 ///
 /// Written from general engine functions (sky.time_of_day,
@@ -21,7 +23,7 @@ public:
     /// keep it night. The hour it starts at lets none go by; from 0 to 24 is a
     /// whole day.
     float until = 4.5f;
-    /// A lamp shining in at the window (a Spot Light). None where the sky's own moon
+    /// A lamp shining in at the window (a Spot Light, Dynamic or Both). None where the sky's own moon
     /// does, as in the Apartment (Level Settings > Sun intensity): it moves by itself.
     nos::Entity light_source;
     /// What the light goes round: an object in the middle of the window.

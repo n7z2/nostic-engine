@@ -24,6 +24,7 @@ use bevy_egui::egui;
 use nos_engine::{
     actor::{DataAsset, DataText, DATA_EXTENSION},
     import::{asset_of_settings, settings_file, ImportSettings},
+    lightmap::{level_of_lightmap_file, lightmap_file},
     level::{apply_object, object_data, write_safely},
     prelude::*,
     sound::is_sound_file,
@@ -279,6 +280,11 @@ pub(crate) fn is_fixed(path: &str) -> bool {
     FIXED.contains(&top) || top == CLASSES_FOLDER
 }
 
+/// Whether `path` is a level's file.
+fn is_level(path: &str) -> bool {
+    kind_of(file_name(path)) == ContentKind::Level
+}
+
 pub fn kind_of(name: &str) -> ContentKind {
     let name = name.to_ascii_lowercase();
     if name.ends_with(&format!(".{LEVEL_EXTENSION}")) {
@@ -456,6 +462,8 @@ impl Content {
                 } else if asset_of_settings(&name).is_some_and(|asset| dir.join(asset).is_file()) {
                     // An asset's import settings: the asset's, not one of their own. (One
                     // whose asset was taken away elsewhere shows, to be deleted.)
+                } else if level_of_lightmap_file(&name).is_some_and(|level| dir.join(level).is_file()) {
+                    // A level's lightmaps: the level's, as its import settings are an asset's.
                 } else {
                     let kind = kind_of(&name);
                     let data_kind = match kind {
@@ -539,6 +547,11 @@ fn delete_on_disk(root: &Path, path: &str, replace_with: Option<&str>, not: &Not
     let settings = settings_file(&target);
     if settings.is_file() {
         std::fs::remove_file(&settings).map_err(|e| format!("Deleted {path}, but not its import settings: {e}"))?;
+    }
+    // A level's lightmaps go with it (Unreal: its built data).
+    let lightmaps = lightmap_file(&target);
+    if is_level(path) && lightmaps.is_file() {
+        std::fs::remove_file(&lightmaps).map_err(|e| format!("Deleted {path}, but not its lightmaps: {e}"))?;
     }
     Ok(corrected.len())
 }
@@ -652,11 +665,18 @@ fn duplicate_on_disk(root: &Path, path: &str, unsaved: Option<&String>) -> Resul
     if !source.is_file() {
         return Err(format!("Only files can be duplicated, {path} isn't one"));
     }
-    let copy = copy_name(path, |copy| root.join(copy).exists() || settings_file(&root.join(copy)).exists());
+    let level = is_level(path);
+    let taken = |copy: &str| root.join(copy).exists() || settings_file(&root.join(copy)).exists() || (level && lightmap_file(&root.join(copy)).exists());
+    let copy = copy_name(path, taken);
     // Its import settings first: with only those copied, nothing else has changed.
     let settings = settings_file(&source);
     if settings.is_file() {
         std::fs::copy(&settings, settings_file(&root.join(&copy))).map_err(|e| format!("Can't copy {path}'s import settings: {e}"))?;
+    }
+    // A level's lightmaps too: the copy's objects are where they were baked.
+    let lightmaps = lightmap_file(&source);
+    if level && lightmaps.is_file() {
+        std::fs::copy(&lightmaps, lightmap_file(&root.join(&copy))).map_err(|e| format!("Can't copy {path}'s lightmaps: {e}"))?;
     }
     match unsaved {
         Some(text) => write_safely(&root.join(&copy), text)?,
@@ -2204,6 +2224,31 @@ mod tests {
         assert!(settings("Hall/chair.glb").is_some(), "with its folder");
         delete_on_disk(&root, "Hall/chair.glb", None, &default()).unwrap();
         assert_eq!(std::fs::read_dir(root.join("Hall")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_levels_lightmaps_go_with_it_and_are_its_own() {
+        let root = assets("lightmaps");
+        std::fs::write(root.join("levels/A.lightmaps"), "baked").unwrap();
+        // Listed as the level's, as an asset's import settings are; one without its level shows.
+        let mut content = Content::default();
+        std::fs::write(root.join("levels/Gone.lightmaps"), "left").unwrap();
+        content.scan(&root);
+        let listed: Vec<&str> = content.files.iter().map(|f| f.path.as_str()).filter(|p| p.starts_with("levels/")).collect();
+        assert_eq!(listed, ["levels/A.level.ron", "levels/Gone.lightmaps"]);
+        // Duplicated with it, and its copy's name not taken by one of another.
+        std::fs::write(root.join("levels/A2.lightmaps"), "another's").unwrap();
+        let copy = duplicate_on_disk(&root, "levels/A.level.ron", None).unwrap();
+        assert_eq!(copy, "levels/A3.level.ron");
+        assert_eq!(std::fs::read_to_string(root.join("levels/A3.lightmaps")).unwrap(), "baked");
+        // Deleted with it.
+        delete_on_disk(&root, "levels/A3.level.ron", None, &default()).unwrap();
+        assert!(!root.join("levels/A3.lightmaps").exists() && root.join("levels/A.lightmaps").is_file());
+        // Only a level's: a model's file of that name stays.
+        std::fs::write(root.join("models/sofa.lightmaps"), "not a level's").unwrap();
+        delete_on_disk(&root, "models/sofa.glb", None, &default()).unwrap();
+        assert!(root.join("models/sofa.lightmaps").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

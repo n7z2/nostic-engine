@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 60
+#define NOS_API_VERSION 61
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -769,6 +769,11 @@ struct NosApi {
        and 0 for any other light. Unreal: SetSourceLength. */
     bool (*light_set_tube_length)(void*, NosEntity of, float metres);
     float (*light_tube_length)(void*, NosEntity of);
+    /* Its Mobility: 0 Dynamic, 1 Baked, 2 Both; 0 for what isn't a placed lamp.
+       A Baked light can't be changed or moved by game code: its light_set_
+       functions (but light_set_visible), transform_set_of (to another place),
+       transform_teleport and transform_attach_to give false and warn once. Unreal: USceneComponent::Mobility. */
+    uint32_t (*light_mobility)(void*, NosEntity of);
 
     /* The time of day in hours, 0 to 24 (more or less goes round), until play
        stops: the sky, sun or moon, ambient light, fog and clouds of that time.
@@ -795,7 +800,8 @@ struct NosApi {
 
     /* How surfaces are drawn (0 lit, 1 unlit, 2 wireframe, 3 lit wireframe,
        4 lighting only, 5 light complexity, 6 collision, 7 vertex colours,
-       8 baked lighting), until play stops; an unknown one is left alone. */
+       8 baked lighting, 9 lightmap texels), until play stops; an unknown one is
+       left alone. */
     void (*screen_set_draw_mode)(void*, uint32_t mode);
     uint32_t (*screen_draw_mode)(void*);
     /* Whether 0 fog, 1 the sky or 2 particles are drawn and 3 things sway in

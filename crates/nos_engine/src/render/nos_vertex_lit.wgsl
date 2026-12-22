@@ -119,6 +119,7 @@ const DRAW_LIGHT_COMPLEXITY: u32 = 5u;
 const DRAW_COLLISION: u32 = 6u;
 const DRAW_VERTEX_COLORS: u32 = 7u;
 const DRAW_BAKED_LIGHTING: u32 = 8u;
+const DRAW_LIGHTMAP_TEXELS: u32 = 9u;
 // `MeshTag`s in DRAW_COLLISION.
 const COLLISION_STAYS: u32 = 1u;
 const COLLISION_MOVES: u32 = 2u;
@@ -862,12 +863,37 @@ fn light_probes_light(in: NosVertexOutput, n: vec3<f32>) -> vec4<f32> {
         // lights and decals are given an index), so `query_light_probe` reads a
         // light's index as a volume's. Recheck on upgrading Bevy: go back to
         // `query_light_probe` once clusters list them.
+        // Just past every volume's edge, the nearest's edge probes, fading out
+        // over one probe spacing: what moves out of the grid isn't cut off from
+        // their light at once, and what's far outside (a level's woods past its
+        // Bake Bounds) doesn't take a room's light from the probes inside its walls.
+        // (Unreal clamps all the way, and expects its Lightmass Importance Volume
+        // round everything seen.)
+        var nearest = -1;
+        var nearest_at = vec3<f32>(0.0);
+        var nearest_off = 3.4e38;
         for (var i = 0; i < light_probes.irradiance_volume_count; i = i + 1) {
             let volume = light_probes.irradiance_volumes[i];
             let light_from_world = transpose_affine_matrix(volume.light_from_world_transposed);
             let at = (light_from_world * vec4<f32>(in.world_position, 1.0)).xyz;
-            if all(abs(at) <= vec3<f32>(0.5)) {
+            let off = max(max(abs(at.x), abs(at.y)), abs(at.z));
+            if off <= 0.5 {
                 return vec4<f32>(probe_light(volume.cubemap_index, at, n) * volume.intensity * view.exposure / BAKED_EXPOSURE, 1.0);
+            }
+            if off < nearest_off {
+                nearest = i;
+                nearest_at = at;
+                nearest_off = off;
+            }
+        }
+        if nearest >= 0 {
+            let volume = light_probes.irradiance_volumes[nearest];
+            let at = clamp(nearest_at, vec3<f32>(-0.5), vec3<f32>(0.5));
+            // How many probe spacings past the edge, along the furthest way out.
+            let past = max(abs(nearest_at) - vec3<f32>(0.5), vec3<f32>(0.0)) * probe_counts(volume.cubemap_index);
+            let fade = clamp(1.0 - max(max(past.x, past.y), past.z), 0.0, 1.0);
+            if fade > 0.0 {
+                return vec4<f32>(probe_light(volume.cubemap_index, at, n) * volume.intensity * fade * view.exposure / BAKED_EXPOSURE, 1.0);
             }
         }
     }
@@ -875,7 +901,45 @@ fn light_probes_light(in: NosVertexOutput, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(0.0);
 }
 
+// The Lightmap Texels view mode's colour: how many texels a metre the surface's
+// lightmap has against the project's (`material.surface.w`), from blue (half or
+// fewer) through green (as many) to red (twice or more), its texels a check
+// pattern; grey without a lightmap. The texels to a metre come from how fast
+// both change across the screen, so they're right from any side.
+fn lightmap_texels_color(in: NosVertexOutput) -> vec3<f32> {
+#ifdef PER_PIXEL
+#ifdef VERTEX_UVS_B
+    let side = vec2<f32>(textureDimensions(lightmap_pages).xy);
+    let texel = in.uv_b * side;
+    let dx = dpdx(texel);
+    let dy = dpdy(texel);
+    let on_page = abs(dx.x * dy.y - dx.y * dy.x);
+    let in_world = length(cross(dpdx(in.world_position), dpdy(in.world_position)));
+    if lightmapped(in) {
+        let per_metre = sqrt(on_page / max(in_world, 1e-12));
+        let share = clamp(log2(per_metre / max(material.surface.w, 1e-3)), -1.0, 1.0);
+        let fewer = mix(vec3<f32>(0.0, 0.6, 0.1), vec3<f32>(0.05, 0.15, 0.9), max(-share, 0.0));
+        let colour = mix(fewer, vec3<f32>(0.9, 0.08, 0.05), max(share, 0.0));
+        let check = (u32(floor(texel.x)) + u32(floor(texel.y))) % 2u;
+        return colour * select(1.0, 0.7, check == 1u);
+    }
+#endif
+#endif
+    return vec3<f32>(0.3);
+}
+
 #ifdef IRRADIANCE_VOLUME
+// How many probes a volume's grid has each way (its texture holds each probe's
+// six ways: x as they are, y twice, z three times).
+fn probe_counts(index: i32) -> vec3<f32> {
+#ifdef MULTIPLE_LIGHT_PROBES_IN_ARRAY
+    let texture = probe_textures[index];
+#else
+    let texture = probe_texture;
+#endif
+    return vec3<f32>(textureDimensions(texture) / vec3<u32>(1u, 2u, 3u));
+}
+
 // The light in volume `index`'s texture at `at` (inside its unit cube) for a
 // surface facing `n`, as Bevy's `irradiance_volume_light` reads it: a texel
 // row per way, the negative ways in the lower half, blended by how much the
@@ -1221,6 +1285,10 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
         color.a = 1.0;
     }
     var shaded = color.rgb * min(light.rgb + spot_light(in), vec3<f32>(2.0));
+    if mode == DRAW_LIGHTMAP_TEXELS {
+        // Lightmaps are per pixel's (below).
+        shaded = vec3<f32>(0.3);
+    }
     var fog = in.fog;
 #ifdef PER_PIXEL
     if (material.flags & FLAG_UNLIT) == 0u {
@@ -1236,6 +1304,9 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
                 shaded = color.rgb * min(probes.rgb, vec3<f32>(2.0));
             }
         }
+    }
+    if mode == DRAW_LIGHTMAP_TEXELS {
+        shaded = lightmap_texels_color(in);
     }
     fog = distance_fog(in.world_position);
 #endif

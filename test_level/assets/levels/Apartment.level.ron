@@ -2567,6 +2567,15 @@
             kind: PostProcessVolume((size: (2.0, 2.0, 2.0), priority: -1.0, blend_radius: 1.0, blend_weight: 1.0, enabled: true, unbound: true, picture: (color_levels: Some(31.0), dither: Some(true)))),
         ),
         (
+            name: "Bake Bounds: Flat",
+            transform: (
+                translation: (0.0, 1.4, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: BakeBounds((size: (10.6, 3.4, 10.6))),
+        ),
+        (
             name: "Moonlight",
             folder: "Outside",
             transform: (

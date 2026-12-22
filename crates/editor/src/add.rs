@@ -128,6 +128,13 @@ fn groups() -> Vec<Group> {
         flicker,
         sun,
         item("Ambient Light", 4.0, new_level[1].kind.clone(), "The light from all around, on the whole level. The first one counts"),
+        // Unreal's Place Actors has its Lightmass Importance Volume under Volumes.
+        item(
+            "Bake Bounds",
+            nos_engine::lightmap::BakeBounds::default().size[1] / 2.0,
+            ObjectKind::BakeBounds(nos_engine::lightmap::BakeBounds::default()),
+            "A box round where play is: lit per pixel, Bake Lighting keeps its light probes and bounced light to it, so it's quicker",
+        ),
     ];
 
     let sky = |name, sky| item(name, 0.0, ObjectKind::Sky(sky), "One per level; the first one counts");

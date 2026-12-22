@@ -20,8 +20,9 @@ use crate::bake::triangles_of;
 /// The fewest texels across an object's lightmap.
 pub const LEAST_RESOLUTION: u32 = 8;
 /// The most texels across an object's lightmap: one that would need more gets
-/// fewer to a metre.
-pub const MOST_RESOLUTION: u32 = 1024;
+/// fewer to a metre. Two of them fit across the biggest page with their borders
+/// ([`super::baker::BORDER`]).
+pub const MOST_RESOLUTION: u32 = 1020;
 /// Texels kept free on each side of a piece, so the texture's filtering never
 /// mixes two pieces.
 const MARGIN: u32 = 1;

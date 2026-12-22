@@ -50,10 +50,16 @@ pub enum DrawMode {
     VertexColors,
     /// The baked light alone: no dynamic lights, no spot light, no textures.
     BakedLighting,
+    /// Lit per pixel, how many texels a metre each object's lightmap has against
+    /// the project's (Project Settings > Rendering > Lightmap Resolution): blue
+    /// fewer, green about as many, red more, its texels as a check pattern; grey
+    /// what has no lightmap (moving things, or none baked yet). Unreal's Lightmap
+    /// Density view mode.
+    LightmapTexels,
 }
 
 impl DrawMode {
-    pub const ALL: [DrawMode; 9] = [
+    pub const ALL: [DrawMode; 10] = [
         DrawMode::Lit,
         DrawMode::Unlit,
         DrawMode::Wireframe,
@@ -63,6 +69,7 @@ impl DrawMode {
         DrawMode::Collision,
         DrawMode::VertexColors,
         DrawMode::BakedLighting,
+        DrawMode::LightmapTexels,
     ];
 
     /// The name the editor shows (Unreal's view modes, in our own words where
@@ -78,6 +85,7 @@ impl DrawMode {
             DrawMode::Collision => "Collision",
             DrawMode::VertexColors => "Vertex Colors",
             DrawMode::BakedLighting => "Baked Lighting",
+            DrawMode::LightmapTexels => "Lightmap Texels",
         }
     }
 
@@ -291,6 +299,8 @@ mod tests {
         assert_eq!(DrawMode::from_name("lighting_only"), Some(DrawMode::LightingOnly));
         assert_eq!(DrawMode::from_name("litwireframe"), Some(DrawMode::LitWireframe));
         assert_eq!(DrawMode::from_name("light complexity"), Some(DrawMode::LightComplexity));
+        assert_eq!(DrawMode::from_name("Lightmap Texels"), Some(DrawMode::LightmapTexels));
+        assert_eq!(DrawMode::LightmapTexels.index(), 9, "as C++'s nos::DrawMode::LightmapTexels");
         assert_eq!(DrawMode::from_name("shiny"), None);
     }
 

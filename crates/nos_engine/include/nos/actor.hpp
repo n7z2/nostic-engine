@@ -781,6 +781,20 @@ enum class DrawMode : uint32_t {
     Collision = 6,
     VertexColors = 7,
     BakedLighting = 8,
+    /// Lit per pixel: each lightmap's texels a metre against the project's
+    /// (blue fewer, green as many, red more). Unreal: Lightmap Density.
+    LightmapTexels = 9,
+};
+
+/// A light's Mobility: light.mobility. Unreal: EComponentMobility (Movable,
+/// Static, Stationary).
+enum class LightMobility : uint32_t {
+    /// Live only: game code may change and move it.
+    Dynamic = 0,
+    /// Only baked: game code can't change or move it.
+    Baked = 1,
+    /// Baked, and live on what moves.
+    Both = 2,
 };
 
 /// How the game's window covers the screen: settings.set_window_mode. Unreal: EWindowMode.
@@ -2097,6 +2111,13 @@ public:
     bool set_tube_length(Entity of, float metres) { return api().light_set_tube_length(ctx(), of.bits(), metres); }
     /// 0 if it isn't a point light, or is a bulb. Unreal: SourceLength.
     float tube_length(Entity of) const { return api().light_tube_length(ctx(), of.bits()); }
+    /// Its Mobility (Properties > Light), which game code can't change. A Baked
+    /// light's light is baked into the level, so it can't be changed or moved
+    /// while playing: its set_ functions (but set_visible), transform.set_of (to
+    /// another place), teleport and attach_to give false and warn once. Dynamic for a spot light game code
+    /// added, the Directional and Ambient Light, and what isn't a light. Unreal:
+    /// USceneComponent::Mobility.
+    LightMobility mobility(Entity of) const { return static_cast<LightMobility>(api().light_mobility(ctx(), of.bits())); }
 };
 
 /// `sky`: the level's time of day and the wind, until play stops:

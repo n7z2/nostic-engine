@@ -789,6 +789,9 @@ pub enum ObjectKind {
     SoundZone(SoundZone),
     /// A box whose screen effects work while the view is in it.
     PostProcessVolume(PostProcessVolume),
+    /// A box the lightmap bake keeps its light probes and bounce to
+    /// ([`crate::lightmap::BakeBounds`]).
+    BakeBounds(crate::lightmap::BakeBounds),
     Sky(Sky),
     Clouds(Clouds),
     Particles(Particles),
@@ -981,6 +984,10 @@ pub struct LevelObjectData {
     /// ([`HideBeyond`]); `None` for never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hide_beyond: Option<f32>,
+    /// Its lightmaps' texels a metre, for all its parts, in place of the project's
+    /// ([`crate::lightmap::LightmapResolution`]); `None` for the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightmap_resolution: Option<f32>,
     /// What game code finds it by: `Door`, `Pickup`, `Item.Key.Red`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -1041,6 +1048,7 @@ impl LevelObjectData {
             light_groups: default(),
             copies: Vec::new(),
             hide_beyond: None,
+            lightmap_resolution: None,
             tags: Vec::new(),
             volume: None,
         }
@@ -1241,6 +1249,12 @@ fn set_distances(entity: &mut EntityWorldMut, data: &LevelObjectData) {
         Some(beyond) if entity.get::<HideBeyond>() == Some(&beyond) => {}
         Some(beyond) => drop(entity.insert(beyond)),
     }
+    let resolution = data.lightmap_resolution.map(|texels| crate::lightmap::LightmapResolution(crate::lightmap::clamp_lightmap_texels(texels)));
+    match resolution {
+        None => drop(entity.remove::<crate::lightmap::LightmapResolution>()),
+        Some(own) if entity.get::<crate::lightmap::LightmapResolution>() == Some(&own) => {}
+        Some(own) => drop(entity.insert(own)),
+    }
 }
 
 /// Adds or removes a component that's only there or not.
@@ -1380,7 +1394,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
         }
         // `render::sky`, `render::world_light`, `particles`, `sound::zone` and `render::post_process_volume` look at the kind.
         // `widget::world` builds its panel.
-        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
+        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::BakeBounds(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
         ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) | ObjectKind::HeightFog(_) => {}
     }
 
@@ -1631,6 +1645,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         light_groups: entity.get::<LightGroups>().copied().unwrap_or_default(),
         copies: entity.get::<CopyChoices>().map(|choices| choices.0.clone()).unwrap_or_default(),
         hide_beyond: entity.get::<HideBeyond>().map(|beyond| beyond.0),
+        lightmap_resolution: entity.get::<crate::lightmap::LightmapResolution>().map(|own| own.0),
         tags: entity.get::<Tags>().map(|t| t.0.clone()).unwrap_or_default(),
         volume: entity.get::<CollisionVolume>().cloned(),
     })
@@ -1654,6 +1669,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
         (ObjectKind::Primitive { .. }, ObjectKind::Primitive { .. })
             | (ObjectKind::SoundZone(_), ObjectKind::SoundZone(_))
             | (ObjectKind::PostProcessVolume(_), ObjectKind::PostProcessVolume(_))
+            | (ObjectKind::BakeBounds(_), ObjectKind::BakeBounds(_))
             | (ObjectKind::Sky(_), ObjectKind::Sky(_))
             | (ObjectKind::DirectionalLight(_), ObjectKind::DirectionalLight(_))
             | (ObjectKind::AmbientLight(_), ObjectKind::AmbientLight(_))

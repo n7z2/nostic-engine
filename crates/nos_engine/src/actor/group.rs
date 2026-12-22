@@ -902,7 +902,7 @@ impl TransformGroup<'_, '_> {
     /// Moves, turns or sizes this actor. Unreal: `AActor::SetActorTransform`.
     pub fn set(self, transform: Transform) {
         let me = self.ctx.entity;
-        self.set_of(me, transform);
+        self.set_as(me, transform, "transform.set");
     }
 
     /// Where this actor is, in metres; Y is up. Unreal: `AActor::GetActorLocation`.
@@ -918,8 +918,19 @@ impl TransformGroup<'_, '_> {
 
     /// Moves, turns or sizes another object; false if it's gone. What physics
     /// moves is put back where its body is: move that with
-    /// [`teleport`](Self::teleport). Unreal: `SetActorTransform` on the other actor.
+    /// [`teleport`](Self::teleport). A Baked light can't be moved (its light is
+    /// baked where it is): false, and a warning once. Unreal: `SetActorTransform`
+    /// on the other actor (a Static one isn't moved, with a warning).
     pub fn set_of(self, of: Entity, transform: Transform) -> bool {
+        self.set_as(of, transform, "transform.set_of")
+    }
+
+    /// [`Self::set_of`], called as `called` (what a refusal's warning names).
+    fn set_as(self, of: Entity, transform: Transform, called: &'static str) -> bool {
+        // A Baked light's light stays where it was baked: it can't be moved.
+        if self.ctx.get::<Transform>(of).is_some_and(|now| *now != transform) && super::light::refuses_change(self.ctx.ecs, of, called) {
+            return false;
+        }
         let Some(mut t) = self.ctx.get_mut::<Transform>(of) else { return false };
         *t = transform;
         true
@@ -940,6 +951,9 @@ impl TransformGroup<'_, '_> {
     /// `Rigidbody.position`; Godot: a body's state `transform` in
     /// `_integrate_forces`.
     pub fn teleport(self, of: Entity, to: Transform, keep_velocity: bool) -> bool {
+        if super::light::refuses_change(self.ctx.ecs, of, "transform.teleport") {
+            return false;
+        }
         crate::teleport::teleport(self.ctx.ecs, of, to, keep_velocity)
     }
 

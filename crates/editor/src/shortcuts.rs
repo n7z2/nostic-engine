@@ -531,6 +531,7 @@ impl Command {
             Self::DrawMode(DrawMode::Collision) => "DrawMode(Collision)",
             Self::DrawMode(DrawMode::VertexColors) => "DrawMode(VertexColors)",
             Self::DrawMode(DrawMode::BakedLighting) => "DrawMode(BakedLighting)",
+            Self::DrawMode(DrawMode::LightmapTexels) => "DrawMode(LightmapTexels)",
             Self::MoveTool => "MoveTool",
             Self::RotateTool => "RotateTool",
             Self::ScaleTool => "ScaleTool",

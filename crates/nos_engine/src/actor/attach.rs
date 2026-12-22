@@ -462,7 +462,7 @@ impl TransformGroup<'_, '_> {
     /// more: a bone to attach to, and keeping its place or size; what it says of
     /// attached objects goes for this too. Unreal: `AActor::AttachToActor`.
     pub fn attach(self, child: Entity, parent: Entity, offset: Transform) {
-        self.attach_to(child, parent, "", offset, AttachRules::SNAP);
+        self.attach_as(child, parent, "", offset, AttachRules::SNAP, "transform.attach");
     }
 
     /// Attaches `child` to `point` of `parent`: a bone or an empty of its model by
@@ -494,11 +494,20 @@ impl TransformGroup<'_, '_> {
     /// `SocketName` and `FAttachmentTransformRules`; Unity: `Transform.SetParent`
     /// with a bone; Godot: `BoneAttachment3D`.
     pub fn attach_to(self, child: Entity, parent: Entity, point: &str, offset: Transform, rules: AttachRules) -> bool {
+        self.attach_as(child, parent, point, offset, rules, "transform.attach_to")
+    }
+
+    /// [`Self::attach_to`], called as `called` (what a refusal's warning names).
+    fn attach_as(self, child: Entity, parent: Entity, point: &str, offset: Transform, rules: AttachRules, called: &'static str) -> bool {
+        // A Baked light's light stays where it was baked: it can't be moved.
+        if super::light::refuses_change(self.ctx.ecs, child, called) {
+            return false;
+        }
         match attach(self.ctx.ecs, child, parent, point, offset, rules) {
             Ok(()) => true,
             Err(why) => {
                 if let Some(why) = why {
-                    self.ctx.log().write(LogLevel::Warning, &format!("transform.attach_to: not attached, as {why}"));
+                    self.ctx.log().write(LogLevel::Warning, &format!("{called}: not attached, as {why}"));
                 }
                 false
             }

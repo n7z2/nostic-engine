@@ -544,6 +544,7 @@ fn draw_icon(mode: DrawMode) -> &'static str {
         DrawMode::LightComplexity => icons::GAUGE,
         DrawMode::Collision => icons::BOUNDING_BOX,
         DrawMode::VertexColors => icons::PALETTE,
+        DrawMode::LightmapTexels => icons::CHECKERBOARD,
     }
 }
 
@@ -726,12 +727,14 @@ const VIEW_MODE_WIDTH: f32 = 250.0;
 /// A view mode's name in the View Mode dropdown. Lit per pixel (`method`, the
 /// one in use), Vertex Colors says it shows per-vertex lighting's data, not what
 /// lights the picture, and Baked Lighting that it shows the lightmaps (and that
-/// data on what has none). (The button keeps the short
+/// data on what has none); lit per vertex, Lightmap Texels that it's per pixel's. (The button keeps the short
 /// name: it says "Per-pixel" after it when that's shown over the level's.)
 fn view_mode_name(mode: DrawMode, method: LightingMethod) -> String {
     match (mode, method) {
         (DrawMode::VertexColors, LightingMethod::PerPixel) => format!("{} (per-vertex data)", mode.name()),
         (DrawMode::BakedLighting, LightingMethod::PerPixel) => format!("{} (lightmaps)", mode.name()),
+        // Lightmaps are only per pixel's: per vertex everything is grey.
+        (DrawMode::LightmapTexels, LightingMethod::PerVertex) => format!("{} (per-pixel only)", mode.name()),
         _ => mode.name().to_owned(),
     }
 }
@@ -1255,6 +1258,8 @@ mod tests {
         }
         assert_eq!(view_mode_name(DrawMode::BakedLighting, PerVertex), "Baked Lighting");
         assert_eq!(view_mode_name(DrawMode::BakedLighting, PerPixel), "Baked Lighting (lightmaps)");
+        assert_eq!(view_mode_name(DrawMode::LightmapTexels, PerPixel), "Lightmap Texels");
+        assert_eq!(view_mode_name(DrawMode::LightmapTexels, PerVertex), "Lightmap Texels (per-pixel only)");
         assert_eq!(view_mode_name(DrawMode::VertexColors, PerPixel), "Vertex Colors (per-vertex data)");
     }
 

@@ -294,6 +294,17 @@ pub enum LightMobility {
     Both,
 }
 
+impl LightMobility {
+    /// Its number, C++'s: 0 Dynamic, 1 Baked, 2 Both.
+    pub fn index(self) -> u32 {
+        match self {
+            Self::Dynamic => 0,
+            Self::Baked => 1,
+            Self::Both => 2,
+        }
+    }
+}
+
 /// A light placed in the level: a bulb, a tube (`length`) or a spot (`angle`).
 /// Baked into static geometry, or evaluated per vertex by [`NosMaterial`].
 #[derive(Component, Clone, Debug, PartialEq, Reflect)]
@@ -582,7 +593,9 @@ mod uniform {
     pub struct NosMaterialUniform {
         pub base_color: Vec4,
         /// Per-pixel lighting's surface: roughness, metalness, and the share of
-        /// each light that comes back from the room ([`super::lighting::BOUNCED_LIGHT`]).
+        /// each light that comes back from the room ([`super::lighting::BOUNCED_LIGHT`]);
+        /// and, having nothing to do with it, the lightmaps' usual texels a metre
+        /// (the Lightmap Texels view mode's).
         pub surface: Vec4,
         pub ambient: Vec4,
         /// Towards the sun; and, having nothing to do with it, the Light groups the
@@ -881,6 +894,9 @@ struct FrameLighting {
     /// Light brighter than the screen counts: lit per pixel, in a view mode that
     /// shows it.
     bright_light: bool,
+    /// The lightmaps' texels a metre unless an object has its own, for the
+    /// Lightmap Texels view mode ([`crate::bake::BakeSettings::lightmap_texels_per_metre`]).
+    lightmap_texels: f32,
 }
 
 impl FrameLighting {
@@ -923,7 +939,7 @@ fn build_uniform(frame: &FrameLighting, mat: &NosMaterial) -> NosMaterialUniform
     let sway = mat.sway.map_or_else(default, |sway| sway.packed());
     NosMaterialUniform {
         base_color,
-        surface: Vec4::new(mat.roughness.clamp(0.0, 1.0), mat.metallic.clamp(0.0, 1.0), lighting::BOUNCED_LIGHT, 0.0),
+        surface: Vec4::new(mat.roughness.clamp(0.0, 1.0), mat.metallic.clamp(0.0, 1.0), lighting::BOUNCED_LIGHT, frame.lightmap_texels),
         ambient: frame.ambient,
         sun_dir: frame.sun_dir,
         sun_color: frame.sun_color,
@@ -964,6 +980,7 @@ fn sync_material_uniforms(
     lights: Query<(&NosPointLight, &GlobalTransform, &InheritedVisibility), Without<LightHidden>>,
     spots: Query<(&NosSpotLight, &GlobalTransform, &InheritedVisibility), Without<LightHidden>>,
     mut materials: ResMut<Assets<NosMaterial>>,
+    bake: Option<Res<crate::bake::BakeSettings>>,
 ) {
     let per_pixel = lighting::per_pixel(method);
     // Per-vertex lights: none when lit per pixel.
@@ -1023,6 +1040,7 @@ fn sync_material_uniforms(
         dither: if env.dither { 1.0 } else { 0.0 },
         draw_flags: draw.index() << DRAW_MODE_SHIFT,
         bright_light: per_pixel && draw.shows_bright_light(),
+        lightmap_texels: bake.map_or(0.0, |b| b.lightmap_texels_per_metre),
     };
 
     // Only touch materials whose uniform actually changed (get_mut marks the
