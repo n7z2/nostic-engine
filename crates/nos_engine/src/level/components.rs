@@ -11,12 +11,19 @@
 //! and rays, hits and overlaps say the object, as Unreal's say the actor. A
 //! component's volume tells its object's class what comes in and goes out
 //! (`actor::overlaps`). Game code finds them with `components.find`.
+//!
+//! A component can have a class of its own, from a game's code (Unreal: a
+//! `UActorComponent` subclass with logic): one written as a component's
+//! ([`Actor::COMPONENT`](crate::actor::Actor::COMPONENT), C++ `nos::Component`), run on
+//! the component's entity, so one object holds several classes. Game code adds and
+//! removes components while playing (`components.add`, `components.remove`).
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{light_from_kind, LevelObjectData, ObjectKind, TransformData};
 use crate::{
+    actor::ActorData,
     anim::AnimatedModel,
     bake::StaticGeometry,
     render::{LightMobility, NosPointLight},
@@ -42,6 +49,11 @@ pub struct ObjectComponentData {
     /// Capsule Collision component).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<CollisionVolume>,
+    /// Its own class from the game's code, one written as a component's, and the
+    /// fields that differ from the class's (Unreal: a component of a game's
+    /// `UActorComponent` class, its properties).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<ActorData>,
 }
 
 /// What + Add offers, in its order: each kind's name in Properties, and the component it
@@ -66,7 +78,15 @@ impl ObjectComponentData {
             "Collision Volume" => (ObjectKind::Empty, Some(CollisionVolume::default())),
             _ => return None,
         };
-        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume })
+        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None })
+    }
+
+    /// A new component of the game's component class `class`, named `name`, at its
+    /// object's middle: only a place, with the class on it. Unreal: a game's
+    /// `UActorComponent` class added with Add Component.
+    pub fn of_class(class: &str, name: impl Into<String>) -> Self {
+        let place = (&Transform::IDENTITY).into();
+        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor: Some(ActorData::new(class)) }
     }
 
     /// Whether a component can be of `kind`: a model, a light, a sound, particles, or
@@ -94,15 +114,17 @@ impl ObjectComponentData {
     /// It as an object of its own, with its place from its object: what Properties edits
     /// with the sections of an object's ([`Self::take_settings`] takes them back).
     pub fn as_object(&self) -> LevelObjectData {
-        LevelObjectData { volume: self.volume.clone(), ..LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone()) }
+        let object = LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone());
+        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), ..object }
     }
 
-    /// Takes the name, place, kind and volume of `object` ([`Self::as_object`]).
+    /// Takes the name, place, kind, volume and class of `object` ([`Self::as_object`]).
     pub fn take_settings(&mut self, object: &LevelObjectData) {
         self.name = object.name.clone();
         self.transform = object.transform.clone();
         self.kind = object.kind.clone();
         self.volume = object.volume.clone();
+        self.actor = object.actor.clone();
     }
 
     /// Whether `other` is built the same way, so it can be changed in place: the same
@@ -132,6 +154,15 @@ impl LevelObjectData {
         self.components.push(component);
         Some(name)
     }
+
+    /// Adds a component of the game's component class `class` at its middle, named
+    /// after the class apart from its others; gives its name. Unreal: Add Component
+    /// with a game's own component class.
+    pub fn add_component_of_class(&mut self, class: &str) -> String {
+        let name = free_component_name(class, &self.components);
+        self.components.push(ObjectComponentData::of_class(class, name.clone()));
+        name
+    }
 }
 
 /// How a component light set to `set` lights on its object: as set on a Static object;
@@ -149,7 +180,12 @@ fn component_light(kind: &ObjectKind, owner_is_static: bool) -> Option<NosPointL
 /// A name for a new component of `kind` that none of `taken` has: the kind's name, then
 /// "Point Light 2", "Point Light 3"... (Unreal: `PointLight1`).
 pub fn free_component_name(kind: &str, taken: &[ObjectComponentData]) -> String {
-    let free = |name: &str| !taken.iter().any(|c| c.name == name);
+    free_name(kind, &taken.iter().map(|c| c.name.as_str()).collect::<Vec<_>>())
+}
+
+/// `wanted` if none of `taken` is called so, else "wanted 2", "wanted 3"...
+pub(crate) fn free_name(kind: &str, taken: &[&str]) -> String {
+    let free = |name: &str| !taken.contains(&name);
     if free(kind) {
         return kind.to_owned();
     }
@@ -184,7 +220,9 @@ pub fn component_entities(world: &World, owner: Entity) -> Vec<Entity> {
 /// in place (their place, light, sound, particles and volume), so loaded models stay;
 /// else all are built anew. Nothing is kept on it if there are none.
 pub(crate) fn set_components(world: &mut World, owner: Entity, wanted: &[ObjectComponentData]) {
-    let built = component_entities(world, owner);
+    // Those game code added while playing aren't the level's: gone on Stop.
+    let mut built = component_entities(world, owner);
+    built.retain(|e| !crate::actor::spawned_in_play(world, *e));
     let now = world.get::<ObjectComponents>(owner).map(|c| c.0.clone()).unwrap_or_default();
     let in_place = built.len() == wanted.len() && now.len() == wanted.len() && now.iter().zip(wanted).all(|(a, b)| a.builds_as(b));
     let owner_is_static = world.get::<StaticGeometry>(owner).is_some();
@@ -211,7 +249,7 @@ pub(crate) fn set_components(world: &mut World, owner: Entity, wanted: &[ObjectC
 }
 
 /// Builds one component of `owner`.
-fn spawn_component(world: &mut World, owner: Entity, data: &ObjectComponentData, owner_is_static: bool) -> Entity {
+pub(crate) fn spawn_component(world: &mut World, owner: Entity, data: &ObjectComponentData, owner_is_static: bool) -> Entity {
     let marker = ObjectComponent { name: data.name.clone(), kind: data.kind.clone() };
     let id = world.spawn((Name::new(data.name.clone()), Transform::from(&data.transform), Visibility::default(), marker, ChildOf(owner))).id();
     match &data.kind {
@@ -235,6 +273,9 @@ fn spawn_component(world: &mut World, owner: Entity, data: &ObjectComponentData,
     }
     if let Some(volume) = &data.volume {
         world.entity_mut(id).insert(volume.clone());
+    }
+    if let Some(actor) = &data.actor {
+        world.entity_mut(id).insert(actor.clone());
     }
     id
 }
@@ -263,6 +304,12 @@ fn change_component(world: &mut World, id: Entity, data: &ObjectComponentData, o
         Some(volume) if entity.get::<CollisionVolume>() != Some(volume) => drop(entity.insert(volume.clone())),
         Some(_) => {}
         None => drop(entity.remove::<CollisionVolume>()),
+    }
+    // Its class's settings, as the level has them (what runs is made from them as play starts).
+    match &data.actor {
+        Some(actor) if entity.get::<ActorData>() != Some(actor) => drop(entity.insert(actor.clone())),
+        Some(_) => {}
+        None => drop(entity.remove::<ActorData>()),
     }
 }
 

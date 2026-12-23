@@ -1130,20 +1130,26 @@ impl WorldGroup<'_, '_> {
         spawn_all(self.ctx, &objects)
     }
 
-    /// Removes an object until play stops; its class's `on_end` runs. What's
-    /// attached to it is let go of where it is. Unreal: `AActor::Destroy`.
+    /// Removes an object until play stops; its class's `on_end` runs, and its
+    /// components' classes'. What's attached to it is let go of where it is.
+    /// Unreal: `AActor::Destroy`.
     pub fn despawn(self, entity: Entity) {
         let me = self.ctx.entity;
         let world = &mut *self.ctx.ecs;
         for attached in super::attach::attached_to(world, entity) {
             super::attach::detach(world, attached);
         }
-        // This actor's struct is in use right now, so its own `on_end` runs on Stop.
-        if entity != me && world.get::<ActorCreated>(entity).is_some() {
-            let class = world.get::<ActorData>(entity).map(|d| d.class.clone());
-            let registry = world.resource::<ActorRegistry>();
-            if let Some(end) = class.and_then(|c| registry.0.get(&c)).map(|c| c.end) {
-                end(world, entity);
+        // This actor's struct is in use right now, so its own `on_end` runs on Stop. The
+        // classes of its components end with it (Unreal: its components' `EndPlay`).
+        let mut ending = vec![entity];
+        ending.extend(component_entities(world, entity).into_iter().filter(|c| world.get::<Disabled>(*c).is_none()));
+        for e in ending {
+            if e != me && world.get::<ActorCreated>(e).is_some() {
+                let class = world.get::<ActorData>(e).map(|d| d.class.clone());
+                let registry = world.resource::<ActorRegistry>();
+                if let Some(end) = class.and_then(|c| registry.0.get(&c)).map(|c| c.end) {
+                    end(world, e);
+                }
             }
         }
         // Hidden from everything rather than despawned, so Stop can bring it back.
@@ -1274,14 +1280,77 @@ impl<'a, 'w> ComponentsGroup<'a, 'w> {
     /// `FindComponentByTag`; here by its name.
     pub fn find(self, of: Entity, name: &str) -> Option<Entity> {
         let world = &*self.ctx.ecs;
-        let named = |e: &Entity| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name);
+        let named = |e: &Entity| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name) && world.get::<Disabled>(*e).is_none();
         component_entities(world, of).into_iter().find(named)
     }
 
-    /// Every component of `of`, in the order Properties lists them; none for
-    /// what isn't an object or has none. Unreal: `AActor::GetComponents`.
+    /// Every component of `of`, in the order Properties lists them, then those
+    /// added by [`add`](Self::add); not those removed. None for what isn't an
+    /// object or has none. Unreal: `AActor::GetComponents`.
     pub fn list(self, of: Entity) -> Vec<Entity> {
-        component_entities(self.ctx.ecs, of)
+        let world = &*self.ctx.ecs;
+        let mut all = component_entities(world, of);
+        all.retain(|e| world.get::<Disabled>(*e).is_none());
+        all
+    }
+
+    /// Adds a component to the object `of` until play stops, `at` its place from
+    /// it: of `kind`, one of + Add's kinds (`"Point Light"`, `"Spot Light"`,
+    /// `"Sound"`, `"Particles"`, `"Collision Volume"`, `"Model"` without a file
+    /// yet; [`COMPONENT_KINDS`](crate::level::components::COMPONENT_KINDS)), or
+    /// the name of one of the game's component classes
+    /// ([`Actor::COMPONENT`](super::Actor::COMPONENT)), a place with that class on
+    /// it, which begins next frame. Called `name`, or the kind's name if empty,
+    /// made apart from its others' ("Sound 2"): [`name_of`](Self::name_of) says
+    /// which. A light lights as Dynamic. `None` if `of` isn't an object (a
+    /// component isn't one), there's no such kind or class (said in the log), or
+    /// `at` has a number that isn't one (NaN, infinite). Unreal:
+    /// `AActor::AddComponentByClass`.
+    pub fn add(self, of: Entity, kind: &str, name: &str, at: Transform) -> Option<Entity> {
+        use crate::level::components::{free_name, spawn_component, ObjectComponentData};
+        if !(at.translation.is_finite() && at.rotation.is_finite() && at.scale.is_finite()) {
+            return None;
+        }
+        let world = &mut *self.ctx.ecs;
+        let object = world.get_entity(of).ok().filter(|o| o.contains::<LevelObject>() && !o.contains::<Disabled>())?;
+        let owner_is_static = object.contains::<crate::bake::StaticGeometry>();
+        let is_component_class = world.resource::<ActorRegistry>().0.get(kind).map(|class| class.component);
+        let mut data = match (ObjectComponentData::new(kind, kind), is_component_class) {
+            (Some(made), _) => made,
+            (None, Some(true)) => ObjectComponentData::of_class(kind, kind),
+            (None, Some(false)) => {
+                warn!("components.add: {kind} is an object's class, not a component's (nos::Component)");
+                return None;
+            }
+            (None, None) => {
+                warn!("components.add: no component kind or component class called \"{kind}\"");
+                return None;
+            }
+        };
+        // Apart from every one it has, also those added or removed while playing.
+        let built = component_entities(world, of);
+        let taken: Vec<&str> = built.iter().filter_map(|e| world.get::<ObjectComponent>(*e)).map(|c| c.name.as_str()).collect();
+        let wanted = if name.trim().is_empty() { kind } else { name.trim() };
+        data.name = free_name(wanted, &taken);
+        data.transform = (&at).into();
+        let made = spawn_component(world, of, &data, owner_is_static);
+        world.entity_mut(made).insert(SpawnedInPlay);
+        Some(made)
+    }
+
+    /// Removes a component of an object until play stops: its class ends
+    /// (`on_end`, unless it's the one asking, whose `on_end` waits for Stop), and
+    /// what was in its volume and is in none of its object's others leaves it
+    /// (`on_component_overlap_end`, `on_overlap_end`) next frame. False if
+    /// `component` isn't one, or is gone already. Unreal:
+    /// `UActorComponent::DestroyComponent`.
+    pub fn remove(self, component: Entity) -> bool {
+        let world = &*self.ctx.ecs;
+        if world.get::<ObjectComponent>(component).is_none() || world.get::<Disabled>(component).is_some() {
+            return false;
+        }
+        self.ctx.world().despawn(component);
+        true
     }
 
     /// The object a component is of; `None` if `component` isn't one (or is

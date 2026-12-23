@@ -5,6 +5,76 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 172, component classes, components from code, the gizmo on a component (item 40 part 3b of 4)
+
+**Done**
+- Part 3 split in three (OBJECTS.md "Roadmap item 40 in parts", its ROADMAP line): 3b as below; 3c attaching (to an
+  object, a bone or a socket in Properties and by dragging in Scene, a component to a component) and a physics
+  object's model components with their own Solid As in its body
+- Engine: **component classes** (C++ `class Spin : public nos::Component`, `NosClass::base` "Component"; Rust
+  `Actor::COMPONENT`; `ActorClass::component`), on a component's `ObjectComponentData::actor`, run on the
+  component's entity (its place from its object, `components.owner_of(self)` its object): several classes on one
+  object, each with its own settings; an object's class refused on a component and a component's on an object (in
+  the log); their fields fitted after a Hot Reload, following renames and moved files; ended with their object
+  (`world.despawn`)
+- **Which volume** (`on_component_overlap_begin(component, other)` / `_end`, Unreal's `OnComponentBeginOverlap`):
+  an object's class hears each of its volumes (a component's, or itself for its own) before `on_overlap_begin` /
+  `_end`; a component's own class hears its own volume's `on_overlap_begin` / `_end`
+- **From code** (`components.add(of, kind, name, at)`, `components.remove(component)`, Unreal's
+  `AddComponentByClass` / `DestroyComponent`): of + Add's kinds or a component class, named apart, gone on Stop;
+  removed until Stop, what was in its volume and in none of the object's others leaving it next frame (the part
+  3a gap); `list` / `find` leave removed ones out; Properties' edits while playing leave added ones be
+- C API 65 (pinned): `components_add`, `components_remove`, `NosClass::on_component_overlap_begin` / `_end`;
+  `actor.hpp`'s `nos::Component`, `components.add` (name and place optional), `remove`, the two events
+- Editor: + Add's **Game Classes** (the game's component classes, puzzle icon), a class component listed with its
+  class's name, its **Game Class** section (Class offering component classes only; an object's offers object
+  classes only); the **gizmo moves the component chosen** in Components when its object alone is selected (in the
+  object's data while editing, one undo step; until Stop while playing)
+- The Apartment: `Spin` (C++ component class, turns its component round its own up); not placed (part 4), so the
+  Apartment looks and plays as before
+- Tests: engine (a component class's own volume, which volume, told once, a removed one telling what was in it,
+  back on Stop; added from code by kind and class, named apart, refused for an object's class, on a component and
+  NaN places, gone on Stop, not rebuilt by Properties while playing, ended with their object; classes kept apart),
+  editor (+ Add's Game Classes and the Game Class section, the Class lists, the gizmo moving a chosen component as
+  one undo step), the Apartment (C++ `Beacon` and `ComponentAdder`, `Spin`)
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`); `cargo.exe test
+  --workspace --lib --bins --tests --no-fail-fast` on the final code: 1421 passed, 0 failed, 1 ignored (nos_engine lib
+  663 passed, 1 ignored; cpp_parity 3, C API 65; editor lib 494; Apartment classes 126, game_library 11,
+  editor_speed 2). Before: the first full run failed game_library's list of the Apartment's classes (Spin is one
+  now): fixed, then the full run again
+
+**Checked by eye** (`target/s128/i40p3b`, on a copy of the project with a Spin component "Fan" added to its fridge)
+- `1_fan.png`: the Fridge's Components (Fridge (root) Model, Hum Sound, Fan Spin with its puzzle icon), Fan chosen:
+  Component > Name, Transform 0 / 1.9 / 0 m, Collision Volume, Game Class > Class Spin, Speed 45.0°/s; the gizmo at
+  the Fan, 1.9 m up the fridge
+- `2_add_menu.png` (`2_crop.png`): + Add's menu: Add a component's six kinds, then Game Classes: Spin (none of the
+  Apartment's object classes)
+- `3_component_class_list.png` (`3_crop.png`): the Fan's Class dropdown: None, Spin
+- `4_gizmo_moves_fan.png`: the gizmo dragged: the Fan's Location changed (Z), the Fridge's box where it was, "1 to save"
+
+**Unverified**
+- By hand: dragging a component with the mouse (the tests and `--drag` drag it), its handles chosen (the drag took
+  the handle towards the camera, so it moved along Z); a Spin seen turning (the Fan is only a place: the test
+  checks its turn)
+- A model component turned by Spin under a Static object keeps its baked light where it was baked (as an object's
+  part moved by code would)
+
+**Decided myself**
+- Component classes are classes like objects' (the same `ActorData`, fields, events and groups), told apart by
+  their base, as Unreal's `UActorComponent` and `AActor`; a class component is only a place (Empty) with its class,
+  and any component (a light, a volume) can take a class too
+- An object's own volume tells `on_component_overlap_begin` with the object itself as the component, as Unreal's
+  root component; told before `on_overlap_begin`; code-added lights Dynamic; components added from code aren't
+  kept by Keep Changes (the level's list is)
+- `Spin` came now as the Apartment's component class (part 4's example classes), to prove a game writes one
+
+**Next**
+- Item 40 part 3c: attaching in Properties and Scene, a component on a component, a physics object's model
+  components with their own Solid As
+
+---
+
 ## 2026-12-23: Session 171, components on an object (item 40 part 3a of 4)
 
 **Done**

@@ -208,6 +208,14 @@ pub trait Actor:
     /// Unreal: `PrimaryActorTick.bTickEvenWhenPaused`.
     const TICKS_WHEN_PAUSED: bool = false;
 
+    /// Set to true for a class that goes on a component of an object (Properties'
+    /// Components list, + Add, `ctx.components().add`), not on an object itself: so
+    /// one object holds several classes. It runs on the component, which is
+    /// `ctx.me()`; `ctx.components().owner_of(ctx.me())` is its object. Unreal: a
+    /// class deriving from `UActorComponent` (a `USceneComponent`, as ours have a
+    /// place) rather than `AActor`; C++: deriving from `nos::Component`.
+    const COMPONENT: bool = false;
+
     /// Says more about its fields for Details: a tooltip (where the `///`
     /// comment above the field isn't the one wanted), a unit, limits, an edit
     /// condition, an asset kind, a name shown ([`FieldInfo`]). Unreal: the
@@ -260,6 +268,18 @@ pub trait Actor:
     /// Something left the volume, or was removed while in it. Unreal:
     /// `AActor::NotifyActorEndOverlap`.
     fn on_overlap_end(&mut self, ctx: &mut ActorContext, other: Entity) {}
+    /// Something came into one of the collision volumes of this actor's object:
+    /// `component` is which (one of its components, or `ctx.me()` for its own
+    /// volume), `other` what came in. Told for each volume, before
+    /// [`on_overlap_begin`](Actor::on_overlap_begin), which is told only for the
+    /// first of them. Unreal: `UPrimitiveComponent::OnComponentBeginOverlap`, with
+    /// its `OverlappedComponent`.
+    fn on_component_overlap_begin(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {}
+    /// Something left one of its object's volumes, or was removed while in it, or
+    /// the component was removed (`ctx.components().remove`) while it was in it:
+    /// told before [`on_overlap_end`](Actor::on_overlap_end), which waits until
+    /// it's in none. Unreal: `UPrimitiveComponent::OnComponentEndOverlap`.
+    fn on_component_overlap_end(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {}
     /// This actor's object and a solid thing hit each other (both are told),
     /// once as they start touching, not every frame they touch: `other` is
     /// that object (a wall or floor of the level too), `point` where they
@@ -370,6 +390,9 @@ pub struct ActorClass {
     /// The events it says it answers ([`Actor::answers`], C++ `answers`), for an
     /// event call's dropdown.
     pub events: Vec<EventInfo>,
+    /// It goes on an object's components, not on an object ([`Actor::COMPONENT`],
+    /// C++ `nos::Component`): what + Add offers, not an object's Class.
+    pub component: bool,
     insert: Inserter,
     end: fn(&mut World, Entity),
     /// Runs one of its events on an object of the class.
@@ -437,6 +460,7 @@ impl ActorAppExt for App {
                 entity.insert(data.create::<T>()?);
                 Ok(())
             }),
+            component: T::COMPONENT,
             end: end_actor::<T>,
             call: call_rust::<T>,
         };
@@ -602,7 +626,13 @@ pub fn set_part_transform(world: &mut World, part: Entity, to: Transform) {
 
 /// Created by an actor while playing; gone on Stop.
 #[derive(Component)]
-struct SpawnedInPlay;
+pub(crate) struct SpawnedInPlay;
+
+/// Game code made `e` while playing (an object, or a component added from code): it
+/// isn't the level's, and goes on Stop.
+pub(crate) fn spawned_in_play(world: &World, e: Entity) -> bool {
+    world.get::<SpawnedInPlay>(e).is_some()
+}
 
 /// The class's struct was created (or failed to be). Lists the components that
 /// came with it, which Stop removes.
@@ -702,11 +732,15 @@ fn create_actors(
         data::warn_wrong_names(world, e, &data);
         // Names of other objects in its fields become those objects.
         let data = object_ref::find_objects(world, e, &data);
-        let insert = world.resource::<ActorRegistry>().0.get(&data.class).map(|c| c.insert.clone());
+        let class = world.resource::<ActorRegistry>().0.get(&data.class).map(|c| (c.insert.clone(), c.component));
+        let on_component = world.get::<crate::level::ObjectComponent>(e).is_some();
         let mut entity = world.entity_mut(e);
         let before: Vec<ComponentId> = entity.archetype().components().collect();
-        let result = match insert {
-            Some(insert) => insert(&mut entity, &data),
+        let result = match class {
+            // As Unreal keeps actor classes off components and component classes off actors.
+            Some((_, false)) if on_component => Err("an object's class can't be a component's; left out".into()),
+            Some((_, true)) if !on_component => Err("a component's class (nos::Component) can't be an object's; left out".into()),
+            Some((insert, _)) => insert(&mut entity, &data),
             None => Err("no such class; is it registered with `add_actor`?".into()),
         };
         let mut added: Vec<ComponentId> = entity.archetype().components().collect();
@@ -751,6 +785,11 @@ pub(crate) enum Call<'a> {
     OverlapBegin(Entity),
     /// Something left its collision volume.
     OverlapEnd(Entity),
+    /// Something came into a volume of its object: which (a component, or its
+    /// own), and what.
+    ComponentOverlapBegin(Entity, Entity),
+    /// Something left a volume of its object, or the volume was removed.
+    ComponentOverlapEnd(Entity, Entity),
     /// It and a solid thing started touching: that object, where, the way it
     /// was pushed, how hard (newton-seconds).
     Hit { other: Entity, point: Vec3, normal: Vec3, impulse: f32 },
@@ -820,6 +859,8 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::MoveDone(how) => actor.on_move_done(ctx, how),
         Call::OverlapBegin(other) => actor.on_overlap_begin(ctx, other),
         Call::OverlapEnd(other) => actor.on_overlap_end(ctx, other),
+        Call::ComponentOverlapBegin(component, other) => actor.on_component_overlap_begin(ctx, component, other),
+        Call::ComponentOverlapEnd(component, other) => actor.on_component_overlap_end(ctx, component, other),
         Call::Hit { other, point, normal, impulse } => actor.on_hit(ctx, other, point, normal, impulse),
         Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
         Call::Timer(_, function) => {

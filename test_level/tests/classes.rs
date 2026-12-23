@@ -1365,6 +1365,61 @@ fn cpp_finds_an_objects_components_and_hears_their_volumes() {
     assert_eq!(intensity, nos_engine::render::NosPointLight::default().intensity, "as it was again after Stop");
 }
 
+/// C++ component classes on an object beside its own class: one from the level with
+/// its settings, one added from code; which volume the crate came into, and Gate
+/// removed from code telling what was in it. Stop puts back the level's.
+#[test]
+fn cpp_component_classes_are_added_and_removed_and_tell_which_volume() {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(component_probe_test_classes);
+    spawn_object(app.world_mut(), &floor().with_static());
+    let mut adder = LevelObjectData::new("Adder", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(actor("ComponentAdder", &[]));
+    let mut gate = ObjectComponentData::new("Collision Volume", "Gate").unwrap();
+    gate.transform = (&Transform::from_xyz(2.0, 0.0, 0.0)).into();
+    gate.actor = Some(actor("Beacon", &[("glow", "2.0")]));
+    adder.components = vec![gate];
+    let placed = adder.clone();
+    let adder = spawn_object(app.world_mut(), &adder);
+    let mut falling = solid(Shape::Cuboid { size: [0.4; 3] }, Transform::from_xyz(2.0, 4.0, 0.0)).with_physics(2.0);
+    falling.name = "Crate".into();
+    spawn_object(app.world_mut(), &falling);
+    run(&mut app, 2.0);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(adder).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    let expected = [
+        "AddedBeacon", "AddedLamp", "BeaconBegan", "BeaconEnded", "BeaconGlow2", "BeaconSaw", "InGate", "InObject", "NotAnObjectClass",
+        "OutGate", "OutObject", "Removed", "Three",
+    ];
+    assert_eq!(tags, expected);
+    stop(&mut app);
+    assert_eq!(component_entities(app.world(), adder).len(), 1, "the level's Gate back, the added ones gone");
+    assert_eq!(nos_engine::level::object_data(app.world().entity(adder)).unwrap(), placed);
+}
+
+/// The Apartment's Spin, a component's class: its component turns round its own up,
+/// its object stays.
+#[test]
+fn spin_turns_its_component_and_not_its_object() {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut app = game_app(GamePlugin);
+    let mut fan = LevelObjectData::new("Fan", Transform::from_xyz(0.0, 2.0, 0.0), ObjectKind::Empty);
+    let mut blades = ObjectComponentData::of_class("Spin", "Blades");
+    blades.actor = Some(actor("Spin", &[("speed", "180.0")]));
+    fan.components = vec![blades];
+    let fan = spawn_object(app.world_mut(), &fan);
+    let blades = component_entities(app.world(), fan)[0];
+    assert!(app.world().resource::<nos_engine::actor::ActorRegistry>().0["Spin"].component, "a component's class");
+    run(&mut app, 0.5);
+    let (turned, _) = app.world().get::<Transform>(blades).unwrap().rotation.to_axis_angle();
+    let angle = app.world().get::<Transform>(blades).unwrap().rotation.angle_between(Quat::IDENTITY).to_degrees();
+    assert!((60.0..100.0).contains(&angle), "about 90 degrees in half a second: {angle}");
+    assert!(turned.y.abs() > 0.99, "round its up: {turned}");
+    assert_eq!(app.world().get::<Transform>(fan).unwrap().rotation, Quat::IDENTITY, "its object stays");
+    stop(&mut app);
+    assert_eq!(app.world().get::<Transform>(blades).unwrap().rotation, Quat::IDENTITY, "as placed after Stop");
+}
+
 #[test]
 fn cpp_timers_call_back_and_rays_hit() {
     let mut app = test_app_with(60.0, GamePlugin);

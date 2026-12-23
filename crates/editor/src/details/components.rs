@@ -3,13 +3,18 @@
 //! particles, a collision volume), with **+ Add** to add one. Choosing a component
 //! shows its own settings below instead of the object's; changing them changes the
 //! object's data (`LevelObjectData::components`), so they're saved, undone and kept
-//! in prefabs with it.
+//! in prefabs with it. + Add also offers the game's component classes (C++
+//! `nos::Component`): a component with that class on it, whose settings show in its
+//! Game Class section, as Unreal's Add Component lists a project's own.
 
 use bevy::prelude::*;
 use bevy_egui::egui;
-use nos_engine::level::{
-    components::{component_light_mobility, COMPONENT_KINDS},
-    LevelObjectData, ObjectComponentData, ObjectKind,
+use nos_engine::{
+    actor::ActorRegistry,
+    level::{
+        components::{component_light_mobility, COMPONENT_KINDS},
+        LevelObjectData, ObjectComponentData, ObjectKind,
+    },
 };
 
 use super::Panel;
@@ -18,6 +23,7 @@ use crate::theme::{self, icons};
 /// The icon and colour a component's kind shows with (as Scene shows objects of it).
 fn look_of(component: &ObjectComponentData) -> (&'static str, egui::Color32) {
     match component.kind_name() {
+        "Empty" if component.actor.is_some() => (icons::PUZZLE_PIECE, theme::kind::EVENT),
         "Collision Volume" => (icons::BOUNDING_BOX, theme::kind::EVENT),
         "Empty" => (icons::CROSSHAIR_SIMPLE, theme::kind::EVENT),
         _ => crate::outliner::look_of(&component.kind, false),
@@ -29,12 +35,27 @@ fn icon_of(kind: &str) -> &'static str {
     ObjectComponentData::new(kind, kind).map_or(icons::CUBE, |made| look_of(&made).0)
 }
 
+/// What a component is called beside its name: its kind's, or for one that's only a
+/// place with a class, its class's.
+fn kind_label(component: &ObjectComponentData) -> &str {
+    match (&component.actor, component.kind_name()) {
+        (Some(actor), "Empty") => actor.class.as_str(),
+        (_, kind) => kind,
+    }
+}
+
+/// The game's component classes, by name, for + Add.
+pub(crate) fn component_classes(classes: &ActorRegistry) -> Vec<String> {
+    classes.0.iter().filter(|(_, class)| class.component).map(|(name, _)| name.clone()).collect()
+}
+
 /// The list: + Add, then (once it has some) the object as its root and each component
 /// under it. `chosen` is the component whose settings show (`None`: the object's); a
 /// click chooses another, the bin on a row takes it away. An object without any shows
 /// only the title and + Add, to keep its settings in sight. Several objects selected
-/// show only the main one's settings: the list is for one.
-pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut Option<String>, enabled: bool) {
+/// show only the main one's settings: the list is for one. + Add offers the kinds,
+/// then the game's component `classes`.
+pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut Option<String>, enabled: bool, classes: &[String]) {
     if chosen.as_ref().is_some_and(|name| !object.components.iter().any(|c| &c.name == name)) {
         *chosen = None;
     }
@@ -50,9 +71,17 @@ pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut
                             *chosen = object.add_component(kind);
                         }
                     }
+                    if !classes.is_empty() {
+                        theme::menu_heading(ui, "GAME CLASSES");
+                    }
+                    for class in classes {
+                        if theme::menu_row(ui, icons::PUZZLE_PIECE, class, "", true).clicked() {
+                            *chosen = Some(object.add_component_of_class(class));
+                        }
+                    }
                 })
                 .response
-                .on_hover_text("Add a component: a model, a light, a sound, particles or a collision volume, with its own place")
+                .on_hover_text("Add a component: a model, a light, a sound, particles, a collision volume or one of the game's component classes, with its own place")
                 .on_disabled_hover_text("Not while playing");
             });
         });
@@ -73,7 +102,7 @@ pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut
         let mut gone = None;
         for (i, component) in object.components.iter().enumerate() {
             let selected = chosen.as_deref() == Some(component.name.as_str());
-            let (response, bin) = row(ui, look_of(component), &component.name, component.kind_name(), selected, 16.0);
+            let (response, bin) = row(ui, look_of(component), &component.name, kind_label(component), selected, 16.0);
             if response.clicked() {
                 *chosen = Some(component.name.clone());
             }
@@ -143,9 +172,17 @@ fn row(ui: &mut egui::Ui, (icon, colour): (&str, egui::Color32), name: &str, kin
 }
 
 /// A component's own settings, in the sections an object of its kind has: its name,
-/// its place from the object, and its kind's. `of_static`: its object is Static (a
-/// light baked on one that isn't lights as Dynamic, which its Light section says).
-pub(crate) fn sections(panel: &mut Panel, component: &mut LevelObjectData, entity: Entity, taken: &[String], of_static: bool, commands: &mut Commands) {
+/// its place from the object, its kind's, and its class (the game's component
+/// classes, `classes`). `of_static`: its object is Static (a light baked on one that
+/// isn't lights as Dynamic, which its Light section says).
+pub(crate) fn sections(
+    panel: &mut Panel,
+    component: &mut LevelObjectData,
+    entity: Entity,
+    (taken, of_static): (&[String], bool),
+    classes: &ActorRegistry,
+    commands: &mut Commands,
+) {
     panel.section("Component", "name rename", |ui, _| {
         super::grid(ui, "component", |ui| {
             let id = egui::Id::new(("component name", entity));
@@ -189,6 +226,7 @@ pub(crate) fn sections(panel: &mut Panel, component: &mut LevelObjectData, entit
     if component.volume.is_some() || component.kind == ObjectKind::Empty {
         panel.collision_volume(component);
     }
+    panel.component_class(component, entity, classes, commands);
 }
 
 #[cfg(test)]
@@ -271,6 +309,62 @@ mod tests {
         draw(world, &ctx, vec![]);
         assert!(components(world).is_empty());
         assert_eq!(chosen(world), None);
+    }
+
+    /// A game's component class, and an object's.
+    #[derive(Component, Default, serde::Deserialize, serde::Serialize, nos_engine::actor::ClassFields)]
+    #[serde(default)]
+    struct Spinner {
+        /// How fast.
+        speed: f32,
+    }
+    impl nos_engine::actor::Actor for Spinner {
+        const COMPONENT: bool = true;
+    }
+    #[derive(Component, Default, serde::Deserialize, serde::Serialize, nos_engine::actor::ClassFields)]
+    #[serde(default)]
+    struct Gate {
+        open: bool,
+    }
+    impl nos_engine::actor::Actor for Gate {}
+
+    /// + Add offers the game's component classes (not its object classes); one added
+    /// is chosen, listed with its class, and shows its Game Class with its settings.
+    #[test]
+    fn add_offers_the_games_component_classes_with_their_settings() {
+        use nos_engine::actor::ActorAppExt;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_resource::<EditorState>()
+            .add_actor::<Spinner>()
+            .add_actor::<Gate>();
+        let classes = app.world().resource::<ActorRegistry>();
+        assert_eq!(component_classes(classes), ["Spinner"]);
+        assert_eq!(super::super::offered_classes(classes, true).collect::<Vec<_>>(), ["Spinner"]);
+        assert_eq!(super::super::offered_classes(classes, false).collect::<Vec<_>>(), ["Gate"], "an object's Class offers its own");
+        let world = app.world_mut();
+        let object = spawn_object(world, &LevelObjectData::new("Fan", Transform::IDENTITY, ObjectKind::Empty));
+        world.resource_mut::<EditorState>().selected.set([object]);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+
+        click(world, &ctx, "Add");
+        let drawn = draw(world, &ctx, vec![]);
+        let has = |drawn: &[(String, egui::Rect)], text: &str| drawn.iter().any(|(t, _)| t == text);
+        assert!(has(&drawn, "GAME CLASSES") && has(&drawn, "Spinner") && !has(&drawn, "Gate"), "{drawn:?}");
+        click(world, &ctx, "Spinner");
+        let components = object_data(world.entity(object)).unwrap().components;
+        assert_eq!(components.len(), 1);
+        assert_eq!((components[0].name.as_str(), components[0].kind_name()), ("Spinner", "Empty"));
+        assert_eq!(components[0].actor.as_ref().map(|a| a.class.as_str()), Some("Spinner"));
+        assert_eq!(world.resource::<EditorState>().component.clone().map(|(_, name)| name).as_deref(), Some("Spinner"));
+        let drawn = draw(world, &ctx, vec![]);
+        assert!(has(&drawn, "GAME CLASS") && has(&drawn, "Speed"), "its class and settings: {drawn:?}");
+        assert!(!has(&drawn, "TAGS"), "not the object's");
     }
 
     #[test]

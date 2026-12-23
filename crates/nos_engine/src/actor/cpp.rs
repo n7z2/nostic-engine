@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 64;
+pub const NOS_API_VERSION: u32 = 65;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -642,7 +642,8 @@ pub struct NosClass {
     pub ticks_when_paused: bool,
     /// True for a kind of data (`NOS_DATA`), not a class of objects.
     pub data: bool,
-    /// What the class is built on: "Pawn", "Character", or null for a plain actor.
+    /// What the class is built on: "Pawn", "Character", "Component" (it goes on an
+    /// object's components), or null for a plain actor.
     pub base: *const c_char,
     pub create: extern "C" fn() -> *mut c_void,
     pub destroy: extern "C" fn(*mut c_void),
@@ -661,6 +662,11 @@ pub struct NosClass {
     pub on_overlap_begin: extern "C" fn(*mut c_void, *mut NosContext, u64),
     /// Something left it.
     pub on_overlap_end: extern "C" fn(*mut c_void, *mut NosContext, u64),
+    /// Something came into one of its object's volumes: which (a component, or the
+    /// object for its own), and what.
+    pub on_component_overlap_begin: extern "C" fn(*mut c_void, *mut NosContext, u64, u64),
+    /// Something left one of them, or that component was removed.
+    pub on_component_overlap_end: extern "C" fn(*mut c_void, *mut NosContext, u64, u64),
     /// A button it called `widgets_on_clicked` for was clicked: that button.
     pub on_clicked: extern "C" fn(*mut c_void, *mut NosContext, u64),
     /// The player changed a control it called `widgets_on_changed` for: the
@@ -1127,6 +1133,11 @@ pub struct NosApi {
     pub components_owner_of: extern "C" fn(Ctx, u64) -> u64,
     /// A component's name into the text, whose whole length it gives (0 for what isn't one).
     pub components_name_of: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
+    /// Adds a component to an object until play stops: of a kind or a component
+    /// class by name, named (empty: the kind's), at a place from it; 0 if it can't be.
+    pub components_add: extern "C" fn(Ctx, u64, Text, Text, NosTransform) -> u64,
+    /// Removes a component until play stops; false if it isn't one or is gone.
+    pub components_remove: extern "C" fn(Ctx, u64) -> bool,
     /// A flag of the game by name (text that isn't UTF-8 is no name: nothing).
     pub game_set_flag: extern "C" fn(Ctx, Text, bool),
     pub game_flag: extern "C" fn(Ctx, Text) -> bool,
@@ -2306,6 +2317,12 @@ extern "C" fn api_components_name_of(ctx: Ctx, component: u64, out: *mut c_char,
     let name = with(ctx, |ctx| entity(component).map(|component| ctx.components().name_of(component)).unwrap_or_default());
     put_text(&name, out, size)
 }
+extern "C" fn api_components_add(ctx: Ctx, of: u64, kind: Text, name: Text, at: NosTransform) -> u64 {
+    with(ctx, |ctx| bits(entity(of).and_then(|of| ctx.components().add(of, text(kind), text(name), at.into()))))
+}
+extern "C" fn api_components_remove(ctx: Ctx, component: u64) -> bool {
+    with(ctx, |ctx| entity(component).is_some_and(|component| ctx.components().remove(component)))
+}
 
 // game and saves
 extern "C" fn api_game_set_flag(ctx: Ctx, name: Text, on: bool) {
@@ -2621,6 +2638,8 @@ static API: NosApi = NosApi {
     components_list: api_components_list,
     components_owner_of: api_components_owner_of,
     components_name_of: api_components_name_of,
+    components_add: api_components_add,
+    components_remove: api_components_remove,
     game_set_flag: api_game_set_flag,
     game_flag: api_game_flag,
     game_set_count: api_game_set_count,
@@ -2756,6 +2775,8 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
         Call::Timer(handle, _) => (class.on_timer)(ptr, ctx, handle.0),
         Call::OverlapBegin(other) => (class.on_overlap_begin)(ptr, ctx, other.to_bits()),
         Call::OverlapEnd(other) => (class.on_overlap_end)(ptr, ctx, other.to_bits()),
+        Call::ComponentOverlapBegin(component, other) => (class.on_component_overlap_begin)(ptr, ctx, component.to_bits(), other.to_bits()),
+        Call::ComponentOverlapEnd(component, other) => (class.on_component_overlap_end)(ptr, ctx, component.to_bits(), other.to_bits()),
         Call::Hit { other, point, normal, impulse } => {
             (class.on_hit)(ptr, ctx, other.to_bits(), point.into(), normal.into(), impulse)
         }
@@ -3099,10 +3120,12 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
     }
 
     let events = class_events(table, &name);
+    let component = text(table.base) == "Component";
     let insert = Arc::new(move |entity: &mut EntityWorldMut, data: &super::ActorData| {
         let table = class.get();
         match text(table.base) {
-            "" => {}
+            // A component's class: nothing comes with it (`ActorClass::component`).
+            "" | "Component" => {}
             // Like `#[require(Pawn)]` on a Rust class.
             "Pawn" => {
                 if !entity.contains::<Pawn>() {
@@ -3115,7 +3138,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
                     entity.insert(Character::default());
                 }
             }
-            other => return Err(format!("can't be built on \"{other}\"; only on Pawn or Character")),
+            other => return Err(format!("can't be built on \"{other}\"; only on Pawn, Character or Component")),
         }
         let ptr = (table.create)();
         if ptr.is_null() {
@@ -3148,7 +3171,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         entity.insert(CppActor(Arc::new(object)));
         Ok(())
     });
-    let actor = ActorClass { fields: list, events, insert, end: end_cpp_actor, call: call_cpp };
+    let actor = ActorClass { fields: list, events, component, insert, end: end_cpp_actor, call: call_cpp };
     super::add_class(world, name.clone(), actor);
     Ok(name)
 }
@@ -3324,6 +3347,7 @@ mod tests {
         log("fell out".into());
     }
     extern "C" fn on_other(_: *mut c_void, _: *mut NosContext, _: u64) {}
+    extern "C" fn on_two(_: *mut c_void, _: *mut NosContext, _: u64, _: u64) {}
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
     extern "C" fn on_timer(_: *mut c_void, c: *mut NosContext, handle: u64) {
@@ -3352,6 +3376,8 @@ mod tests {
         on_timer,
         on_overlap_begin: on_other,
         on_overlap_end: on_other,
+        on_component_overlap_begin: on_two,
+        on_component_overlap_end: on_two,
         on_clicked: on_other,
         on_changed,
         on_routine_step,

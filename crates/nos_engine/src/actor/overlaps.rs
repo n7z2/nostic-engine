@@ -4,7 +4,11 @@
 //! volumes set from code. The volumes themselves are in [`crate::volume`].
 //! An object's own volume and those of its components ([`crate::level::components`])
 //! all tell its class: something comes in when it's in the first of them, and goes
-//! out when it's in none, as Unreal's actor overlaps. Guide:
+//! out when it's in none, as Unreal's actor overlaps; before that, which volume it
+//! came into or left (`on_component_overlap_begin` / `_end`, Unreal's
+//! `OnComponentBeginOverlap`). A component with a class of its own tells it what
+//! comes into and leaves its own volume. A component removed while playing tells its
+//! object what was in it. Guide:
 //! `docs/manual/ActorContext.md`, "physics".
 
 use avian3d::prelude::{SpatialQueryFilter, SpatialQueryPipeline};
@@ -114,7 +118,7 @@ fn update_overlaps(
     world: &mut World,
     mut unknown_filters: Local<Vec<String>>,
     taken_away: &mut QueryState<(Entity, &Overlaps), Without<CollisionVolume>>,
-    removed: &mut QueryState<Entity, (With<Overlaps>, With<Disabled>)>,
+    removed: &mut QueryState<(Entity, &Overlaps), With<Disabled>>,
     volumes: &mut QueryState<(Entity, &CollisionVolume)>,
 ) {
     // A volume taken away: everything in it leaves (unless it's in another of the object's).
@@ -123,15 +127,21 @@ fn update_overlaps(
         world.entity_mut(e).remove::<Overlaps>();
         let owner = owner_of(world, e);
         for other in left {
-            if !in_another(world, owner, e, other) {
-                call_actor(world, owner, Call::OverlapEnd(other));
-            }
+            tell_end(world, e, owner, other);
         }
     }
-    // Its object removed: nothing more to tell it.
-    let removed: Vec<Entity> = removed.iter(world).collect();
-    for e in removed {
+    // Its object removed: nothing more to tell it. A component removed: its object
+    // is told what was in it (its own class has ended).
+    let removed: Vec<(Entity, Vec<Entity>)> = removed.iter(world).map(|(e, o)| (e, o.0.clone())).collect();
+    for (e, left) in removed {
         world.entity_mut(e).remove::<Overlaps>();
+        let owner = owner_of(world, e);
+        if owner == e || world.get_entity(owner).map_or(true, |o| o.contains::<Disabled>()) {
+            continue;
+        }
+        for other in left {
+            tell_end(world, e, owner, other);
+        }
     }
     if !world.resource::<CollisionReady>().is_ready() {
         return;
@@ -140,8 +150,9 @@ fn update_overlaps(
     for (e, volume) in volumes {
         let owner = owner_of(world, e);
         let (Ok(entity), Ok(object)) = (world.get_entity(e), world.get_entity(owner)) else { continue };
-        // Removed by an earlier event this frame, or its class hasn't begun.
-        if entity.contains::<Disabled>() || object.contains::<Disabled>() || (object.contains::<ActorData>() && !object.contains::<Begun>()) {
+        // Removed by an earlier event this frame, or its class (or the component's) hasn't begun.
+        let waits = |e: EntityRef| e.contains::<ActorData>() && !e.contains::<Begun>();
+        if entity.contains::<Disabled>() || object.contains::<Disabled>() || waits(object) || waits(entity) {
             continue;
         }
         let filter = match world.get_resource::<CollisionChannels>() {
@@ -165,9 +176,7 @@ fn update_overlaps(
             if let Some(mut overlaps) = world.get_mut::<Overlaps>(e) {
                 overlaps.0.retain(|x| *x != other);
             }
-            if !in_another(world, owner, e, other) {
-                call_actor(world, owner, Call::OverlapEnd(other));
-            }
+            tell_end(world, e, owner, other);
         }
         for other in came {
             if !active(world, e, owner) {
@@ -181,10 +190,33 @@ fn update_overlaps(
             if let Some(mut overlaps) = world.get_mut::<Overlaps>(e) {
                 overlaps.0.push(other);
             }
-            if !already {
-                call_actor(world, owner, Call::OverlapBegin(other));
-            }
+            tell_begin(world, e, owner, other, already);
         }
+    }
+}
+
+/// `other` came into `volume`, of `owner`: the volume's own class is told if it's a
+/// component's, then the object's which volume, then (unless it was `already` in
+/// another of its volumes) that it came in.
+fn tell_begin(world: &mut World, volume: Entity, owner: Entity, other: Entity, already: bool) {
+    if volume != owner {
+        call_actor(world, volume, Call::OverlapBegin(other));
+    }
+    call_actor(world, owner, Call::ComponentOverlapBegin(volume, other));
+    if !already {
+        call_actor(world, owner, Call::OverlapBegin(other));
+    }
+}
+
+/// `other` left `volume`, of `owner` (taken out of its list already), told as
+/// [`tell_begin`]: that it left the object once it's in none of its volumes.
+fn tell_end(world: &mut World, volume: Entity, owner: Entity, other: Entity) {
+    if volume != owner {
+        call_actor(world, volume, Call::OverlapEnd(other));
+    }
+    call_actor(world, owner, Call::ComponentOverlapEnd(volume, other));
+    if !in_another(world, owner, volume, other) {
+        call_actor(world, owner, Call::OverlapEnd(other));
     }
 }
 
@@ -279,7 +311,7 @@ mod tests {
     use super::*;
     use crate::{
         actor::{Actor, ActorAppExt, ActorContext, ClassFields},
-        level::{spawn_object, LevelObjectData, ObjectKind, Shape},
+        level::{components::component_entities, spawn_object, LevelObjectData, ObjectKind, Shape},
         testing::{floor, run, solid, stop, test_app_with},
     };
 
@@ -559,5 +591,191 @@ mod tests {
         run(&mut app, 0.2);
         assert_eq!(seen(&app, post), ["+Player", "+Crate", "-Crate"]);
         stop(&mut app);
+    }
+
+    /// What the classes below were told, in order.
+    #[derive(Resource, Default)]
+    struct Told(Vec<String>);
+
+    fn tell(ctx: &mut ActorContext, said: String) {
+        ctx.ecs.get_resource_or_init::<Told>().0.push(said);
+    }
+
+    fn name(ctx: &ActorContext, e: Entity) -> String {
+        ctx.get::<Name>(e).map_or("?".into(), |n| n.as_str().to_owned())
+    }
+
+    /// A component's class: what its own volume tells it ("Near: +Crate"), and its end.
+    #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Sensor {
+        range: f32,
+    }
+
+    impl Actor for Sensor {
+        const TICKS: bool = false;
+        const COMPONENT: bool = true;
+        fn on_overlap_begin(&mut self, ctx: &mut ActorContext, other: Entity) {
+            let said = format!("{}: +{}", name(ctx, ctx.me()), name(ctx, other));
+            tell(ctx, said);
+        }
+        fn on_overlap_end(&mut self, ctx: &mut ActorContext, other: Entity) {
+            let said = format!("{}: -{}", name(ctx, ctx.me()), name(ctx, other));
+            tell(ctx, said);
+        }
+        fn on_end(&mut self, ctx: &mut ActorContext) {
+            let said = format!("{}: ended", name(ctx, ctx.me()));
+            tell(ctx, said);
+        }
+    }
+
+    /// An object's class: which of its volumes ("Shed Near +Crate") and its own ("Shed +Crate").
+    #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Keeper {
+        range: f32,
+    }
+
+    impl Actor for Keeper {
+        const TICKS: bool = false;
+        fn on_component_overlap_begin(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {
+            let said = format!("Shed {} +{}", ctx.components().name_of(component), name(ctx, other));
+            tell(ctx, said);
+        }
+        fn on_component_overlap_end(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {
+            let said = format!("Shed {} -{}", ctx.components().name_of(component), name(ctx, other));
+            tell(ctx, said);
+        }
+        fn on_overlap_begin(&mut self, ctx: &mut ActorContext, other: Entity) {
+            let said = format!("Shed +{}", name(ctx, other));
+            tell(ctx, said);
+        }
+        fn on_overlap_end(&mut self, ctx: &mut ActorContext, other: Entity) {
+            let said = format!("Shed -{}", name(ctx, other));
+            tell(ctx, said);
+        }
+    }
+
+    fn told(app: &mut App) -> Vec<String> {
+        std::mem::take(&mut app.world_mut().get_resource_or_init::<Told>().0)
+    }
+
+    fn sorted(mut said: Vec<String>) -> Vec<String> {
+        said.sort();
+        said
+    }
+
+    fn component_volume(name: &str, x: f32, class: Option<&str>) -> crate::level::ObjectComponentData {
+        let mut component = crate::level::ObjectComponentData::new("Collision Volume", name).unwrap();
+        component.transform = (&Transform::from_xyz(x, 0.5, 0.0)).into();
+        component.actor = class.map(crate::actor::ActorData::new);
+        component
+    }
+
+    /// A component's own class hears its own volume; its object's class hears which
+    /// volume, and once that it came in; a component removed while playing tells its
+    /// object what was in it, and is back on Stop.
+    #[test]
+    fn components_tell_which_volume_and_removed_ones_what_was_in_them() {
+        let mut app = test_app_with(60.0, |app: &mut App| {
+            app.add_actor::<Sensor>().add_actor::<Keeper>();
+        });
+        spawn_object(app.world_mut(), &floor().with_static());
+        let mut shed = LevelObjectData::new("Shed", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(crate::actor::ActorData::new("Keeper"));
+        shed.components = vec![component_volume("Near", 2.0, Some("Sensor")), component_volume("Far", 2.3, None)];
+        let shed = spawn_object(app.world_mut(), &shed);
+        let crate_ = spawn_object(app.world_mut(), &crate_at("Crate", Vec3::new(8.0, 1.5, 0.0)));
+        run(&mut app, 0.5);
+        assert!(told(&mut app).is_empty());
+        let [near, far] = component_entities(app.world(), shed)[..] else { panic!("two") };
+        assert!(app.world().get::<Sensor>(near).is_some(), "the component's class runs on it");
+
+        put(&mut app, crate_, Vec3::new(2.15, 1.5, 0.0));
+        run(&mut app, 0.2);
+        let said = told(&mut app);
+        assert_eq!(said.iter().filter(|s| *s == "Shed +Crate").count(), 1, "the object told once: {said:?}");
+        assert_eq!(sorted(said), ["Near: +Crate", "Shed +Crate", "Shed Far +Crate", "Shed Near +Crate"]);
+
+        // Near removed from code: Far still holds the crate.
+        assert!(ctx(&mut app, shed).components().remove(near));
+        assert!(!ctx(&mut app, shed).components().remove(near), "gone already");
+        assert_eq!(told(&mut app), ["Near: ended"], "its class ends at once");
+        assert_eq!(ctx(&mut app, shed).components().list(shed), [far]);
+        assert_eq!(ctx(&mut app, shed).components().find(shed, "Near"), None);
+        run(&mut app, 0.1);
+        assert_eq!(told(&mut app), ["Shed Near -Crate"], "not out of the object: still in Far");
+        assert_eq!(ctx(&mut app, shed).physics().overlapping(), [crate_]);
+        assert!(ctx(&mut app, shed).components().remove(far));
+        run(&mut app, 0.1);
+        assert_eq!(told(&mut app), ["Shed Far -Crate", "Shed -Crate"]);
+        assert!(!ctx(&mut app, shed).components().remove(shed), "the object isn't a component");
+
+        // Stop: both back.
+        stop(&mut app);
+        assert_eq!(component_entities(app.world(), shed), [near, far]);
+        assert!(app.world().get::<Disabled>(near).is_none() && app.world().get::<Disabled>(far).is_none());
+        assert_eq!(ctx(&mut app, shed).components().list(shed), [near, far]);
+    }
+
+    /// Components added from code: of a kind or a component class, named apart, gone
+    /// on Stop; an object's class isn't one, and a component's class isn't an object's.
+    #[test]
+    fn components_added_from_code_go_on_stop() {
+        use crate::{level::{apply_object, object_data}, render::{LightMobility, NosPointLight}};
+        let mut app = test_app_with(60.0, |app: &mut App| {
+            app.add_actor::<Sensor>().add_actor::<Keeper>();
+        });
+        spawn_object(app.world_mut(), &floor().with_static());
+        let mut shed = LevelObjectData::new("Shed", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(crate::actor::ActorData::new("Keeper"));
+        // An object's class on a component: left out.
+        shed.components = vec![component_volume("Wrong", -3.0, Some("Keeper"))];
+        let shed_data = shed.clone();
+        let shed = spawn_object(app.world_mut(), &shed);
+        let wrong = component_entities(app.world(), shed)[0];
+        // And a component's class on an object.
+        let odd = spawn_object(app.world_mut(), &LevelObjectData::new("Odd", Transform::IDENTITY, ObjectKind::Empty).with_actor(crate::actor::ActorData::new("Sensor")));
+        let crate_ = spawn_object(app.world_mut(), &crate_at("Crate", Vec3::new(8.0, 1.5, 0.0)));
+        run(&mut app, 0.3);
+        assert!(app.world().get::<Keeper>(wrong).is_none() && app.world().get::<Sensor>(odd).is_none());
+
+        let at = Transform::from_xyz(0.0, 1.0, 0.0);
+        let lamp = ctx(&mut app, shed).components().add(shed, "Point Light", "Lamp", at).expect("a light");
+        let world = app.world();
+        assert_eq!(world.get::<ChildOf>(lamp).map(ChildOf::parent), Some(shed));
+        assert_eq!(world.get::<Transform>(lamp).unwrap().translation, Vec3::Y);
+        assert_eq!(world.get::<NosPointLight>(lamp).unwrap().mode, LightMobility::Dynamic);
+        let again = ctx(&mut app, shed).components().add(shed, "Point Light", "Lamp", at).unwrap();
+        assert_eq!(ctx(&mut app, shed).components().name_of(again), "Lamp 2", "named apart");
+        let unnamed = ctx(&mut app, shed).components().add(shed, "Sound", " ", at).unwrap();
+        assert_eq!(ctx(&mut app, shed).components().name_of(unnamed), "Sound");
+        let door = ctx(&mut app, shed).components().add(shed, "Sensor", "Door", Transform::from_xyz(2.0, 0.5, 0.0)).unwrap();
+        ctx(&mut app, shed).physics().set_volume(door, CollisionVolume::cuboid(Vec3::ONE));
+        assert_eq!(ctx(&mut app, shed).components().add(shed, "Keeper", "", at), None, "an object's class");
+        assert_eq!(ctx(&mut app, shed).components().add(shed, "Sky", "", at), None, "no such kind");
+        assert_eq!(ctx(&mut app, shed).components().add(lamp, "Sound", "", at), None, "not on a component");
+        assert_eq!(ctx(&mut app, shed).components().add(shed, "Sound", "", Transform::from_xyz(f32::NAN, 0.0, 0.0)), None, "nowhere");
+        assert_eq!(ctx(&mut app, shed).components().list(shed), [wrong, lamp, again, unnamed, door]);
+
+        // The class on it begins and hears its volume.
+        put(&mut app, crate_, Vec3::new(2.0, 1.5, 0.0));
+        run(&mut app, 0.2);
+        assert!(app.world().get::<Sensor>(door).is_some());
+        assert_eq!(sorted(told(&mut app)), ["Door: +Crate", "Shed +Crate", "Shed Door +Crate"]);
+
+        // A change from Properties while playing leaves them be.
+        let mut data = object_data(app.world().entity(shed)).unwrap();
+        data.tags = vec!["Changed".into()];
+        assert!(apply_object(app.world_mut(), shed, &data));
+        assert!(app.world().get_entity(lamp).is_ok() && app.world().get::<Sensor>(door).is_some(), "not built anew");
+        assert_eq!(object_data(app.world().entity(shed)).unwrap().components, shed_data.components, "not the level's");
+
+        // Its object removed: the classes on its components end with it.
+        ctx(&mut app, crate_).world().despawn(shed);
+        assert_eq!(told(&mut app), ["Door: ended"]);
+        stop(&mut app);
+        assert!(told(&mut app).is_empty(), "not again on Stop: {:?}", told(&mut app));
+        assert_eq!(component_entities(app.world(), shed), [wrong]);
+        assert!(app.world().get_entity(lamp).is_err());
+        assert_eq!(object_data(app.world().entity(shed)).unwrap(), shed_data);
     }
 }

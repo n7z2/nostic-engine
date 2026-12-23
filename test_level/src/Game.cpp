@@ -17,6 +17,7 @@
 #include "RoomSwitch.h"
 #include "SaveSlot.h"
 #include "ScreenOptions.h"
+#include "Spin.h"
 #include "Stalker.h"
 // The /// comments above their fields, read by the engine's header tool when
 // building: the fields' tooltips in Details.
@@ -39,6 +40,7 @@ NOS_GAME_CLASSES(
     NOS_CLASS(RoomSwitch),
     NOS_CLASS(SaveSlot),
     NOS_CLASS(ScreenOptions),
+    NOS_CLASS(Spin),
     NOS_CLASS(Stalker),
     NOS_DATA(Item)
 )

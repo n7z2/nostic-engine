@@ -14,7 +14,7 @@ use bevy::{
     render::{primitives::Aabb, view::RenderLayers},
 };
 use bevy_egui::egui;
-use nos_engine::{copies::world_box, prelude::*, render::wind::Sways, volume::VOLUME_COLOR};
+use nos_engine::{copies::world_box, level::ObjectComponent, prelude::*, render::wind::Sways, volume::VOLUME_COLOR};
 use transform_gizmo_egui::{
     math::{DMat4, DQuat, DVec3, DVec4, Transform as GizmoTransform},
     config::{GizmoModeKind, GizmoVisuals}, Gizmo, GizmoConfig, GizmoExt, GizmoMode, GizmoOrientation,
@@ -81,6 +81,26 @@ pub fn movable(
         !locked.contains(*e) && !parents.iter_ancestors(*e).any(|parent| selection.contains(parent))
     };
     selection.all().iter().copied().filter(moves).collect()
+}
+
+/// What the gizmo moves: the component chosen in Properties' Components list
+/// (`EditorState::component`) when its object alone is selected and isn't locked, as
+/// Unreal's moves a component selected in its Details; else what [`movable`] gives.
+pub fn moved_by_gizmo(
+    selection: &Selection,
+    chosen: Option<&(Entity, String)>,
+    locked: &Query<(), With<Locked>>,
+    parents: &Query<&ChildOf>,
+    components: &Query<(Entity, &ObjectComponent, &ChildOf)>,
+) -> Vec<Entity> {
+    let alone = |owner: Entity| selection.all() == [owner] && !locked.contains(owner);
+    let component = chosen.filter(|(owner, _)| alone(*owner)).and_then(|(owner, name)| {
+        components.iter().find(|(_, c, of)| of.parent() == *owner && c.name == *name).map(|(e, _, _)| e)
+    });
+    match component {
+        Some(component) => vec![component],
+        None => movable(selection, locked, parents),
+    }
 }
 
 /// The viewport's gizmo, and what's dragged by it.

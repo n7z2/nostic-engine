@@ -13,6 +13,7 @@ use bevy_egui::EguiContext;
 use nos_engine::{
     actor::set_part_transform,
     game_window::GameWindow,
+    level::{apply_object, object_data, ObjectComponent, TransformData},
     prelude::*,
     teleport::{set_object_held, teleport},
 };
@@ -41,17 +42,41 @@ pub fn build(app: &mut App) {
 }
 
 /// Puts an object, or a part of one, at `to` (its `Transform`). While playing it's
-/// held until the mouse button is up.
+/// held until the mouse button is up. A component of an object is put there in its
+/// object's data while editing (so it's saved and undone with it,
+/// [`move_component`]); while playing until Stop, as a part.
 pub fn put(world: &mut World, object: Entity, to: Transform) {
     let Ok(mut entity) = world.get_entity_mut(object) else { return };
     if !is_playing(entity.world()) {
-        entity.insert(to);
+        if entity.contains::<ObjectComponent>() {
+            move_component(world, object, to);
+        } else {
+            entity.insert(to);
+        }
     } else if entity.contains::<LevelObject>() {
         hold(world, object);
         teleport(world, object, to, false);
     } else {
         set_part_transform(world, object, to);
     }
+}
+
+/// Moves a component of an object to `to`, its place from the object, in the object's
+/// data (`LevelObjectData::components`): what the viewport's gizmo does to the
+/// component chosen in Properties, as Unreal's moves a selected component. False if
+/// it isn't one of the level's components.
+pub fn move_component(world: &mut World, component: Entity, to: Transform) -> bool {
+    let (Some(name), Some(owner)) = (world.get::<ObjectComponent>(component).map(|c| c.name.clone()), world.get::<ChildOf>(component).map(ChildOf::parent)) else {
+        return false;
+    };
+    let Some(mut data) = world.get_entity(owner).ok().and_then(object_data) else { return false };
+    let Some(placed) = data.components.iter_mut().find(|c| c.name == name) else { return false };
+    let to = TransformData::from(&to);
+    if placed.transform == to {
+        return true;
+    }
+    placed.transform = to;
+    apply_object(world, owner, &data)
 }
 
 fn hold(world: &mut World, object: Entity) {
@@ -178,6 +203,10 @@ mod tests {
     /// Where the middle of `object` is in the viewport: the gizmo's own.
     fn seen(app: &mut App, name: &str) -> egui::Pos2 {
         let object = find(app, name);
+        seen_entity(app, object)
+    }
+
+    fn seen_entity(app: &mut App, object: Entity) -> egui::Pos2 {
         let at = app.world().get::<GlobalTransform>(object).unwrap().translation();
         let mut cameras = app.world_mut().query_filtered::<(&Camera, &GlobalTransform), With<EditorCamera>>();
         let (camera, view) = cameras.single(app.world()).unwrap();
@@ -232,6 +261,50 @@ mod tests {
     }
 
     const UP_RIGHT: egui::Vec2 = egui::vec2(120.0, -100.0);
+
+    /// With the component chosen in Properties, the gizmo moves it, not its object: in
+    /// the object's data, so saved and undone with it. The object chosen again moves.
+    #[test]
+    fn the_gizmo_moves_the_component_chosen_in_properties() {
+        let mut app = detached();
+        stop(&mut app);
+        let mut cameras = app.world_mut().query_filtered::<&mut Transform, With<EditorCamera>>();
+        *cameras.single_mut(app.world_mut()).unwrap() = Transform::from_xyz(0.0, 3.0, 12.0);
+        app.update();
+        let crate_ = find(&mut app, "Crate");
+        let mut with_light = data(&mut app, "Crate");
+        let name = with_light.add_component("Point Light").unwrap();
+        with_light.components[0].transform.translation = [0.0, 1.0, 0.0];
+        assert!(nos_engine::level::apply_object(app.world_mut(), crate_, &with_light));
+        select(&mut app, &["Crate"]);
+        app.world_mut().resource_mut::<EditorState>().component = Some((crate_, name));
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        let light = nos_engine::level::components::component_entities(app.world(), crate_)[0];
+        let at = seen_entity(&mut app, light);
+        mouse(&mut app, egui::Event::PointerMoved(at));
+        mouse(&mut app, egui::Event::PointerMoved(at));
+        button(&mut app, at, true);
+        for step in 1..=4 {
+            mouse(&mut app, egui::Event::PointerMoved(at + UP_RIGHT * step as f32 / 4.0));
+        }
+        app.update();
+        button(&mut app, at + UP_RIGHT, false);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        app.update();
+        app.update();
+        let moved = data(&mut app, "Crate");
+        assert_eq!(moved.transform, with_light.transform, "the object stays");
+        // (Seen from in front, the handle in its middle is the one towards the camera.)
+        let from_it = Vec3::from(moved.components[0].transform.translation);
+        assert!(from_it.distance(Vec3::Y) > 1.0, "the light moved from where it was on its object: {from_it}");
+        let local = app.world().get::<Transform>(light).unwrap().translation;
+        assert_eq!(local.to_array(), moved.components[0].transform.translation, "as its data");
+        assert!(!move_component(app.world_mut(), crate_, Transform::IDENTITY), "the object isn't a component");
+        undo_or_redo(&mut app, MenuCommand::Undo);
+        assert_eq!(data(&mut app, "Crate").components[0].transform.translation, [0.0, 1.0, 0.0], "undone as one step");
+    }
 
     #[test]
     fn the_gizmo_moves_whats_playing_and_it_goes_on_from_there() {

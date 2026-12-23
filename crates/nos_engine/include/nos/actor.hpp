@@ -1982,8 +1982,8 @@ public:
     Entity find(Entity of, const std::string& name) const {
         return Entity(api().components_find(ctx(), of.bits(), name.c_str()));
     }
-    /// Every component of `of`, in the order Properties lists them. Unreal:
-    /// AActor::GetComponents.
+    /// Every component of `of`, in the order Properties lists them, then those
+    /// added by add; not those removed. Unreal: AActor::GetComponents.
     std::vector<Entity> list(Entity of) const {
         return detail::entities([&](NosEntity* out, uint32_t max) { return api().components_list(ctx(), of.bits(), out, max); });
     }
@@ -2001,6 +2001,24 @@ public:
         name.resize(length);
         return name;
     }
+    /// Adds a component to the object `of` until play stops, `at` its place from it:
+    /// of `kind`, one of + Add's ("Point Light", "Spot Light", "Sound", "Particles",
+    /// "Collision Volume", "Model" without a file yet), or the name of one of the
+    /// game's component classes (a nos::Component), a place with that class on it,
+    /// which begins next frame. Called `name`, or the kind's name if empty, made
+    /// apart from its others ("Sound 2": name_of says which). A light lights as
+    /// Dynamic. No entity if `of` isn't an object (a component isn't one), there's
+    /// no such kind or class (the log says), or `at` has a number that isn't one.
+    /// Unreal: AActor::AddComponentByClass.
+    Entity add(Entity of, const std::string& kind, const std::string& name = "", const Transform& at = {}) {
+        return Entity(api().components_add(ctx(), of.bits(), kind.c_str(), name.c_str(), detail::c(at)));
+    }
+    /// Removes a component of an object until play stops: its class ends (on_end,
+    /// unless it's the one asking, whose on_end waits for Stop), and what was in its
+    /// volume and is in none of its object's others leaves it next frame
+    /// (on_component_overlap_end, on_overlap_end). False if `component` isn't one,
+    /// or is gone already. Unreal: UActorComponent::DestroyComponent.
+    bool remove(Entity component) { return api().components_remove(ctx(), component.bits()); }
     /// The object of the class on `of`, if that is T or built on T, to read its
     /// fields and call functions of its own: which item a thing is, whether a door
     /// is locked. nullptr if it isn't, or it's gone. Asked in on_begin, the other may
@@ -2765,6 +2783,17 @@ public:
     /// Something left the volume, or was removed while in it. Unreal:
     /// NotifyActorEndOverlap.
     virtual void on_overlap_end(Entity /*other*/) {}
+    /// Something came into one of the collision volumes of this actor's object:
+    /// `component` is which (one of its components, or `self` for its own volume),
+    /// `other` what came in. Told for each volume, before on_overlap_begin, which is
+    /// told only for the first of them. Unreal:
+    /// UPrimitiveComponent::OnComponentBeginOverlap, its OverlappedComponent.
+    virtual void on_component_overlap_begin(Entity /*component*/, Entity /*other*/) {}
+    /// Something left one of its object's volumes, or was removed while in it, or
+    /// the component was removed (components.remove) while it was in it: told before
+    /// on_overlap_end, which waits until it's in none. Unreal:
+    /// UPrimitiveComponent::OnComponentEndOverlap.
+    virtual void on_component_overlap_end(Entity /*component*/, Entity /*other*/) {}
     /// This actor's object and a solid thing hit each other (both are told),
     /// once as they start touching, not every frame they touch: `other` is that
     /// object (a wall or floor of the level too), `point` where they touched,
@@ -2814,6 +2843,19 @@ protected:
     SettingsGroup settings{link_};
     GameGroup game{link_};
     SavesGroup saves{link_};
+};
+
+/// A class that goes on a component of an object (Properties' Components list,
+/// + Add, components.add), not on an object itself: so one object holds several
+/// classes, each with its own settings. It runs on the component, which is `self`:
+/// its place is the component's (transform.get is from its object), and its
+/// on_overlap_begin / _end are for the component's own collision volume. Its object
+/// is components.owner_of(self). Unreal: a UActorComponent subclass (a
+/// USceneComponent: ours have a place), BeginPlay and TickComponent as on_begin and
+/// on_tick.
+class Component : public Actor {
+public:
+    static constexpr const char* base = "Component";
 };
 
 /// An actor that can be told where to go and look, like Unreal's APawn. A
@@ -3304,6 +3346,12 @@ struct Class : Values<T> {
     static void on_overlap_end(void* o, NosContext* c, NosEntity other) {
         event(o, c, [other](Actor& a) { a.on_overlap_end(Entity(other)); });
     }
+    static void on_component_overlap_begin(void* o, NosContext* c, NosEntity component, NosEntity other) {
+        event(o, c, [=](Actor& a) { a.on_component_overlap_begin(Entity(component), Entity(other)); });
+    }
+    static void on_component_overlap_end(void* o, NosContext* c, NosEntity component, NosEntity other) {
+        event(o, c, [=](Actor& a) { a.on_component_overlap_end(Entity(component), Entity(other)); });
+    }
     static void on_clicked(void* o, NosContext* c, NosEntity button) {
         event(o, c, [button](Actor& a) { a.widgets.clicked(button); });
     }
@@ -3348,7 +3396,8 @@ struct Class : Values<T> {
                 T::base,
                 V::create, V::destroy, V::get_field, V::set_field,
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
-                on_overlap_begin, on_overlap_end, on_clicked, on_changed, on_routine_step, on_hit,
+                on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
+                on_clicked, on_changed, on_routine_step, on_hit,
                 on_fell_out_of_level,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
@@ -3369,6 +3418,7 @@ struct Data : Values<T> {
         static const std::vector<NosField> c = V::c_fields(name, comments);
         auto nothing = [](void*, NosContext*) {};
         auto with_entity = [](void*, NosContext*, NosEntity) {};
+        auto with_two = [](void*, NosContext*, NosEntity, NosEntity) {};
         static const NosClass t = {
             name,
             c.data(),
@@ -3384,7 +3434,7 @@ struct Data : Values<T> {
             nothing,
             [](void*, NosContext*, uint32_t) {},
             [](void*, NosContext*, uint64_t) {},
-            with_entity, with_entity, with_entity,
+            with_entity, with_entity, with_two, with_two, with_entity,
             [](void*, NosContext*, NosEntity, uint32_t, float, const char*, uint32_t) {},
             [](void*, NosContext*, uint64_t, uint32_t) { return false; },
             [](void*, NosContext*, NosEntity, NosVec3, NosVec3, float) {},

@@ -796,7 +796,7 @@ pub fn ui_viewport(
     // Where the mouse went down to drag a box.
     mut box_start: Local<Option<egui::Pos2>>,
     mut picture_cursor: ResMut<nos_engine::widget::PictureCursor>,
-    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at, unbaked): (
+    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at, unbaked, components): (
         Option<Res<GamePause>>,
         Option<Res<ViewDetached>>,
         Option<Res<OwnWindow>>,
@@ -807,6 +807,8 @@ pub fn ui_viewport(
         // How the camera was as the right button went down over the picture.
         Local<Option<Option<Transform>>>,
         Option<Res<nos_engine::lightmap::UnbakedLighting>>,
+        // Objects' components, for the one chosen in Properties.
+        Query<(Entity, &nos_engine::level::ObjectComponent, &ChildOf)>,
     ),
 ) {
     let editing = *mode.get() == EngineMode::Editing;
@@ -972,7 +974,7 @@ pub fn ui_viewport(
             // Transform gizmo for the selection, also on what's playing.
             let mut over_gizmo = false;
             if let Ok(camera) = cameras.single() {
-                let objects = gizmo::movable(&state.selected, &locked, &parents);
+                let objects = gizmo::moved_by_gizmo(&state.selected, state.component.as_ref(), &locked, &parents, &components);
                 let ui = ui.new_child(egui::UiBuilder::new().max_rect(image_rect));
                 let dragged = gizmo::viewport_gizmo(
                     &ui,

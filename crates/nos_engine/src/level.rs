@@ -1029,19 +1029,24 @@ impl LevelObjectData {
         }
         for component in &mut self.components {
             paths.extend(component.kind.asset_paths_mut());
+            if let Some(actor) = &mut component.actor {
+                paths.extend(actor.texts_mut());
+            }
         }
         paths
     }
 
     /// Every name of another object of the level it keeps: a TV's Camera, and
-    /// its class's fields that name an object (`classes` says which). What
+    /// its class's fields that name an object, and its components' classes'
+    /// (`classes` says which). What
     /// renaming that object changes.
     pub fn object_names_mut<'a>(&'a mut self, classes: &'a ActorRegistry) -> Vec<&'a mut String> {
         let mut names: Vec<&mut String> = Vec::new();
         if let ObjectKind::Tv { camera: Some(camera), .. } = &mut self.kind {
             names.push(camera);
         }
-        if let Some(actor) = &mut self.actor {
+        let components = self.components.iter_mut().filter_map(|c| c.actor.as_mut());
+        for actor in self.actor.iter_mut().chain(components) {
             if let Some(class) = classes.0.get(&actor.class) {
                 names.extend(actor.object_names_mut(class));
             }

@@ -211,9 +211,12 @@ pub fn follow_hot_reload(
     for report in reports.read() {
         let (CppReloadOutcome::Reloaded { classes, .. }, Some(registry)) = (&report.outcome, &registry) else { continue };
         history.for_each_object(|object| {
-            let Some(actor) = object.actor.as_mut().filter(|actor| classes.contains(&actor.class)) else { return };
-            if let Some(class) = registry.0.get(&actor.class) {
-                class.fit(actor);
+            // Its own class, and its components' (`LevelObjectData::components`).
+            let components = object.components.iter_mut().filter_map(|c| c.actor.as_mut());
+            for actor in object.actor.iter_mut().chain(components).filter(|actor| classes.contains(&actor.class)) {
+                if let Some(class) = registry.0.get(&actor.class) {
+                    class.fit(actor);
+                }
             }
         });
     }

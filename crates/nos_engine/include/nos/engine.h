@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 64
+#define NOS_API_VERSION 65
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1039,6 +1039,18 @@ struct NosApi {
     uint32_t (*components_list)(void*, NosEntity of, NosEntity* out, uint32_t max);
     NosEntity (*components_owner_of)(void*, NosEntity component);
     uint32_t (*components_name_of)(void*, NosEntity component, char* out, uint32_t size);
+    /* Adds a component to the object `of` until play stops, `at` its place from
+       it: of `kind`, one of + Add's ("Point Light", "Spot Light", "Sound",
+       "Particles", "Collision Volume", "Model") or the name of one of the game's
+       component classes (base "Component"), which begins next frame; called
+       `name` (NUL-ended UTF-8; empty: the kind's), made apart from its others.
+       0 if `of` isn't an object, there's no such kind or class, or `at` has a
+       number that isn't one. Removes one
+       until play stops: its class ends, and its object is told what was in its
+       volume next frame; false if it isn't a component or is gone. Unreal:
+       AActor::AddComponentByClass, UActorComponent::DestroyComponent. */
+    NosEntity (*components_add)(void*, NosEntity of, const char* kind, const char* name, NosTransform at);
+    bool (*components_remove)(void*, NosEntity component);
 
     /* The game's flags and counts by name, NUL-ended UTF-8 (other text is no
        name: nothing is set, and it's off or 0), kept across levels until play
@@ -1082,7 +1094,8 @@ typedef struct NosClass {
     /* A kind of data (NOS_DATA), not a class of objects. */
     bool data;
     /* What the class is built on: "Pawn", "Character" (walks, collides, climbs
-       steps), or NULL for a plain actor. */
+       steps), "Component" (it goes on an object's components, not on an object:
+       nos::Component), or NULL for a plain actor. */
     const char* base;
     /* A new object of the class; NULL if its constructor threw (the engine
        leaves the class, or the object, out). */
@@ -1101,6 +1114,11 @@ typedef struct NosClass {
     /* Something came into its object's collision volume, or left it. */
     void (*on_overlap_begin)(void* object, NosContext* ctx, NosEntity other);
     void (*on_overlap_end)(void* object, NosContext* ctx, NosEntity other);
+    /* Something came into one of its object's collision volumes, or left it (or
+       that component was removed): which (a component, or the object for its
+       own), and what. Before on_overlap_begin / _end. */
+    void (*on_component_overlap_begin)(void* object, NosContext* ctx, NosEntity component, NosEntity other);
+    void (*on_component_overlap_end)(void* object, NosContext* ctx, NosEntity component, NosEntity other);
     /* A button it called widgets_on_clicked for was clicked. */
     void (*on_clicked)(void* object, NosContext* ctx, NosEntity button);
     /* The player changed a control it called widgets_on_changed for: what

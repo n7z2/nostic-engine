@@ -248,6 +248,20 @@ pub fn reload_cpp_game(world: &mut World, file: &Path) -> CppReloadOutcome {
                 *data = fitted;
             }
         }
+        // And the classes of components as their objects keep them (the level's).
+        let mut objects = world.query::<&mut crate::level::components::ObjectComponents>();
+        for mut components in objects.iter_mut(world) {
+            let mut fitted = components.bypass_change_detection().clone();
+            let mut any = false;
+            for actor in fitted.0.iter_mut().filter_map(|c| c.actor.as_mut()) {
+                if let Some(class) = registry.0.get(&actor.class).filter(|_| names.contains(&actor.class)) {
+                    any |= !class.fit(actor).is_empty();
+                }
+            }
+            if any {
+                *components = fitted;
+            }
+        }
     });
     // The old classes go: with them, the last of the old library.
     drop((old, old_data));

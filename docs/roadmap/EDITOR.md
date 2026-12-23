@@ -2150,9 +2150,13 @@ a game needs them:
       selected by a click; Lightmap Texels' colours explained over the viewport; a Bake
       Bounds' box sized by dragging its faces (now its Size and the scale gizmo); Lightmap
       Resolution for several parts of one model apart
-- [ ] Components (item 40 part 3a): a component moved with the viewport's gizmo (now its
-      Transform rows) and its light or particles drawn apart when chosen; dragging a model
+- [ ] Components (item 40 part 3a): a component's light or particles drawn apart when
+      chosen (the gizmo moves it since part 3b); dragging a model
       or sound from Assets onto the Components list; reordering, renaming with F2,
       duplicating and copy / paste of a component; a search over the list; components of
       several selected objects at once; a model component's own materials, Rendering and
       shadow settings (it takes its object's)
+- [ ] Components (item 40 part 3b): clicking a component in the viewport to choose it
+      (a click chooses its object, then the list); a component class's own icon and
+      category in + Add (all under Game Classes with one icon); + Add's own search
+      box; a new C++ component class made from + Add (as Unreal's New C++ Component)

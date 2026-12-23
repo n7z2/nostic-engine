@@ -68,8 +68,8 @@ one class from game code.
       as Unreal's Generate Overlap Events on every primitive; for now only volumes
       tell what overlaps them, and two plain meshes whose filters Overlap each other
       raise no event. Item 40 part 3a gives an object overlap events of its own through a
-      component's collision volume with its own filter (its class hears them); which
-      component it was comes with part 3b's components' own events
+      component's collision volume with its own filter (its class hears them); part 3b
+      says which component (`on_component_overlap_begin`)
 
 ## 3. Material
 The open lines below are planned in [Materials](MATERIALS.md) (roadmap item 46).
@@ -107,8 +107,10 @@ this step brings components.
 - [x] Components: one object holds several things (a model, a light, a sound,
       collision volumes, particles), each with its own place relative to the object,
       added with **+ Add** at the top of Details, as in Unreal (item 40 part 3a)
-- [ ] Components made by game code from C++, shown in Details
-- [ ] Several classes on one object (Unreal's Actor Components with logic)
+- [x] Components made by game code from C++, shown in Details (item 40 part 3b:
+      component classes with their settings, added and removed from code)
+- [x] Several classes on one object (Unreal's Actor Components with logic) (item 40
+      part 3b: a class on each component)
 - [ ] Ready-made classes in the game's Custom Scripts: spin, float up and down,
       move between points, open and close (game code, rule 13, offered as examples)
 - [ ] Attach to another object, or to a bone or socket, in Details and by dragging in
@@ -152,7 +154,7 @@ comes with part 3's components made by C++.
       drawn, the model solid as them only; the Collision view mode drawing simple shapes;
       hits as hard as they meet, the harder of two close together told; the Apartment's
       fridge a box and stools hulls; nothing new for game code, C API stays 63)
-- Part 3: components, in two (planned 2026-12-23, Session 171: too big for one session)
+- Part 3: components, in three (planned 2026-12-23, Sessions 171 and 172: too big for one session)
   - [x] **Part 3a: components on an object.** An object holds several (a model, a light, a
         sound, a collision volume with its own filter, particles), each with its own place,
         listed at the top of Properties with **+ Add** as Unreal's, saved in the level and
@@ -161,16 +163,30 @@ comes with part 3's components made by C++.
         object's class with its own filter; `components.find` / `list` / `owner_of` /
         `name_of` in Rust and C++, C API 64; Properties > Components with + Add; the
         Apartment's fridge hum a component of the fridge)
-  - [ ] **Part 3b: components made by C++ and attaching.** Components made by C++ with their
-        own events (which component something came into) and settings in Properties
-        (several classes on one object); attach to another object, a bone or a socket in
-        Properties and by dragging in Scene; a component attached to another component; a
-        component moved with the viewport's gizmo; components added from code
-        (`AddComponentByClass`); a physics object's model components with their own Solid As
-        in its body; a component removed while playing tells `on_overlap_end` for what was
-        inside it and in none of the object's other volumes (not told yet)
+  - [x] **Part 3b: components made by C++, added from code, moved with the gizmo.**
+        Component classes (C++ `nos::Component`, Rust `Actor::COMPONENT`) with their own
+        events and settings in Properties (several classes on one object); which volume
+        something came into (`on_component_overlap_begin` / `_end`); components added and
+        removed from code (`AddComponentByClass`, `DestroyComponent`), one removed while
+        playing telling what was inside it and in none of the object's other volumes; a
+        component moved with the viewport's gizmo (done 2026-12-23, Session 172: C API 65;
+        + Add's Game Classes and a component's Game Class section; `components.add` /
+        `remove`; the gizmo on the component chosen in Properties; the Apartment's `Spin`
+        component class, placed in part 4)
+  - [ ] **Part 3c: attaching.** Attach to another object, a bone or a socket in Properties
+        and by dragging in Scene (Unreal: Attach To, `AttachToComponent` with its rules and
+        socket); a component attached to another component (its own parent in the list, as
+        Unreal's scene component tree); a physics object's model components with their own
+        Solid As in its body (now its object's Solid As counts for them); from 3b's review:
+        an object's components begin before its own class, as Unreal's (now the order is
+        not defined), and a component whose class failed to load still tells its object's
+        `on_component_overlap_*` (now its volume is skipped for good)
 - [ ] **Part 4: the Apartment built with them,** and ready-made example classes in its
-      C++ (spin, float up and down, move between points, open and close; rule 13)
+      C++ (spin, float up and down, move between points, open and close; rule 13; `Spin`,
+      a component's class, came with part 3b, not yet placed; put it on Movable objects)
+- [ ] Later (from item 40 part 3b's review): game code moving an object or a component
+      on a Static object warns, as Unreal's "Mobility of X is Static" (now nothing stops
+      it, and its baked light stays where it was baked)
 
 ## 7. The panel
 The panel's own features (copy and paste, favourites, pickers) are in

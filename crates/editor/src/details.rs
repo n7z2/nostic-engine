@@ -330,15 +330,17 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
         // Unreal's Components list, for one object; not changed while playing (Stop
         // would put back the object as it was).
         if alive.len() == 1 {
-            components::list(ui, object, &mut chosen, !playing);
+            let classes = components::component_classes(world.resource::<ActorRegistry>());
+            components::list(ui, object, &mut chosen, !playing, &classes);
         }
         let shown = chosen.as_ref().and_then(|name| object.components.iter().position(|c| &c.name == name)).filter(|_| alive.len() == 1);
         if let Some(i) = shown {
             let mut component = object.components[i].as_object();
             let taken: Vec<String> = object.components.iter().map(|c| c.name.clone()).collect();
             let of_static = object.static_geometry;
+            let classes = world.resource::<ActorRegistry>();
             let mut all = |panel: &mut Panel| {
-                components::sections(panel, &mut component, entity, &taken, of_static, &mut commands);
+                components::sections(panel, &mut component, entity, (&taken, of_static), classes, &mut commands);
                 false
             };
             settings(ui, "component", &mut find, &mut options, &files, &mut all);
@@ -2354,7 +2356,18 @@ impl Panel<'_, '_> {
             if files.playing {
                 note(ui, "Its settings as placed. Changes count from the next Play.");
             }
-            actor_settings(ui, classes, &mut object.actor, egui::Id::new(entity), files, commands);
+            actor_settings(ui, (classes, false), &mut object.actor, egui::Id::new(entity), files, commands);
+        });
+    }
+
+    /// A component's class, of the game's component classes, and its settings.
+    pub(crate) fn component_class(&mut self, component: &mut LevelObjectData, entity: Entity, classes: &ActorRegistry, commands: &mut Commands) {
+        self.section("Game Class", "game class code behaviour component array", |ui, files| {
+            if files.playing {
+                note(ui, "Its settings as placed. Changes count from the next Play.");
+            }
+            let of = egui::Id::new((entity, "component", component.name.as_str()));
+            actor_settings(ui, (classes, true), &mut component.actor, of, files, commands);
         });
     }
 
@@ -2818,7 +2831,8 @@ fn actor_changes(
 }
 
 /// Class picker and the class's fields. Only fields that differ from the
-/// defaults are stored; the arrow resets one.
+/// defaults are stored; the arrow resets one. The picker offers the object classes,
+/// or with `for_component` the component classes (`ActorClass::component`).
 ///
 /// What the class says about a field (`FieldInfo`, Unreal's `UPROPERTY` meta)
 /// gives its name's tooltip, its number's unit and limits, an asset picker for
@@ -2827,7 +2841,7 @@ fn actor_changes(
 /// their ids made with `of` (the object shown).
 fn actor_settings(
     ui: &mut egui::Ui,
-    classes: &ActorRegistry,
+    (classes, for_component): (&ActorRegistry, bool),
     actor: &mut Option<ActorData>,
     of: egui::Id,
     files: &Files,
@@ -2837,9 +2851,10 @@ fn actor_settings(
     let current = actor.as_ref().map_or("None", |a| a.class.as_str()).to_owned();
     let mut chosen = current.clone();
     grid(ui, "actor_class_row", |ui| {
-        field(ui, "Class", "The game's class this object is", &mut chosen, &"None".to_owned(), |ui, chosen| {
+        let what = if for_component { "The game's class on this component" } else { "The game's class this object is" };
+        field(ui, "Class", what, &mut chosen, &"None".to_owned(), |ui, chosen| {
             egui::ComboBox::from_id_salt("actor_class").selected_text(chosen.as_str()).show_ui(ui, |ui| {
-                for name in std::iter::once("None").chain(classes.0.keys().map(String::as_str)) {
+                for name in std::iter::once("None").chain(offered_classes(classes, for_component)) {
                     if ui.selectable_label(*chosen == name, name).clicked() {
                         *chosen = name.to_owned();
                     }
@@ -2850,7 +2865,7 @@ fn actor_settings(
     if chosen != current {
         match chosen.as_str() {
             "None" => *actor = None,
-            name if classes.0.contains_key(name) => *actor = Some(ActorData::new(name)),
+            name if classes.0.get(name).is_some_and(|class| class.component == for_component) => *actor = Some(ActorData::new(name)),
             name => property_menu::cannot_paste(ui.ctx(), "Class", name),
         }
     }
@@ -2865,6 +2880,12 @@ fn actor_settings(
         return;
     };
     field_rows(ui, &class.fields, &mut actor.fields, of, "", files, commands);
+}
+
+/// The classes a Class dropdown offers: the object classes, or with `for_component`
+/// the component classes, as Unreal keeps actor and component classes apart.
+fn offered_classes(classes: &ActorRegistry, for_component: bool) -> impl Iterator<Item = &str> {
+    classes.0.iter().filter(move |(_, class)| class.component == for_component).map(|(name, _)| name.as_str())
 }
 
 /// What a field's row is found by: its name as shown and as in the code, lowercase.
