@@ -5,6 +5,67 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 177, the Animation States tab (item 41 part 2a of 4)
+
+**Done**
+- Part 2 split in two (ENEMIES.md, the ROADMAP line): 2a the tab, done here; 2b Properties > Animation States on
+  models and model components, `AssetKind::AnimationStates` for class fields' pickers (C API 68, so the navigation
+  part is now C API 69), the file read again while playing (`StatesPlay::take_over` is ready for it), clips refused
+  while states play. A Properties field means every model kind and the level file, too much beside the tab
+- Engine (`anim/states.rs`): a state's **Start Again On Entry** (`start_again`, Unreal's Always Reset on Entry;
+  else back to a state it's still fading out of goes on from where it was), the file's `preview_model` (the editor's
+  only), `AnimationStates::to_text` (a line each, what's usual left out), `StatesPlay::take_over` (a changed file
+  played on from where it is: values and states kept by name); **`StatesLook`** on `ModelLook::states`: a tool's
+  look at a model plays animation states as they're edited, its values set by the tool, by real time, paused
+  where it is, the state it's in said back (`widget/model/look.rs`)
+- Editor (`states_tab.rs`): the **Animation States** tab beside the Viewport, the open ones in a strip: Preview
+  (Preview Model picker, the state it's in, the values as sliders and check boxes), Values (name, Number / Flag,
+  default), States (Start State, a list, the chosen one's Name, Plays Clip / Blend, the clip from the model's clips,
+  Blend By and its clips along the value, Speed, Loop, Start Again On Entry), Transitions (in the order tried, Move
+  Up, From with Any State, To, Blend Time, At Clip End, its tests: value, Above ... Off, number); the bar's Play /
+  Pause, Start Over and See All (F); a picture turned and zoomed as the Model tab's; what doesn't fit said at the
+  top; a name changed changed where it's used; written once let go of, its own Undo / Redo while it has the keys;
+  a file changed outside read again. Assets: the kind (its own icon, "Animation States"), Open and double-click,
+  + New > Animation States and a folder's New Animation States (empty, as Unreal's new Animation Blueprint), no
+  longer taken for a Sequence. Screenshot flags `--states-values`, `--states-choose`
+- Tests: engine (written as it reads, Start Again On Entry, a changed file taken over, a tool's look), editor (shown
+  and said, a change written and undone, Start Again On Entry clicked, names followed, unreadable not opened, the
+  kind in Assets); EDITOR.md Later: a graph of states, right-click menus and reordering, preview values kept
+- After review: a file with no states (new, or its last state deleted) plays nothing in the tab (the figure at
+  rest, no state) instead of panicking, and `take_over` leaves one with none alone; a name typed is followed from
+  the uses it had as the edit began, so emptied its transitions don't turn into Any State ones and typed again
+  they follow, and passing another's name on the way doesn't take that one's uses; the tab and + New write with
+  `write_safely`. Tests: a tool's look at an empty file and one emptied; a name emptied and typed again
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`); `cargo.exe test
+  --workspace --lib --bins --tests --no-fail-fast` on the final code (after review): 1472 passed, 0 failed, 1 ignored
+  (nos_engine lib 690 passed, 1 ignored; cpp_parity 3, C API still 67; editor lib 507; Apartment classes 137,
+  editor_speed 2 in 38.2 s). Before: the layout test's list of tab names asked for the new tab (fixed)
+
+**Checked by eye** (`target/s128/i41p2`, a copy of the project with the committed `project.ron`, part 1's stand-in
+figure and a `Walker.states.ron` only in the copy)
+- `tab.png`: the tab beside the Viewport, the figure mid-stride in Moving at Speed 2.5 (blend of walk and run), the
+  state written on it and in Preview, the lists and the chosen state's rows; `transitions.png` (after widening the
+  value names, cut to "Spee" before): Hurt on, Flinch from Any State, the four transitions with their notes, the
+  chosen one's From / To; `assets_tile_crop.png`: the file's tile with the walking icon, named Walker;
+  `assets_file.png`, `assets_folder.png`: its menu (Open), a folder's New Animation States
+- After review: `tab.png` taken again (the value names whole); `empty.png`: a file with a Preview Model and no
+  states opens without a crash, the figure at rest, "It has no states" said
+
+**Unverified**
+- By hand: typing names, dragging sliders, the picture turned with the mouse, Undo from the keys (tested by calls),
+  the + New button's menu (the folder menu's entry seen); a real skinned character (the stand-in moves its parts)
+
+**Decided myself**
+- The split above; a change written at once with the tab's own undo, as the Model tab's (no Save); the Preview
+  Model kept in the file (as Unreal keeps an Animation Blueprint's Preview Mesh) and the preview's values not;
+  Start Over on the bar; transitions reordered by Move Up (their order is what's tried first; dragging is Later)
+
+**Next**
+- Item 41 part 2b: Animation States on models in the level
+
+---
+
 ## 2026-12-23: Session 176, animation states and blends from code (item 41 part 1 of 4)
 
 **Done**

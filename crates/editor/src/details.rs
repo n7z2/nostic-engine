@@ -157,6 +157,13 @@ impl Files<'_> {
         asset_picker(ui, "try on", chosen, choice, &self.library, commands);
     }
 
+    /// A picker of a model named by a text, "" for none (an Animation States file's Preview
+    /// Model). Gives true if it changed.
+    pub(crate) fn model_text_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, commands: &mut Commands) -> bool {
+        let choice = Choice { kind: ContentKind::Model, none: "None", files: &self.models, required: false, data_kind: "" };
+        asset_picker_text(ui, id, path, choice, &self.library, commands)
+    }
+
     fn sound_picker(&self, ui: &mut egui::Ui, id: &str, sound: &mut String, commands: &mut Commands) -> bool {
         sound_picker(ui, id, sound, &self.sounds, &self.library, commands)
     }

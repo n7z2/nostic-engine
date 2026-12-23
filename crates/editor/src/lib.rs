@@ -58,6 +58,7 @@ mod shortcuts;
 mod sound_tab;
 mod sound_ui;
 mod start_here;
+mod states_tab;
 mod status_bar;
 mod texture_tab;
 mod theme;

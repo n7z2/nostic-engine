@@ -55,18 +55,23 @@ senses and behaviour (items 42 and 43).
       with states seen in the game on a copy of the project (done 2026-12-23, Session 176:
       a state played backwards starts at its end; clips the model hasn't got said once)
 - [ ] **Part 2: Animation States in the editor** (Unreal: the Animation Blueprint editor's
-      state machine graph, a blend space's samples, a skeletal mesh's Anim Class). An
-      Animation States tab, opened from Assets (and made with Assets' + Create): the
-      values, the states with what they play, the transitions with their tests and blend
-      times, as lists and fields in our look (no graph yet: a Later line), a preview of a
-      model with the values as sliders and the state it's in; Properties > Animation >
-      Animation States on a model and a model component (saved with it; older levels read
-      as before), the file kind in Assets and in class fields' pickers; the file read again
-      when it changes while playing. Also (from part 1's review): a state's **Start
-      Again On Entry** option, as Unreal's states start again; today coming back to a
-      state it's still fading out of (a once-only one too) goes on from where it was; and
-      clips other code or the editor asks for while states play are refused with a warning
-      until one-off animations (montages, another item) come
+      state machine graph, a blend space's samples, a skeletal mesh's Anim Class), in two:
+  - [x] **2a: the Animation States tab**, opened from Assets (and made with Assets' + New):
+        the values, the states with what they play, the transitions with their tests and
+        blend times, as lists and fields in our look (no graph yet: a Later line), a
+        preview of its Preview Model with the values as sliders and the state it's in;
+        the file kind in Assets; a state's **Start Again On Entry** (from part 1's review:
+        as Unreal's Always Reset on Entry; otherwise coming back to a state it's still
+        fading out of goes on from where it was) (done 2026-12-23, Session 177)
+  - [ ] **2b: on models in the level.** Properties > Animation > Animation States on a
+        model and a model component (saved with it; older levels read as before), the
+        file kind in class fields' pickers (`AssetKind::AnimationStates`, C API 68), the
+        files in Where It's Used and Delete's list, and a moved model's or states file's
+        path corrected in them and in the levels (open ones follow already), the
+        file read again when it changes while playing (`StatesPlay::take_over`, made in
+        2a, keeps where it is), and (from part 1's review) clips other code or the editor
+        asks for while states play refused with a warning until one-off animations
+        (montages, another item) come
 - [ ] **Part 3: the navigation mesh and paths** (Unreal: Recast NavMesh, NavMeshBoundsVolume,
       `P` to show it, path following, `UNavigationSystemV1::FindPathToLocationSynchronously`,
       `ProjectPointToNavigation`, `GetRandomReachablePointInRadius`). A **Navigation Bounds**
@@ -76,7 +81,7 @@ senses and behaviour (items 42 and 43).
       background as the level changes in the editor, kept beside the level and read as it
       opens; shown in the viewport (Show > Navigation); `nav.move_to` and `move_to_object`
       following paths round obstacles (and Failed when there's no way), `nav.find_path`,
-      `nav.project_point`, `nav.random_point` in Rust and C++ (C API 68); a level without
+      `nav.project_point`, `nav.random_point` in Rust and C++ (C API 69); a level without
       bounds goes straight as now
 - [ ] **Part 4: the Apartment.** The Stalker as an animated model (made by a tool script:
       idle, walk and run), its Animation States with a blend by speed, set from its C++ by

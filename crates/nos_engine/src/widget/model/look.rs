@@ -4,7 +4,8 @@
 //! when something seen in it changed. Here the model stays as it is and the camera goes
 //! around it ([`ModelLook`]), and what isn't drawn in a game is drawn with it: the
 //! floor's grid, what's solid, its bounds, its triangles, bones and points. It stands
-//! still, or as one of its clips has it ([`ModelLook::clip`]), and all that goes with it.
+//! still, or as one of its clips has it ([`ModelLook::clip`]) or animation states play it
+//! ([`ModelLook::states`]), and all that goes with it.
 //!
 //! A place in it is a place from the model's root, as in a level.
 
@@ -23,7 +24,11 @@ use bevy::{
 use super::*;
 use crate::{
     actor::{parts_of_model, PointPlace},
-    anim::{clips_in, ClipFacts, ClipPlay},
+    anim::{
+        clips_in,
+        states::{play_look, LookPlay, StatesLook},
+        ClipFacts, ClipPlay,
+    },
     import::{files_of_gltf, reimport::Reimports, ModelCollision},
     models::text_of_model,
     physics::{own_parts, simple_triangles, triangles_of, CollisionPart},
@@ -60,6 +65,9 @@ pub struct ModelLook {
     /// The clip it's in, played, stopped or stepped ([`ClipPlay`]); at rest for none. It
     /// goes on by itself, by real time, while it's seen.
     pub clip: Option<ClipPlay>,
+    /// Animation states it plays instead of a clip ([`StatesLook`]), by real time while
+    /// it's seen.
+    pub states: Option<StatesLook>,
     /// The points shown, as small axes, and the chosen one of them.
     pub points: Vec<PlaceOnPart>,
     pub point: Option<usize>,
@@ -100,6 +108,7 @@ impl Default for ModelLook {
             triangles: false,
             bones: false,
             clip: None,
+            states: None,
             points: Vec::new(),
             point: None,
             part: None,
@@ -174,7 +183,7 @@ impl ModelLook {
 
     /// What's drawn with the model, wherever it's seen from.
     fn helpers(&self) -> Self {
-        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, clip: None, ..self.clone() }
+        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, clip: None, states: None, ..self.clone() }
     }
 }
 
@@ -484,7 +493,14 @@ pub(super) struct Posing {
     /// What its parts are put to, and whether they're still being put there.
     now: Pose,
     putting: bool,
+    /// The animation states it plays, and how many frames they've moved it.
+    states: LookPlay,
+    moved: u32,
 }
+
+/// What [`Posing::now`] says while animation states play: a pose of each frame they move
+/// it (no clip has such a name).
+const STATES_POSE: &str = "\0states";
 
 /// Goes on with the clips of the models looked at, and has their parts put where those
 /// have them: only when that changes, so one that stands still costs nothing. Before Bevy's
@@ -499,19 +515,19 @@ pub(super) fn pose_looks(
     mut looks: Query<(&mut ModelLook, &LookedAt, &ModelView, &StagesOf)>,
     mut stages: Query<&mut Stage>,
     children: Query<&Children>,
-    mut players: Query<(&mut AnimationPlayer, Has<OnStage>)>,
+    mut players: Query<(&mut AnimationPlayer, Has<OnStage>, Option<&mut AnimationGraphHandle>)>,
     mut parts: Query<(&OnStage, &mut Transform)>,
 ) {
     let (Some(files), Some(lengths), Some(mut graphs)) = (files, lengths, graphs) else { return };
     for (mut look, at, view, of) in &mut looks {
         let Some(mut stage) = of.0.first().and_then(|stage| stages.get_mut(*stage).ok()) else { continue };
-        if stage.posing.file.is_none() && look.clip.is_none() || look.size.min_element() == 0 {
+        if stage.posing.file.is_none() && look.clip.is_none() && look.states.is_none() || look.size.min_element() == 0 {
             continue;
         }
         let holder = stage.holder;
         let playing: Vec<Entity> = children.iter_descendants(holder).filter(|part| players.contains(*part)).collect();
         // Its parts come, or come again: they're taken as they are at rest first.
-        let fresh = playing.iter().any(|player| players.get(*player).is_ok_and(|(_, on_stage)| !on_stage));
+        let fresh = playing.iter().any(|player| players.get(*player).is_ok_and(|(_, on_stage, _)| !on_stage));
         if at.facts.is_none() || stage.ball.is_none() || fresh {
             stage.posing = default();
             continue;
@@ -530,6 +546,43 @@ pub(super) fn pose_looks(
             posing.wait -= 1;
             continue;
         }
+        let at_rest = |parts: &mut Query<(&OnStage, &mut Transform)>| {
+            for part in children.iter_descendants(holder) {
+                if let Ok((rest, mut at)) = parts.get_mut(part) {
+                    at.set_if_neq(rest.0);
+                }
+            }
+        };
+        if let Some(mut wanted) = look.states.clone() {
+            let (Some(clips), Some(&first)) = (posing.clips.as_ref(), playing.first()) else { continue };
+            if !posing.states.is_playing() {
+                at_rest(&mut parts); // (what its clip moved and they don't)
+            }
+            let Ok((mut animations, _, Some(mut graph))) = players.get_mut(first) else { continue };
+            let moved = play_look(&mut posing.states, &mut wanted, clips, (first, &mut *animations, &mut *graph), &mut graphs, &lengths, time.delta_secs());
+            if look.states.as_ref() != Some(&wanted) {
+                look.states = Some(wanted);
+            }
+            if moved && !posing.states.is_playing() {
+                at_rest(&mut parts); // (it has no states now)
+            }
+            if moved {
+                posing.moved = (posing.moved + 1) % 1_000_000;
+                (posing.now, posing.putting) = (Some((STATES_POSE.to_owned(), posing.moved as f32)), false);
+                stage.drawn = None;
+            }
+            continue;
+        }
+        if std::mem::take(&mut posing.states).is_playing() {
+            // Its clips' own graph again; put as they have it from rest, below.
+            for player in &playing {
+                if let Ok((mut animations, _, Some(mut graph))) = players.get_mut(*player) {
+                    animations.stop_all();
+                    graph.0 = posing.clips.as_ref().map(|clips| clips.graph.clone()).unwrap_or_default();
+                }
+            }
+            posing.now = Some((STATES_POSE.to_owned(), -1.0));
+        }
         // (One the file hasn't got is none.)
         let wanted: Pose = look.clip.clone().and_then(|mut play| {
             let length = lengths.get(&posing.clips.as_ref()?.clips.get(&play.clip)?.clip)?.duration();
@@ -544,7 +597,7 @@ pub(super) fn pose_looks(
         if wanted == posing.now {
             if std::mem::take(&mut posing.putting) {
                 for player in playing {
-                    if let Ok((mut player, _)) = players.get_mut(player) {
+                    if let Ok((mut player, ..)) = players.get_mut(player) {
                         player.stop_all();
                     }
                 }
@@ -554,15 +607,11 @@ pub(super) fn pose_looks(
         let clip = |pose: &Pose| pose.as_ref().map(|(clip, _)| clip.clone());
         if clip(&wanted) != clip(&posing.now) {
             // What this one doesn't move isn't left where the other had it.
-            for part in children.iter_descendants(holder) {
-                if let Ok((rest, mut at)) = parts.get_mut(part) {
-                    at.set_if_neq(rest.0);
-                }
-            }
+            at_rest(&mut parts);
         }
         let node = wanted.as_ref().and_then(|(clip, at)| Some((posing.clips.as_ref()?.clips.get(clip)?.node, *at)));
         for player in playing {
-            let Ok((mut player, _)) = players.get_mut(player) else { continue };
+            let Ok((mut player, ..)) = players.get_mut(player) else { continue };
             player.stop_all();
             if let Some((node, at)) = node {
                 player.start(node).seek_to(at).pause();

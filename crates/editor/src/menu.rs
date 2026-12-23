@@ -427,10 +427,10 @@ pub struct MenuContext {
 impl MenuContext {
     pub fn new(playing: bool, state: &EditorState, history: &EditorHistory, keymap: &Keymap) -> Self {
         let data = state.data.now();
-        let import_keys = state.settings_with_keys().is_some();
+        let import_keys = state.tab_steps_have_keys();
         let (undo, redo) = match data.keys {
             true => (data.undo.clone(), data.redo.clone()),
-            false if import_keys => state.settings_steps(),
+            false if import_keys => state.tab_steps(),
             false => (history.next_label(HistoryRequest::Undo).map(str::to_owned), history.next_label(HistoryRequest::Redo).map(str::to_owned)),
         };
         Self {
@@ -446,7 +446,7 @@ impl MenuContext {
             import_keys,
             model_keys: state.models.with_keys().is_some(),
             point: state.models.point_with_keys(),
-            picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some(),
+            picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || state.anim_states.with_keys().is_some(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
@@ -741,7 +741,8 @@ pub fn run(world: &mut World, command: MenuCommand) {
     // The colour picker open: Undo takes back its colour first, a save keeps
     // it first; the command runs once it has ended (`end_colour_picker`).
     let state = world.resource::<EditorState>();
-    let (data_keys, import_keys) = (state.data.has_keys(), state.settings_with_keys().is_some());
+    let (data_keys, import_keys) = (state.data.has_keys(), state.tab_steps_have_keys());
+    let states_keys = state.anim_states.with_keys().is_some();
     if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !((data_keys || import_keys) && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
         if state.colour_picker.open {
@@ -753,8 +754,8 @@ pub fn run(world: &mut World, command: MenuCommand) {
         return crate::model_tab::act_on_point(world, command);
     }
     let state = world.resource::<EditorState>();
-    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some()) {
-        return; // not for the level behind the Texture or Sound tab
+    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || states_keys) {
+        return; // not for the level behind the Texture, Sound or Animation States tab
     }
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.
@@ -788,6 +789,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
         }
         Exit => leave(world, Leave::Exit),
         Undo | Redo if data_keys => data_assets::undo_or_redo(world, command == Redo),
+        Undo | Redo if states_keys => crate::states_tab::undo_or_redo(world, command == Redo),
         Undo | Redo if import_keys => crate::import_settings::undo_or_redo(world, command == Redo),
         Undo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo),
         Redo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Redo),

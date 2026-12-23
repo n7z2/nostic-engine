@@ -254,7 +254,7 @@ fn editor_keys_in_play(world: &mut World) {
     let over_game = games.unwrap_or(state.viewport_hovered);
     let selected = state.selected.all().len();
     let data = state.data.now();
-    let import = (state.settings_with_keys().is_some(), state.settings_steps());
+    let import = (state.tab_steps_have_keys(), state.tab_steps());
     let own_keys = match (state.models.with_keys(), state.textures.with_keys(), state.sounds.with_keys()) {
         (Some(_), _, _) => &crate::model_tab::KEYS[..],
         (_, Some(_), _) => &crate::texture_tab::KEYS[..],

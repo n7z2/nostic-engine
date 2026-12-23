@@ -79,6 +79,8 @@ pub struct EditorState {
     pub textures: crate::texture_tab::OpenTextures,
     /// The sounds open in the Sound tab.
     pub sounds: crate::sound_tab::OpenSounds,
+    /// The Animation States files open in their tab.
+    pub anim_states: crate::states_tab::OpenStates,
     /// Files being imported into `assets/`.
     pub importing: crate::import::Importing,
     /// Notifications in the bottom right corner, as Unreal's toasts (`toast`).
@@ -144,12 +146,13 @@ impl EditorState {
         self.models.lose_keys();
         self.textures.lose_keys();
         self.sounds.lose_keys();
+        self.anim_states.lose_keys();
     }
 
     /// An asset's own tab (Model, Texture, Sound) has the keys: the level's shortcuts don't
     /// act behind it.
     pub fn asset_tab_has_keys(&self) -> bool {
-        self.models.with_keys().is_some() || self.textures.with_keys().is_some() || self.sounds.with_keys().is_some()
+        self.models.with_keys().is_some() || self.textures.with_keys().is_some() || self.sounds.with_keys().is_some() || self.anim_states.with_keys().is_some()
     }
 
     /// The asset whose import settings Undo and Redo are for, while a tab that shows them
@@ -161,6 +164,21 @@ impl EditorState {
     /// What Undo and Redo would do to them then.
     pub fn settings_steps(&self) -> (Option<String>, Option<String>) {
         self.settings_with_keys().map_or_else(default, |path| self.import_settings.steps_of(path))
+    }
+
+    /// A tab with undo steps of its own has the keys (Import Settings, Model, Texture,
+    /// Sound, Animation States; not the Data File tab's, which has its own Save too):
+    /// Undo and Redo are its.
+    pub fn tab_steps_have_keys(&self) -> bool {
+        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some()
+    }
+
+    /// What Undo and Redo would do in that tab.
+    pub fn tab_steps(&self) -> (Option<String>, Option<String>) {
+        match self.anim_states.with_keys() {
+            Some(_) => self.anim_states.steps(),
+            None => self.settings_steps(),
+        }
     }
 }
 
@@ -222,6 +240,7 @@ pub fn leave_level(
         commands.queue(crate::model_tab::keep_typed);
         commands.queue(crate::texture_tab::keep_typed);
         commands.queue(crate::sound_tab::keep_typed);
+        commands.queue(crate::states_tab::keep_typed);
     }
     if !(leaving.saving && naming) {
         leaving.age += 1;

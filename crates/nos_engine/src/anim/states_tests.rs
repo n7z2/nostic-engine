@@ -333,3 +333,161 @@ fn the_end_of_a_looping_state_is_reached_at_any_frame_rate() {
         assert_eq!(state_of(app.world(), man), "Idle");
     }
 }
+
+#[test]
+fn a_file_is_written_as_it_reads_leaving_out_whats_usual() {
+    let mut states = (*states()).clone();
+    states.preview_model = "Characters/Man.glb".into();
+    states.states[0].start_again = true;
+    let text = states.to_text();
+    assert_eq!(AnimationStates::from_text(&text).unwrap(), states, "{text}");
+    assert!(text.contains("start_again: true") && text.contains("preview_model: \"Characters/Man.glb\""), "{text}");
+    // A state of its own line, and as usual left out: speed 1, looping, not starting again,
+    // from any state, no tests, not at the end.
+    assert!(text.lines().any(|line| line.trim_start().starts_with("(name: \"Idle\"")), "{text}");
+    assert!(!text.contains("speed: 1.0") && !text.contains("looping: true") && !text.contains("start_again: false"), "{text}");
+    assert!(!text.contains("from: \"\"") && !text.contains("when: []") && !text.contains("at_end: false"), "{text}");
+    assert!(text.contains("looping: false") && text.contains("speed: 2.0") && text.contains("at_end: true"), "{text}");
+    assert!(!AnimationStates::default().to_text().contains("preview_model"));
+}
+
+/// Idle, Moving, then back to Idle while it's still fading out of it.
+fn back_to_idle(start_again: bool) -> (f32, f32) {
+    let mut app = app();
+    let man = model(&mut app, false);
+    let mut states = (*states()).clone();
+    states.states[0].start_again = start_again;
+    put_on(app.world_mut(), man, "Man.states.ron", Arc::new(states));
+    run(&mut app, 0.3);
+    set_value(app.world_mut(), man, "Speed", 1.0);
+    run(&mut app, 0.1);
+    set_value(app.world_mut(), man, "Speed", 0.0);
+    app.update();
+    assert_eq!(state_of(app.world(), man), "Idle");
+    let (weight, _, phase) = playing(&app, man)["Idle"];
+    (weight, phase)
+}
+
+#[test]
+fn a_state_that_says_so_starts_again_on_entry() {
+    // As before: on from where it was, fading back from what it showed.
+    let (weight, phase) = back_to_idle(false);
+    assert!(phase > 0.35 && weight > 0.7, "on from where it was: {phase} at {weight}");
+    // Starting again: from its start, faded in from nothing.
+    let (weight, phase) = back_to_idle(true);
+    assert!(phase < 0.05 && weight < 0.1, "from its start: {phase} at {weight}");
+}
+
+#[test]
+fn a_file_changed_while_it_plays_is_taken_over_where_it_is() {
+    let mut app = app();
+    let man = model(&mut app, false);
+    put_on(app.world_mut(), man, "Man.states.ron", states());
+    set_value(app.world_mut(), man, "Speed", 2.5);
+    run(&mut app, 0.6);
+    assert_eq!(state_of(app.world(), man), "Moving");
+    let (graph, phase) = (play(&app, man).built.as_ref().unwrap().graph.clone(), play(&app, man).current.phase);
+
+    let mut now = (*states()).clone();
+    now.values.remove(1);
+    now.values.push(AnimValue { name: "Tired".into(), default: AnimValueKind::Number(5.0) });
+    now.states.swap(0, 2);
+    app.world_mut().get_mut::<StatesPlay>(man).unwrap().take_over(Arc::new(now));
+    assert_eq!((value_of(app.world_mut(), man, "Speed"), value_of(app.world_mut(), man, "Tired")), (2.5, 5.0), "values kept by name");
+    assert_eq!((state_of(app.world(), man), play(&app, man).current.phase), ("Moving".into(), phase), "on from where it was");
+    app.update();
+    assert_ne!(play(&app, man).built.as_ref().unwrap().graph, graph, "a graph of the new file's");
+    assert!(near(bone_x(&mut app), 3.0), "{}", bone_x(&mut app));
+
+    // A state it's in that's gone: the start.
+    let mut gone = (*play(&app, man).states).clone();
+    gone.states.retain(|state| state.name != "Moving");
+    app.world_mut().get_mut::<StatesPlay>(man).unwrap().take_over(Arc::new(gone));
+    assert_eq!(state_of(app.world(), man), "Idle");
+}
+
+/// A frame of a tool's look at the man, `dt` seconds on.
+fn look_frame(app: &mut App, man: Entity, look: &mut LookPlay, wanted: &mut StatesLook, dt: f32) -> bool {
+    let library = app.world().get::<AnimationLibrary>(man).unwrap().clone();
+    let player = library.player.unwrap();
+    let world = app.world_mut();
+    if world.get::<AnimationGraphHandle>(player).is_none() {
+        world.entity_mut(player).insert(AnimationGraphHandle(library.graph.clone()));
+    }
+    world.resource_scope(|world, mut graphs: Mut<Assets<AnimationGraph>>| {
+        world.resource_scope(|world, clips: Mut<Assets<AnimationClip>>| {
+            let mut query = world.query::<(&mut AnimationPlayer, &mut AnimationGraphHandle)>();
+            let (mut animations, mut graph) = query.get_mut(world, player).unwrap();
+            play_look(look, wanted, &library, (player, &mut animations, &mut graph), &mut graphs, &clips, dt)
+        })
+    })
+}
+
+#[test]
+fn a_tool_plays_them_on_a_model_it_looks_at() {
+    let mut app = app();
+    let man = model(&mut app, false);
+    let (mut look, mut wanted) = (LookPlay::default(), StatesLook::new(states()));
+    wanted.values = vec![("Speed".into(), 2.5)];
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert_eq!(wanted.state, "Moving", "its values are the tool's");
+    assert!(app.world().get::<StatesPlay>(man).is_none(), "not the game's");
+    for _ in 0..5 {
+        assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    }
+    assert!(near(wanted.time, 0.6), "{}", wanted.time);
+    let player = app.world().get::<AnimationLibrary>(man).unwrap().player.unwrap();
+    let animations = app.world().get::<AnimationPlayer>(player).unwrap();
+    assert!(animations.playing_animations().all(|(_, active)| active.is_paused()), "where it has them, not further");
+
+    // Stopped, nothing moves; a value or the file changed, it does.
+    wanted.playing = false;
+    assert!(!look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert!(near(wanted.time, 0.6));
+    wanted.values[0].1 = 3.0;
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert!(!look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    let mut edited = (*wanted.states).clone();
+    edited.states[1].speed = 2.0;
+    wanted.states = Arc::new(edited);
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert_eq!(wanted.state, "Moving", "on where it was");
+
+    // Started over: its start, its values as the tool has them.
+    (wanted.start_over, wanted.playing) = (1, true);
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.0));
+    assert_eq!((wanted.state.as_str(), wanted.time), ("Idle", 0.0));
+}
+
+#[test]
+fn a_tool_plays_nothing_of_a_file_with_no_states() {
+    let mut app = app();
+    let man = model(&mut app, false);
+    let (mut look, mut wanted) = (LookPlay::default(), StatesLook::new(Arc::new(AnimationStates::default())));
+    assert!(!look_frame(&mut app, man, &mut look, &mut wanted, 0.1), "nothing to show");
+    assert!(!look.is_playing());
+    assert_eq!((wanted.state.as_str(), wanted.time), ("", 0.0));
+
+    // One playing emptied: it stops, in no state; given states again, it plays them.
+    let mut wanted = StatesLook::new(states());
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert_eq!(wanted.state, "Idle");
+    let playing = (*wanted.states).clone();
+    let mut emptied = playing.clone();
+    emptied.states.clear();
+    wanted.states = Arc::new(emptied.clone());
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1), "it stops");
+    assert!(!look.is_playing());
+    assert_eq!((wanted.state.as_str(), wanted.time), ("", 0.0));
+    let player = app.world().get::<AnimationLibrary>(man).unwrap().player.unwrap();
+    assert_eq!(app.world().get::<AnimationPlayer>(player).unwrap().playing_animations().count(), 0);
+    assert!(!look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    wanted.states = Arc::new(playing);
+    assert!(look_frame(&mut app, man, &mut look, &mut wanted, 0.1));
+    assert_eq!(wanted.state, "Idle");
+
+    // (Taken over by one with none, a game's goes on as it was.)
+    let mut play = StatesPlay::new("", states());
+    play.take_over(Arc::new(emptied));
+    assert_eq!(play.state(), "Idle");
+}

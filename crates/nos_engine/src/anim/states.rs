@@ -16,7 +16,10 @@
 //!   walk and a run put their feet down together.
 //! - **Leaving a state** it fades from what it showed (a state it was still leaving
 //!   too) to the new one over the transition's blend time; coming back to one it's still
-//!   leaving, it fades back from where that one is. None while the game is paused.
+//!   leaving, it fades back from where that one is, or starts it again if it says so
+//!   ([`AnimState::start_again`]). None while the game is paused.
+//! - **In a tool** ([`StatesLook`], on a looked-at model): played as the file is being
+//!   edited, its values set by the tool, as Unreal's Animation Blueprint editor previews.
 //! - **Clip events** of the clip that weighs most in the state it's in are told, as a
 //!   model's own clip's are ([`events`](super::events)).
 
@@ -54,6 +57,10 @@ pub struct AnimationStates {
     /// The state it's in as it starts (Unreal: the Entry); the first if there's none of
     /// that name.
     pub start: String,
+    /// The model the editor shows it on and takes clip names from; the game plays it on
+    /// any model. Unreal: the Animation Blueprint's Preview Mesh.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preview_model: String,
     /// What game code sets (Unreal: the Animation Blueprint's variables).
     pub values: Vec<AnimValue>,
     pub states: Vec<AnimState>,
@@ -100,15 +107,35 @@ pub struct AnimState {
     pub name: String,
     pub plays: AnimPlays,
     /// 1 as the clips were made, 2 twice as fast, less than 0 backwards. Unreal: Play Rate.
+    #[serde(skip_serializing_if = "is_one")]
     pub speed: f32,
     /// Round again at the end; else it stays at the last frame. Unreal: Loop Animation.
+    #[serde(skip_serializing_if = "is_on")]
     pub looping: bool,
+    /// Coming back to it while it's still fading out, it starts again from its start
+    /// rather than going on from where it is (what showed of it then isn't faded from: a
+    /// clip plays at one place at a time). Unreal: Always Reset on Entry.
+    #[serde(skip_serializing_if = "is_off")]
+    pub start_again: bool,
 }
 
 impl Default for AnimState {
     fn default() -> Self {
-        Self { name: String::new(), plays: AnimPlays::default(), speed: 1.0, looping: true }
+        Self { name: String::new(), plays: AnimPlays::default(), speed: 1.0, looping: true, start_again: false }
     }
+}
+
+// What a file leaves out when it's written.
+fn is_one(n: &f32) -> bool {
+    *n == 1.0
+}
+
+fn is_on(on: &bool) -> bool {
+    *on
+}
+
+fn is_off(on: &bool) -> bool {
+    !*on
 }
 
 /// What a state plays.
@@ -140,12 +167,15 @@ pub struct BlendClip {
 #[serde(default)]
 pub struct AnimTransition {
     /// The state it's from; "" for any but `to`.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub from: String,
     pub to: String,
     /// Tests of the values that must all hold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<AnimCondition>,
     /// Also only once the state's clip has no more than `blend` seconds to go (each
     /// time round, if it loops). Unreal: Automatic Rule Based on Sequence Player in State.
+    #[serde(skip_serializing_if = "is_off")]
     pub at_end: bool,
     /// Seconds the two blend. Unreal: the transition's Duration.
     pub blend: f32,
@@ -204,6 +234,15 @@ impl AnimationStates {
     /// Read from its text.
     pub fn from_text(text: &str) -> Result<Self, String> {
         ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// As its file says it: each value, state and transition on a line of its own,
+    /// what's as usual left out. [`from_text`](Self::from_text) reads it back the same.
+    pub fn to_text(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false).depth_limit(2).indentor("    ".to_owned()).new_line("\n".to_owned());
+        let mut text = ron::ser::to_string_pretty(self, config).unwrap_or_default();
+        text.push('\n');
+        text
     }
 
     fn state(&self, name: &str) -> Option<usize> {
@@ -358,16 +397,45 @@ impl StatesPlay {
         Some(&mut self.values[nth])
     }
 
+    /// `states` (the file as it is now) in place of those it plays, on from where it is:
+    /// its values and the states it shows kept by their names, those that are gone as the
+    /// new ones start. One with no states isn't taken over: it plays on as it was.
+    pub(crate) fn take_over(&mut self, states: Arc<AnimationStates>) {
+        if states.states.is_empty() {
+            return;
+        }
+        let old = std::mem::replace(&mut self.states, states.clone());
+        let kept = |nth: Option<usize>, values: &[f32]| nth.and_then(|nth| values.get(nth).copied());
+        self.values = states.values.iter().map(|value| kept(old.value(&value.name), &self.values).unwrap_or(value.default.number())).collect();
+        let again = |layer: Layer| states.state(&old.states.get(layer.state)?.name).map(|state| Layer { state, ..layer });
+        let current = again(self.current);
+        self.current = current.unwrap_or_else(|| Layer::entering(&states, states.start()));
+        let leaving: Vec<(Layer, f32)> = match current {
+            Some(current) => self.leaving.iter().filter_map(|(layer, share)| Some((again(*layer)?, *share))).filter(|(layer, _)| layer.state != current.state).collect(),
+            None => Vec::new(),
+        };
+        let total: f32 = leaving.iter().map(|(_, share)| share).sum();
+        self.leaving = leaving.into_iter().map(|(layer, share)| (layer, share / total.max(f32::EPSILON))).collect();
+        if self.leaving.is_empty() {
+            self.fade = 1.0;
+        }
+        (self.built, self.leading) = (None, None);
+        self.unknown.clear();
+    }
+
     /// Goes to state `to` over `blend` seconds.
     fn go_to(&mut self, to: usize, blend: f32) {
         // What shows now, each by its weight.
         let mut shown: Vec<(Layer, f32)> = vec![(self.current, self.fade)];
         shown.extend(self.leaving.iter().map(|(layer, share)| (*layer, share * (1.0 - self.fade))));
-        // Back to one it's still leaving: from where that one is.
+        // Back to one it's still leaving: from where that one is, or from its start (a
+        // clip can't play at two places: what showed of it goes).
         let (mut current, mut fade) = (Layer::entering(&self.states, to), 0.0);
         if let Some(nth) = shown.iter().position(|(layer, _)| layer.state == to) {
             let (layer, weight) = shown.remove(nth);
-            (current, fade) = (Layer { time: 0.0, ..layer }, weight);
+            if !self.states.states[to].start_again {
+                (current, fade) = (Layer { time: 0.0, ..layer }, weight);
+            }
         }
         shown.retain(|(_, weight)| *weight > 0.001);
         shown.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -674,10 +742,118 @@ fn build_graph(play: &StatesPlay, library: &AnimationLibrary, player: Entity, gr
         .collect();
     missing.sort();
     missing.dedup();
-    for clip in missing {
+    // (A tool's, which says so itself, has no file.)
+    for clip in missing.into_iter().filter(|_| !play.file.is_empty()) {
         warn!("Animation states {}: the model has no clip {clip:?} (it has {:?})", play.file, library.clip_names());
     }
     Built { graph: graphs.add(graph), from: library.graph.id(), player, nodes }
+}
+
+// --- In a tool ----------------------------------------------------------------
+
+/// Animation states a tool plays on a model it looks at
+/// ([`ModelLook::states`](crate::widget::look::ModelLook::states)), as Unreal's Animation
+/// Blueprint editor previews one: the file as it's being edited, its values as the tool
+/// sets them (Unreal's Anim Preview Editor). It tells no events, and goes on by real time
+/// while it's seen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatesLook {
+    pub states: Arc<AnimationStates>,
+    /// Values set by their names in place of their defaults; a flag is on for any number
+    /// but 0.
+    pub values: Vec<(String, f32)>,
+    /// Going on; else it stays where it is, a blend still following its value.
+    pub playing: bool,
+    /// Another number than before starts it again in its start state.
+    pub start_over: u32,
+    /// Where it is, as the look plays it: the state it's in and seconds in it.
+    pub state: String,
+    pub time: f32,
+}
+
+impl StatesLook {
+    /// `states` played from their start, with their values as they start.
+    pub fn new(states: Arc<AnimationStates>) -> Self {
+        Self { states, values: Vec::new(), playing: true, start_over: 0, state: String::new(), time: 0.0 }
+    }
+}
+
+/// A looked-at model's states as it plays them.
+#[derive(Default)]
+pub(crate) struct LookPlay {
+    play: Option<StatesPlay>,
+    start_over: u32,
+}
+
+impl LookPlay {
+    pub(crate) fn is_playing(&self) -> bool {
+        self.play.is_some()
+    }
+}
+
+/// A frame of `wanted` on a looked-at model: with `library`'s clips on `player` (an
+/// entity with its animation player and graph), `dt` seconds on if it plays. The state
+/// it's in is written into `wanted`. Gives false if what it shows is as it was. A file
+/// with no states plays nothing: the model is left to be put at rest, in no state.
+pub(crate) fn play_look(
+    look: &mut LookPlay,
+    wanted: &mut StatesLook,
+    library: &AnimationLibrary,
+    (player, animations, graph): (Entity, &mut AnimationPlayer, &mut AnimationGraphHandle),
+    graphs: &mut Assets<AnimationGraph>,
+    clips: &Assets<AnimationClip>,
+    dt: f32,
+) -> bool {
+    if wanted.states.states.is_empty() {
+        (wanted.state, wanted.time) = (String::new(), 0.0);
+        let stopped = look.play.take().is_some();
+        if stopped {
+            animations.stop_all();
+        }
+        return stopped;
+    }
+    let mut changed = false;
+    match &mut look.play {
+        Some(play) if look.start_over == wanted.start_over => {
+            // (Each change to it is a new one, as it's edited.)
+            if *play.states != *wanted.states {
+                play.take_over(wanted.states.clone());
+                changed = true;
+            }
+        }
+        _ => {
+            look.play = Some(StatesPlay::new("", wanted.states.clone()));
+            look.start_over = wanted.start_over;
+            changed = true;
+        }
+    }
+    let Some(play) = look.play.as_mut() else { return false };
+    for (name, value) in &wanted.values {
+        let Some(nth) = play.states.value(name).filter(|_| value.is_finite()) else { continue };
+        if play.values[nth] != *value {
+            play.values[nth] = *value;
+            changed = true;
+        }
+    }
+    let up_to_date = play.built.as_ref().is_some_and(|built| built.player == player && built.from == library.graph.id() && built.graph == graph.0);
+    if !up_to_date {
+        let built = build_graph(play, library, player, graphs);
+        graph.0 = built.graph.clone();
+        animations.stop_all();
+        play.built = Some(built);
+        changed = true;
+    }
+    let dt = if wanted.playing { dt.max(0.0) } else { 0.0 };
+    if !changed && dt == 0.0 {
+        return false;
+    }
+    play.step(dt, animations, clips);
+    // Where the clips are now is what's shown: the look keeps its own time.
+    for (_, active) in animations.playing_animations_mut() {
+        active.pause();
+    }
+    (wanted.state, wanted.time) = (play.state().to_owned(), play.current.time);
+    true
 }
 
 /// Play stops: every model plays its own clip again.

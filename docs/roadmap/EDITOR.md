@@ -2172,3 +2172,12 @@ a game needs them:
       component's row; dragging a row between two to change the list's order; dropping a
       component on a bone row of a model component; a component dragged from one object
       onto another in Scene; the tree's rows folded and opened (all shown open)
+- [ ] The Animation States tab: its states and transitions as a graph of boxes and
+      arrows, dragged about, as Unreal's state machine (for now lists in the order
+      they're tried, with Move Up; left out of roadmap item 41 part 2a)
+- [ ] The Animation States tab: a state's or transition's right-click menu (copy,
+      paste, duplicate), and values and blend clips dragged to reorder (left out of
+      roadmap item 41 part 2a)
+- [ ] The Animation States tab: the preview's values kept between openings, and
+      several preview models to switch between (Unreal's Preview Scene Settings;
+      left out of roadmap item 41 part 2a)
