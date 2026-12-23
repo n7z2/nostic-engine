@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 67
+#define NOS_API_VERSION 68
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -268,7 +268,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */

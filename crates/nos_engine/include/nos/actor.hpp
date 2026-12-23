@@ -3007,6 +3007,9 @@ enum class AssetKind : uint32_t {
     Shader = NOS_ASSET_SHADER,
     /// A prefab (.prefab.ron), for world.spawn_prefab. Unreal: a TSubclassOf<AActor>.
     Prefab = NOS_ASSET_PREFAB,
+    /// An Animation States file (.states.ron), for animation.set_states. Unreal: a
+    /// TSubclassOf<UAnimInstance> (an Animation Blueprint).
+    AnimationStates = NOS_ASSET_ANIMATION_STATES,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

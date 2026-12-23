@@ -2181,3 +2181,7 @@ a game needs them:
 - [ ] The Animation States tab: the preview's values kept between openings, and
       several preview models to switch between (Unreal's Preview Scene Settings;
       left out of roadmap item 41 part 2a)
+- [ ] Properties > Animation > Animation States changed while playing taking effect
+      at once (for now from the next Play), and the Animation States tab showing what
+      a selected playing model's states are doing (Unreal's debug object; left out of
+      roadmap item 41 part 2b)

@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 67;
+pub const NOS_API_VERSION: u32 = 68;
 
 // --- What crosses the border (mirrored in engine.h) ---
 

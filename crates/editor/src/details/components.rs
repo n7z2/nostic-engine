@@ -313,6 +313,10 @@ pub(crate) fn sections(
         }
     });
     panel.model(component, commands);
+    if matches!(component.kind, ObjectKind::Model { animated: true, .. }) {
+        let states = &mut component.animation_states;
+        panel.section("Animation", "states state machine", |ui, files| super::animation_states_row(ui, states, files, commands));
+    }
     let set = match &component.kind {
         ObjectKind::PointLight { mode, .. } | ObjectKind::SpotLight { mode, .. } => Some(*mode),
         _ => None,
@@ -440,6 +444,43 @@ mod tests {
         draw(world, &ctx, vec![]);
         assert!(components(world).is_empty());
         assert_eq!(chosen(world), None);
+    }
+
+    /// An animated model component's Animation > Animation States, as saved with it; none
+    /// for a model that isn't animated.
+    #[test]
+    fn an_animated_model_component_shows_its_animation_states() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_asset::<bevy::gltf::Gltf>()
+            .init_resource::<EditorState>()
+            .init_resource::<ActorRegistry>();
+        let world = app.world_mut();
+        let mut data = LevelObjectData::new("Man", Transform::IDENTITY, ObjectKind::Empty);
+        for (name, animated) in [("Body", true), ("Hat", false)] {
+            let mut model = ObjectComponentData::new("Model", name).unwrap();
+            model.kind = ObjectKind::Model { path: format!("Meshes/{name}.glb"), animated, autoplay: None };
+            model.animation_states = "Characters/Man.states.ron".into();
+            data.components.push(model);
+        }
+        let object = spawn_object(world, &data);
+        world.resource_mut::<EditorState>().selected.set([object]);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let has = |drawn: &[(String, egui::Rect)], text: &str| drawn.iter().any(|(t, _)| t == text);
+
+        click(world, &ctx, "Body");
+        let drawn = draw(world, &ctx, vec![]);
+        assert!(has(&drawn, "ANIMATION") && has(&drawn, "Animation States"), "{drawn:?}");
+        click(world, &ctx, "Hat");
+        let drawn = draw(world, &ctx, vec![]);
+        assert!(has(&drawn, "MODEL") && !has(&drawn, "Animation States"), "{drawn:?}");
+        let kept = object_data(world.entity(object)).unwrap().components;
+        assert!(kept.iter().all(|model| model.animation_states == "Characters/Man.states.ron"), "drawing changes nothing");
     }
 
     /// A game's component class, and an object's.

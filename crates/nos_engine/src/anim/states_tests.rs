@@ -10,8 +10,8 @@ use crate::{
     actor::{Actor, ActorAppExt, ActorContext, ActorData, ClassFields},
     anim::{AnimPlugin, ClipEntry, PlayAnimation},
     import::{reimport::events_changed, ClipEvent, ModelImports},
-    level::{spawn_object, LevelObjectData, ObjectKind},
-    testing::{run, stop, test_app_with},
+    level::{apply_object, object_data, spawn_object, LevelObjectData, ObjectComponentData, ObjectKind},
+    testing::{run, stop, test_app_watched, test_app_with},
 };
 
 const FILE: &str = r#"(
@@ -35,7 +35,13 @@ fn states() -> Arc<AnimationStates> {
 }
 
 fn app() -> App {
-    let mut app = test_app_with(60.0, (bevy::animation::AnimationPlugin, AnimPlugin));
+    app_of(false)
+}
+
+/// A game's app, or (`watched`) one whose files are watched as the editor's.
+fn app_of(watched: bool) -> App {
+    let plugins = (bevy::animation::AnimationPlugin, AnimPlugin);
+    let mut app = if watched { test_app_watched(60.0, plugins) } else { test_app_with(60.0, plugins) };
     app.init_asset::<Gltf>().init_resource::<ModelImports>().init_resource::<Heard>().add_actor::<Listener>();
     app
 }
@@ -490,4 +496,112 @@ fn a_tool_plays_nothing_of_a_file_with_no_states() {
     let mut play = StatesPlay::new("", states());
     play.take_over(Arc::new(emptied));
     assert_eq!(play.state(), "Idle");
+}
+
+/// Its Animation States in the level, as saved: a model's own and a model component's,
+/// carried to and from Properties, among its files' paths; older levels read as before.
+#[test]
+fn a_model_and_a_model_component_keep_their_animation_states() {
+    let kind = ObjectKind::Model { path: "Man.glb".into(), animated: true, autoplay: None };
+    let older = ron::to_string(&LevelObjectData::new("Man", Transform::IDENTITY, kind)).unwrap();
+    assert!(!older.contains("animation_states"), "not written when none: as older levels are");
+    let mut man: LevelObjectData = ron::from_str(&older).unwrap();
+    assert_eq!(man.animation_states, "");
+    man.animation_states = "Man.states.ron".into();
+    let mut body = ObjectComponentData::new("Model", "Body").unwrap();
+    body.animation_states = "Body.states.ron".into();
+    assert_eq!(body.as_object().animation_states, "Body.states.ron", "shown in Properties");
+    let mut edited = body.as_object();
+    edited.animation_states = "Other.states.ron".into();
+    body.take_settings(&edited);
+    assert_eq!(body.animation_states, "Other.states.ron", "and taken back");
+    man.components.push(body);
+    let read: LevelObjectData = ron::from_str(&ron::to_string(&man).unwrap()).unwrap();
+    assert_eq!(read, man);
+    let older = ron::to_string(&ObjectComponentData::new("Model", "Body").unwrap()).unwrap();
+    assert!(!older.contains("animation_states"), "a component's not written when none");
+    assert_eq!(ron::from_str::<ObjectComponentData>(&older).unwrap().animation_states, "", "nor needed to read it");
+    let paths: Vec<String> = man.asset_paths_mut().into_iter().map(|path| path.clone()).collect();
+    assert!(paths.contains(&"Man.states.ron".to_owned()) && paths.contains(&"Other.states.ron".to_owned()), "{paths:?}");
+}
+
+/// A model of the level with Animation States plays them from the start of play, keeps
+/// them in its data, and in the editor goes on with its file when it changes while
+/// playing; a model component's too.
+#[test]
+fn a_model_of_the_level_plays_its_animation_states_and_a_changed_file() {
+    let mut app = app_of(true);
+    let man = model(&mut app, false);
+    let folder = std::env::temp_dir().join(format!("nos_level_states_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Man.states.ron");
+    std::fs::write(&path, FILE).unwrap();
+    let file = path.to_string_lossy().into_owned();
+    assert!(app.world().get::<StatesPlay>(man).is_none(), "none set");
+
+    // Given while playing, from the next Play (as kept with Keep Changes).
+    let mut data = object_data(app.world().entity(man)).unwrap();
+    data.animation_states = file.clone();
+    assert!(apply_object(app.world_mut(), man, &data));
+    app.update();
+    assert!(app.world().get::<StatesPlay>(man).is_none(), "not while playing");
+    stop(&mut app);
+    apply_object(app.world_mut(), man, &data);
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    app.update();
+    assert_eq!((states_of(app.world(), man), state_of(app.world(), man)), (file.clone(), "Idle".to_owned()));
+    assert_eq!(object_data(app.world().entity(man)).unwrap().animation_states, file, "kept in its data");
+    set_value(app.world_mut(), man, "Speed", 2.5);
+    run(&mut app, 0.6);
+    assert_eq!(state_of(app.world(), man), "Moving");
+
+    // Saved changed: read again, on from where it is.
+    std::fs::write(&path, FILE.replace(r#"(name: "Idle", plays: Clip("Idle"))"#, r#"(name: "Idle", plays: Clip("Idle"), speed: 3.0)"#)).unwrap();
+    run(&mut app, 1.2);
+    assert_eq!((play(&app, man).states.states[0].speed, state_of(app.world(), man)), (3.0, "Moving".to_owned()));
+    assert!(near(value_of(app.world_mut(), man, "Speed"), 2.5), "its values kept");
+    // One that can't be read, or has no states, isn't taken: it plays on.
+    for broken in ["(states: [", "(states: [])"] {
+        std::fs::write(&path, broken).unwrap();
+        run(&mut app, 1.2);
+        assert_eq!((play(&app, man).states.states.len(), state_of(app.world(), man)), (3, "Moving".to_owned()));
+    }
+
+    // A model component's, made while playing.
+    let mut holder = LevelObjectData::new("Holder", Transform::IDENTITY, ObjectKind::Empty);
+    let mut body = ObjectComponentData::new("Model", "Body").unwrap();
+    body.kind = ObjectKind::Model { path: "Man.glb".into(), animated: true, autoplay: None };
+    body.animation_states = file.clone();
+    holder.components.push(body);
+    let holder = spawn_object(app.world_mut(), &holder);
+    app.update();
+    assert_eq!(states_of(app.world(), holder), file, "its component plays them");
+    assert_eq!(object_data(app.world().entity(holder)).unwrap().components[0].animation_states, file);
+
+    // Taken off by game code, it stays off; Stop takes them off.
+    assert!(set_states(app.world_mut(), man, ""));
+    run(&mut app, 0.1);
+    assert!(app.world().get::<StatesPlay>(man).is_none());
+    stop(&mut app);
+    app.update();
+    assert!(app.world().get::<StatesStarted>(man).is_none(), "begun again next play");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A game doesn't watch its files: one changed while playing isn't read again.
+#[test]
+fn a_game_doesnt_read_a_changed_file_again() {
+    let mut app = app();
+    let man = model(&mut app, false);
+    let folder = std::env::temp_dir().join(format!("nos_game_states_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Man.states.ron");
+    std::fs::write(&path, FILE).unwrap();
+    assert!(set_states(app.world_mut(), man, &path.to_string_lossy()));
+    run(&mut app, 0.1);
+    std::fs::write(&path, FILE.replace(r#"(name: "Idle", plays: Clip("Idle"))"#, r#"(name: "Idle", plays: Clip("Idle"), speed: 3.0)"#)).unwrap();
+    run(&mut app, 1.5);
+    assert_eq!(play(&app, man).states.states[0].speed, 1.0, "as it was read");
+    std::fs::remove_dir_all(&folder).unwrap();
 }

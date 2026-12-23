@@ -39,12 +39,27 @@ pub fn test_app(fps: f64) -> App {
 
 /// [`test_app`] with extra plugins, such as your game's.
 pub fn test_app_with<M>(fps: f64, plugins: impl Plugins<M>) -> App {
+    // As a game's: the open project's files, not watched.
+    test_app_of(App::new(), crate::asset_plugin(), fps, plugins)
+}
+
+/// [`test_app_with`] whose files count as watched, as the editor's
+/// ([`AssetServer::watching_for_changes`]): what only the editor does with a changed
+/// file runs. (Bevy's own watcher, there when built with the editor, isn't started.)
+#[cfg(test)]
+pub(crate) fn test_app_watched<M>(fps: f64, plugins: impl Plugins<M>) -> App {
+    use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
+    let assets = AssetPlugin { watch_for_changes_override: Some(true), ..crate::asset_plugin() };
     let mut app = App::new();
+    app.register_asset_source(AssetSourceId::Default, AssetSourceBuilder::platform_default(&assets.file_path, None).with_watcher(|_| None));
+    test_app_of(app, assets, fps, plugins)
+}
+
+fn test_app_of<M>(mut app: App, assets: AssetPlugin, fps: f64, plugins: impl Plugins<M>) -> App {
     app.add_plugins((
         MinimalPlugins,
         TransformPlugin,
-        // As a game's: the open project's files, not watched.
-        crate::asset_plugin(),
+        assets,
         StatesPlugin,
         InputPlugin,
     ))

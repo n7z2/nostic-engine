@@ -18,19 +18,23 @@
 //!   too) to the new one over the transition's blend time; coming back to one it's still
 //!   leaving, it fades back from where that one is, or starts it again if it says so
 //!   ([`AnimState::start_again`]). None while the game is paused.
+//! - **From the level** ([`ModelStates`]): a model's Properties > Animation > Animation
+//!   States are played from the start of play, before its class begins (Unreal: a skeletal
+//!   mesh component's Anim Class). In the editor, a file changed while playing is read
+//!   again and played on from where it is.
 //! - **In a tool** ([`StatesLook`], on a looked-at model): played as the file is being
 //!   edited, its values set by the tool, as Unreal's Animation Blueprint editor previews.
 //! - **Clip events** of the clip that weighs most in the state it's in are told, as a
 //!   model's own clip's are ([`events`](super::events)).
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::SystemTime};
 
 use bevy::{animation::RepeatAnimation, prelude::*};
 use serde::{Deserialize, Serialize};
 
 use super::{AnimatedModel, AnimationLibrary};
 use crate::{
-    actor::StopSet,
+    actor::{PlaySet, StopSet},
     level::components::component_entities,
     shadows::Effect,
     EngineMode,
@@ -42,8 +46,16 @@ pub const STATES_EXTENSION: &str = "states.ron";
 /// At most this many states fading out under the one it's in.
 const MOST_LEAVING: usize = 4;
 
+/// Seconds between looks at whether the files read this play changed.
+const LOOK_EVERY: f32 = 1.0;
+
 pub(super) fn build(app: &mut App) {
     app.init_resource::<StatesFiles>()
+        .add_systems(
+            Update,
+            // Before the classes begin: their `on_begin` may set others.
+            (start_from_level, read_changed_files.run_if(assets_watched)).before(PlaySet::Begin).run_if(in_state(EngineMode::Playing)),
+        )
         .add_systems(OnExit(EngineMode::Playing), put_back.in_set(StopSet::Cleanup));
 }
 
@@ -299,15 +311,21 @@ impl AnimationStates {
     }
 }
 
-/// The files read this play, by the path they were asked for by: read once, read again
-/// the next play (so a change counts from then).
+/// The files read this play, by the path they were asked for by, with when each was
+/// last changed: read once, and in the editor again when changed ([`read_changed_files`]).
 #[derive(Resource, Default)]
-struct StatesFiles(HashMap<String, Arc<AnimationStates>>);
+struct StatesFiles {
+    read: HashMap<String, (Arc<AnimationStates>, Option<SystemTime>)>,
+    /// When it last looked for changes, in real seconds.
+    looked: f32,
+}
 
-fn read(world: &mut World, file: &str) -> Result<Arc<AnimationStates>, String> {
-    if let Some(read) = world.resource::<StatesFiles>().0.get(file) {
-        return Ok(read.clone());
-    }
+fn changed_at(file: &str) -> Option<SystemTime> {
+    std::fs::metadata(crate::asset_root().join(file)).and_then(|facts| facts.modified()).ok()
+}
+
+/// `file` (in `assets/`) read, its problems said in the log; refused if it has no states.
+fn read_file(file: &str) -> Result<AnimationStates, String> {
     let path = crate::asset_root().join(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let states = AnimationStates::from_text(&text).map_err(|e| format!("{file}: {e}"))?;
@@ -317,9 +335,84 @@ fn read(world: &mut World, file: &str) -> Result<Arc<AnimationStates>, String> {
     if states.states.is_empty() {
         return Err(format!("{file} has no states"));
     }
-    let states = Arc::new(states);
-    world.resource_mut::<StatesFiles>().0.insert(file.to_owned(), states.clone());
     Ok(states)
+}
+
+fn read(world: &mut World, file: &str) -> Result<Arc<AnimationStates>, String> {
+    if let Some((read, _)) = world.resource::<StatesFiles>().read.get(file) {
+        return Ok(read.clone());
+    }
+    let stamp = changed_at(file);
+    let states = Arc::new(read_file(file)?);
+    world.resource_mut::<StatesFiles>().read.insert(file.to_owned(), (states.clone(), stamp));
+    Ok(states)
+}
+
+/// The game's files are watched for changes: in the editor, not in a game.
+fn assets_watched(server: Option<Res<AssetServer>>) -> bool {
+    server.is_some_and(|server| server.watching_for_changes())
+}
+
+/// In the editor ([`assets_watched`]), a file read this play that's changed (saved in its
+/// Animation States tab, or another program) is read again, and each model playing it goes on with it from where
+/// it is ([`StatesPlay::take_over`]): Unreal's Animation Blueprint compiled while playing
+/// in the editor. One that can't be read now, or has no states, is said once; they play
+/// on as they were.
+fn read_changed_files(time: Res<Time<Real>>, mut files: ResMut<StatesFiles>, mut plays: Query<&mut StatesPlay>) {
+    let now = time.elapsed_secs();
+    if now - files.looked < LOOK_EVERY {
+        return;
+    }
+    files.looked = now;
+    let changed: Vec<(String, Option<SystemTime>)> =
+        files.read.iter().map(|(file, (_, stamp))| (file.clone(), *stamp, changed_at(file))).filter(|(_, was, is)| was != is).map(|(file, _, is)| (file, is)).collect();
+    for (file, stamp) in changed {
+        let Some((states, was)) = files.read.get_mut(&file) else { continue };
+        *was = stamp;
+        match read_file(&file) {
+            Ok(read) if read == **states => {}
+            Ok(read) => {
+                *states = Arc::new(read);
+                for mut play in plays.iter_mut().filter(|play| play.file == file) {
+                    play.take_over(states.clone());
+                }
+            }
+            Err(why) => warn!("Animation states, read again: {why}; they play on as they were"),
+        }
+    }
+}
+
+// --- From the level -------------------------------------------------------------
+
+/// The Animation States file an animated model of the level plays from the start of
+/// play: its Properties > Animation > Animation States
+/// ([`crate::level::LevelObjectData::animation_states`]). Unreal: a skeletal mesh
+/// component's Anim Class.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct ModelStates(pub String);
+
+/// The animated model was there this play, its [`ModelStates`] (if any) put on.
+#[derive(Component)]
+struct StatesStarted;
+
+/// Each animated model of the level with Animation States plays them, as play starts or
+/// as it's made while playing, before the classes begin (their `on_begin` may change
+/// them). Given, changed or taken off while playing (in Properties), they count from the
+/// next Play.
+fn start_from_level(mut commands: Commands, models: Query<(Entity, Option<&ModelStates>), (Without<StatesStarted>, With<AnimatedModel>)>) {
+    for (model, wanted) in &models {
+        commands.entity(model).insert(StatesStarted);
+        let Some(file) = wanted.map(|wanted| wanted.0.clone()) else { continue };
+        commands.queue(move |world: &mut World| {
+            if world.get::<StatesPlay>(model).is_some() {
+                return;
+            }
+            match read(world, &file) {
+                Ok(states) => put_on(world, model, &file, states),
+                Err(why) => warn!("Animation states: {why}"),
+            }
+        });
+    }
 }
 
 // --- On a model --------------------------------------------------------------
@@ -862,7 +955,11 @@ fn put_back(world: &mut World) {
     for model in models {
         clear_states(world, model);
     }
-    world.resource_mut::<StatesFiles>().0.clear();
+    let started: Vec<Entity> = world.query_filtered::<Entity, With<StatesStarted>>().iter(world).collect();
+    for model in started {
+        world.entity_mut(model).remove::<StatesStarted>();
+    }
+    world.resource_mut::<StatesFiles>().read.clear();
 }
 
 #[cfg(test)]

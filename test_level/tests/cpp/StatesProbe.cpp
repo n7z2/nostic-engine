@@ -7,6 +7,7 @@
 // - 10 frames on: "Then Moving" (Speed was set above the file's 0.1), "Timed" (in it
 //   for a while); then turns Hurt on, and 2 frames on: "Hurt Flinch";
 // - takes them off, and a frame on: "Off" (no file, no state).
+// Its `states` field picks an Animation States file in Properties.
 #include <nos/actor.hpp>
 
 #include <string>
@@ -17,7 +18,7 @@ public:
     std::string states;
 
     static void fields(nos::Fields<StatesProbe>& f) {
-        f.add("states", &StatesProbe::states);
+        f.add("states", &StatesProbe::states).asset(nos::AssetKind::AnimationStates);
     }
 
     void on_begin() override {

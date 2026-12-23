@@ -27,7 +27,7 @@ use crate::{
     character::Character,
     collision::{CollisionFilter, ObjectCollision, ObjectRole},
     copies::{CopyChoices, CopySettings, HideBeyond},
-    anim::AnimatedModel,
+    anim::{states::ModelStates, AnimatedModel},
     asset_root,
     bake::{clear_static, BakeCountdown, LightingBuild, StaticGeometry},
     look::{Look, MadeOf},
@@ -964,6 +964,11 @@ pub struct LevelObjectData {
     /// Sound file or folder for steps on it; empty is silent.
     #[serde(default)]
     pub footsteps: String,
+    /// For an animated model: the Animation States file it plays from the start of play
+    /// in place of its clip ("" for none; game code can change it; changed while playing,
+    /// from the next Play). Unreal: a skeletal mesh component's Anim Class.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub animation_states: String,
     /// Game code attached to it.
     #[serde(default)]
     pub actor: Option<ActorData>,
@@ -1030,6 +1035,7 @@ impl LevelObjectData {
     pub fn asset_paths_mut(&mut self) -> Vec<&mut String> {
         let mut paths = self.kind.asset_paths_mut();
         paths.push(&mut self.footsteps);
+        paths.push(&mut self.animation_states);
         paths.extend(self.look.texture.as_mut());
         paths.extend(self.look.layers.files_mut());
         paths.extend(self.physics.as_mut().map(|prop| &mut prop.hit_sound));
@@ -1038,6 +1044,7 @@ impl LevelObjectData {
         }
         for component in &mut self.components {
             paths.extend(component.kind.asset_paths_mut());
+            paths.push(&mut component.animation_states);
             if let Some(actor) = &mut component.actor {
                 paths.extend(actor.texts_mut());
             }
@@ -1079,6 +1086,7 @@ impl LevelObjectData {
             flicker: false,
             physics: None,
             footsteps: String::new(),
+            animation_states: String::new(),
             actor: None,
             hidden_in_editor: false,
             hidden_in_game: false,
@@ -1541,6 +1549,9 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     if !data.footsteps.is_empty() {
         entity.insert(Footsteps(data.footsteps.clone()));
     }
+    if !data.animation_states.is_empty() {
+        entity.insert(ModelStates(data.animation_states.clone()));
+    }
     set_tags(&mut entity, &data.tags);
     if let Some(actor) = &data.actor {
         entity.insert(actor.clone());
@@ -1792,6 +1803,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         flicker: flicker.is_some(),
         physics: entity.get::<PhysicsProp>().cloned(),
         footsteps: entity.get::<Footsteps>().map(|f| f.0.clone()).unwrap_or_default(),
+        animation_states: entity.get::<ModelStates>().map(|f| f.0.clone()).unwrap_or_default(),
         actor: entity.get::<ActorData>().cloned(),
         hidden_in_editor: entity.contains::<HiddenInEditor>(),
         hidden_in_game: entity.contains::<HiddenInGame>(),
@@ -1909,6 +1921,11 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
         entity.remove::<Footsteps>();
     } else {
         entity.insert(Footsteps(data.footsteps.clone()));
+    }
+    if data.animation_states.is_empty() {
+        entity.remove::<ModelStates>();
+    } else {
+        entity.insert(ModelStates(data.animation_states.clone()));
     }
     set_tags(&mut entity, &data.tags);
     if data.look.is_default() {
@@ -2061,8 +2078,8 @@ mod tests {
         let mut camera = LevelObjectData::new("Cam", Transform::IDENTITY, camera);
         let mut volume = LevelObjectData::new("Volume", Transform::IDENTITY, volume);
         let paths = |data: &mut LevelObjectData| data.asset_paths_mut().into_iter().map(|p| p.clone()).collect::<Vec<_>>();
-        assert_eq!(paths(&mut camera), ["Shaders/Tape.wgsl", "", ""], "its shaders, then footsteps");
-        assert_eq!(paths(&mut volume), ["Shaders/Grey.wgsl", ""]);
+        assert_eq!(paths(&mut camera), ["Shaders/Tape.wgsl", "", "", ""], "its shaders, then footsteps and Animation States");
+        assert_eq!(paths(&mut volume), ["Shaders/Grey.wgsl", "", ""]);
 
         // Rewritten through them, as a move in the Content Browser does.
         for path in volume.asset_paths_mut() {

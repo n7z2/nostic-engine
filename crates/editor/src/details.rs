@@ -16,7 +16,7 @@ use nos_engine::{
         answered_by, attach_points_of, component_place_kept, display_name, mobility_warning, place_kept_attached, set_part_transform, EventCall, EventInfo,
         FieldKind, FieldList, StopSet,
     },
-    anim::SkeletonBakeJob,
+    anim::{states::StatesPlay, SkeletonBakeJob},
     level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     look::{SwayProblem, TextureLayersProblem},
@@ -73,6 +73,8 @@ pub(crate) struct Files<'w> {
     shaders: Vec<String>,
     /// Prefabs (`.prefab.ron`), for class fields that name one.
     prefabs: Vec<String>,
+    /// Animation States files (`.states.ron`), for a model's and class fields.
+    states: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -126,6 +128,7 @@ impl Files<'_> {
             models: content.files_of(ContentKind::Model),
             shaders: content.files_of(ContentKind::Shader),
             prefabs: content.files_of(ContentKind::Prefab),
+            states: content.files_of(ContentKind::AnimationStates),
             data: content.data_assets(),
             ..default()
         }
@@ -139,6 +142,7 @@ impl Files<'_> {
             ContentKind::Model => &self.models,
             ContentKind::Shader => &self.shaders,
             ContentKind::Prefab => &self.prefabs,
+            ContentKind::AnimationStates => &self.states,
             _ => &self.sounds,
         }
     }
@@ -179,6 +183,7 @@ impl Files<'_> {
             AssetKind::Model => ContentKind::Model,
             AssetKind::Shader => ContentKind::Shader,
             AssetKind::Prefab => ContentKind::Prefab,
+            AssetKind::AnimationStates => ContentKind::AnimationStates,
         };
         let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
@@ -2538,7 +2543,14 @@ impl Panel<'_, '_> {
     fn animation(&mut self, object: &mut LevelObjectData, world: &World, entity: Entity, commands: &mut Commands) {
         let Some(library) = world.get::<AnimationLibrary>(entity) else { return };
         let ObjectKind::Model { autoplay, .. } = &mut object.kind else { return };
-        self.section("Animation", "clip play bake skeleton", |ui, _| {
+        let states = &mut object.animation_states;
+        self.section("Animation", "clip play bake skeleton states state machine", |ui, files| {
+            animation_states_row(ui, states, files, commands);
+            // (Until one-off animations: what it plays is theirs.)
+            let by_states = world.get::<StatesPlay>(entity).is_some();
+            if by_states {
+                note(ui, "It plays its Animation States: they choose its clips.");
+            }
             if library.player.is_none() {
                 ui.label("Waiting for the skeleton to spawn...");
             }
@@ -2549,7 +2561,7 @@ impl Panel<'_, '_> {
             for name in library.clip_names() {
                 ui.horizontal(|ui| {
                     ui.label(&name);
-                    if ui.button("Play").clicked() {
+                    if ui.add_enabled(!by_states, egui::Button::new("Play")).clicked() {
                         commands.entity(entity).insert(PlayAnimation::looping(name.clone()));
                     }
                     let bake = ui.add_enabled(!busy, egui::Button::new(format!("Bake {} Timeline", icons::ARROW_RIGHT)));
@@ -2574,6 +2586,20 @@ impl Panel<'_, '_> {
                 });
             }
         });
+    }
+}
+
+/// Animation > Animation States: the file an animated model (or model component) plays
+/// from the start of play in place of its clip. Unreal: a skeletal mesh's Anim Class.
+pub(crate) fn animation_states_row(ui: &mut egui::Ui, states: &mut String, files: &Files, commands: &mut Commands) {
+    grid(ui, "animation states", |ui| {
+        let hint = "The Animation States file it plays from the start of play, in place of its clip (game code's animation.set_states changes it)";
+        field(ui, "Animation States", hint, states, &String::new(), |ui, file| {
+            files.class_asset_picker(ui, "animation states", file, AssetKind::AnimationStates, commands);
+        });
+    });
+    if files.playing {
+        note(ui, "Changed while playing: Keep Changes (K) to use it next Play.");
     }
 }
 

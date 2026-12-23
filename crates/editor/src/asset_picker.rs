@@ -557,7 +557,9 @@ fn list_row(ui: &mut egui::Ui, path: &str, selected: bool, choice: Choice, libra
 }
 
 fn plural(kind: ContentKind) -> String {
-    format!("{}s", kind.label().to_lowercase())
+    let one = kind.label().to_lowercase();
+    // ("animation states" is already)
+    if one.ends_with('s') { one } else { format!("{one}s") }
 }
 
 #[cfg(test)]
@@ -565,6 +567,11 @@ mod tests {
     use bevy::ecs::world::CommandQueue;
 
     use super::*;
+
+    #[test]
+    fn its_search_names_the_kind_once_more_than_one() {
+        assert_eq!((plural(ContentKind::Model), plural(ContentKind::AnimationStates)), ("models".to_owned(), "animation states".to_owned()));
+    }
 
     #[test]
     fn a_pasted_asset_is_read_whichever_row_it_came_from() {

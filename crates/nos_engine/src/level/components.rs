@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::{light_from_kind, LevelAttach, LevelObjectData, ObjectKind, TransformData};
 use crate::{
     actor::ActorData,
-    anim::AnimatedModel,
+    anim::{states::ModelStates, AnimatedModel},
     bake::StaticGeometry,
     render::{LightMobility, NosPointLight},
     sound::SoundSource,
@@ -62,6 +62,10 @@ pub struct ObjectComponentData {
     /// and `AttachSocketName`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<LevelAttach>,
+    /// For an animated model: the Animation States file it plays from the start of play,
+    /// as an object's ([`LevelObjectData::animation_states`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub animation_states: String,
 }
 
 /// What + Add offers, in its order: each kind's name in Properties, and the component it
@@ -86,7 +90,7 @@ impl ObjectComponentData {
             "Collision Volume" => (ObjectKind::Empty, Some(CollisionVolume::default())),
             _ => return None,
         };
-        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None, attach: None })
+        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None, attach: None, animation_states: String::new() })
     }
 
     /// A new component of the game's component class `class`, named `name`, at its
@@ -94,7 +98,8 @@ impl ObjectComponentData {
     /// `UActorComponent` class added with Add Component.
     pub fn of_class(class: &str, name: impl Into<String>) -> Self {
         let place = (&Transform::IDENTITY).into();
-        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor: Some(ActorData::new(class)), attach: None }
+        let actor = Some(ActorData::new(class));
+        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor, attach: None, animation_states: String::new() }
     }
 
     /// Whether a component can be of `kind`: a model, a light, a sound, particles, or
@@ -123,10 +128,11 @@ impl ObjectComponentData {
     /// edits with the sections of an object's ([`Self::take_settings`] takes them back).
     pub fn as_object(&self) -> LevelObjectData {
         let object = LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone());
-        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), attach: self.attach.clone(), ..object }
+        let animation_states = self.animation_states.clone();
+        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), attach: self.attach.clone(), animation_states, ..object }
     }
 
-    /// Takes the name, place, kind, volume, class and what it's on of `object`
+    /// Takes the name, place, kind, volume, class, what it's on and Animation States of `object`
     /// ([`Self::as_object`]).
     pub fn take_settings(&mut self, object: &LevelObjectData) {
         self.name = object.name.clone();
@@ -135,6 +141,7 @@ impl ObjectComponentData {
         self.volume = object.volume.clone();
         self.actor = object.actor.clone();
         self.attach = object.attach.clone();
+        self.animation_states.clone_from(&object.animation_states);
     }
 
     /// The name of the component it's on, if it's on one of its object's ("" for a point
@@ -332,6 +339,9 @@ pub(crate) fn spawn_component(world: &mut World, owner: Entity, data: &ObjectCom
             let server = world.resource::<AssetServer>().clone();
             if *animated {
                 world.entity_mut(id).insert(AnimatedModel { gltf: server.load(path.clone()), autoplay: autoplay.clone() });
+                if !data.animation_states.is_empty() {
+                    world.entity_mut(id).insert(ModelStates(data.animation_states.clone()));
+                }
             } else {
                 world.entity_mut(id).insert(SceneRoot(server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()))));
             }
@@ -383,6 +393,12 @@ fn change_component(world: &mut World, id: Entity, data: &ObjectComponentData, o
         Some(actor) if entity.get::<ActorData>() != Some(actor) => drop(entity.insert(actor.clone())),
         Some(_) => {}
         None => drop(entity.remove::<ActorData>()),
+    }
+    let states = (entity.contains::<AnimatedModel>() && !data.animation_states.is_empty()).then(|| ModelStates(data.animation_states.clone()));
+    match states {
+        Some(states) if entity.get::<ModelStates>() != Some(&states) => drop(entity.insert(states)),
+        Some(_) => {}
+        None => drop(entity.remove::<ModelStates>()),
     }
 }
 

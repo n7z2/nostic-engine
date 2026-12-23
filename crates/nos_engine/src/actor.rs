@@ -1690,7 +1690,8 @@ mod tests {
         assert!(class.can_edit("on", &lamp) && class.can_edit("anything", &lamp));
         assert_eq!(Unit::Metres.symbol(), "m");
         assert_eq!((Unit::from_c(1), Unit::from_c(9), Unit::from_c(0), Unit::from_c(10)), (Some(Unit::Metres), Some(Unit::Pixels), None, None));
-        assert_eq!((AssetKind::from_c(1), AssetKind::from_c(4), AssetKind::from_c(5), AssetKind::from_c(6), AssetKind::from_c(7)), (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), None));
+        let kinds = (AssetKind::from_c(1), AssetKind::from_c(4), AssetKind::from_c(5), AssetKind::from_c(6), AssetKind::from_c(7), AssetKind::from_c(8));
+        assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), None));
     }
 
     #[test]

@@ -5,6 +5,57 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 178, Animation States on models in the level (item 41 part 2b of 4; part 2 done)
+
+**Done**
+- Level data: `animation_states` on `LevelObjectData` and `ObjectComponentData` (not written when none, so older
+  levels and prefabs read as before), kept through Properties (`as_object` / `take_settings`), duplicate and undo
+  (`object_data` / `apply_object`, a component changed in place), among each object's asset paths
+- Engine (`anim/states.rs`): `ModelStates` on an animated model of the level; as play starts (or as one is made while
+  playing) its states are put on before the classes begin, so `on_begin` can change them; off on Stop and begun again
+  next Play; given, changed or taken off in Properties while playing, from the next Play (if kept with K). In the
+  editor only (files watched: `AssetServer::watching_for_changes`, as data assets and models; a game doesn't watch), a
+  file read this play that changes is read again within a second of real time and each model playing it goes on with
+  it from where it is (`take_over`); one that can't be read or has no states is said and left. Clips
+  asked for while states play were already refused with a warning (part 1); Properties' clip Play buttons are now off
+  then, with a note
+- `AssetKind::AnimationStates` (C `NOS_ASSET_ANIMATION_STATES` 7, C++ `nos::AssetKind::AnimationStates`,
+  `NOS_API_VERSION` 68): class fields picked as an Animation States file; the C++ test probe's `states` uses it
+- Editor: Properties > Animation > Animation States on an animated model (the section's first row) and a new Animation
+  section on an animated model component, with the asset picker (its walking icon; "Search animation states", no
+  longer "statess"); "Changed while playing: Keep Changes (K) to use it next Play." while playing. Where It's Used / Delete's list: states files
+  name their Preview Model (only that: state, value and clip names aren't paths, even one called as a folder), levels
+  name states files; moves correct both
+- Tests: engine (saved and read on both, older levels and components, given while playing waiting for the next Play,
+  played from the level and its data kept, a model component's, a changed file taken over in the editor and not in a
+  game, an unreadable or emptied one left, game code's "" kept off, begun again after Stop; the engine's own
+  `testing::test_app_watched` for an app whose files count as watched), editor (references of and
+  to states files, a component's Animation section only when animated, the picker's search words), the Apartment's C++
+  probe field picked as one; EDITOR.md Later: changes taking effect while playing, the tab showing a playing model
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`); `cargo.exe test
+  --workspace --lib --bins --tests --no-fail-fast` on the final code (after review): 1478 passed, 0 failed, 1 ignored
+  (nos_engine lib 693 passed, 1 ignored; cpp_parity 3, C API 68 pinned; editor lib 510; Apartment classes 137,
+  editor_speed 2 in 32.4 s; no standby during it). Before: the first full run asked for the new pin and found two tests
+  listing an object's asset paths without its Animation States (fixed)
+
+**Checked by eye** (`target/s128/i41p2b`, a copy of the project with a Walker and a Walker Holder (an Empty with a
+model component Body) only in its level, Speed 2.5 by default in its copy of `Walker.states.ron`)
+- `object.png`: Walker selected, Properties searched for "animation": Animation States with the walking icon and
+  Walker.states.ron above the clips; `component_picker.png`: Walker Holder's Body, its Animation section, the picker
+  open (Chosen: Copy, Paste, Clear; In Assets: Walker.states.ron in Characters/Walker); the search box said "statess"
+  before (fixed, not taken again); `playing.png`: playing, the note (since reworded, not taken again), "It plays its
+  Animation States: they choose its clips." and the clips' Play buttons greyed; `delete_states.png`: Delete of the
+  states file lists Apartment.level.ron used 2x; `delete_model_crop.png`: Delete of figure.glb lists Walker.states.ron
+  (1x) and the level (2x)
+
+**Unverified**
+- The figure walking in the game seen moving (playing.png shows the player's view up against it; the note says its
+  states play, the engine test checks the pose); a file saved in the tab while playing seen taking effect (tested, not
+  watched); choosing a file in the picker by hand
+
+**Next**: item 41 part 3, the navigation mesh and paths (C API 69)
+
 ## 2026-12-23: Session 177, the Animation States tab (item 41 part 2a of 4)
 
 **Done**

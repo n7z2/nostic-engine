@@ -336,7 +336,7 @@ fn settings_survive_saving() {
     let mut back: LevelObjectData = ron::from_str(&text).unwrap();
     assert_eq!(back, data);
     let paths: Vec<String> = back.asset_paths_mut().into_iter().map(|p| p.clone()).collect();
-    assert_eq!(paths, ["Sounds/a.wav", "Sounds/Steps"]);
+    assert_eq!(paths, ["Sounds/a.wav", "Sounds/Steps", ""], "and its Animation States, none");
     // Only what's needed when written by hand.
     let short: ObjectKind = ron::from_str("Sound((sound: \"a.wav\"))").unwrap();
     assert_eq!(short, ObjectKind::Sound(SoundSource { sound: "a.wav".into(), ..default() }));

@@ -1,7 +1,8 @@
 //! Where assets are used: Unreal's referencers (the "used by" check when
 //! deleting, Replace References, the Reference Viewer).
 //!
-//! Files refer to each other by path in quotes. Levels, prefabs and data assets use
+//! Files refer to each other by path in quotes. Levels, prefabs, data assets and
+//! Animation States files (only their Preview Model) use
 //! the path in `assets/` (`"Meshes/sofa.glb"`, or a folder of sounds,
 //! `"Sounds/Doors/Open"`); a `.gltf` uses the path from its own folder
 //! (`"plaster.png"`, `"../Shared/wood.png"`). The open level and the defaults
@@ -20,6 +21,7 @@ use std::{
 use bevy::prelude::*;
 use nos_engine::{
     actor::{DataRegistry, FieldList, DATA_EXTENSION},
+    anim::states::STATES_EXTENSION,
     level::{apply_object, collect_level, object_data, CurrentLevel},
     prelude::*,
 };
@@ -57,7 +59,7 @@ fn is_gltf(file: &str) -> bool {
 /// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
-    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION]
+    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION]
         .iter()
         .any(|ending| name.ends_with(&format!(".{ending}")))
         || is_gltf(&name)
@@ -310,10 +312,21 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
     all.into_iter().zip(found).filter_map(|(one, found)| found.then_some(one)).collect()
 }
 
+/// The texts of `file`, a `.ron` file's `text`, that are the path `path` or that of
+/// something inside it ([`paths_in`]): of an Animation States file only its Preview
+/// Model, the rest being names of its states, values and clips.
+fn paths_of<'a>(file: &str, text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
+    let mut found = paths_in(text, path, not);
+    if file.to_ascii_lowercase().ends_with(&format!(".{STATES_EXTENSION}")) {
+        found.retain(|one| one.place.iter().rev().map(|(_, name)| name.as_ref()).find(|name| !name.is_empty()) == Some("preview_model"));
+    }
+    found
+}
+
 /// Times the text of `file` names `path` or something inside it.
 pub fn uses_in(file: &str, text: &str, path: &str, not: &NotPaths) -> usize {
     if !is_gltf(file) {
-        return paths_in(text, path, not).len();
+        return paths_of(file, text, path, not).len();
     }
     ways(file, path, path)
         .iter()
@@ -326,7 +339,7 @@ pub fn uses_in(file: &str, text: &str, path: &str, not: &NotPaths) -> usize {
 pub fn retarget(file: &str, text: &str, from: &str, to: &str, not: &NotPaths) -> String {
     let mut new = text.to_owned();
     if !is_gltf(file) {
-        for one in paths_in(text, from, not).into_iter().rev() {
+        for one in paths_of(file, text, from, not).into_iter().rev() {
             let rest = &one.says[from.len()..];
             let is_plain = one.says == text[one.inside.clone()];
             let written = match (one.raw, is_plain) {
@@ -589,8 +602,24 @@ mod tests {
 
     #[test]
     fn import_settings_use_nothing() {
-        let refers = ["a.level.ron", "a.prefab.ron", "a.data.ron", "a.gltf", "a.glb", "a.gltf.import.ron", "a.data.ron.import.ron"].map(can_refer);
-        assert_eq!(refers, [true, true, true, true, false, false, false]);
+        let refers = ["a.level.ron", "a.prefab.ron", "a.data.ron", "a.gltf", "a.glb", "a.gltf.import.ron", "a.data.ron.import.ron", "a.states.ron"].map(can_refer);
+        assert_eq!(refers, [true, true, true, true, false, false, false, true]);
+    }
+
+    /// An Animation States file names its Preview Model; its states, values and clips
+    /// are names, even one that's also a folder's. A level names one by its Animation States.
+    #[test]
+    fn animation_states_name_their_preview_model_and_levels_name_them() {
+        let states = r#"(start: "Meshes", preview_model: "Meshes/Man.glb", states: [(name: "Meshes", plays: Clip("Meshes"))], transitions: [(to: "Meshes")])"#;
+        let (file, not) = ("Characters/Man.states.ron", NotPaths::default());
+        assert_eq!(uses_in(file, states, "Meshes/Man.glb", &not), 1);
+        assert_eq!(uses_in(file, states, "Meshes", &not), 1, "the folder its model is in, not its states");
+        let moved = retarget(file, states, "Meshes", "Models", &not);
+        assert_eq!(moved, states.replace(r#""Meshes/Man.glb""#, r#""Models/Man.glb""#));
+        let level = r#"(name: "Man", kind: Model(path: "Meshes/Man.glb"), animation_states: "Characters/Man.states.ron", components: [(name: "Body", animation_states: "Characters/Man.states.ron")])"#;
+        assert_eq!(uses_in("A.level.ron", level, "Characters/Man.states.ron", &not), 2);
+        let moved = retarget("A.level.ron", level, "Characters/Man.states.ron", "Characters/Walker.states.ron", &not);
+        assert_eq!(moved.matches("Characters/Walker.states.ron").count(), 2);
     }
 
     #[test]

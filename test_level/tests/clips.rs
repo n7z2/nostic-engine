@@ -214,6 +214,8 @@ fn cpp_plays_animation_states_on_its_model() {
     world.entity_mut(probe).insert(AnimationLibrary { graph, clips, player: None });
     world.spawn((Name::new("Armature"), AnimationPlayer::default(), Transform::default(), ChildOf(probe)));
     run(&mut app, 0.5);
+    let registry = app.world().resource::<nos_engine::actor::ActorRegistry>();
+    assert_eq!(registry.0["StatesProbe"].info("states").asset, Some(nos_engine::actor::AssetKind::AnimationStates), "picked as a file of them");
     let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
     tags.sort();
     assert_eq!(tags, ["File", "Hurt Flinch", "In Idle", "NoFile", "Off", "Set", "Then Moving", "Timed", "Unknown 0", "Values"]);

@@ -91,12 +91,15 @@ pub enum AssetKind {
     /// A prefab (`.prefab.ron`), for `world.spawn_prefab`. Unreal: a
     /// `TSubclassOf<AActor>` (a Blueprint class) to spawn; Unity: a prefab field.
     Prefab,
+    /// An Animation States file (`.states.ron`), for `animation.set_states`. Unreal: a
+    /// `TSubclassOf<UAnimInstance>` (an Animation Blueprint) property.
+    AnimationStates,
 }
 
 impl AssetKind {
     /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
-    pub const ALL: [AssetKind; 6] =
-        [AssetKind::Sound, AssetKind::Texture, AssetKind::Video, AssetKind::Model, AssetKind::Shader, AssetKind::Prefab];
+    pub const ALL: [AssetKind; 7] =
+        [AssetKind::Sound, AssetKind::Texture, AssetKind::Video, AssetKind::Model, AssetKind::Shader, AssetKind::Prefab, AssetKind::AnimationStates];
 
     pub(crate) fn from_c(number: u32) -> Option<AssetKind> {
         Self::ALL.get((number as usize).checked_sub(1)?).copied()
