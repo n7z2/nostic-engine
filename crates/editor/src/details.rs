@@ -7,6 +7,8 @@
 
 use std::collections::BTreeMap;
 
+pub(crate) mod components;
+
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
@@ -294,6 +296,8 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     let mut commands = Commands::new(&mut queue, world);
     let mut in_proportion = false;
     let playing = files.playing;
+    // The component chosen in the Components list, if it's of the object shown.
+    let mut chosen = world.resource::<EditorState>().component.clone().filter(|(of, _)| Some(*of) == main).map(|(_, name)| name);
 
     // As one closure, so `return` leaves only the drawing.
     let mut draw = |ui: &mut egui::Ui| {
@@ -323,12 +327,34 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
         if playing {
             crate::keep::note(ui, world, entity);
         }
+        // Unreal's Components list, for one object; not changed while playing (Stop
+        // would put back the object as it was).
+        if alive.len() == 1 {
+            components::list(ui, object, &mut chosen, !playing);
+        }
+        let shown = chosen.as_ref().and_then(|name| object.components.iter().position(|c| &c.name == name)).filter(|_| alive.len() == 1);
+        if let Some(i) = shown {
+            let mut component = object.components[i].as_object();
+            let taken: Vec<String> = object.components.iter().map(|c| c.name.clone()).collect();
+            let of_static = object.static_geometry;
+            let mut all = |panel: &mut Panel| {
+                components::sections(panel, &mut component, entity, &taken, of_static, &mut commands);
+                false
+            };
+            settings(ui, "component", &mut find, &mut options, &files, &mut all);
+            if component.name != object.components[i].name {
+                chosen = Some(component.name.clone());
+            }
+            object.components[i].take_settings(&component);
+            return;
+        }
         let classes = world.resource::<ActorRegistry>();
         let mut all = |panel: &mut Panel| all_sections(panel, object, entity, world, classes, &mut commands);
         in_proportion = settings(ui, "", &mut find, &mut options, &files, &mut all);
     };
     draw(ui);
     drop(files);
+    world.resource_mut::<EditorState>().component = main.zip(chosen);
     if let Some(thumbs) = thumbs {
         world.insert_resource(thumbs);
     }
@@ -1443,6 +1469,11 @@ impl Panel<'_, '_> {
     }
 
     fn light(&mut self, object: &mut LevelObjectData) {
+        self.light_noted(object, None);
+    }
+
+    /// [`Self::light`], with `said` under its rows (a component's: how it lights on its object).
+    pub(crate) fn light_noted(&mut self, object: &mut LevelObjectData, said: Option<&str>) {
         let flicker = &mut object.flicker;
         let title = match &object.kind {
             ObjectKind::SpotLight { .. } => "Spot light",
@@ -1532,6 +1563,12 @@ impl Panel<'_, '_> {
                         }
                     });
                 });
+                // Under it, what it says of it (not among the favourites).
+                if let Some(said) = said.filter(|_| details_view::shows_extras(ui)) {
+                    ui.label("");
+                    ui.add(egui::Label::new(egui::RichText::new(said).small().color(theme::WARNING)).wrap());
+                    ui.end_row();
+                }
                 let hint = "It lights only objects that share one of these groups with it (their Light groups, under Rendering), in \
                     both lighting methods. Every light and object is in group 1 unless set; in none it lights nothing. Objects in \
                     other groups still stop its light, leaving a shadow, and volumetric fog shows it whatever its groups. What its \

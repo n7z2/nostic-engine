@@ -47,6 +47,10 @@ use crate::{
     EngineMode,
 };
 
+pub mod components;
+
+pub use components::{ObjectComponent, ObjectComponentData, ObjectComponents};
+
 pub const LEVEL_EXTENSION: &str = "level.ron";
 /// `texture` value for the built-in checker pattern.
 pub const BUILTIN_CHECKER: &str = "builtin:checker";
@@ -1005,6 +1009,11 @@ pub struct LevelObjectData {
     /// A space that blocks nothing and tells its class what comes in and goes out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<CollisionVolume>,
+    /// What it holds besides its own kind (its root), each with its own place from it: a
+    /// model, a light, a sound, particles or a collision volume ([`components`]). Not
+    /// written when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<ObjectComponentData>,
 }
 
 impl LevelObjectData {
@@ -1017,6 +1026,9 @@ impl LevelObjectData {
         paths.extend(self.physics.as_mut().map(|prop| &mut prop.hit_sound));
         if let Some(actor) = &mut self.actor {
             paths.extend(actor.texts_mut());
+        }
+        for component in &mut self.components {
+            paths.extend(component.kind.asset_paths_mut());
         }
         paths
     }
@@ -1063,6 +1075,7 @@ impl LevelObjectData {
             lightmap_resolution: None,
             tags: Vec::new(),
             volume: None,
+            components: Vec::new(),
         }
     }
 
@@ -1487,6 +1500,9 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
             speed: o.speed,
         });
     }
+    if !data.components.is_empty() {
+        components::set_components(world, id, &data.components);
+    }
     id
 }
 
@@ -1696,6 +1712,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         lightmap_resolution: entity.get::<crate::lightmap::LightmapResolution>().map(|own| own.0),
         tags: entity.get::<Tags>().map(|t| t.0.clone()).unwrap_or_default(),
         volume: entity.get::<CollisionVolume>().cloned(),
+        components: entity.get::<ObjectComponents>().map(|c| c.0.clone()).unwrap_or_default(),
     })
 }
 
@@ -1812,6 +1829,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
     set_distances(&mut entity, data);
+    components::set_components(world, id, &data.components);
     true
 }
 

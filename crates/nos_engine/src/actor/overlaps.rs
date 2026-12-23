@@ -2,7 +2,10 @@
 //! `on_overlap_begin` / `on_overlap_end` (Unreal's `NotifyActorBeginOverlap` /
 //! `NotifyActorEndOverlap`), `physics.overlapping` (`GetOverlappingActors`) and
 //! volumes set from code. The volumes themselves are in [`crate::volume`].
-//! Guide: `docs/manual/ActorContext.md`, "physics".
+//! An object's own volume and those of its components ([`crate::level::components`])
+//! all tell its class: something comes in when it's in the first of them, and goes
+//! out when it's in none, as Unreal's actor overlaps. Guide:
+//! `docs/manual/ActorContext.md`, "physics".
 
 use avian3d::prelude::{SpatialQueryFilter, SpatialQueryPipeline};
 use bevy::{ecs::entity_disabling::Disabled, prelude::*};
@@ -15,7 +18,7 @@ use super::{
 };
 use crate::{
     collision::{resolved_of, CollisionChannels, CollisionFilter, CollisionResponse, ResolvedCollision},
-    level::{tag_matches, Tags},
+    level::{components::component_entities, tag_matches, ObjectComponent, Tags},
     physics::CollisionReady,
     volume::CollisionVolume,
     EngineMode,
@@ -26,8 +29,8 @@ pub(super) fn build(app: &mut App) {
         .add_systems(OnExit(EngineMode::Playing), forget_overlaps.in_set(StopSet::Cleanup));
 }
 
-/// What is in an object's volume, in the order it came in; as the last
-/// `on_overlap_begin` / `on_overlap_end` said.
+/// What is in a volume (an object's, or one of its components'), in the order it
+/// came in.
 #[derive(Component, Clone, Debug, Default)]
 struct Overlaps(Vec<Entity>);
 
@@ -42,9 +45,9 @@ struct VolumeSetInPlay;
 /// that set off volumes (overlap events: Static ones, the level's walls and
 /// floors, don't unless set to, as Unreal's static meshes); and with its
 /// `only_tag`.
-fn inside(world: &World, owner: Entity, volume: &CollisionVolume, filter: &ResolvedCollision) -> Vec<Entity> {
+fn inside(world: &World, (at, owner): (Entity, Entity), volume: &CollisionVolume, filter: &ResolvedCollision) -> Vec<Entity> {
     let Some(pipeline) = world.get_resource::<SpatialQueryPipeline>() else { return Vec::new() };
-    let placed = volume.placed(&world_transform(world, owner));
+    let placed = volume.placed(&world_transform(world, at));
     let query = SpatialQueryFilter::default();
     let mut found: Vec<Entity> = Vec::new();
     for collider in pipeline.shape_intersections(&placed.collider(), placed.center, placed.rotation, &query) {
@@ -80,9 +83,33 @@ fn filter_of(channels: &CollisionChannels, volume: &CollisionVolume, unknown: &m
     })
 }
 
+/// The object a volume is of: its own, or the one it's a component of.
+fn owner_of(world: &World, volume: Entity) -> Entity {
+    if world.get::<ObjectComponent>(volume).is_some() {
+        root_of(world, volume)
+    } else {
+        volume
+    }
+}
+
+/// The volumes of `owner`: its own and its components', those that have one.
+fn volumes_of(world: &World, owner: Entity) -> Vec<Entity> {
+    let mut all = vec![owner];
+    all.extend(component_entities(world, owner));
+    all.retain(|e| world.get::<CollisionVolume>(*e).is_some());
+    all
+}
+
+/// Whether `other` is in a volume of `owner` other than `but`, as the volumes last said.
+fn in_another(world: &World, owner: Entity, but: Entity, other: Entity) -> bool {
+    let mut all = vec![owner];
+    all.extend(component_entities(world, owner));
+    all.into_iter().filter(|e| *e != but).any(|e| world.get::<Overlaps>(e).is_some_and(|o| o.0.contains(&other)))
+}
+
 /// Works out what is in every volume and tells the classes what came in and
-/// went out. Once the level can be collided with, and for a class only after
-/// its `on_begin`.
+/// went out (of all of an object's volumes: [`in_another`]). Once the level can
+/// be collided with, and for a class only after its `on_begin`.
 fn update_overlaps(
     world: &mut World,
     mut unknown_filters: Local<Vec<String>>,
@@ -90,12 +117,15 @@ fn update_overlaps(
     removed: &mut QueryState<Entity, (With<Overlaps>, With<Disabled>)>,
     volumes: &mut QueryState<(Entity, &CollisionVolume)>,
 ) {
-    // A volume taken away: everything in it leaves.
+    // A volume taken away: everything in it leaves (unless it's in another of the object's).
     let gone: Vec<(Entity, Vec<Entity>)> = taken_away.iter(world).map(|(e, o)| (e, o.0.clone())).collect();
     for (e, left) in gone {
         world.entity_mut(e).remove::<Overlaps>();
+        let owner = owner_of(world, e);
         for other in left {
-            call_actor(world, e, Call::OverlapEnd(other));
+            if !in_another(world, owner, e, other) {
+                call_actor(world, owner, Call::OverlapEnd(other));
+            }
         }
     }
     // Its object removed: nothing more to tell it.
@@ -108,16 +138,17 @@ fn update_overlaps(
     }
     let volumes: Vec<(Entity, CollisionVolume)> = volumes.iter(world).map(|(e, v)| (e, v.clone())).collect();
     for (e, volume) in volumes {
-        let Ok(entity) = world.get_entity(e) else { continue };
+        let owner = owner_of(world, e);
+        let (Ok(entity), Ok(object)) = (world.get_entity(e), world.get_entity(owner)) else { continue };
         // Removed by an earlier event this frame, or its class hasn't begun.
-        if entity.contains::<Disabled>() || (entity.contains::<ActorData>() && !entity.contains::<Begun>()) {
+        if entity.contains::<Disabled>() || object.contains::<Disabled>() || (object.contains::<ActorData>() && !object.contains::<Begun>()) {
             continue;
         }
         let filter = match world.get_resource::<CollisionChannels>() {
             Some(channels) => filter_of(channels, &volume, &mut unknown_filters),
             None => filter_of(&CollisionChannels::default(), &volume, &mut unknown_filters),
         };
-        let now = inside(world, e, &volume, &filter);
+        let now = inside(world, (e, owner), &volume, &filter);
         let before = world.get::<Overlaps>(e).map(|o| o.0.clone()).unwrap_or_default();
         let left: Vec<Entity> = before.iter().copied().filter(|o| !now.contains(o)).collect();
         let came: Vec<Entity> = now.iter().copied().filter(|o| !before.contains(o)).collect();
@@ -128,33 +159,39 @@ fn update_overlaps(
         // One at a time, as Unreal: each is in the list (or out of it) by its
         // event. Until an event takes the volume or its object away.
         for other in left {
-            if !active(world, e) {
+            if !active(world, e, owner) {
                 break;
             }
             if let Some(mut overlaps) = world.get_mut::<Overlaps>(e) {
                 overlaps.0.retain(|x| *x != other);
             }
-            call_actor(world, e, Call::OverlapEnd(other));
+            if !in_another(world, owner, e, other) {
+                call_actor(world, owner, Call::OverlapEnd(other));
+            }
         }
         for other in came {
-            if !active(world, e) {
+            if !active(world, e, owner) {
                 break;
             }
             // Removed by an earlier event this frame: it never came in.
             if world.get_entity(other).map_or(true, |o| o.contains::<Disabled>()) {
                 continue;
             }
+            let already = in_another(world, owner, e, other);
             if let Some(mut overlaps) = world.get_mut::<Overlaps>(e) {
                 overlaps.0.push(other);
             }
-            call_actor(world, e, Call::OverlapBegin(other));
+            if !already {
+                call_actor(world, owner, Call::OverlapBegin(other));
+            }
         }
     }
 }
 
-/// It's there and still has its volume.
-fn active(world: &World, e: Entity) -> bool {
-    world.get_entity(e).is_ok_and(|e| !e.contains::<Disabled>() && e.contains::<CollisionVolume>())
+/// It's there and still has its volume, and its object is there.
+fn active(world: &World, e: Entity, owner: Entity) -> bool {
+    let there = |e: Entity| world.get_entity(e).is_ok_and(|e| !e.contains::<Disabled>());
+    there(owner) && there(e) && world.get::<CollisionVolume>(e).is_some()
 }
 
 /// On Stop: nothing is in any volume, and volumes set by code go.
@@ -200,9 +237,10 @@ impl PhysicsGroup<'_, '_> {
         }
     }
 
-    /// What is in this actor's volume, in the order it came in: the same
-    /// objects `on_overlap_begin` told it about and `on_overlap_end` not yet.
-    /// Empty without a volume. Unreal: `AActor::GetOverlappingActors`.
+    /// What is in this actor's volumes (its own and its components'), in the
+    /// order it came in: the same objects `on_overlap_begin` told it about and
+    /// `on_overlap_end` not yet. Empty without a volume. Unreal:
+    /// `AActor::GetOverlappingActors`.
     pub fn overlapping(self) -> Vec<Entity> {
         let me = self.ctx.entity;
         self.overlapping_of(me)
@@ -213,11 +251,19 @@ impl PhysicsGroup<'_, '_> {
     pub fn overlapping_of(self, of: Entity) -> Vec<Entity> {
         let world = &*self.ctx.ecs;
         let Ok(object) = world.get_entity(of) else { return Vec::new() };
-        if object.contains::<Disabled>() || !object.contains::<CollisionVolume>() {
+        if object.contains::<Disabled>() {
             return Vec::new();
         }
-        let there = |e: &&Entity| world.get_entity(**e).is_ok_and(|e| !e.contains::<Disabled>());
-        object.get::<Overlaps>().map(|o| o.0.iter().filter(there).copied().collect()).unwrap_or_default()
+        let there = |e: &Entity| world.get_entity(*e).is_ok_and(|e| !e.contains::<Disabled>());
+        let mut all: Vec<Entity> = Vec::new();
+        for volume in volumes_of(world, of) {
+            for other in world.get::<Overlaps>(volume).map(|o| o.0.as_slice()).unwrap_or_default() {
+                if there(other) && !all.contains(other) {
+                    all.push(*other);
+                }
+            }
+        }
+        all
     }
 
     /// `other` is in this actor's volume. Unreal: `AActor::IsOverlappingActor`.
@@ -469,5 +515,49 @@ mod tests {
         everything.sort();
         // Not the floor nor Quiet: no overlap events. The Wall is Static, but has them.
         assert_eq!(everything, ["+Box", "+Player", "+Shelf", "+Wall"], "no such filter: Overlap All Movable");
+    }
+
+    #[test]
+    fn components_volumes_tell_their_object_once_with_their_own_filters() {
+        use crate::level::ObjectComponentData;
+        let mut app = test_app_with(60.0, |app: &mut App| {
+            app.add_actor::<Gate>();
+        });
+        spawn_object(app.world_mut(), &floor().with_static());
+        // No volume of its own: three components', each with its own filter, two of them
+        // overlapping; and it's solid itself.
+        let mut post = solid(Shape::Cuboid { size: [0.3, 2.0, 0.3] }, Transform::from_xyz(0.0, 1.0, 0.0)).with_actor(crate::actor::ActorData::new("Gate"));
+        post.name = "Post".into();
+        let volume = |name: &str, x: f32, volume: CollisionVolume| {
+            let mut component = ObjectComponentData::new("Collision Volume", name).unwrap();
+            component.transform = (&Transform::from_xyz(x, 0.5, 0.0)).into();
+            component.volume = Some(volume);
+            component
+        };
+        let metre = CollisionVolume::cuboid(Vec3::ONE);
+        post.components = vec![volume("Near", 2.0, metre.clone()), volume("Wide", 2.5, metre.clone()), volume("People", -4.0, only_characters(metre))];
+        let post = spawn_object(app.world_mut(), &post);
+        let crate_ = spawn_object(app.world_mut(), &crate_at("Crate", Vec3::new(8.0, 1.5, 0.0)));
+        spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::from_xyz(-4.0, 0.0, 0.0), ObjectKind::Player));
+        run(&mut app, 0.5);
+        assert_eq!(seen(&app, post), ["+Player"], "the characters' volume; not its own post");
+
+        put(&mut app, crate_, Vec3::new(1.5, 1.5, 0.0));
+        run(&mut app, 0.2);
+        assert_eq!(seen(&app, post), ["+Player", "+Crate"], "from the first one");
+        // In both, then only the second: still in.
+        put(&mut app, crate_, Vec3::new(2.6, 1.5, 0.0));
+        run(&mut app, 0.2);
+        put(&mut app, crate_, Vec3::new(3.3, 1.5, 0.0));
+        run(&mut app, 0.2);
+        assert_eq!(seen(&app, post), ["+Player", "+Crate"], "told once");
+        let mut overlapping = ctx(&mut app, post).physics().overlapping();
+        overlapping.sort();
+        assert_eq!(overlapping.len(), 2, "the player and the crate, once each: {overlapping:?}");
+        // In the characters' one only: that doesn't count it.
+        put(&mut app, crate_, Vec3::new(-4.0, 1.5, 0.0));
+        run(&mut app, 0.2);
+        assert_eq!(seen(&app, post), ["+Player", "+Crate", "-Crate"]);
+        stop(&mut app);
     }
 }

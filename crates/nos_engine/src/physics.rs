@@ -49,7 +49,7 @@ use crate::{
     character::Character,
     copies::ModelCopy,
     import::{ModelCollision, ModelImports},
-    level::{LevelObject, NoCollision, ObjectKind, Shape},
+    level::{LevelObject, NoCollision, ObjectComponent, ObjectKind, Shape},
     player::{PlayerCamera, PlayerController, PlayerViewArm},
     shadows::Effect,
     sound::{self, SoundPlace, SoundSource},
@@ -821,15 +821,16 @@ fn check_loaded(
     mut ready: ResMut<CollisionReady>,
     time: Res<Time>,
     server: Res<AssetServer>,
-    objects: Query<(&LevelObject, Option<&Children>, Option<&SceneRoot>, Option<&AnimatedModel>)>,
-    is_object: Query<(), With<LevelObject>>,
+    objects: Query<(Option<&LevelObject>, Option<&ObjectComponent>, Option<&Children>, Option<&SceneRoot>, Option<&AnimatedModel>), NotParts>,
+    is_object: Query<(), NotParts>,
 ) {
     if ready.loaded {
         return;
     }
     let failed = |id: UntypedAssetId| server.get_load_state(id).is_some_and(|s| s.is_failed());
-    let loading = objects.iter().any(|(object, children, scene, animated)| {
-        matches!(object.0, ObjectKind::Model { .. })
+    // Objects' models and model components' (a component without a file has none).
+    let loading = objects.iter().any(|(object, component, children, scene, animated)| {
+        matches!(crate::level::components::kind_of(object, component), Some(ObjectKind::Model { path, .. }) if object.is_some() || !path.is_empty())
             // A model's meshes are its children, spawned once it's loaded.
             && !has_parts(children, |e| is_object.contains(e))
             && !scene.is_some_and(|s| failed(s.0.id().untyped()))
@@ -862,6 +863,7 @@ pub(crate) struct SolidMeshes<'w, 's> {
     filters: Query<'w, 's, &'static crate::collision::ResolvedCollision>,
     parts: Query<'w, 's, &'static CollisionPart>,
     as_parts: Query<'w, 's, (), With<SolidAsParts>>,
+    components: Query<'w, 's, &'static ObjectComponent>,
 }
 
 impl SolidMeshes<'_, '_> {
@@ -895,6 +897,17 @@ impl SolidMeshes<'_, '_> {
         self.solid.get(object).ok().map(|object| collision_of(object, self.files.as_deref()))
     }
 
+    /// The model component `mesh` is a part of, if it's in one, and what its file says it's
+    /// solid as: then that's what counts for it, not its object's file (which still says
+    /// whether it's solid at all: `file`).
+    fn component_file(&self, mesh: Entity, object: Entity, file: Option<ModelCollision>) -> Option<(Entity, Option<ModelCollision>)> {
+        let mut up = std::iter::once(mesh).chain(self.parents.iter_ancestors(mesh)).take_while(|e| *e != object);
+        let component = up.find(|e| self.components.contains(*e))?;
+        let ObjectKind::Model { path, .. } = &self.components.get(component).ok()?.kind else { return Some((component, file)) };
+        let own = self.files.as_deref().map_or_else(default, |files| files.of(path).collision);
+        Some((component, file.map(|_| own)))
+    }
+
     /// [`Self::shape`] of a part of `object` ([`Self::object`]), whose file says `file`
     /// ([`Self::file_shape`]): for asking about many parts.
     pub(crate) fn shape_in(&self, mesh: Entity, object: Entity, file: Option<ModelCollision>) -> ModelCollision {
@@ -902,6 +915,7 @@ impl SolidMeshes<'_, '_> {
         if self.left_out.contains(mesh) || self.copies.get(mesh).is_ok_and(|copy| !copy.solid) {
             return ModelCollision::None;
         }
+        let (object, file) = self.component_file(mesh, object, file).unwrap_or((object, file));
         match (file.unwrap_or(ModelCollision::None), self.parts.get(mesh)) {
             (ModelCollision::None, _) => ModelCollision::None,
             (_, Ok(part)) => part.shape,
@@ -915,7 +929,11 @@ impl SolidMeshes<'_, '_> {
     /// all), for a model; as drawn for anything else (a shape's ball is exact). `None`
     /// for a drawn part of a model with [`CollisionPart`]s.
     pub(crate) fn body_shape_in(&self, mesh: Entity, object: Entity, file: Option<ModelCollision>) -> ModelCollision {
-        let model = self.solid.get(object).is_ok_and(|object| matches!(object.0, ObjectKind::Model { .. }));
+        let in_model = self.component_file(mesh, object, file).filter(|(component, _)| {
+            self.components.get(*component).is_ok_and(|c| matches!(c.kind, ObjectKind::Model { .. }))
+        });
+        let model = in_model.is_some() || self.solid.get(object).is_ok_and(|object| matches!(object.0, ObjectKind::Model { .. }));
+        let (object, file) = in_model.unwrap_or((object, file));
         if !model {
             return ModelCollision::Triangles;
         }
@@ -1011,6 +1029,9 @@ fn hull_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<Col
 /// corners as `scale` puts them (a capsule along what's longest then; a part scaled in
 /// Blender and not applied is as it's seen).
 fn round_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<RoundShape> {
+    if !matches!(collision, ModelCollision::Sphere | ModelCollision::Capsule) {
+        return None;
+    }
     let corners: Vec<Vec3> = corners_of(mesh)?.iter().map(|corner| Vec3::from_array(*corner) * scale).collect();
     RoundShape::of(&corners, collision)
 }
@@ -1237,11 +1258,17 @@ pub(crate) fn parts_of(object: Entity, children: impl Fn(Entity) -> Vec<Entity>,
     parts
 }
 
-/// Whether an object with these children has parts of its own: a model has none until
-/// it's loaded, though something may be attached to it already.
+/// Whether an object (or a model component) with these children has parts of its own: a
+/// model has none until it's loaded, though something may be attached to it already and
+/// its components are there at once. `is_object` says what isn't a part: objects and
+/// components ([`NotParts`]).
 pub(crate) fn has_parts(children: Option<&Children>, is_object: impl Fn(Entity) -> bool) -> bool {
     children.is_some_and(|c| c.iter().any(|e| !is_object(e)))
 }
+
+/// What among an object's children isn't one of its parts: objects attached to it and
+/// its components ([`has_parts`]).
+pub(crate) type NotParts = Or<(With<LevelObject>, With<ObjectComponent>)>;
 
 /// [`parts_of`] in a whole world.
 pub(crate) fn own_parts(world: &World, object: Entity) -> Vec<Entity> {
@@ -1495,6 +1522,36 @@ pub(crate) fn move_props(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Play waits for a model's own scene, not its components (there at once), and for
+    /// its model components'.
+    #[test]
+    fn play_waits_for_a_models_scene_and_its_model_components() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Scene>()
+            .init_resource::<CollisionReady>()
+            .add_systems(Update, check_loaded);
+        let model = |path: &str| ObjectKind::Model { path: path.into(), animated: false, autoplay: None };
+        let still_loading = |app: &App| app.world().resource::<Assets<Scene>>().reserve_handle();
+        let scene = still_loading(&app);
+        let fridge = app.world_mut().spawn((LevelObject(model("fridge.glb")), SceneRoot(scene))).id();
+        let hum = ObjectComponent { name: "Hum".into(), kind: ObjectKind::Sound(SoundSource::default()) };
+        app.world_mut().spawn((hum, ChildOf(fridge)));
+        // One without a file yet is nothing to wait for.
+        app.world_mut().spawn((ObjectComponent { name: "Model".into(), kind: model("") }, ChildOf(fridge)));
+        app.update();
+        app.update();
+        assert!(!app.world().resource::<CollisionReady>().loaded, "its own scene isn't there, though its Hum is");
+        app.world_mut().spawn((Transform::default(), ChildOf(fridge)));
+        let scene = still_loading(&app);
+        let radio = app.world_mut().spawn((ObjectComponent { name: "Radio".into(), kind: model("radio.glb") }, SceneRoot(scene), ChildOf(fridge))).id();
+        app.update();
+        assert!(!app.world().resource::<CollisionReady>().loaded, "its Radio's model isn't there");
+        app.world_mut().spawn((Transform::default(), ChildOf(radio)));
+        app.update();
+        assert!(app.world().resource::<CollisionReady>().loaded);
+    }
     use crate::{
         level::{spawn_object, LevelObjectData},
         testing::{floor, run, solid, stop, test_app},

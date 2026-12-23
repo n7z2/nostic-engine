@@ -17,7 +17,7 @@ use bevy::{
 use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, SpawnedInPlay};
 use crate::{
     character::{Character, Pawn},
-    level::{clean_tag, spawn_object, LevelObject, LevelObjectData, ListOrder, Tags},
+    level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
     input_actions::{ActionState, InputActions, InputKey},
     player::{InputMode, PlayerController, PlayerInput, VIEW_PITCH_LIMIT},
     render::{
@@ -75,7 +75,8 @@ groups! {
     world -> WorldGroup;
     /// The tags set in an object's Details, like Unreal's `AActor::Tags`.
     tags -> TagsGroup;
-    /// The components (Rust structs) on any object, like Unreal's `FindComponentByClass`.
+    /// The components (Rust structs) on any object, like Unreal's `FindComponentByClass`,
+    /// and an object's own components (Properties > Components), like `GetComponents`.
     components -> ComponentsGroup;
     /// Collision and what's in a space, like Unreal's `UWorld` overlap queries.
     physics -> PhysicsGroup;
@@ -1264,6 +1265,36 @@ impl<'a, 'w> ComponentsGroup<'a, 'w> {
     pub fn get_mut<C: Component<Mutability = Mutable>>(self, of: Entity) -> Option<Mut<'a, C>> {
         let ctx: &'a mut ActorContext<'w> = self.ctx;
         ctx.ecs.get_mut::<C>(of)
+    }
+
+    /// The component of `of` called `name`, as its Properties lists it under
+    /// Components (a light, a sound, a model, a collision volume...): what the
+    /// functions of its kind take (`light.set_intensity`, `sound.start`). `None` if
+    /// it has none of that name. Unreal: `AActor::GetComponentByClass` and
+    /// `FindComponentByTag`; here by its name.
+    pub fn find(self, of: Entity, name: &str) -> Option<Entity> {
+        let world = &*self.ctx.ecs;
+        let named = |e: &Entity| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name);
+        component_entities(world, of).into_iter().find(named)
+    }
+
+    /// Every component of `of`, in the order Properties lists them; none for
+    /// what isn't an object or has none. Unreal: `AActor::GetComponents`.
+    pub fn list(self, of: Entity) -> Vec<Entity> {
+        component_entities(self.ctx.ecs, of)
+    }
+
+    /// The object a component is of; `None` if `component` isn't one (or is
+    /// gone). Unreal: `UActorComponent::GetOwner`.
+    pub fn owner_of(self, component: Entity) -> Option<Entity> {
+        let world = &*self.ctx.ecs;
+        world.get::<ObjectComponent>(component)?;
+        world.get::<ChildOf>(component).map(ChildOf::parent)
+    }
+
+    /// A component's name; empty if it isn't one. Unreal: `UObject::GetName`.
+    pub fn name_of(self, component: Entity) -> String {
+        self.ctx.ecs.get::<ObjectComponent>(component).map(|c| c.name.clone()).unwrap_or_default()
     }
 }
 

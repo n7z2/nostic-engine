@@ -782,6 +782,31 @@ mod tests {
     }
 
     #[test]
+    fn components_added_changed_and_removed_are_undone() {
+        use nos_engine::level::ObjectComponentData;
+        let mut world = test_world();
+        let e = spawn_object(&mut world, &cube());
+        update_history(&mut world);
+        let mut data = object_data(world.entity(e)).unwrap();
+        data.components.push(ObjectComponentData::new("Collision Volume", "Near").unwrap());
+        assert!(nos_engine::level::apply_object(&mut world, e, &data));
+        update_history(&mut world);
+        data.components[0].transform.translation = [0.0, 2.0, 0.0];
+        assert!(nos_engine::level::apply_object(&mut world, e, &data));
+        update_history(&mut world);
+        undo(&mut world);
+        let now = |world: &mut World| objects(world)[0].components.clone();
+        assert_eq!(now(&mut world)[0].transform.translation, [0.0; 3], "moved back");
+        undo(&mut world);
+        assert!(now(&mut world).is_empty(), "gone again");
+        redo(&mut world);
+        redo(&mut world);
+        assert_eq!(now(&mut world), data.components);
+        let e = world.query_filtered::<Entity, With<LevelObject>>().single(&world).unwrap();
+        assert_eq!(nos_engine::level::components::component_entities(&world, e).len(), 1, "built as it says");
+    }
+
+    #[test]
     fn undo_puts_objects_back_in_their_folder_and_place() {
         let mut world = test_world();
         let lamp = |name: &str| LevelObjectData { name: name.into(), ..cube() }.in_folder("Kitchen");

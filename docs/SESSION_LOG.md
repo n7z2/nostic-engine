@@ -5,6 +5,76 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 171, components on an object (item 40 part 3a of 4)
+
+**Done**
+- Part 3 split in two (OBJECTS.md "Roadmap item 40 in parts", its ROADMAP line): 3a components on an object; 3b
+  components made by C++ with their own events and settings, attaching in Properties and Scene (and what this part
+  left out: a component on a component, the gizmo on a component, components added from code)
+- Part 2's review: `round_shape` returns before reading corners unless Sphere or Capsule; the Collision view keeps
+  only the meshes it shows this frame (a scale being dragged no longer adds one a frame)
+- Engine (`level/components.rs`, new): `LevelObjectData::components` (`ObjectComponentData`: name, place from the
+  object, kind, volume), the object's own kind its root, as Unreal's root component; a Model, Point Light, Spot
+  Light, Sound, Particles or Collision Volume, each built as a child of the object marked `ObjectComponent`, made of
+  what its kind needs (so it lights, plays and draws as an object of that kind); changed in place where built the
+  same, else built anew; written only when there are some (older levels and prefabs read and save as before)
+- Their meshes are the object's: its collision filter, rays and hits say the object; a model component's own Solid
+  As and collision parts count for it (`SolidMeshes`); particles from a component (`particles.rs`)
+- A model with components counts as loaded when its own scene is (`has_parts` leaves out components, `NotParts`), and
+  model components are waited for too: the first vertex bake (of a Static object's), play's physics, attaching to a
+  model's point, reimport while playing (review: the Fridge with its Hum counted as loaded at once)
+- Component lights take their object's mobility when added (Baked on a Static object, else Dynamic); one set to Baked
+  or Both on an object that moves lights as Dynamic (`component_light_mobility`) and its Light section says so
+- A component's collision volume tells its object's class, with its own filter: in when in the first of the
+  object's volumes, out when in none, as Unreal's actor overlaps; `physics.overlapping` counts them all (part 1's
+  review: an object's own overlap events)
+- Game code, Rust and C++ (C API 64, pinned): `components.find(of, name)`, `list(of)`, `owner_of(component)`,
+  `name_of(component)`; a component takes its kind's functions (`light.set_intensity`), put back on Stop
+- Editor: Properties > Components at the top for one object (+ Add; once it has some, the object as root and its components under it,
+  six kinds, named apart; a click shows that component's Component > Name, Transform and its kind's
+  section; a bin on its row; not while playing); undo, duplicate, paste, prefabs and moved files through the
+  object's data; `--component` for screenshots
+- The Apartment: the fridge's hum a component of the fridge ("Hum", where "Sound: Fridge" was)
+- Tests: engine (built as children where put, in place and anew, saved and in prefabs, older files, names, a
+  component's particles, volumes told once with their own filters, the C table, the Collision view's meshes),
+  editor (+ Add, choosing and the bin in Properties, undo, the Light section's Dynamic note), the bake and play
+  waiting for a model's own scene and its model components, attaching waiting the same, component lights' mobility,
+  the Apartment (the fridge's hum, sounds' groups with components, C++ `ComponentProbe`)
+
+**Tests**: `cargo.exe build`: Finished; the Apartment's C++ built; `cargo.exe test --workspace --lib --bins
+  --tests --no-fail-fast`: 1415 passed, 0 failed, 1 ignored (nos_engine lib 661 passed, 1 ignored; editor lib 492;
+  Apartment classes 124; editor_speed 2 passed). Before: in the first full run editor_speed's tube drag failed because
+  the Components list had pushed Tube length below the panel: the list is now only its title and + Add until the
+  object has components
+
+**Checked by eye**: the Fridge selected (Components: + Add, "Fridge (root)" Model, "Hum" Sound under it), Hum chosen
+  (Component > Name, Transform 0 / 0.9 / 0.22 m, Sound with fridge_hum, Ambience; its bin on its row), + Add's menu
+  (Add a component: Model, Point Light, Spot Light, Sound, Particles, Collision Volume, each with its icon), and the
+  Stove with none (only the title and + Add above Search settings), and a Baked light component on the (Movable) Wall
+  Clock of a copy, its Mobility row saying it lights as Dynamic; pictures in `target/s128/i40p3`
+
+**Unverified**
+- By hand: + Add and the rows clicked with the mouse (the tests click them in egui), hearing the fridge's hum where
+  it was (the test checks its place)
+- A model component on a Static object in a real level's bake (the engine test bakes one per vertex; per pixel not
+  tried); a model component on a physics object (its body uses the object's Solid As for it: 3b)
+
+**Decided myself**
+- Components reuse `ObjectKind` (no second system): a Collision Volume component is Empty with a volume, as such
+  objects are; a light set to Both on a Movable object lights as Dynamic too, as Unreal's Stationary can't be under
+  Movable (the coordinator decided Baked on a Static object, else Dynamic, and Baked never on one that moves)
+- Their data kept on the object (`ObjectComponents`), the children built from it: what game code changes of a
+  component isn't read back into the level (Properties shows the level's while playing) and is put back on Stop
+- One object's list only (several selected show none); a component's settings are its kind's sections without
+  the object's (Physics, Rendering, Tags, Class); a model component takes its object's materials (Later in
+  EDITOR.md)
+
+**Next**
+- Item 40 part 3b: components made by C++ with their own events and settings, attach in Properties and Scene; a
+  component removed while playing telling `on_overlap_end` for what was inside it
+
+---
+
 ## 2026-12-23: Session 170, simple collision shapes and the Collision view mode (item 40 part 2 of 4)
 
 **Done**

@@ -685,6 +685,9 @@ fn restore_level(
         world.entity_mut(e).remove::<BeforePlay>();
         if object_data(world.entity(e)).as_ref() != Some(&data) {
             apply_object(world, e, &data);
+        } else if !data.components.is_empty() {
+            // What game code changed of a component (its light) isn't in its object's data.
+            crate::level::components::set_components(world, e, &data.components);
         }
     }
 }

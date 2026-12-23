@@ -349,9 +349,11 @@ pub(crate) fn tag_collision(
     }
     // Shown as they are now; made again for another mesh or shape.
     let mut still = HashMap::new();
+    let mut used = bevy::platform::collections::HashSet::new();
     for (of, mesh, shape, code, at, seen) in wanted {
         let place = at.compute_transform(); // as the colliders are put
         let scale = place.scale.to_array().map(f32::to_bits);
+        used.insert((mesh.id(), shape, scale));
         let place = place.with_scale(Vec3::ONE);
         let visibility = if seen { Visibility::Inherited } else { Visibility::Hidden };
         let old = shown.remove(&of);
@@ -402,6 +404,9 @@ pub(crate) fn tag_collision(
     *shown = still;
     if !drawing {
         made.clear();
+    } else {
+        // Only the meshes wanted this frame: a scale being dragged would otherwise keep one a frame.
+        made.retain(|key, _| used.contains(key));
     }
 }
 
@@ -515,6 +520,14 @@ mod tests {
         let world = app.world_mut();
         let mut views = world.query_filtered::<&GlobalTransform, With<ShapeView>>();
         assert!(views.iter(world).any(|at| at.translation() == Vec3::new(0.0, 0.0, 2.0)));
+        // Scaled again and again, as by a drag: no mesh kept for each scale it was.
+        let meshes = |app: &App| app.world().resource::<Assets<Mesh>>().len();
+        let before = meshes(&app);
+        for step in 1..=6 {
+            app.world_mut().get_mut::<Transform>(boxed[0]).unwrap().scale = Vec3::splat(1.0 + step as f32 * 0.1);
+            run(&mut app, 0.05);
+        }
+        assert!(meshes(&app) <= before + 1, "{} meshes, {before} before", meshes(&app));
         *app.world_mut().resource_mut::<DrawMode>() = DrawMode::Lit;
         run(&mut app, 0.1);
         let world = app.world_mut();

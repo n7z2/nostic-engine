@@ -335,7 +335,8 @@ fn version(world: &World) -> u32 {
 /// Whether `object` is a model whose parts aren't there (yet).
 fn is_loading(world: &World, object: Entity) -> bool {
     let model = world.get::<LevelObject>(object).is_some_and(|o| matches!(o.0, ObjectKind::Model { .. }));
-    model && !has_parts(world.get::<Children>(object), |e| world.get::<LevelObject>(e).is_some())
+    let not_part = |e: Entity| world.get::<LevelObject>(e).is_some() || world.get::<crate::level::ObjectComponent>(e).is_some();
+    model && !has_parts(world.get::<Children>(object), not_part)
 }
 
 fn name_of(world: &World, of: Entity) -> String {
@@ -714,6 +715,21 @@ mod tests {
         physics::{ColliderOwner, PhysicsProp, PropBody},
         testing::{floor, run, solid, stop, test_app},
     };
+
+    /// A model's point is waited for until its own parts are there: its components,
+    /// there at once, aren't its parts.
+    #[test]
+    fn a_models_components_are_not_its_loaded_parts() {
+        use crate::level::ObjectComponent;
+        let mut world = World::new();
+        let model = ObjectKind::Model { path: "lamp.glb".into(), animated: false, autoplay: None };
+        let lamp = world.spawn(LevelObject(model)).id();
+        world.spawn((ObjectComponent { name: "Bulb".into(), kind: ObjectKind::Empty }, ChildOf(lamp)));
+        world.spawn((LevelObject(ObjectKind::Empty), ChildOf(lamp)));
+        assert!(is_loading(&world, lamp), "neither what's attached nor a component is a part");
+        world.spawn((Transform::default(), ChildOf(lamp)));
+        assert!(!is_loading(&world, lamp));
+    }
 
     fn cube(size: f32, at: Vec3) -> LevelObjectData {
         solid(Shape::Cuboid { size: [size; 3] }, Transform::from_translation(at))

@@ -129,6 +129,10 @@ pub struct EditorState {
     pub cpp_build: crate::build_cpp::CppBuilds,
     /// Tools > New C++ Class's window, while it's open.
     pub new_cpp_class: Option<crate::cpp_classes::NewClassWindow>,
+    /// The component of an object whose settings Properties shows, chosen in its
+    /// Components list: the object and the component's name. `None` (or another
+    /// object's) shows the object's own.
+    pub component: Option<(Entity, String)>,
 }
 
 impl EditorState {

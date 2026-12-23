@@ -302,6 +302,29 @@ fn door_doesnt_wait_for_other_moving_parts() {
     assert!(door.distance(Vec3::new(0.0, 1.1, -2.0)) < 0.01, "shut, not waiting for it: {door}");
 }
 
+/// The fridge hums from itself: its sound is a component of it (it was an object of its
+/// own beside it), where that object was.
+#[test]
+fn the_fridge_hums_from_its_own_component() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    assert!(level.objects.iter().all(|o| o.name != "Sound: Fridge"), "no longer an object of its own");
+    let fridge = level.objects.iter().find(|o| o.name == "Fridge").expect("the kitchen's fridge");
+    let [hum] = fridge.components.as_slice() else { panic!("{:?}", fridge.components) };
+    assert_eq!(hum.name, "Hum");
+    let ObjectKind::Sound(source) = &hum.kind else { panic!("{:?}", hum.kind) };
+    assert!(source.looping && source.auto_play && source.sound.ends_with("fridge_hum.wav"));
+    let at = Transform::from(&fridge.transform) * Transform::from(&hum.transform);
+    assert!(at.translation.distance(Vec3::new(-4.55, 0.9, -4.4)) < 1e-4, "where it was: {}", at.translation);
+
+    let mut app = app(&[fridge.clone()]);
+    let fridge = app.world_mut().query_filtered::<Entity, With<LevelObject>>().single(app.world()).unwrap();
+    let [hum] = nos_engine::level::components::component_entities(app.world(), fridge)[..] else { panic!("one component") };
+    assert_eq!(app.world().get::<Name>(hum).map(Name::as_str), Some("Hum"));
+    assert!(app.world().get::<nos_engine::sound::SoundSource>(hum).is_some(), "it plays");
+    let heard_at = app.world().get::<GlobalTransform>(hum).unwrap().translation();
+    assert!(heard_at.distance(Vec3::new(-4.55, 0.9, -4.4)) < 1e-4, "{heard_at}");
+}
+
 #[test]
 fn nothing_movable_is_in_an_apartment_doors_swing() {
     // Doors swing through movable objects that don't simulate physics (their
@@ -1211,6 +1234,8 @@ extern "C" {
     fn class_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/CollisionProbe.cpp.
     fn collision_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/ComponentProbe.cpp.
+    fn component_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -1314,6 +1339,30 @@ fn cpp_collision_filters_and_rays_of_a_kind() {
     stop(&mut app);
     assert!(app.world().get::<ObjectCollision>(wall).is_none(), "the Wall is Default again after Stop");
     assert!(app.world().get::<ObjectCollision>(probe).is_none(), "and the probe");
+}
+
+#[test]
+fn cpp_finds_an_objects_components_and_hears_their_volumes() {
+    use nos_engine::level::ObjectComponentData;
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(component_probe_test_classes);
+    spawn_object(app.world_mut(), &floor().with_static());
+    let mut probe = LevelObjectData::new("Probe", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(actor("ComponentProbe", &[]));
+    let mut doorway = ObjectComponentData::new("Collision Volume", "Doorway").unwrap();
+    doorway.transform = (&Transform::from_xyz(2.0, 0.0, 0.0)).into();
+    probe.components = vec![ObjectComponentData::new("Point Light", "Bulb").unwrap(), doorway];
+    let probe = spawn_object(app.world_mut(), &probe);
+    let mut falling = solid(Shape::Cuboid { size: [0.4; 3] }, Transform::from_xyz(2.0, 4.0, 0.0)).with_physics(2.0);
+    falling.name = "Crate".into();
+    spawn_object(app.world_mut(), &falling);
+    run(&mut app, 2.0);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    assert_eq!(tags, ["Brighter", "FoundBulb", "InCrate", "Named", "NoShade", "Overlapping", "Owner", "Two"]);
+    stop(&mut app);
+    let bulb = nos_engine::level::components::component_entities(app.world(), probe)[0];
+    let intensity = app.world().get::<nos_engine::render::NosPointLight>(bulb).unwrap().intensity;
+    assert_eq!(intensity, nos_engine::render::NosPointLight::default().intensity, "as it was again after Stop");
 }
 
 #[test]
@@ -3057,9 +3106,13 @@ fn every_apartment_sound_plays_in_one_of_its_groups() {
     objects.extend(Level::load(&level_path("Apartment")).unwrap().objects);
     let mut sounds = 0;
     for object in &objects {
-        if let ObjectKind::Sound(source) = &object.kind {
-            assert!(project.find_group(&source.group).is_some(), "{} plays in \"{}\", not a group of the Apartment", object.name, source.group);
-            sounds += 1;
+        // Its own kind, and its components' (the fridge's hum).
+        let kinds = std::iter::once((&object.name, &object.kind)).chain(object.components.iter().map(|c| (&c.name, &c.kind)));
+        for (name, kind) in kinds {
+            if let ObjectKind::Sound(source) = kind {
+                assert!(project.find_group(&source.group).is_some(), "{name} plays in \"{}\", not a group of the Apartment", source.group);
+                sounds += 1;
+            }
         }
     }
     assert!(sounds > 10, "{sounds} sounds");

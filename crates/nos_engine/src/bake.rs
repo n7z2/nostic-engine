@@ -52,9 +52,9 @@ use bevy::{
 };
 
 use crate::copies::{casts_baked_shadow, ModelCopy};
-use crate::level::LevelObject;
+use crate::level::{LevelObject, ObjectComponent};
 use crate::lightmap::{LightmapBuild, Lightmapped};
-use crate::physics::{has_parts, own_parts, parts_of};
+use crate::physics::{has_parts, own_parts, parts_of, NotParts};
 use crate::render::{
     lighting::{self, casts_shadow, ActiveLightingMethod, CastsNoShadow},
     light_groups::{LightGroups, ObjectGroups},
@@ -214,8 +214,10 @@ fn bake_on_startup(settings: Res<BakeSettings>, mut countdown: ResMut<BakeCountd
 fn bake_countdown(
     mut countdown: ResMut<BakeCountdown>,
     mut requests: EventWriter<BakeLightingRequest>,
-    models: Query<(&SceneRoot, Option<&Children>), With<StaticGeometry>>,
-    objects: Query<(), With<LevelObject>>,
+    // Static objects' models, and model components (of a Static object: `statics`).
+    models: Query<(&SceneRoot, Option<&Children>, Option<&ChildOf>, Has<ObjectComponent>), Or<(With<StaticGeometry>, With<ObjectComponent>)>>,
+    statics: Query<(), With<StaticGeometry>>,
+    not_parts: Query<(), NotParts>,
     materials: Query<&MeshMaterial3d<NosMaterial>, With<StaticGeometry>>,
     assets: Res<Assets<NosMaterial>>,
     server: Res<AssetServer>,
@@ -223,7 +225,10 @@ fn bake_countdown(
     let failed = |model: &SceneRoot| {
         server.get_load_state(&model.0).is_some_and(|s| s.is_failed())
     };
-    let loading = |(model, children)| !has_parts(children, |e| objects.contains(e)) && !failed(model);
+    let loading = |(model, children, owner, component): (&SceneRoot, Option<&Children>, Option<&ChildOf>, bool)| {
+        let of_static = !component || owner.is_some_and(|owner| statics.contains(owner.parent()));
+        of_static && !has_parts(children, |e| not_parts.contains(e)) && !failed(model)
+    };
     if countdown.0.is_some() && models.iter().any(loading) {
         return;
     }
@@ -1371,6 +1376,47 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<LightingBuild>().is_running());
         assert!(!app.world().contains_resource::<StaticOccluders>(), "only once");
+    }
+
+    /// A Static model with components is loaded when its own scene is, not when its
+    /// components are there (at once); and its model components are waited for too, so
+    /// the first bake lights them.
+    #[test]
+    fn the_first_bake_waits_for_a_static_models_scene_and_its_model_components() {
+        use crate::{level::ObjectKind, sound::SoundSource};
+        let mut app = bake_app(NosEnvironment { sun_direction: Vec3::NEG_Y, ..default() });
+        app.init_asset::<Scene>()
+            .insert_resource(BakeCountdown(Some(0)))
+            .add_systems(Update, (propagate_static_flag, bake_countdown).chain().before(bake_vertex_lighting));
+        let model = |path: &str| ObjectKind::Model { path: path.into(), animated: false, autoplay: None };
+        let still_loading = |app: &App| app.world().resource::<Assets<Scene>>().reserve_handle();
+        let mesh = |app: &mut App| Mesh3d(app.world_mut().resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().size(1.0, 1.0)));
+        let scene = still_loading(&app);
+        let fridge = app.world_mut().spawn((LevelObject(model("fridge.glb")), StaticGeometry, SceneRoot(scene), GlobalTransform::IDENTITY)).id();
+        let hum = ObjectComponent { name: "Hum".into(), kind: ObjectKind::Sound(SoundSource::default()) };
+        app.world_mut().spawn((hum, SoundSource::default(), ChildOf(fridge)));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<BakeCountdown>().0, Some(0), "its own scene isn't there, though its Hum is");
+
+        let body = mesh(&mut app);
+        let body = app.world_mut().spawn((body, GlobalTransform::IDENTITY, ChildOf(fridge))).id();
+        let radio = ObjectComponent { name: "Radio".into(), kind: model("radio.glb") };
+        let scene = still_loading(&app);
+        let radio = app.world_mut().spawn((radio, SceneRoot(scene), ChildOf(fridge))).id();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<BakeCountdown>().0, Some(0), "its Radio's model isn't there");
+
+        let dial = mesh(&mut app);
+        let dial = app.world_mut().spawn((dial, GlobalTransform::from_xyz(0.0, 0.5, 0.0), ChildOf(radio))).id();
+        app.update();
+        assert_eq!(app.world().resource::<BakeCountdown>().0, None, "asked for");
+        until_baked(&mut app);
+        assert!(app.world().get::<StaticGeometry>(dial).is_some(), "a model component's part is its Static object's");
+        assert!(light_of(&app, body).is_some() && light_of(&app, dial).is_some(), "both in the first bake");
     }
 
     #[test]

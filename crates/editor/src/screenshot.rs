@@ -33,7 +33,8 @@
 //! (rule 15). Menus and dropdowns they open stay open until a click.
 //!
 //! * **Scene:** `--select "Lamp"` selects objects by name (several: "Fridge,Sofa"),
-//!   `--open "Lights,Props"` opens those folders.
+//!   `--open "Lights,Props"` opens those folders; `--component "Hum"` then chooses
+//!   that component of the (first) selected object in Properties' Components list.
 //! * **Properties:** `--scale-lock` turns on Transform > Scale's padlock (Keep
 //!   Proportions); `--properties-menu "Mass"` shows the right-click menu of the
 //!   first row with that name, `--properties-section-menu "Transform"` that of a
@@ -290,6 +291,8 @@ struct AutoScreenshot {
     save_level: Option<(PathBuf, u32)>,
     folder: Option<String>,
     select: Option<String>,
+    /// `--component`: a component of the selected object to show in Properties.
+    component: Option<String>,
     open: Option<String>,
     asset_menu: Option<String>,
     delete_asset: Option<String>,
@@ -365,6 +368,7 @@ impl AutoScreenshot {
             path: value_after("--ui-screenshot").or(value_after("--screenshot")).map(PathBuf::from),
             folder: value_after("--folder"),
             select: value_after("--select"),
+            component: value_after("--component"),
             open: value_after("--open"),
             asset_menu: value_after("--asset-menu"),
             delete_asset: value_after("--delete-asset"),
@@ -851,6 +855,8 @@ fn auto_screenshot(
             // Several: "Fridge,Sofa".
             let find = |name: &str| objects.iter().find(|(_, n)| n.as_str() == name.trim());
             state.selected.set(name.split(',').filter_map(find).map(|(e, _)| e));
+            let first = name.split(',').find_map(find).map(|(e, _)| e);
+            state.component = first.zip(auto.component.clone());
         }
         if let Some(path) = &auto.asset_menu {
             let path = crate::cpp_classes::from_shown(path);

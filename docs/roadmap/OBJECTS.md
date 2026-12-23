@@ -67,7 +67,9 @@ one class from game code.
 - [ ] Later (left out of item 40 part 1): overlap events between any two things,
       as Unreal's Generate Overlap Events on every primitive; for now only volumes
       tell what overlaps them, and two plain meshes whose filters Overlap each other
-      raise no event. Fits part 3's components (a mesh component's own events)
+      raise no event. Item 40 part 3a gives an object overlap events of its own through a
+      component's collision volume with its own filter (its class hears them); which
+      component it was comes with part 3b's components' own events
 
 ## 3. Material
 The open lines below are planned in [Materials](MATERIALS.md) (roadmap item 46).
@@ -102,9 +104,9 @@ this step brings components.
 - [x] Actor class and its settings
 - [x] Tags, to find objects by and to choose what E does (the Details side of
       [GAME_CODE.md](GAME_CODE.md) 1)
-- [ ] Components: one object holds several things (a model, a light, a sound,
+- [x] Components: one object holds several things (a model, a light, a sound,
       collision volumes, particles), each with its own place relative to the object,
-      added with **+ Add** at the top of Details, as in Unreal
+      added with **+ Add** at the top of Details, as in Unreal (item 40 part 3a)
 - [ ] Components made by game code from C++, shown in Details
 - [ ] Several classes on one object (Unreal's Actor Components with logic)
 - [ ] Ready-made classes in the game's Custom Scripts: spin, float up and down,
@@ -150,11 +152,23 @@ comes with part 3's components made by C++.
       drawn, the model solid as them only; the Collision view mode drawing simple shapes;
       hits as hard as they meet, the harder of two close together told; the Apartment's
       fridge a box and stools hulls; nothing new for game code, C API stays 63)
-- [ ] **Part 3: components.** An object holds several (a model, a light, a sound, a
-      collision volume with its own filter, particles), each with its own place, listed at
-      the top of Properties with **+ Add** as Unreal's; components made by C++ with their
-      own events and settings in Properties (several classes on one object); attach to
-      another object, a bone or a socket in Properties and by dragging in Scene
+- Part 3: components, in two (planned 2026-12-23, Session 171: too big for one session)
+  - [x] **Part 3a: components on an object.** An object holds several (a model, a light, a
+        sound, a collision volume with its own filter, particles), each with its own place,
+        listed at the top of Properties with **+ Add** as Unreal's, saved in the level and
+        prefabs, undone (done 2026-12-23, Session 171: `LevelObjectData::components`, the
+        object's own kind its root; built as its children; a component's volume tells its
+        object's class with its own filter; `components.find` / `list` / `owner_of` /
+        `name_of` in Rust and C++, C API 64; Properties > Components with + Add; the
+        Apartment's fridge hum a component of the fridge)
+  - [ ] **Part 3b: components made by C++ and attaching.** Components made by C++ with their
+        own events (which component something came into) and settings in Properties
+        (several classes on one object); attach to another object, a bone or a socket in
+        Properties and by dragging in Scene; a component attached to another component; a
+        component moved with the viewport's gizmo; components added from code
+        (`AddComponentByClass`); a physics object's model components with their own Solid As
+        in its body; a component removed while playing tells `on_overlap_end` for what was
+        inside it and in none of the object's other volumes (not told yet)
 - [ ] **Part 4: the Apartment built with them,** and ready-made example classes in its
       C++ (spin, float up and down, move between points, open and close; rule 13)
 

@@ -1969,10 +1969,38 @@ public:
     float view_pitch_max() const { return api().camera_view_pitch_max(ctx()); }
 };
 
-/// `components`: what's on an object: its class. Unreal: FindComponentByClass.
+/// `components`: what's on an object: its class, and its own components (its
+/// Properties' Components list). Unreal: FindComponentByClass, GetComponents.
 class ComponentsGroup : public detail::Group {
 public:
     using Group::Group;
+    /// The component of `of` called `name`, as its Properties lists it under
+    /// Components (a light, a sound, a model, a collision volume...): what the
+    /// functions of its kind take (light.set_intensity, sound.start). No entity if
+    /// it has none of that name. Unreal: GetComponentByClass, FindComponentByTag;
+    /// here by its name.
+    Entity find(Entity of, const std::string& name) const {
+        return Entity(api().components_find(ctx(), of.bits(), name.c_str()));
+    }
+    /// Every component of `of`, in the order Properties lists them. Unreal:
+    /// AActor::GetComponents.
+    std::vector<Entity> list(Entity of) const {
+        return detail::entities([&](NosEntity* out, uint32_t max) { return api().components_list(ctx(), of.bits(), out, max); });
+    }
+    /// The object a component is of; no entity if `component` isn't one. Unreal:
+    /// UActorComponent::GetOwner.
+    Entity owner_of(Entity component) const { return Entity(api().components_owner_of(ctx(), component.bits())); }
+    /// A component's name; empty if it isn't one. Unreal: UObject::GetName.
+    std::string name_of(Entity component) const {
+        std::string name(32, '\0');
+        uint32_t length = api().components_name_of(ctx(), component.bits(), name.data(), static_cast<uint32_t>(name.size()));
+        if (length >= name.size()) {
+            name.assign(length + 1, '\0');
+            api().components_name_of(ctx(), component.bits(), name.data(), static_cast<uint32_t>(name.size()));
+        }
+        name.resize(length);
+        return name;
+    }
     /// The object of the class on `of`, if that is T or built on T, to read its
     /// fields and call functions of its own: which item a thing is, whether a door
     /// is locked. nullptr if it isn't, or it's gone. Asked in on_begin, the other may

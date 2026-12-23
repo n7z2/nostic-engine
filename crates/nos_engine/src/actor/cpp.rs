@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 63;
+pub const NOS_API_VERSION: u32 = 64;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1118,6 +1118,15 @@ pub struct NosApi {
     /// The C++ object of the class on an object, its class's table in the last:
     /// null if it has none, or one of another library than the asking class.
     pub components_get: extern "C" fn(Ctx, u64, *mut *const NosClass) -> *const c_void,
+    /// The component of an object by its name (text that isn't UTF-8 is no name): 0
+    /// for none.
+    pub components_find: extern "C" fn(Ctx, u64, Text) -> u64,
+    /// Up to the room given of an object's components; gives how many there are.
+    pub components_list: extern "C" fn(Ctx, u64, *mut u64, u32) -> u32,
+    /// The object a component is of; 0 for what isn't one.
+    pub components_owner_of: extern "C" fn(Ctx, u64) -> u64,
+    /// A component's name into the text, whose whole length it gives (0 for what isn't one).
+    pub components_name_of: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
     /// A flag of the game by name (text that isn't UTF-8 is no name: nothing).
     pub game_set_flag: extern "C" fn(Ctx, Text, bool),
     pub game_flag: extern "C" fn(Ctx, Text) -> bool,
@@ -2283,6 +2292,21 @@ extern "C" fn api_components_get(ctx: Ctx, of: u64, its_class: *mut *const NosCl
     })
 }
 
+extern "C" fn api_components_find(ctx: Ctx, of: u64, name: Text) -> u64 {
+    with(ctx, |ctx| bits(entity(of).and_then(|of| ctx.components().find(of, text(name)))))
+}
+extern "C" fn api_components_list(ctx: Ctx, of: u64, out: *mut u64, max: u32) -> u32 {
+    let found = with(ctx, |ctx| entity(of).map(|of| ctx.components().list(of)).unwrap_or_default());
+    put_entities(&found, out, max)
+}
+extern "C" fn api_components_owner_of(ctx: Ctx, component: u64) -> u64 {
+    with(ctx, |ctx| bits(entity(component).and_then(|component| ctx.components().owner_of(component))))
+}
+extern "C" fn api_components_name_of(ctx: Ctx, component: u64, out: *mut c_char, size: u32) -> u32 {
+    let name = with(ctx, |ctx| entity(component).map(|component| ctx.components().name_of(component)).unwrap_or_default());
+    put_text(&name, out, size)
+}
+
 // game and saves
 extern "C" fn api_game_set_flag(ctx: Ctx, name: Text, on: bool) {
     with(ctx, |ctx| ctx.game().set_flag(text(name), on))
@@ -2593,6 +2617,10 @@ static API: NosApi = NosApi {
     data_count: api_data_count,
     data_at: api_data_at,
     components_get: api_components_get,
+    components_find: api_components_find,
+    components_list: api_components_list,
+    components_owner_of: api_components_owner_of,
+    components_name_of: api_components_name_of,
     game_set_flag: api_game_set_flag,
     game_flag: api_game_flag,
     game_set_count: api_game_set_count,
@@ -3970,6 +3998,37 @@ mod tests {
         let ctx = &mut actx as *mut ActorContext as Ctx;
         assert!((API.physics_cast_ray)(ctx, eyes.into(), ahead(10.0), std::ptr::null(), 0, &mut hit));
         assert_eq!(hit.object, behind.to_bits(), "through it");
+    }
+
+    #[test]
+    fn an_objects_components_from_cpp() {
+        use crate::level::{LevelObjectData, ObjectComponentData, ObjectKind};
+        let mut app = test_app(60.0);
+        let mut lamp = LevelObjectData::new("Lamp", Transform::IDENTITY, ObjectKind::Empty);
+        lamp.components = vec![ObjectComponentData::new("Point Light", "Bulb").unwrap(), ObjectComponentData::new("Sound", "Buzz").unwrap()];
+        let lamp = spawn_object(app.world_mut(), &lamp);
+        let bare = spawn_object(app.world_mut(), &LevelObjectData::new("Bare", Transform::IDENTITY, ObjectKind::Empty));
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: lamp };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let bulb = (API.components_find)(ctx, lamp.to_bits(), c"Bulb".as_ptr());
+        assert_ne!(bulb, 0);
+        assert_eq!((API.components_find)(ctx, lamp.to_bits(), c"Shade".as_ptr()), 0, "none of that name");
+        assert_eq!((API.components_find)(ctx, bare.to_bits(), c"Bulb".as_ptr()), 0);
+        assert_eq!((API.components_find)(ctx, 0, c"Bulb".as_ptr()), 0, "no object");
+        let mut out = [0u64; 1];
+        assert_eq!((API.components_list)(ctx, lamp.to_bits(), out.as_mut_ptr(), 1), 2, "how many, with room for one");
+        assert_eq!(out[0], bulb);
+        assert_eq!((API.components_list)(ctx, lamp.to_bits(), std::ptr::null_mut(), 0), 2);
+        assert_eq!((API.components_owner_of)(ctx, bulb), lamp.to_bits());
+        assert_eq!((API.components_owner_of)(ctx, lamp.to_bits()), 0, "an object is no component");
+        let mut name = [0 as c_char; 3];
+        assert_eq!((API.components_name_of)(ctx, bulb, name.as_mut_ptr(), 3), 4, "its whole length");
+        assert_eq!(unsafe { CStr::from_ptr(name.as_ptr()) }.to_str().unwrap(), "Bu", "as much as there's room for");
+        assert_eq!((API.components_name_of)(ctx, lamp.to_bits(), name.as_mut_ptr(), 3), 0);
+        // What its kind's functions take.
+        assert!((API.light_set_intensity)(ctx, bulb, 4.0));
+        assert_eq!((API.light_intensity)(ctx, bulb), 4.0);
     }
 
     #[test]

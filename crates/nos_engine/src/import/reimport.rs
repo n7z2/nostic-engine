@@ -35,8 +35,8 @@ use bevy::{
 use super::{asset_of_settings, settings_file, ClipEvent, ImportSettings, ModelImport, ModelImports, ModelPoint, MODEL_EXTENSIONS};
 use crate::{
     bake::{BakeCountdown, StaticGeometry},
-    level::{LevelObject, ObjectKind},
-    physics::has_parts,
+    level::{components::kind_of, LevelObject, ObjectComponent, ObjectKind},
+    physics::{has_parts, NotParts},
     render::NosMaterial,
     sound::SoundFile,
     EngineMode,
@@ -274,8 +274,8 @@ fn name_of(path: &bevy::asset::AssetPath) -> Option<String> {
 struct PlayedModels<'w, 's> {
     mode: Option<Res<'w, State<EngineMode>>>,
     // (Also those destroyed until Stop, which brings them back as they were.)
-    objects: Query<'w, 's, (&'static LevelObject, Option<&'static Children>, Has<Disabled>)>,
-    is_object: Query<'w, 's, (), With<LevelObject>>,
+    objects: Query<'w, 's, (Option<&'static LevelObject>, Option<&'static ObjectComponent>, Option<&'static Children>, Has<Disabled>), NotParts>,
+    is_object: Query<'w, 's, (), NotParts>,
 }
 
 impl PlayedModels<'_, '_> {
@@ -285,8 +285,8 @@ impl PlayedModels<'_, '_> {
 
     fn shows(&self, path: &str) -> bool {
         self.is_playing()
-            && self.objects.iter().any(|(object, children, _)| {
-                matches!(&object.0, ObjectKind::Model { path: shown, .. } if shown == path)
+            && self.objects.iter().any(|(object, component, children, _)| {
+                matches!(kind_of(object, component), Some(ObjectKind::Model { path: shown, .. }) if shown == path)
                     && has_parts(children, |e| self.is_object.contains(e))
             })
     }

@@ -2150,3 +2150,9 @@ a game needs them:
       selected by a click; Lightmap Texels' colours explained over the viewport; a Bake
       Bounds' box sized by dragging its faces (now its Size and the scale gizmo); Lightmap
       Resolution for several parts of one model apart
+- [ ] Components (item 40 part 3a): a component moved with the viewport's gizmo (now its
+      Transform rows) and its light or particles drawn apart when chosen; dragging a model
+      or sound from Assets onto the Components list; reordering, renaming with F2,
+      duplicating and copy / paste of a component; a search over the list; components of
+      several selected objects at once; a model component's own materials, Rendering and
+      shadow settings (it takes its object's)

@@ -16,7 +16,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    level::{LevelObject, ObjectKind},
+    level::{components::kind_of, LevelObject, ObjectComponent, ObjectKind},
     render::{linear_rgb, NosCamera, NosMaterial},
     shadows::Effect,
 };
@@ -310,14 +310,14 @@ impl Cloud {
     }
 }
 
-/// Gives new emitters their mesh.
+/// Gives new emitters their mesh: objects and components of their kind.
 fn begin(
     mut commands: Commands,
-    emitters: Query<(Entity, &LevelObject), Added<LevelObject>>,
+    emitters: Query<(Entity, Option<&LevelObject>, Option<&ObjectComponent>), Or<(Added<LevelObject>, Added<ObjectComponent>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    for (emitter, object) in &emitters {
-        if matches!(object.0, ObjectKind::Particles(_)) {
+    for (emitter, object, component) in &emitters {
+        if matches!(kind_of(object, component), Some(ObjectKind::Particles(_))) {
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
             commands.spawn((
@@ -342,7 +342,7 @@ fn begin(
 fn simulate(
     mut commands: Commands,
     time: Res<Time>,
-    emitters: Query<(&LevelObject, &GlobalTransform, &InheritedVisibility)>,
+    emitters: Query<(Option<&LevelObject>, Option<&ObjectComponent>, &GlobalTransform, &InheritedVisibility)>,
     mut clouds: Query<(Entity, &mut Cloud, &Mesh3d, &mut Visibility)>,
     cameras: Query<(&GlobalTransform, &Camera), With<NosCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -355,8 +355,10 @@ fn simulate(
     let shown = show.is_none_or(|s| s.particles);
     let camera = cameras.iter().find(|(_, c)| c.is_active).map(|(at, _)| *at).unwrap_or_default();
     for (entity, mut cloud, mesh, mut visibility) in &mut clouds {
-        let Ok((LevelObject(ObjectKind::Particles(settings)), at, visible)) = emitters.get(cloud.emitter)
-        else {
+        let Some((settings, at, visible)) = emitters.get(cloud.emitter).ok().and_then(|(object, component, at, visible)| match kind_of(object, component) {
+            Some(ObjectKind::Particles(settings)) => Some((settings, at, visible)),
+            _ => None,
+        }) else {
             commands.entity(entity).despawn();
             continue;
         };
@@ -446,5 +448,23 @@ mod tests {
         };
         assert!(middle(Particles::rain()) < -2.0);
         assert!(middle(Particles::smoke()) > 0.1);
+    }
+
+    #[test]
+    fn a_component_gives_off_particles_where_it_is() {
+        use crate::level::{spawn_object, LevelObjectData, ObjectComponentData};
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        let mut chimney = LevelObjectData::new("Chimney", Transform::from_xyz(0.0, 3.0, 0.0), ObjectKind::Empty);
+        let mut smoke = ObjectComponentData::new("Particles", "Smoke").unwrap();
+        smoke.kind = ObjectKind::Particles(Particles::smoke());
+        smoke.transform = (&Transform::from_xyz(0.0, 1.0, 0.0)).into();
+        chimney.components.push(smoke);
+        spawn_object(app.world_mut(), &chimney);
+        crate::testing::run(&mut app, 0.5);
+        let mut clouds = app.world_mut().query::<&Cloud>();
+        let cloud = clouds.single(app.world()).expect("one cloud, of the component");
+        assert!(!cloud.particles.is_empty());
+        let lowest = cloud.particles.iter().map(|p| p.at.y).fold(f32::INFINITY, f32::min);
+        assert!(lowest > 3.5, "from the component's place, 1 m over the object's: {lowest}");
     }
 }

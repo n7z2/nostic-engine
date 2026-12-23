@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 63
+#define NOS_API_VERSION 64
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1028,6 +1028,17 @@ struct NosApi {
        library as the asking one. Good until the event that asks ends. Unreal:
        FindComponentByClass, Cast. */
     const void* (*components_get)(void*, NosEntity of, const struct NosClass** its_class);
+    /* An object's own components (its Properties' Components list: a light, a
+       sound, a model, a collision volume...): the one called `name` (NUL-ended
+       UTF-8; 0 for none), up to `max` of them in `out` in the list's order (gives
+       how many there are), the object a component is of (0 for what isn't one),
+       and a component's name into `out` (gives its whole length; 0 for what isn't
+       one). Unreal: GetComponentByClass, GetComponents,
+       UActorComponent::GetOwner, GetName. */
+    NosEntity (*components_find)(void*, NosEntity of, const char* name);
+    uint32_t (*components_list)(void*, NosEntity of, NosEntity* out, uint32_t max);
+    NosEntity (*components_owner_of)(void*, NosEntity component);
+    uint32_t (*components_name_of)(void*, NosEntity component, char* out, uint32_t size);
 
     /* The game's flags and counts by name, NUL-ended UTF-8 (other text is no
        name: nothing is set, and it's off or 0), kept across levels until play
