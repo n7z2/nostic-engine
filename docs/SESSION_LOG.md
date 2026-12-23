@@ -5,6 +5,55 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 176, animation states and blends from code (item 41 part 1 of 4)
+
+**Done**
+- Planned item 41 in four parts (ENEMIES.md, "Roadmap item 41 in parts"; the ROADMAP line): 1 animation states and
+  blends from code; 2 Animation States in the editor (a tab, Properties > Animation States on models and model
+  components, the file kind in Assets and pickers); 3 the navigation mesh and paths (Navigation Bounds, built and
+  shown, `nav.move_to` round obstacles, `find_path` / `project_point` / `random_point`, C API 68); 4 the Apartment's
+  Stalker walking and animating with them
+- Engine (`anim/states.rs`): **Animation States files** (`Name.states.ron`): values (numbers, flags), states (a clip, or
+  a blend of clips by a value, Unreal's BlendSpace1D, all in step through their own lengths), transitions (from a state
+  or any, tests that must all hold and / or the clip's end, a blend time; the first that holds, one a frame). Played
+  on a model in a graph of its own, fading from what showed (back to a state it's still leaving from where that one
+  is), the leading clip's events told, Bevy's own fades cleared; none while paused; Stop gives the model its clip back
+- Game code (C API 67, pinned): `animation.set_states`, `states`, `state`, `time_in_state`, `set_number`, `number`,
+  `set_flag`, `flag` (Unreal `SetAnimInstanceClass`, `GetAnimClass`, `GetCurrentStateName`,
+  `GetInstanceCurrentStateElapsedTime`, the anim instance's variables), on a model, or an object whose first model
+  component it is; Rust, C API, `actor.hpp`; DOCS_TODO lines (and one for the Blender guide)
+- Tests: engine (the file and its problems, start and transitions, fading, a blend's weights, speeds and step, the pose
+  blended, any state, once to its end, back to a state it was leaving, from a file and off on Stop and with "", a
+  model component, the leading clip's events), the Apartment's C++ `StatesProbe` (tests/clips.rs)
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`, no warnings);
+  `cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: 1462 passed, 0 failed, 1 ignored
+  (nos_engine lib 685 passed, 1 ignored; cpp_parity 3, C API 67 pinned; editor lib 502; Apartment classes 137,
+  editor_speed 2 in 32.5 s), after the review's fix: an `at_end` transition from a looping state counts an end
+  within the frame (with blend 0 it never came; shorter than a frame, only sometimes), tested at 30 and 60 fps;
+  part 2's plan notes Start Again On Entry and clips refused until montages. Before: one test found Bevy's fades weighing a clip (fixed); the first full run only
+  asked for the new pin. D: was unreadable from WSL from about 12:00 to 14:15 (no standby): the builds then failed
+  with STATUS_IN_PAGE_ERROR and a damaged `.pdb` in my own build folder (removed and built again); all reruns after
+
+**Checked by eye** (`target/s128/i41p1`, a copy of the project with the committed `project.ron`, a stand-in figure
+made by a scratch script, its states file, a level and a class `StatesShow` only in the copy)
+- `figures.png`, `figures_later.png`: five figures at Speed 0, 0.8, 1.6, 2.8, 4 (Idle at 0, Walk at 1.6, Run at 4):
+  standing, a small step, a walk, a long step, a run, moving between the two pictures; no broken poses
+
+**Unverified**
+- Clip events through a blend seen in a game (tested); a real skinned character (the stand-in moves its parts);
+  a file changed while playing (read again at the next Play; part 2)
+
+**Decided myself**
+- Part 1 first, as animation had more to build on; the file chosen from code until part 2 (a Properties field
+  means a new field on every model kind, about 20 files); blends inline in a state (blend spaces as their own files
+  and 2D ones later); values are numbers and flags; "" as a transition's `from` for any state
+
+**Next**
+- Item 41 part 2: Animation States in the editor
+
+---
+
 ## 2026-12-23: Session 175, the Apartment built with components, ready-made example classes (item 40 part 4 of 4; item 40 done)
 
 **Done**

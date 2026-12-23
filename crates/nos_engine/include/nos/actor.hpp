@@ -2772,6 +2772,65 @@ public:
     bool remove(const std::string& slot) { return api().saves_remove(ctx(), slot.c_str()); }
 };
 
+/// `animation`: a model's animation states (a .states.ron file of assets/, a
+/// class's field), the values that choose between them and the state it's in.
+/// `model` is the model (an object or a model component), or an object whose first
+/// model component it is: `self` for a character's body. Unreal: the UAnimInstance
+/// of a USkeletalMeshComponent (an Animation Blueprint's state machine and variables).
+class AnimationGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Plays the file's animation states on the model in place of its clip, from
+    /// their start, until play stops; "" takes them off. False (and said in the log)
+    /// if there's no animated model, or the file can't be read or has no states.
+    /// Unreal: USkeletalMeshComponent::SetAnimInstanceClass.
+    bool set_states(Entity model, const std::string& file) {
+        return api().animation_set_states(ctx(), model.bits(), file.c_str());
+    }
+    /// The file of the states it plays; empty for none. Unreal: GetAnimClass.
+    std::string states(Entity model) const {
+        return read([&](char* out, uint32_t size) { return api().animation_states(ctx(), model.bits(), out, size); });
+    }
+    /// The state it's in; empty if it plays none. Unreal: UAnimInstance::GetCurrentStateName.
+    std::string state(Entity model) const {
+        return read([&](char* out, uint32_t size) { return api().animation_state(ctx(), model.bits(), out, size); });
+    }
+    /// Seconds since it came into that state; 0 if it plays none. Unreal:
+    /// GetInstanceCurrentStateElapsedTime.
+    float time_in_state(Entity model) const { return api().animation_time_in_state(ctx(), model.bits()); }
+    /// Sets a number of its values (a flag's on for any but 0), counted from this
+    /// frame's transitions; nothing if it has none of that name (said once). Unreal:
+    /// setting a float variable of the anim instance.
+    void set_number(Entity model, const std::string& name, float value) {
+        api().animation_set_number(ctx(), model.bits(), name.c_str(), value);
+    }
+    /// One of its values (a flag 1 when on); 0 if there's none.
+    float number(Entity model, const std::string& name) const {
+        return api().animation_number(ctx(), model.bits(), name.c_str());
+    }
+    /// Turns a flag of its values on or off. Unreal: setting a bool variable.
+    void set_flag(Entity model, const std::string& name, bool on = true) {
+        api().animation_set_flag(ctx(), model.bits(), name.c_str(), on);
+    }
+    /// Whether a flag of its values is on; off if there's none.
+    bool flag(Entity model, const std::string& name) const {
+        return api().animation_flag(ctx(), model.bits(), name.c_str());
+    }
+
+private:
+    template <class F>
+    static std::string read(F&& ask) {
+        std::string words(32, '\0');
+        uint32_t length = ask(words.data(), static_cast<uint32_t>(words.size()));
+        if (length >= words.size()) {
+            words.assign(length + 1, '\0');
+            ask(words.data(), static_cast<uint32_t>(words.size()));
+        }
+        words.resize(length);
+        return words;
+    }
+};
+
 // --- Classes to build on -------------------------------------------------------
 
 /// A class of game object, like Unreal's AActor: override the events it needs
@@ -2872,6 +2931,7 @@ protected:
     SettingsGroup settings{link_};
     GameGroup game{link_};
     SavesGroup saves{link_};
+    AnimationGroup animation{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,

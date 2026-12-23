@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use bevy::{animation::{advance_animations, RepeatAnimation}, prelude::*};
 
-use super::{AnimatedModel, AnimationLibrary};
+use super::{states::StatesPlay, AnimatedModel, AnimationLibrary};
 use crate::{
     actor::{ActorData, ActorEvents, Attached},
     import::{ClipEvent, ModelImports},
@@ -108,13 +108,13 @@ impl Passing {
     }
 }
 
-fn tell_events(
+pub(super) fn tell_events(
     time: Res<Time>,
     imports: Option<Res<ModelImports>>,
     told: Option<ResMut<ActorEvents>>,
     clips: Res<Assets<AnimationClip>>,
     // (A widget's or a tool's model isn't the level's.)
-    models: Query<(Entity, &AnimatedModel, &AnimationLibrary), Without<Effect>>,
+    models: Query<(Entity, &AnimatedModel, &AnimationLibrary, Option<&StatesPlay>), Without<Effect>>,
     players: Query<(&AnimationPlayer, Option<&AnimationTransitions>)>,
     classes: Query<(), With<ActorData>>,
     above: Query<&ChildOf>,
@@ -124,21 +124,33 @@ fn tell_events(
     if seconds <= 0.0 {
         return; // paused: what starts now starts as it goes on
     }
-    for (object, model, library) in &models {
+    for (object, model, library, states) in &models {
         let Some(events) = model.gltf.path().map(|path| imports.events_at(path)).filter(|events| !events.is_empty()) else { continue };
         let Some((player, transitions)) = library.player.and_then(|player| players.get(player).ok()) else { continue };
         let Some(listener) = listener(object, &classes, &above, &attached) else { continue };
         // The one that came in last, not those that fade out; with clips started past the
         // transitions, each.
         let comes_in = transitions.and_then(AnimationTransitions::get_main_animation).filter(|node| player.is_playing_animation(*node));
+        // Animation states: the clip that weighs most in the state it's in.
+        let playing: Vec<(&str, AnimationNodeIndex, &Handle<AnimationClip>)> = match states {
+            Some(states) => states
+                .leading
+                .as_ref()
+                .and_then(|(name, node)| Some((name.as_str(), *node, &library.clips.get(name)?.clip)))
+                .into_iter()
+                .collect(),
+            None => library
+                .clips
+                .iter()
+                .filter(|(_, entry)| comes_in.is_none_or(|node| node == entry.node))
+                .map(|(name, entry)| (name.as_str(), entry.node, &entry.clip))
+                .collect(),
+        };
         // Of clips that play together, in the order they're come to this frame.
         let mut passed: Vec<(f32, &str)> = Vec::new();
-        for (name, entry) in &library.clips {
-            if comes_in.is_some_and(|node| node != entry.node) {
-                continue;
-            }
-            let Some(active) = player.animation(entry.node).filter(|active| !active.is_paused() && !active.is_finished()) else { continue };
-            let Some(clip) = clips.get(&entry.clip) else { continue };
+        for (name, node, clip) in playing {
+            let Some(active) = player.animation(node).filter(|active| !active.is_paused() && !active.is_finished()) else { continue };
+            let Some(clip) = clips.get(clip) else { continue };
             let passing = Passing {
                 from: active.seek_time(),
                 by: seconds * active.speed(),
@@ -178,7 +190,7 @@ fn listener(object: Entity, classes: &Query<(), With<ActorData>>, above: &Query<
 /// The models of the level play their clips while it's edited too. As play starts each is
 /// at the start of the one it starts with, as in a game on its own, whose models come with
 /// the level. One that was stopped (to pose it on the Timeline) stays so.
-fn start_clips_again(models: Query<(&AnimatedModel, &AnimationLibrary)>, mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>) {
+fn start_clips_again(models: Query<(&AnimatedModel, &AnimationLibrary), Without<StatesPlay>>, mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>) {
     for (model, library) in &models {
         let Some((mut player, mut transitions)) = library.player.and_then(|player| players.get_mut(player).ok()) else { continue };
         if player.playing_animations().next().is_none() {

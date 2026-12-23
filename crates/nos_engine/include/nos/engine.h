@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 66
+#define NOS_API_VERSION 67
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1087,6 +1087,25 @@ struct NosApi {
     bool (*saves_load)(void*, const char* slot);
     bool (*saves_exists)(void*, const char* slot);
     bool (*saves_remove)(void*, const char* slot);
+
+    /* A model's animation states (a .states.ron file of assets/): `model` is the
+       model (an object or a model component), or an object whose first model
+       component it is. set_states plays the file's (NUL-ended UTF-8; "" takes them
+       off) in place of its clip, until play stops; false if there's no animated
+       model, or the file can't be read or has no states. The file it plays and the
+       state it's in into `out` (each gives its whole length; 0 for none), seconds in
+       that state, and its values by name: a number, or a flag (on for any number but
+       0); none of that name is 0 and off. Unreal: SetAnimInstanceClass,
+       GetAnimClass, UAnimInstance::GetCurrentStateName,
+       GetInstanceCurrentStateElapsedTime, the anim instance's variables. */
+    bool (*animation_set_states)(void*, NosEntity model, const char* file);
+    uint32_t (*animation_states)(void*, NosEntity model, char* out, uint32_t size);
+    uint32_t (*animation_state)(void*, NosEntity model, char* out, uint32_t size);
+    float (*animation_time_in_state)(void*, NosEntity model);
+    void (*animation_set_number)(void*, NosEntity model, const char* name, float value);
+    float (*animation_number)(void*, NosEntity model, const char* name);
+    void (*animation_set_flag)(void*, NosEntity model, const char* name, bool on);
+    bool (*animation_flag)(void*, NosEntity model, const char* name);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

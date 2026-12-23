@@ -170,3 +170,52 @@ fn the_sofa_is_solid_as_its_collision_parts_from_blender() {
     assert_eq!(on(0.5, -0.3), Ok(0.88), "on the back's box");
     assert_eq!(on(1.0, 0.0), Ok(0.64), "on an arm's box");
 }
+
+extern "C" {
+    /// The test-only C++ class in tests/cpp/StatesProbe.cpp.
+    fn states_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+}
+
+/// C++ plays animation states on its object's model, sets and reads their values, sees
+/// the state it's in change as they say and takes them off (tests/cpp/StatesProbe.cpp).
+/// The model's clips are put in here, as its file isn't there.
+#[test]
+fn cpp_plays_animation_states_on_its_model() {
+    use nos_engine::anim::ClipEntry;
+    let folder = std::env::temp_dir().join(format!("nos_states_probe_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("Probe.states.ron");
+    std::fs::write(
+        &file,
+        r#"(start: "Idle", values: [(name: "Speed"), (name: "Hurt", default: Flag(false))],
+            states: [(name: "Idle", plays: Clip("Idle")), (name: "Moving", plays: Blend(by: "Speed", clips: [(clip: "Idle", at: 0.0), (clip: "Walk", at: 1.0)])),
+                     (name: "Flinch", plays: Clip("Walk"), looping: false)],
+            transitions: [(to: "Flinch", when: [(value: "Hurt", test: On)]), (from: "Idle", to: "Moving", when: [(value: "Speed", test: Above(0.1))])])"#,
+    )
+    .unwrap();
+    let file = file.to_string_lossy().into_owned();
+
+    let mut app = test_app_with(60.0, (GamePlugin, bevy::animation::AnimationPlugin, AnimPlugin));
+    app.init_asset::<bevy::gltf::Gltf>().add_cpp_game(states_probe_test_classes);
+    let kind = ObjectKind::Model { path: "Probe.glb".into(), animated: true, autoplay: Some("Idle".into()) };
+    let data = LevelObjectData::new("Probe", Transform::IDENTITY, kind).with_actor(actor("StatesProbe", &[("states", &format!("{file:?}"))]));
+    // Its clips before its class begins.
+    let probe = spawn_object(app.world_mut(), &data);
+    let world = app.world_mut();
+    let mut graph = AnimationGraph::new();
+    let mut clips = std::collections::HashMap::new();
+    for name in ["Idle", "Walk"] {
+        let mut clip = AnimationClip::default();
+        clip.set_duration(1.0);
+        let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+        clips.insert(name.to_owned(), ClipEntry { node: graph.add_clip(clip.clone(), 1.0, graph.root), clip });
+    }
+    let graph = world.resource_mut::<Assets<AnimationGraph>>().add(graph);
+    world.entity_mut(probe).insert(AnimationLibrary { graph, clips, player: None });
+    world.spawn((Name::new("Armature"), AnimationPlayer::default(), Transform::default(), ChildOf(probe)));
+    run(&mut app, 0.5);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    assert_eq!(tags, ["File", "Hurt Flinch", "In Idle", "NoFile", "Off", "Set", "Then Moving", "Timed", "Unknown 0", "Values"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

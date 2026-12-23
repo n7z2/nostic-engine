@@ -5,6 +5,8 @@
 //!   [`AnimationLibrary`]. Play clips with [`PlayAnimation`].
 //! * [`events`] – names on moments of a clip, told to the object's class as it
 //!   plays.
+//! * [`states`] – animation states: which clips a model plays, chosen by values game
+//!   code sets, with blends (Unreal's Animation Blueprint state machine).
 //! * [`sequence`] – a keyframe sequencer (UE "Level Sequence" style): object
 //!   and bone transform tracks, saved as RON, convertible to an
 //!   `AnimationClip`.
@@ -15,6 +17,7 @@
 mod clips;
 pub mod events;
 pub mod sequence;
+pub mod states;
 
 pub(crate) use clips::clips_in;
 pub use clips::{ClipFacts, ClipPlay};
@@ -34,6 +37,8 @@ pub struct AnimPlugin;
 impl Plugin for AnimPlugin {
     fn build(&self, app: &mut App) {
         events::build(app);
+        states::build(app);
+        app.add_systems(PostUpdate, states::play_states.before(events::tell_events).before(bevy::animation::advance_animations));
         app.init_resource::<ActiveSequence>().add_systems(
             Update,
             (
@@ -184,7 +189,7 @@ fn attach_animation_players(
     mut commands: Commands,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
     parents: Query<&ChildOf>,
-    mut libraries: Query<(&mut AnimationLibrary, &AnimatedModel, Option<&GoingOn>)>,
+    mut libraries: Query<(&mut AnimationLibrary, &AnimatedModel, Option<&GoingOn>, Has<states::StatesPlay>)>,
 ) {
     for (player_entity, mut player) in &mut players {
         // Walk up to the AnimatedModel root.
@@ -201,7 +206,7 @@ fn attach_animation_players(
             }
         }
         let Some(root) = found else { continue };
-        let Ok((mut library, model, going_on)) = libraries.get_mut(root) else {
+        let Ok((mut library, model, going_on, has_states)) = libraries.get_mut(root) else {
             continue;
         };
         library.player = Some(player_entity);
@@ -218,7 +223,8 @@ fn attach_animation_players(
             if going_on.paused {
                 active.pause();
             }
-        } else if let Some(entry) = library.starts_with(model) {
+        } else if let Some(entry) = library.starts_with(model).filter(|_| !has_states) {
+            // (One that plays animation states starts in theirs.)
             transitions.play(&mut player, entry.node, Duration::ZERO).repeat();
         }
         commands
@@ -229,10 +235,16 @@ fn attach_animation_players(
 
 fn handle_play_requests(
     mut commands: Commands,
-    requests: Query<(Entity, &PlayAnimation, &AnimationLibrary)>,
+    requests: Query<(Entity, &PlayAnimation, &AnimationLibrary, Has<states::StatesPlay>)>,
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
 ) {
-    for (entity, request, library) in &requests {
+    for (entity, request, library, has_states) in &requests {
+        if has_states {
+            // Its animation states choose what it plays.
+            warn!("Not playing clip {:?}: the model plays animation states", request.name);
+            commands.entity(entity).remove::<PlayAnimation>();
+            continue;
+        }
         let Some(player_entity) = library.player else {
             continue; // scene not spawned yet, try next frame
         };

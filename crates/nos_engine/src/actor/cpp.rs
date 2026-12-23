@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 66;
+pub const NOS_API_VERSION: u32 = 67;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1158,6 +1158,18 @@ pub struct NosApi {
     pub saves_load: extern "C" fn(Ctx, Text) -> bool,
     pub saves_exists: extern "C" fn(Ctx, Text) -> bool,
     pub saves_remove: extern "C" fn(Ctx, Text) -> bool,
+    /// Plays a file's animation states on a model ("" takes them off); false if it
+    /// can't (text that isn't UTF-8 is no file).
+    pub animation_set_states: extern "C" fn(Ctx, u64, Text) -> bool,
+    /// The file of the states a model plays into the text; its whole length.
+    pub animation_states: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
+    /// The state it's in into the text; its whole length.
+    pub animation_state: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
+    pub animation_time_in_state: extern "C" fn(Ctx, u64) -> f32,
+    pub animation_set_number: extern "C" fn(Ctx, u64, Text, f32),
+    pub animation_number: extern "C" fn(Ctx, u64, Text) -> f32,
+    pub animation_set_flag: extern "C" fn(Ctx, u64, Text, bool),
+    pub animation_flag: extern "C" fn(Ctx, u64, Text) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -2375,6 +2387,40 @@ extern "C" fn api_saves_remove(ctx: Ctx, slot: Text) -> bool {
     with(ctx, |ctx| ctx.saves().remove(text(slot)))
 }
 
+// animation
+extern "C" fn api_animation_set_states(ctx: Ctx, model: u64, file: Text) -> bool {
+    // (Not "", which takes them off.)
+    // SAFETY: C++ passes NUL-terminated text that lives through the call.
+    let file = if file.is_null() { Some("") } else { unsafe { CStr::from_ptr(file) }.to_str().ok() };
+    with(ctx, |ctx| match (entity(model), file) {
+        (Some(model), Some(file)) => ctx.animation().set_states(model, file),
+        _ => false,
+    })
+}
+extern "C" fn api_animation_states(ctx: Ctx, model: u64, out: *mut c_char, size: u32) -> u32 {
+    let file = with(ctx, |ctx| entity(model).map(|model| ctx.animation().states(model)).unwrap_or_default());
+    put_text(&file, out, size)
+}
+extern "C" fn api_animation_state(ctx: Ctx, model: u64, out: *mut c_char, size: u32) -> u32 {
+    let state = with(ctx, |ctx| entity(model).map(|model| ctx.animation().state(model)).unwrap_or_default());
+    put_text(&state, out, size)
+}
+extern "C" fn api_animation_time_in_state(ctx: Ctx, model: u64) -> f32 {
+    with(ctx, |ctx| entity(model).map_or(0.0, |model| ctx.animation().time_in_state(model)))
+}
+extern "C" fn api_animation_set_number(ctx: Ctx, model: u64, name: Text, value: f32) {
+    with(ctx, |ctx| entity(model).map(|model| ctx.animation().set_number(model, text(name), value)));
+}
+extern "C" fn api_animation_number(ctx: Ctx, model: u64, name: Text) -> f32 {
+    with(ctx, |ctx| entity(model).map_or(0.0, |model| ctx.animation().number(model, text(name))))
+}
+extern "C" fn api_animation_set_flag(ctx: Ctx, model: u64, name: Text, on: bool) {
+    with(ctx, |ctx| entity(model).map(|model| ctx.animation().set_flag(model, text(name), on)));
+}
+extern "C" fn api_animation_flag(ctx: Ctx, model: u64, name: Text) -> bool {
+    with(ctx, |ctx| entity(model).is_some_and(|model| ctx.animation().flag(model, text(name))))
+}
+
 static API: NosApi = NosApi {
     version: NOS_API_VERSION,
     self_entity: api_self_entity,
@@ -2672,6 +2718,14 @@ static API: NosApi = NosApi {
     saves_load: api_saves_load,
     saves_exists: api_saves_exists,
     saves_remove: api_saves_remove,
+    animation_set_states: api_animation_set_states,
+    animation_states: api_animation_states,
+    animation_state: api_animation_state,
+    animation_time_in_state: api_animation_time_in_state,
+    animation_set_number: api_animation_set_number,
+    animation_number: api_animation_number,
+    animation_set_flag: api_animation_set_flag,
+    animation_flag: api_animation_flag,
 };
 
 // --- C++ objects in the world ---

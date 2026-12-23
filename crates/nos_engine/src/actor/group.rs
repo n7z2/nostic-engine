@@ -16,6 +16,7 @@ use bevy::{
 
 use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, AttachRules, SpawnedInPlay};
 use crate::{
+    anim::states,
     character::{Character, Pawn},
     level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
     input_actions::{ActionState, InputActions, InputKey},
@@ -124,6 +125,10 @@ groups! {
     /// and read back, like Unreal's `UGameplayStatics::SaveGameToSlot` with a
     /// `USaveGame`.
     saves -> SavesGroup;
+    /// A model's animation states and the values that choose between them, like
+    /// Unreal's `UAnimInstance` on a `USkeletalMeshComponent` (an Animation
+    /// Blueprint's state machine and variables).
+    animation -> AnimationGroup;
 }
 
 impl InputGroup<'_, '_> {
@@ -1611,6 +1616,59 @@ impl MotionGroup<'_, '_> {
         if let Some(mut pawn) = self.ctx.get_mut::<Pawn>(me) {
             pawn.pitch = (pawn.pitch + radians).clamp(min, max);
         }
+    }
+}
+
+impl AnimationGroup<'_, '_> {
+    /// Plays the animation states of `file` (a `.states.ron` in `assets/`, a class's
+    /// field) on `model`'s animated model, in place of its clip, from their start, until
+    /// play stops; "" takes them off and it plays its clip again. `model` is the model
+    /// itself (an object or a model component), or an object whose first model
+    /// component it is. False (and said in the log) if there's no animated model, or
+    /// the file can't be read or has no states. Unreal:
+    /// `USkeletalMeshComponent::SetAnimInstanceClass`.
+    pub fn set_states(self, model: Entity, file: &str) -> bool {
+        states::set_states(self.ctx.ecs, model, file)
+    }
+
+    /// The file of the animation states `model` plays; "" for none. Unreal:
+    /// `USkeletalMeshComponent::GetAnimClass`.
+    pub fn states(self, model: Entity) -> String {
+        states::states_of(self.ctx.ecs, model)
+    }
+
+    /// The state it's in; "" if it plays none. Unreal: `UAnimInstance::GetCurrentStateName`.
+    pub fn state(self, model: Entity) -> String {
+        states::state_of(self.ctx.ecs, model)
+    }
+
+    /// Seconds since it came into that state; 0 if it plays none. Unreal:
+    /// `UAnimInstance::GetInstanceCurrentStateElapsedTime`.
+    pub fn time_in_state(self, model: Entity) -> f32 {
+        states::time_in_state(self.ctx.ecs, model)
+    }
+
+    /// Sets a number of its states' values (a flag's on for any but 0), counted from
+    /// this frame's transitions and blends; nothing if it plays none, or has no value
+    /// of that name (said once). Unreal: setting a float variable of the anim instance.
+    pub fn set_number(self, model: Entity, name: &str, value: f32) {
+        states::set_value(self.ctx.ecs, model, name, value);
+    }
+
+    /// One of its values (a flag 1 when on); 0 if there's none.
+    pub fn number(self, model: Entity, name: &str) -> f32 {
+        states::value_of(self.ctx.ecs, model, name)
+    }
+
+    /// Turns a flag of its values on or off (a number is 1 or 0). Unreal: setting a
+    /// bool variable of the anim instance.
+    pub fn set_flag(self, model: Entity, name: &str, on: bool) {
+        states::set_value(self.ctx.ecs, model, name, f32::from(u8::from(on)));
+    }
+
+    /// Whether a flag of its values is on (a number that isn't 0); off if there's none.
+    pub fn flag(self, model: Entity, name: &str) -> bool {
+        states::value_of(self.ctx.ecs, model, name) != 0.0
     }
 }
 
