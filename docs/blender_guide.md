@@ -136,10 +136,26 @@ keeps only:
   detail (cables, tiny knobs) in a separate object if it shouldn't trip the player.
 - **Physics props (engine):** collide as a convex hull of each mesh part. A
   hollow thing (a box, a bin) needs several parts if things should fall inside it.
-- **Solid As (engine)**, in a model's import settings, makes each part a hull or a box
-  instead, or the model not solid at all: for things with many triangles that nobody
-  looks into (a hedge, a pile of books). A hull or box fills dents and doorways, so
-  not for a room.
+- **Solid As (engine)**, in a model's import settings, makes each part a hull, a box, a
+  sphere or a capsule instead, or the model not solid at all: for things with many
+  triangles that nobody looks into (a hedge, a pile of books, a fridge). A sphere is
+  round each part's box from its middle; a capsule lies along the box's longest side.
+  These fill dents and doorways, so not for a room.
+- **Collision made in Blender (engine), as for Unreal:** model the shapes the thing should
+  be solid as as objects of their own in the same file, named with Unreal's prefixes
+  and the mesh's name: `UCX_Chair` (or `UCX_Chair_01`, `_02`...) is solid as its convex
+  hull, `UBX_` as its box, `USP_` as the sphere round it, `UCP_` as the capsule round it.
+  - Keep each one convex (no dents): a stool is one `UCX_` round its seat and legs, an
+    armchair a `UBX_` for its seat and one for each arm.
+  - Leave their modifiers applied and their scale as the rest of the model's; any
+    material does, as they're never drawn or baked.
+  - The engine finds them by name as the model is placed, upper or lower case. Then the
+    model is solid as those parts only, whatever Solid As says (but for Not solid), and
+    its drawn parts aren't solid. Unlike Unreal, they don't have to be named after one
+    mesh: every one counts for the whole model.
+  - A physics prop is moved by them too.
+- **The Collision view mode** (the viewport's View Mode dropdown) shows each model as
+  it's solid: its simple shapes, or its triangles.
 - Whether one object is solid, and its physics, are set in the editor's Properties.
 
 ## Characters and animation

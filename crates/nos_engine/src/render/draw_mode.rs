@@ -9,6 +9,7 @@
 
 use bevy::{
     pbr::wireframe::{NoWireframe, WireframeConfig},
+    platform::collections::HashMap,
     prelude::*,
     render::mesh::{skinning::SkinnedMesh, MeshTag},
     transform::TransformSystem,
@@ -17,9 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     character::Character,
-    copies::ModelCopy,
+    import::ModelCollision,
     level::{LevelObject, NoCollision},
-    physics::{object_of, NotSolid, PhysicsProp},
+    physics::{object_of, simple_triangles, CollisionPart, NotSolid, PhysicsProp, SolidMeshes},
     shadows::Effect,
     EngineMode,
 };
@@ -43,8 +44,11 @@ pub enum DrawMode {
     /// How many dynamic lights reach each surface: black none, then blue, green,
     /// yellow, red, white for 5 or more. Each one costs on every vertex.
     LightComplexity,
-    /// Only what's solid while playing: blue stays put, orange is a physics prop.
-    /// Things the player walks through aren't drawn.
+    /// Only what's solid while playing, as it's solid: blue stays put, orange is a
+    /// physics prop. What's solid as a simple shape (a model's hull, box, ball or
+    /// capsule, or its parts made to be collision) is drawn as that shape, the rest as
+    /// its triangles. Things the player walks through aren't drawn. Unreal's Player
+    /// Collision view mode.
     Collision,
     /// The colours stored in the meshes' vertices, as they are.
     VertexColors,
@@ -242,20 +246,72 @@ fn no_wireframe_on_effects(mut commands: Commands, effects: Query<Entity, (Added
     }
 }
 
-/// How a mesh collides while playing, as `build_colliders` decides it.
-#[allow(clippy::too_many_arguments)]
+/// The picture of a simple shape something is solid as, in [`DrawMode::Collision`]: an
+/// object of its own (not a part of what it shows, so nothing bakes or clicks it).
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct ShapeView;
+
+/// The [`ShapeView`] shown for a part, and what it shows.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Shown {
+    view: Entity,
+    mesh: AssetId<Mesh>,
+    shape: ModelCollision,
+    /// The part's scale, which is in the view's mesh (as in its collider).
+    scale: [u32; 3],
+    code: u32,
+}
+
+/// What a part is solid as, for [`tag_collision`]: its tag's colour (0 for not solid),
+/// and the simple shape it's solid as, if it is.
+fn collision_code(
+    part: Entity,
+    left_out: bool,
+    objects: &Query<(Has<NoCollision>, Has<NotSolid>, (Has<PhysicsProp>, Has<ChildOf>), Has<Character>), With<LevelObject>>,
+    parents: &Query<&ChildOf>,
+    solid: &SolidMeshes,
+    files: &mut HashMap<Entity, Option<ModelCollision>>,
+) -> (u32, ModelCollision) {
+    let object = object_of(part, |e| parents.get(e).ok().map(ChildOf::parent), |e| objects.contains(e));
+    let Ok((false, false, (prop, attached), false)) = objects.get(object) else { return (0, ModelCollision::None) };
+    if left_out || !solid.blocks_characters(object) {
+        return (0, ModelCollision::None);
+    }
+    let file = *files.entry(object).or_insert_with(|| solid.file_shape(object));
+    // A physics object has the shape of all its parts.
+    let moves = prop && !attached;
+    let shape = if moves { solid.body_shape_in(part, object, file) } else { solid.shape_in(part, object, file) };
+    match shape {
+        ModelCollision::None => (0, shape),
+        _ if moves => (COLLISION_MOVES, shape),
+        _ => (COLLISION_STAYS, shape),
+    }
+}
+
+/// How each part collides while playing, as `build_colliders` decides it: what's solid as
+/// it's drawn gets the colour in its tag; what's solid as a simple shape (a hull, box,
+/// ball or capsule, or a part made to be collision) isn't drawn and its shape is, as a
+/// [`ShapeView`]. Unreal's Player Collision view.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn tag_collision(
     mut commands: Commands,
     mode: Res<DrawMode>,
     mut meshes: Query<
-        (Entity, Option<&mut MeshTag>, &mut GlobalTransform, Has<SkinnedMesh>, Has<Effect>, Has<CollisionTag>, Option<&ModelCopy>),
-        (With<Mesh3d>, With<MeshMaterial3d<NosMaterial>>),
+        (Entity, Option<&mut MeshTag>, &mut GlobalTransform, Has<SkinnedMesh>, Has<Effect>, Has<CollisionTag>, &Mesh3d, &InheritedVisibility),
+        (With<MeshMaterial3d<NosMaterial>>, Without<ShapeView>),
     >,
+    parts: Query<(Entity, &CollisionPart, &GlobalTransform, &InheritedVisibility), Without<Mesh3d>>,
+    mut views: Query<(&mut Transform, &mut GlobalTransform, &mut Visibility, &mut MeshTag), (With<ShapeView>, Without<CollisionPart>)>,
     parents: Query<&ChildOf>,
     objects: Query<(Has<NoCollision>, Has<NotSolid>, (Has<PhysicsProp>, Has<ChildOf>), Has<Character>), With<LevelObject>>,
+    solid: SolidMeshes,
+    (mut assets, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<NosMaterial>>),
+    (mut shown, mut made, mut material): (Local<HashMap<Entity, Shown>>, Local<HashMap<(AssetId<Mesh>, ModelCollision, [u32; 3]), Option<Handle<Mesh>>>>, Local<Option<Handle<NosMaterial>>>),
 ) {
     let drawing = *mode == DrawMode::Collision;
-    for (entity, tag, mut transform, skinned, effect, tagged, copy) in &mut meshes {
+    let mut wanted: Vec<(Entity, Handle<Mesh>, ModelCollision, u32, GlobalTransform, bool)> = Vec::new();
+    let mut files = HashMap::new();
+    for (entity, tag, mut transform, skinned, effect, tagged, mesh, seen) in &mut meshes {
         if !drawing {
             if tagged {
                 commands.entity(entity).remove::<(MeshTag, CollisionTag)>();
@@ -264,14 +320,11 @@ pub(crate) fn tag_collision(
             }
             continue;
         }
-        let object = object_of(entity, |e| parents.get(e).ok().map(ChildOf::parent), |e| objects.contains(e));
-        let code = match objects.get(object) {
-            // A physics object has the shape of all its parts.
-            Ok((false, false, (prop, attached), false)) if !skinned && !effect && (prop || copy.is_none_or(|copy| copy.solid)) => {
-                if prop && !attached { COLLISION_MOVES } else { COLLISION_STAYS }
-            }
-            _ => 0,
-        };
+        let (mut code, shape) = collision_code(entity, skinned || effect, &objects, &parents, &solid, &mut files);
+        if shape.is_simple() && code != 0 {
+            wanted.push((entity, mesh.0.clone(), shape, code, *transform, seen.get()));
+            code = 0;
+        }
         match tag {
             Some(tag) if tag.0 == code && tagged => continue,
             Some(mut tag) => tag.0 = code,
@@ -282,6 +335,84 @@ pub(crate) fn tag_collision(
         commands.entity(entity).try_insert(CollisionTag);
         transform.set_changed();
     }
+    if drawing {
+        for (entity, part, at, seen) in &parts {
+            let (code, shape) = collision_code(entity, false, &objects, &parents, &solid, &mut files);
+            if shape.is_simple() && code != 0 {
+                wanted.push((entity, part.mesh.clone(), shape, code, *at, seen.get()));
+            }
+        }
+    }
+    if wanted.is_empty() && shown.is_empty() {
+        made.clear();
+        return;
+    }
+    // Shown as they are now; made again for another mesh or shape.
+    let mut still = HashMap::new();
+    for (of, mesh, shape, code, at, seen) in wanted {
+        let place = at.compute_transform(); // as the colliders are put
+        let scale = place.scale.to_array().map(f32::to_bits);
+        let place = place.with_scale(Vec3::ONE);
+        let visibility = if seen { Visibility::Inherited } else { Visibility::Hidden };
+        let old = shown.remove(&of);
+        let now = old.filter(|old| old.mesh == mesh.id() && old.shape == shape && old.scale == scale);
+        if let Some(Ok((mut transform, mut global, mut was_seen, mut tag))) = now.map(|now| views.get_mut(now.view)) {
+            transform.set_if_neq(place);
+            global.set_if_neq(GlobalTransform::from(place));
+            was_seen.set_if_neq(visibility);
+            if tag.0 != code {
+                tag.0 = code;
+                global.set_changed(); // (as for a part's tag)
+            }
+            still.insert(of, Shown { code, ..now.unwrap() });
+            continue;
+        }
+        if let Some(old) = old {
+            commands.entity(old.view).try_despawn();
+        }
+        let view_mesh = made
+            .entry((mesh.id(), shape, scale))
+            .or_insert_with(|| {
+                let triangles = simple_triangles(assets.get(&mesh)?, shape, Vec3::from_array(scale.map(f32::from_bits)))?;
+                Some(assets.add(shape_mesh(triangles)))
+            })
+            .clone();
+        let Some(view_mesh) = view_mesh else { continue };
+        let material = material.get_or_insert_with(|| materials.add(NosMaterial::default())).clone();
+        let view = commands
+            .spawn((
+                Name::new("Collision Shape"),
+                ShapeView,
+                Effect,
+                NoWireframe,
+                Mesh3d(view_mesh),
+                MeshMaterial3d(material),
+                MeshTag(code),
+                place,
+                GlobalTransform::from(place),
+                visibility,
+            ))
+            .id();
+        still.insert(of, Shown { view, mesh: mesh.id(), shape, scale, code });
+    }
+    // Gone, or no longer simple.
+    for (_, old) in shown.drain() {
+        commands.entity(old.view).try_despawn();
+    }
+    *shown = still;
+    if !drawing {
+        made.clear();
+    }
+}
+
+/// A mesh of these corners, three by three, each triangle flat.
+fn shape_mesh(corners: Vec<Vec3>) -> Mesh {
+    use bevy::render::{mesh::PrimitiveTopology, render_asset::RenderAssetUsages};
+    let count = corners.len();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count])
+        .with_computed_flat_normals()
 }
 
 #[cfg(test)]
@@ -326,6 +457,69 @@ mod tests {
         *app.world_mut().resource_mut::<DrawMode>() = DrawMode::Lit;
         run(&mut app, 0.1);
         assert_eq!([ground, prop, ghost].map(|e| tag(&app, e)), [None, None, None]);
+    }
+
+    /// What's solid as a simple shape shows that shape, as an object of its own, instead
+    /// of its triangles: a model's box, and a part made to be its collision. Not one whose
+    /// file says it isn't solid, nor what characters go through.
+    #[test]
+    fn collision_shows_simple_shapes_as_they_are() {
+        use crate::{
+            collision::{CollisionFilter, ObjectCollision},
+            import::{ModelImport, ModelImports},
+            level::{LevelObjectData, ObjectKind},
+        };
+        let mut app = test_app_with(60.0, DrawModePlugin);
+        let files = app.world_mut().get_resource_or_init::<ModelImports>().clone();
+        let mut model = |x: f32, collision: ModelCollision, parts: &[&str], filter: Option<&str>| {
+            let path = format!("{collision:?}.glb");
+            files.remember(&path.clone().into(), &ModelImport { collision, ..default() });
+            let mut data = LevelObjectData::new("Model", Transform::from_xyz(x, 0.0, 0.0), ObjectKind::Model { path, animated: false, autoplay: None });
+            if let Some(filter) = filter {
+                data.collision = ObjectCollision::filtered(filter);
+            }
+            let object = spawn_object(app.world_mut(), &data);
+            let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cone { radius: 1.0, height: 2.0 }));
+            let material = app.world_mut().resource_mut::<Assets<NosMaterial>>().add(NosMaterial::default());
+            let mut made = vec![];
+            for name in [""].iter().chain(parts) {
+                let part = (Name::new(name.to_string()), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()), Transform::default(), ChildOf(object));
+                made.push(app.world_mut().spawn(part).id());
+            }
+            crate::physics::take_collision_parts(app.world_mut(), object);
+            made
+        };
+        let boxed = model(0.0, ModelCollision::Box, &[], None);
+        let parted = model(3.0, ModelCollision::Triangles, &["UCX_Cone"], None);
+        let drawn = model(6.0, ModelCollision::Triangles, &[], None);
+        let not_solid = model(9.0, ModelCollision::None, &["UCX_Cone"], None);
+        let overlaps = model(12.0, ModelCollision::Box, &[], Some(CollisionFilter::OVERLAP_ALL));
+        *app.world_mut().resource_mut::<DrawMode>() = DrawMode::Collision;
+        run(&mut app, 0.1);
+        let tag = |app: &App, e: Entity| app.world().get::<MeshTag>(e).map(|t| t.0);
+        assert_eq!([boxed[0], parted[0], drawn[0], not_solid[0], overlaps[0]].map(|e| tag(&app, e)), [0, 0, COLLISION_STAYS, 0, 0].map(Some));
+        let world = app.world_mut();
+        let mut views = world.query_filtered::<(&Mesh3d, &MeshTag, &GlobalTransform), With<ShapeView>>();
+        let mut views: Vec<(usize, u32, f32)> = views
+            .iter(world)
+            .map(|(mesh, tag, at)| (world.resource::<Assets<Mesh>>().get(&mesh.0).unwrap().count_vertices(), tag.0, at.translation().x))
+            .collect();
+        views.sort_by(|a, b| a.2.total_cmp(&b.2));
+        // A box of 12 triangles where the model is; the cone's hull round its part.
+        assert_eq!(views.iter().map(|(_, tag, x)| (*tag, *x)).collect::<Vec<_>>(), [(COLLISION_STAYS, 0.0), (COLLISION_STAYS, 3.0)]);
+        assert!(views[0].0 == 36 && views[1].0 > 36, "{views:?}");
+
+        // Moved, it goes along; and away with the Collision view mode.
+        app.world_mut().get_mut::<Transform>(boxed[0]).unwrap().translation.z = 2.0;
+        run(&mut app, 0.1);
+        let world = app.world_mut();
+        let mut views = world.query_filtered::<&GlobalTransform, With<ShapeView>>();
+        assert!(views.iter(world).any(|at| at.translation() == Vec3::new(0.0, 0.0, 2.0)));
+        *app.world_mut().resource_mut::<DrawMode>() = DrawMode::Lit;
+        run(&mut app, 0.1);
+        let world = app.world_mut();
+        assert_eq!(world.query_filtered::<(), With<ShapeView>>().iter(world).count(), 0);
+        assert_eq!(tag(&app, boxed[0]), None);
     }
 
     #[test]

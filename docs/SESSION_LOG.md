@@ -5,6 +5,61 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 170, simple collision shapes and the Collision view mode (item 40 part 2 of 4)
+
+**Done**
+- Import settings' **Solid As** gains Sphere and Capsule beside What's drawn, Hull, Box and Not solid (each part:
+  a ball round its box from its middle, a capsule along its box's longest side, scale in the shape and fitted again
+  as it's scaled); older `.import.ron` files read as before
+- **Collision made in Blender** as Unreal's: parts named `UCX_` (hull), `UBX_` (box), `USP_` (sphere), `UCP_`
+  (capsule), upper or lower case, are taken out of what's drawn as a model is placed (`physics/shapes.rs`, new:
+  `CollisionPart`, `SolidAsParts`); then the model is solid as those only (Not solid still wins), for physics,
+  physics props' bodies (a compound of them), placing a character, copies (never copied) and the Model tab's
+  What's Solid; nothing new for game code (C API stays 63)
+- **The Collision view mode** draws what blocks characters as it's solid: simple shapes as they are (hull, box,
+  ball, capsule, collision parts), the drawn triangles where those are used (Unreal's Player Collision)
+- **Hits, finer** (OBJECTS.md 2): a harder hit between the same two objects within 3 steps is told too (a ball on
+  the floor, then into the wall of the same model); `impulse` from the speeds the step before they meet
+- The Apartment: the fridge Solid As Box and the stools Hull (`*.import.ron` beside their files)
+- Tests: engine (prefixes, round shapes fitted, a model solid as its collision parts and as its file's sphere or
+  capsule, scaled, a prop's body, the Collision view's shapes and tags, a collision part never drawn, older
+  choices), the Apartment (fridge boxes and stool hulls through `place_to_stand`)
+
+**Tests**: `cargo.exe build` finished with no warnings; the Apartment's C++ built (`Apartment.dll`);
+`cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: nos_engine 650 passed and 1
+ignored, cpp_parity 3 (C API 63), every other engine file ok; editor 488, own_names 6; the Apartment's classes 122
+(new: the fridge's boxes and the stools' hulls), editor_speed 2, game_library 11, woods 4, every other file ok; no
+warnings (a first full run failed 3 hits tests and the fridge test: the meeting's own speed is 0, as contacts are
+found before a step moves things, so `impulse` is now the step before's; the test expected one box round the
+fridge, it's a box per part as Solid As Box always was)
+
+**Checked by eye** (`target/s128/i40p2`, on a copy of the project with a test table made by a script here:
+`UBX_` top, four `UCP_` legs, a `USP_` round a shade)
+- `3_collision_table.png`: Collision view of the kitchen: the fridge as its boxes, stools as hulls, the rest as drawn
+- `4_collision_table_outside.png` / `5_lit_table_outside.png`: the table outside in Collision (box top, capsule
+  legs, ball) and Lit (only the drawn table, the collision parts not drawn)
+- `6_import_fridge.png`, `7_solid_as_list.png`: the fridge's Import Settings, Solid As Box; its dropdown with
+  radio buttons What's drawn, Hull (no dents), Box, Sphere, Capsule, Not solid
+- `8_model_tab_solid.png`: the table's Model tab with What's Solid: the box, capsules and ball round the parts
+
+**Measured** (the game hidden at its start, `--frame-times`, vsync off, frames 120 to 595, two rounds each,
+noisy): before (fridge and stools as triangles) 21.7 / 22.7 ms a frame, RunFixedMainLoop 4.3 / 4.9; after
+21.8 / 24.0, 4.3 / 5.8: no difference beyond the noise (nothing touches them at the start)
+
+**Unverified**
+- By hand: walking into the fridge and stools, props thrown at UCX_ models, how hits sound now (tests check the
+  values); a tilted box settling no longer told too hard has no test of its own
+- No Apartment model has `UCX_` parts yet: its models come from Blender (`make_furniture.py`), not run here
+
+**Decided myself**
+- Collision parts override Solid As (but Not solid) and count for the whole model, not only the mesh they're
+  named after; sphere and capsule fitted round each part's box; Box and Sphere/Capsule per part as Box was
+- One Collision view mode showing what blocks characters (Unreal's Player Collision); a Visibility one, an
+  import switch to keep the parts drawn and editing simple shapes in the Model tab under Later (EDITOR.md)
+
+**Next**
+- Item 40 part 3: components with + Add, made by C++ too, attach in Properties and Scene
+
 ## 2026-12-22: Session 169, collision filters with object and ray kinds (item 40 part 1 of 4)
 
 **Done**

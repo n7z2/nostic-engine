@@ -18,7 +18,7 @@ use bevy::{
 use super::{lifted, Character};
 use crate::{
     import::ModelCollision,
-    physics::{add_if_near, has_shape, simple_triangles, triangles_near, SolidMeshes},
+    physics::{add_if_near, has_shape, simple_triangles, triangles_near, CollisionPart, SolidMeshes},
 };
 
 /// Why there's no place to stand ([`place_to_stand`]).
@@ -92,14 +92,16 @@ struct Solids<'w, 's> {
     ray_cast: MeshRayCast<'w, 's>,
     assets: Res<'w, Assets<Mesh>>,
     meshes: Query<'w, 's, (Entity, &'static Mesh3d, &'static GlobalTransform, Option<&'static Aabb>)>,
+    /// Collision made in Blender, which isn't drawn.
+    parts: Query<'w, 's, (Entity, &'static CollisionPart, &'static GlobalTransform)>,
     solid: SolidMeshes<'w, 's>,
     near: Local<'s, Option<Near>>,
     simple: Local<'s, Vec<Simple>>,
     seen: Query<'w, 's, &'static InheritedVisibility>,
 }
 
-/// A part that's solid as its hull or box ([`ModelCollision`]), in the world's place:
-/// what's asked instead of its mesh.
+/// A part that's solid as a simple shape (its hull, box, ball or capsule: [`ModelCollision`],
+/// or a [`CollisionPart`]), in the world's place: what's asked instead of its mesh.
 struct Simple {
     mesh: Entity,
     corners: Vec<Vec3>,
@@ -151,13 +153,15 @@ impl Solids<'_, '_> {
     /// Finds the [`Simple`] parts: once for each question, before any other.
     fn find_simple(&mut self) {
         self.simple.clear();
-        for (entity, mesh, at, _) in &self.meshes {
+        let drawn = self.meshes.iter().map(|(entity, mesh, at, _)| (entity, &mesh.0, at));
+        for (entity, mesh, at) in drawn.chain(self.parts.iter().map(|(entity, part, at)| (entity, &part.mesh, at))) {
             let collision = self.solid.shape_for_characters(entity);
-            if matches!(collision, ModelCollision::Triangles | ModelCollision::None) {
+            if !collision.is_simple() {
                 continue;
             }
-            let Some(corners) = self.assets.get(&mesh.0).and_then(|mesh| simple_triangles(mesh, collision)) else { continue };
             let at = at.compute_transform();
+            let Some(corners) = self.assets.get(mesh).and_then(|mesh| simple_triangles(mesh, collision, at.scale)) else { continue };
+            let at = at.with_scale(Vec3::ONE); // in the corners
             let corners: Vec<Vec3> = corners.into_iter().map(|corner| at.transform_point(corner)).collect();
             self.simple.push(Simple::new(entity, corners));
         }

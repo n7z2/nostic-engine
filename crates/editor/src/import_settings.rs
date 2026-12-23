@@ -548,7 +548,7 @@ fn list_changed_how<T: PartialEq>(kind: &str, before: &[T], after: &[T], name: i
 
 pub(crate) fn model_rows(panel: &mut Panel, model: &mut ModelImport, project: &ProjectRendering) {
     let usual = ModelImport::default();
-    panel.section("Model", "scale size up axis solid collision", |ui, _| {
+    panel.section("Model", "scale size up axis solid collision hull box sphere capsule", |ui, _| {
         grid(ui, "import model", |ui| {
             let hint = "Times the size the file has: 0.01 for one made in centimetres. An object's own Scale is times this";
             field(ui, "Scale", hint, &mut model.scale, &usual.scale, |ui, scale| {
@@ -556,12 +556,16 @@ pub(crate) fn model_rows(panel: &mut Panel, model: &mut ModelImport, project: &P
             });
             let hint = "Which way is up in the file. Blender's exporter writes Y up (its +Y Up is on unless changed); a model lying on its back was made with Z up";
             list(ui, "Up Axis", hint, &mut model.up_axis, &[(UpAxis::Y, "Y (as exported)"), (UpAxis::Z, "Z (stand it up)")]);
-            let hint = "What each of its parts is solid as while playing. An object's own Solid, when off (Properties > Physics), counts first. \
-                        One with Simulate Physics always has shapes without dents: hulls, or boxes with Box here";
+            let hint = "What each of its parts is solid as while playing: its triangles, or a simple shape round it, which costs less and \
+                        doesn't catch on small things. Parts of the file named UCX_ (hull), UBX_ (box), USP_ (sphere) or UCP_ (capsule), \
+                        made in Blender, are used instead (but for Not solid) and aren't drawn. An object's Collision Filter (Properties > \
+                        Collision) counts first. One with Simulate Physics always has shapes without dents: hulls, or the shape chosen here";
             let choices = [
                 (ModelCollision::Triangles, "What's drawn"),
                 (ModelCollision::Hull, "Hull (no dents)"),
                 (ModelCollision::Box, "Box"),
+                (ModelCollision::Sphere, "Sphere"),
+                (ModelCollision::Capsule, "Capsule"),
                 (ModelCollision::None, "Not solid"),
             ];
             list(ui, "Solid As", hint, &mut model.collision, &choices);

@@ -95,6 +95,12 @@ fn what_cant_be_read_is_said() {
     // As written before there were points, and before there were events.
     let before = ModelImport { scale: 0.01, collision: ModelCollision::Hull, ..default() };
     assert_eq!(read("a.glb", "(\n    scale: 0.01,\n    collision: Hull,\n)"), Ok(ImportSettings::Model(before)));
+    // Every older choice reads as it did; the round ones are new.
+    for (text, collision) in [("Triangles", ModelCollision::Triangles), ("Box", ModelCollision::Box), ("None", ModelCollision::None), ("Sphere", ModelCollision::Sphere), ("Capsule", ModelCollision::Capsule)] {
+        let model = ModelImport { collision, ..default() };
+        assert_eq!(read("a.glb", &format!("(collision: {text})")), Ok(ImportSettings::Model(model)), "{text}");
+    }
+    assert_eq!([ModelCollision::Triangles, ModelCollision::None].map(ModelCollision::is_simple), [false; 2]);
     let before = ModelImport { points: vec![ModelPoint { name: "Grip".into(), on: "Hand".into(), ..default() }], ..default() };
     assert_eq!(read("a.glb", "(\n    points: [(\n        name: \"Grip\",\n        on: \"Hand\",\n    )],\n)"), Ok(ImportSettings::Model(before)));
     for region in ["(start: 0.5, end: 0.5)", "(start: -1.0, end: 2.0)", "(start: 0.0, end: inf)", "(start: 1.0)"] {

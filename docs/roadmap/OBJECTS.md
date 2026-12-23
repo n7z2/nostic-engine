@@ -32,8 +32,10 @@ one class from game code.
 ## 2. Collision
 - [x] Solid or not
 - [x] Invisible walls (Hidden in game)
-- [ ] Simple shapes instead of the exact mesh: box, ball, capsule, convex hulls
-      (made on import, or from Blender's `UCX_` parts as in Unreal)
+- [x] Simple shapes instead of the exact mesh: box, ball, capsule, convex hulls
+      (made on import, or from Blender's `UCX_` parts as in Unreal) (item 40 part 2:
+      Solid As Sphere and Capsule beside Hull and Box; `UCX_`, `UBX_`, `USP_`, `UCP_`
+      parts, never drawn)
 - [x] Collision presets as Unreal's: BlockAll, OverlapAll, NoCollision, Pawn,
       PhysicsActor, Trigger, Custom; channels (player, enemies, things, sight,
       camera) each Block, Overlap or Ignore; channels and presets named in Project
@@ -49,14 +51,19 @@ one class from game code.
       [Game code](GAME_CODE.md) 3, hit callbacks). Unreal's is off by default;
       ours is on for everything until the switch exists: every object with a
       class hears its `on_hit` (item 40 part 1: Hit Events, on by default)
-- [ ] Hits, finer (found in item 26 part 4's review): a ball landing in a
+- [x] Hits, finer (found in item 26 part 4's review): a ball landing in a
       floor / wall corner of one model is told only the floor (a pair told in the
       last 3 physics steps is skipped; keep the hardest in that window instead);
       `impulse` comes from the speed when the contact started, so a part met many
-      steps later (a tilted box settling) is told a little too hard
-- [ ] Show collision in the viewport (Collision view mode, [EDITOR.md](EDITOR.md) 2)
+      steps later (a tilted box settling) is told a little too hard (item 40 part 2:
+      a harder one in the window told too, `impulse` from the speeds the step before they meet)
+- [x] Show collision in the viewport (Collision view mode, [EDITOR.md](EDITOR.md) 2)
+      (item 40 part 2: simple shapes drawn as they are, the rest as its triangles)
 - [x] Camera collision: what the third-person camera doesn't go through (item 40
       part 1: what Blocks the Camera ray kind)
+- [ ] Later (left out of item 40 part 2): rays against the exact triangles of what's
+      solid as a simple shape (Unreal's Trace Complex, `bTraceComplex`, and Collision
+      Complexity per mesh); for now rays and characters both meet the simple shapes
 - [ ] Later (left out of item 40 part 1): overlap events between any two things,
       as Unreal's Generate Overlap Events on every primitive; for now only volumes
       tell what overlaps them, and two plain meshes whose filters Overlap each other
@@ -135,10 +142,14 @@ comes with part 3's components made by C++.
       Collision, the trigger filters filters). The Apartment: its zones, woods and window
       bars (done 2026-12-22, Session 169; the Apartment's `project.ron` keeps its older
       `trigger_filters` until it's saved again)
-- [ ] **Part 2: simple collision shapes.** Box, sphere, capsule and convex hulls instead
+- [x] **Part 2: simple collision shapes.** Box, sphere, capsule and convex hulls instead
       of the exact mesh, chosen per model on import (beside its Box / Hull today) and from
       Blender's `UCX_` (and box, sphere, capsule) parts as Unreal's; shown in the Collision
-      view mode as the shapes; hits, finer (section 2)
+      view mode as the shapes; hits, finer (section 2) (done 2026-12-23, Session 170: Solid
+      As Sphere and Capsule; `UCX_` / `UBX_` / `USP_` / `UCP_` parts taken out of what's
+      drawn, the model solid as them only; the Collision view mode drawing simple shapes;
+      hits as hard as they meet, the harder of two close together told; the Apartment's
+      fridge a box and stools hulls; nothing new for game code, C API stays 63)
 - [ ] **Part 3: components.** An object holds several (a model, a light, a sound, a
       collision volume with its own filter, particles), each with its own place, listed at
       the top of Properties with **+ Add** as Unreal's; components made by C++ with their

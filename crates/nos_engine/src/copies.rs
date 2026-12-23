@@ -47,7 +47,7 @@ use crate::{
     bake::{bake_vertex_lighting, BakeCountdown, StaticGeometry, StaticOccluders},
     level::{LevelObject, ObjectKind},
     object_light::{all_around, light_at},
-    physics::{object_of, parts_of},
+    physics::{collision_part_shape, object_of, parts_of},
     render::{
         draw_mode,
         leaves::Leaves,
@@ -263,7 +263,7 @@ fn find_copies(
     trigger: Trigger<SceneInstanceReady>,
     mut commands: Commands,
     objects: Query<(&LevelObject, Option<&CopyChoices>), (With<SceneRoot>, Without<AnimatedModel>)>,
-    (children, level): (Query<&Children>, Query<(), With<LevelObject>>),
+    (children, level, names): (Query<&Children>, Query<(), With<LevelObject>>, Query<&Name>),
     parts: Query<(&Mesh3d, Option<&Name>, Has<SkinnedMesh>, Has<MeshMorphWeights>)>,
     surfaces: FileMaterials,
     cameras: Query<&Projection, With<NosCamera>>,
@@ -278,6 +278,11 @@ fn find_copies(
     for node in own.into_iter().skip(1) {
         let of_node: Vec<Entity> = children.get(node).map_or(Vec::new(), |c| c.iter().filter(|e| parts.contains(*e)).collect());
         if of_node.iter().any(|e| parts.get(*e).is_ok_and(|(.., skinned, morphs)| skinned || morphs)) {
+            continue;
+        }
+        // Collision made in Blender isn't drawn (`physics::CollisionPart`), however many.
+        let collision = |e: Entity| names.get(e).is_ok_and(|name| collision_part_shape(name.as_str()).is_some());
+        if collision(node) || of_node.iter().any(|e| collision(*e)) {
             continue;
         }
         if let Some((mesh, ..)) = of_node.first().and_then(|e| parts.get(*e).ok()) {

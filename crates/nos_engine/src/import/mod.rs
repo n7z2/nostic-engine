@@ -242,9 +242,13 @@ pub enum UpAxis {
     Z,
 }
 
-/// What a model's parts (its meshes) are solid as. An object with physics is moved by
-/// shapes without dents: each part's [`Hull`](Self::Hull), or [`Box`](Self::Box).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What a model's parts (its meshes) are solid as (Unreal: a static mesh's simple
+/// collision made on import, or its complex collision used as simple). An object with
+/// physics is moved by shapes without dents: each part's [`Hull`](Self::Hull), or the
+/// simple shape chosen. Parts of the file made to be its collision (named `UCX_`,
+/// `UBX_`, `USP_` or `UCP_`, as for Unreal) are used instead of any of these but
+/// [`None`](Self::None) ([`crate::physics::CollisionPart`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelCollision {
     /// Exactly what's drawn.
     #[default]
@@ -255,6 +259,17 @@ pub enum ModelCollision {
     Box,
     /// Walked through. (An object with physics still has its hulls.)
     None,
+    /// Each part as the ball round it: from the middle of its box to its furthest corner.
+    Sphere,
+    /// Each part as the capsule round it, along its box's longest side.
+    Capsule,
+}
+
+impl ModelCollision {
+    /// A simple shape instead of the triangles: a hull, box, sphere or capsule.
+    pub fn is_simple(self) -> bool {
+        matches!(self, Self::Hull | Self::Box | Self::Sphere | Self::Capsule)
+    }
 }
 
 /// How a texture is shown.

@@ -15,6 +15,16 @@
 //!
 //! The player and skinned meshes are skipped. To query the world use avian's
 //! `SpatialQuery`, once [`CollisionReady::is_ready`].
+//!
+//! A model may be solid as simple shapes instead of its triangles: chosen in its import
+//! settings, or made in Blender as parts of their own ([`shapes`]).
+
+mod shapes;
+
+pub(crate) use shapes::{collision_part_shape, CollisionPart, SolidAsParts};
+pub(crate) use shapes::RoundShape;
+#[cfg(test)]
+pub(crate) use shapes::{on_scene_ready, take_collision_parts};
 
 use avian3d::prelude::{
     ActiveCollisionHooks, AngularDamping, AngularVelocity, CoefficientCombine, Collider, ColliderAabb, ColliderDensity, ColliderDisabled,
@@ -60,6 +70,7 @@ impl Plugin for PhysicsPlugin {
             .init_resource::<MovedColliders>()
             .init_resource::<CharacterHitsFromPhysics>()
             .add_event::<SolidHit>()
+            .add_observer(shapes::on_scene_ready)
             .add_systems(OnEnter(EngineMode::Playing), start_physics)
             .add_systems(
                 FixedPostUpdate,
@@ -102,9 +113,10 @@ pub struct WorldCollider {
     pub source: Entity,
 }
 
-/// On the collider of a mesh that's solid as its hull or box: the mesh's scale, which is
-/// in the shape's points already and not left to the collider's own. (Scaled after, the
-/// slanted faces of one that's scaled unevenly look the wrong way.)
+/// On the collider of a mesh that's solid as a simple shape: the mesh's scale, which is
+/// in the shape already and not left to the collider's own. (Scaled after, the slanted
+/// faces of a hull that's scaled unevenly look the wrong way, and a capsule would no
+/// longer be one.)
 #[derive(Component, Clone, Copy, Debug)]
 struct ScaleInShape {
     scale: Vec3,
@@ -259,13 +271,66 @@ struct StartedContacts(Vec<StartedContact>);
 const SLIDE_SPEED: f32 = 0.25;
 
 /// Steps after a hit between two objects in which another of their parts
-/// meeting is the same hit.
+/// meeting no harder is the same hit.
 const TOLD_STEPS: u32 = 3;
 
 /// The pairs of objects told hitting in the last [`TOLD_STEPS`] steps, with
-/// the steps left.
+/// the steps left and the hardest hit told.
 #[derive(Resource, Default)]
-struct ToldContacts(Vec<((Entity, Entity), u32)>);
+struct ToldContacts(Vec<((Entity, Entity), u32, f32)>);
+
+impl ToldContacts {
+    /// Whether a hit between two objects this hard is told: not if they were told
+    /// hitting as hard or harder a moment ago (a floor of two meshes, met a step apart),
+    /// but a harder one is (a ball landing on a floor, then into the wall of the same
+    /// model).
+    fn tell(&mut self, objects: (Entity, Entity), impulse: f32) -> bool {
+        let swapped = (objects.1, objects.0);
+        match self.0.iter_mut().find(|(pair, ..)| *pair == objects || *pair == swapped) {
+            Some((_, _, hardest)) if impulse <= *hardest => false,
+            Some((_, steps, hardest)) => {
+                (*steps, *hardest) = (TOLD_STEPS, impulse);
+                true
+            }
+            None => {
+                self.0.push((objects, TOLD_STEPS, impulse));
+                true
+            }
+        }
+    }
+
+    /// A physics step went by.
+    fn step(&mut self) {
+        self.0.retain_mut(|(_, steps, _)| {
+            *steps -= 1;
+            *steps > 0
+        });
+    }
+}
+
+/// What two colliders' bodies (or themselves, for a static one) are when they meet: their
+/// velocities as the step began, the inverse of their masses (0 for what doesn't move by
+/// pushes) and whether each is moved by code (a character's capsule).
+type Bodies<'w, 's> = Query<'w, 's, (&'static RigidBody, Option<&'static ComputedMass>, Option<&'static VelocityBeforeStep>, Option<&'static LinearVelocity>)>;
+
+/// How hard two colliders meet, `normal` from the first to the second
+/// ([`where_and_which_way`]): the speed they close at as this step began, times the mass
+/// they meet with. And whether each is a kinematic body. `None` without bodies.
+fn meeting(pair: &ContactPair, normal: Vec3, bounciness: f32, bodies: &Bodies) -> Option<(f32, f32, bool, bool)> {
+    let body = |collider: Entity, body: Option<Entity>| {
+        let (kind, mass, before, now) = bodies.get(body.unwrap_or(collider)).ok()?;
+        let velocity = before.map(|v| v.0).or(now.map(|v| v.0)).unwrap_or(Vec3::ZERO);
+        let inverse_mass = match (kind, mass) {
+            (RigidBody::Dynamic, Some(mass)) if mass.value() > 0.0 => 1.0 / mass.value(),
+            _ => 0.0,
+        };
+        Some((velocity, inverse_mass, kind.is_kinematic()))
+    };
+    let ((v1, w1, kinematic1), (v2, w2, kinematic2)) = (body(pair.collider1, pair.body1)?, body(pair.collider2, pair.body2)?);
+    let closing = (v1 - v2).dot(normal).max(0.0);
+    let impulse = if w1 + w2 > 0.0 { closing * (1.0 + bounciness) / (w1 + w2) } else { 0.0 };
+    Some((closing, impulse, kinematic1, kinematic2))
+}
 
 /// Characters' capsules and the colliders physics just told hitting them (a
 /// thing thrown at one): the character's own movement running into those now
@@ -298,13 +363,14 @@ fn where_and_which_way(pair: &ContactPair, places: &Query<(&Position, &Rotation)
 /// a model on its own but not one slid onto while touching another part of
 /// the same object. Each is told as a [`SolidHit`] the step the two meet (at
 /// once, or a step later for things caught just before they meet) or push
-/// each other, once for two objects whose parts meet a step or two apart;
+/// each other, as hard as they were closing the step before; once for two
+/// objects whose parts meet a step or two apart, unless the later is harder;
 /// forgotten if they never do.
 fn hear_contacts(
     mut started: EventReader<CollisionStarted>,
     collisions: Collisions,
     places: Query<(&Position, &Rotation)>,
-    bodies: Query<(&RigidBody, Option<&ComputedMass>, Option<&VelocityBeforeStep>, Option<&LinearVelocity>)>,
+    bodies: Bodies,
     mut contacts: ResMut<StartedContacts>,
     mut hits: EventWriter<SolidHit>,
     mut on_characters: ResMut<CharacterHitsFromPhysics>,
@@ -324,27 +390,13 @@ fn hear_contacts(
         }
         let Some(pair) = collisions.get(a, b).filter(|pair| !pair.is_sensor()) else { continue };
         let Some((point, normal, bounciness)) = where_and_which_way(pair, &places) else { continue };
-        // How hard: the speed they met at, times the mass they met with.
-        let body = |collider: Entity, body: Option<Entity>| {
-            let (kind, mass, before, now) = bodies.get(body.unwrap_or(collider)).ok()?;
-            let velocity = before.map(|v| v.0).or(now.map(|v| v.0)).unwrap_or(Vec3::ZERO);
-            let inverse_mass = match (kind, mass) {
-                (RigidBody::Dynamic, Some(mass)) if mass.value() > 0.0 => 1.0 / mass.value(),
-                _ => 0.0,
-            };
-            Some((velocity, inverse_mass, kind.is_kinematic()))
-        };
-        let (Some((v1, w1, kinematic1)), Some((v2, w2, kinematic2))) =
-            (body(pair.collider1, pair.body1), body(pair.collider2, pair.body2))
-        else {
-            continue;
-        };
+        // How hard: the speed they met at, times the mass they met with (again as they meet).
+        let Some((closing, impulse, kinematic1, kinematic2)) = meeting(pair, normal, bounciness, &bodies) else { continue };
         let on_character = match (kinematic1, kinematic2) {
             (true, _) => Some((pair.collider1, pair.collider2)),
             (_, true) => Some((pair.collider2, pair.collider1)),
             _ => None,
         };
-        let closing = (v1 - v2).dot(normal).max(0.0);
         // Already touching another part of the same object and not moving into
         // this one (a floor's seam slid over, resting across two meshes): the
         // same contact. A wall of the same model, moved into, is a new one.
@@ -355,7 +407,6 @@ fn hear_contacts(
         if closing < SLIDE_SPEED && (touching_already(a, b) || touching_already(b, a)) {
             continue;
         }
-        let impulse = if w1 + w2 > 0.0 { closing * (1.0 + bounciness) / (w1 + w2) } else { 0.0 };
         // A character walking into something tells it itself (`crate::character`).
         if on_character.is_some() && impulse <= 0.0 {
             continue;
@@ -363,10 +414,7 @@ fn hear_contacts(
         let hit = SolidHit { first: pair.collider1, second: pair.collider2, point, normal: -normal, impulse };
         contacts.0.push(StartedContact { colliders: (pair.collider1, pair.collider2), idle: 0, hit, on_character });
     }
-    told.0.retain_mut(|(_, steps)| {
-        *steps -= 1;
-        *steps > 0
-    });
+    told.step();
     contacts.0.retain_mut(|contact| {
         let (a, b) = contact.colliders;
         let Some(pair) = collisions.get(a, b).filter(|pair| pair.is_touching()) else {
@@ -375,23 +423,32 @@ fn hear_contacts(
         let deepest = pair.manifolds.iter().flat_map(|m| m.points.iter()).map(|p| p.penetration).fold(f32::MIN, f32::max);
         // Met, or pushed (resting on each other with a gap the solver keeps).
         if deepest > -MEET_GAP || pair.total_normal_impulse_magnitude() > 0.0 {
-            // Where and which way as they meet: when it started, a fast thing
-            // could still be a step's travel away.
+            // Where and which way as they meet: when it started, a fast thing could
+            // still be a step's travel away. (How hard is the last step's, below: the
+            // contacts are found before a step moves things, so by the step that
+            // shows them met the meeting has stopped them already.)
             if let Some((point, normal, _)) = where_and_which_way(pair, &places) {
                 let flip = if pair.collider1 == contact.hit.first { -1.0 } else { 1.0 };
                 (contact.hit.point, contact.hit.normal) = (point, normal * flip);
             }
-            // Another part of the same two objects was told a moment ago: the
-            // same landing (a floor of two meshes, met a step apart).
-            let objects = (object(a), object(b));
-            let swapped = (objects.1, objects.0);
-            if told.0.iter().any(|(pair, _)| *pair == objects || *pair == swapped) {
+            if contact.on_character.is_some() && contact.hit.impulse <= 0.0 {
+                return false; // the character's movement tells it
+            }
+            // Another part of the same two objects was told as hard a moment ago:
+            // the same landing.
+            if !told.tell((object(a), object(b)), contact.hit.impulse) {
                 return false;
             }
-            told.0.push((objects, TOLD_STEPS));
             hits.write(contact.hit);
             on_characters.0.extend(contact.on_character);
             return false;
+        }
+        // Not met yet: as hard as they would meet now (a tilted box settling slower
+        // onto its other corner step by step).
+        if let Some((_, normal, bounciness)) = where_and_which_way(pair, &places) {
+            if let Some((_, impulse, ..)) = meeting(pair, normal, bounciness, &bodies) {
+                contact.hit.impulse = impulse;
+            }
         }
         contact.idle += 1;
         contact.idle < IDLE_STEPS
@@ -792,7 +849,7 @@ fn check_loaded(
 /// body of a character (it has a capsule), what's moved by bones, what's only an
 /// effect, what collides with nothing (its collision filter: [`NoCollision`], or its
 /// model's file's), and grass. What blocks what is the colliders' layers
-/// ([`crate::collision`]).
+/// ([`crate::collision`]). A model with [`CollisionPart`]s is solid as those only.
 /// What physics moves has a body of its own shape instead of its meshes'.
 #[derive(SystemParam)]
 pub(crate) struct SolidMeshes<'w, 's> {
@@ -803,6 +860,8 @@ pub(crate) struct SolidMeshes<'w, 's> {
     copies: Query<'w, 's, &'static ModelCopy>,
     files: Option<Res<'w, ModelImports>>,
     filters: Query<'w, 's, &'static crate::collision::ResolvedCollision>,
+    parts: Query<'w, 's, &'static CollisionPart>,
+    as_parts: Query<'w, 's, (), With<SolidAsParts>>,
 }
 
 impl SolidMeshes<'_, '_> {
@@ -814,21 +873,68 @@ impl SolidMeshes<'_, '_> {
     /// What `mesh` is solid as to a character: as [`Self::shape`], but none if its
     /// object's collision filter doesn't block characters (they walk through it).
     pub(crate) fn shape_for_characters(&self, mesh: Entity) -> ModelCollision {
-        let blocks = self.filters.get(self.object(mesh)).map_or(true, |filter| {
-            filter.response_to(crate::collision::CHARACTER_LAYER) == crate::collision::CollisionResponse::Block
-        });
-        if blocks { self.shape(mesh) } else { ModelCollision::None }
+        if self.blocks_characters(self.object(mesh)) { self.shape(mesh) } else { ModelCollision::None }
     }
 
-    /// What `mesh` is solid as.
+    /// Whether `object`'s collision filter blocks characters.
+    pub(crate) fn blocks_characters(&self, object: Entity) -> bool {
+        self.filters.get(object).map_or(true, |filter| {
+            filter.response_to(crate::collision::CHARACTER_LAYER) == crate::collision::CollisionResponse::Block
+        })
+    }
+
+    /// What `mesh` (a drawn part, or a [`CollisionPart`]) is solid as.
     pub(crate) fn shape(&self, mesh: Entity) -> ModelCollision {
-        let Ok(object) = self.solid.get(self.object(mesh)) else { return ModelCollision::None };
+        let of = self.object(mesh);
+        self.shape_in(mesh, of, self.file_shape(of))
+    }
+
+    /// What the parts of `object` are solid as, as its model's file says; `None` for an
+    /// object that collides with nothing (or isn't one).
+    pub(crate) fn file_shape(&self, object: Entity) -> Option<ModelCollision> {
+        self.solid.get(object).ok().map(|object| collision_of(object, self.files.as_deref()))
+    }
+
+    /// [`Self::shape`] of a part of `object` ([`Self::object`]), whose file says `file`
+    /// ([`Self::file_shape`]): for asking about many parts.
+    pub(crate) fn shape_in(&self, mesh: Entity, object: Entity, file: Option<ModelCollision>) -> ModelCollision {
         // Grass is walked through.
         if self.left_out.contains(mesh) || self.copies.get(mesh).is_ok_and(|copy| !copy.solid) {
             return ModelCollision::None;
         }
-        collision_of(object, self.files.as_deref())
+        match (file.unwrap_or(ModelCollision::None), self.parts.get(mesh)) {
+            (ModelCollision::None, _) => ModelCollision::None,
+            (_, Ok(part)) => part.shape,
+            (_, Err(_)) if self.as_parts.contains(object) => ModelCollision::None,
+            (file, Err(_)) => file,
+        }
     }
+
+    /// What `mesh`'s part of the body physics moves is, for a part of `object` whose file
+    /// says `file`: never with dents (a hull for what's solid as it's drawn, or not at
+    /// all), for a model; as drawn for anything else (a shape's ball is exact). `None`
+    /// for a drawn part of a model with [`CollisionPart`]s.
+    pub(crate) fn body_shape_in(&self, mesh: Entity, object: Entity, file: Option<ModelCollision>) -> ModelCollision {
+        let model = self.solid.get(object).is_ok_and(|object| matches!(object.0, ObjectKind::Model { .. }));
+        if !model {
+            return ModelCollision::Triangles;
+        }
+        match self.parts.get(mesh) {
+            Ok(part) => body_part_shape(part.shape),
+            Err(_) if self.as_parts.contains(object) => ModelCollision::None,
+            Err(_) => body_part_shape(file.unwrap_or(ModelCollision::Hull)),
+        }
+    }
+}
+
+/// What a part of a body physics moves is as, when its model's says `collision`: no dents.
+fn body_part_shape(collision: ModelCollision) -> ModelCollision {
+    if collision.is_simple() { collision } else { ModelCollision::Hull }
+}
+
+/// The mesh of a drawn part or a [`CollisionPart`] (one of the two is there).
+fn mesh_of<'a>((drawn, part): (Option<&'a Mesh3d>, Option<&'a CollisionPart>)) -> &'a Handle<Mesh> {
+    drawn.map(|drawn| &drawn.0).or(part.map(|part| &part.mesh)).expect("a mesh or a collision part")
 }
 
 /// What an object's model is solid as, as its file's import settings say; what's drawn
@@ -901,10 +1007,43 @@ fn hull_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<Col
     hull_of(points, collision).filter(|hull| hull.mass(1.0) > 0.0)
 }
 
-/// The corners, three by three, of the hull or box a part is solid as, in the mesh's own
-/// place, for tools ([`triangles_near`]); `None` for one solid as it's drawn.
-pub(crate) fn simple_triangles(mesh: &Mesh, collision: ModelCollision) -> Option<Vec<Vec3>> {
-    let shape = hull_shape(mesh, collision, Vec3::ONE)?;
+/// The [`RoundShape`] a part is solid as if its file says a sphere or capsule, round its
+/// corners as `scale` puts them (a capsule along what's longest then; a part scaled in
+/// Blender and not applied is as it's seen).
+fn round_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<RoundShape> {
+    let corners: Vec<Vec3> = corners_of(mesh)?.iter().map(|corner| Vec3::from_array(*corner) * scale).collect();
+    RoundShape::of(&corners, collision)
+}
+
+/// The simple shape a part is solid as, with `scale` in it. `None` for one solid as it's
+/// drawn, or flat with no hull.
+fn simple_shape(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<Collider> {
+    match round_shape(mesh, collision, scale) {
+        Some(round) => Some(round.collider()),
+        None => hull_shape(mesh, collision, scale),
+    }
+}
+
+/// The shape of a part of a body physics moves, `to_body` from the part's place, as
+/// it is in a compound: where, and what.
+fn body_part(mesh: &Mesh, collision: ModelCollision, to_body: Mat4) -> Option<(Vec3, Collider)> {
+    let (scale, turn, at) = to_body.to_scale_rotation_translation();
+    if let Some(round) = round_shape(mesh, collision, scale) {
+        return Some(round.moved(&bevy::math::Affine3A::from_rotation_translation(turn, at)).placed());
+    }
+    let points = hull_points(mesh, collision)?;
+    Some((Vec3::ZERO, hull_of(points.into_iter().map(|p| to_body.transform_point3(p)).collect(), collision)?))
+}
+
+/// The corners, three by three, of the simple shape a part is solid as (its hull, box,
+/// ball or capsule), in the mesh's own place with `scale` in them, as physics has it
+/// (place them without the scale); for tools ([`triangles_near`]) and to show it. `None`
+/// for one solid as it's drawn.
+pub(crate) fn simple_triangles(mesh: &Mesh, collision: ModelCollision, scale: Vec3) -> Option<Vec<Vec3>> {
+    if let Some(round) = round_shape(mesh, collision, scale) {
+        return Some(round.triangles());
+    }
+    let shape = hull_shape(mesh, collision, scale)?;
     let (corners, triangles) = shape.shape().as_convex_polyhedron()?.to_trimesh();
     Some(triangles.iter().flatten().map(|i| Vec3::from(corners[*i as usize])).collect())
 }
@@ -952,7 +1091,7 @@ fn build_colliders(
     mut ready: ResMut<CollisionReady>,
     meshes: Res<Assets<Mesh>>,
     new: Query<
-        (Entity, &Mesh3d, &GlobalTransform, Option<&ModelCopy>),
+        (Entity, AnyOf<(&Mesh3d, &CollisionPart)>, &GlobalTransform, Option<&ModelCopy>),
         (Without<ColliderBuilt>, Without<SkinnedMesh>, Without<Effect>),
     >,
     solid: SolidMeshes,
@@ -975,18 +1114,19 @@ fn build_colliders(
             continue;
         }
         // Still loading: try again next frame.
-        let id = mesh.0.id();
+        let id = mesh_of(mesh).id();
         let Some(mesh) = meshes.get(id) else {
             continue;
         };
         commands.entity(source).insert(ColliderBuilt);
         let mut at = global.compute_transform();
-        let build = || hull_shape(mesh, shape, at.scale);
-        let hull = match copy {
+        let build = || simple_shape(mesh, shape, at.scale);
+        let simple = match copy {
             Some(_) => hulls_of_copies.entry((id, at.scale.to_array().map(f32::to_bits))).or_insert_with(build).clone(),
             None => build(),
         };
-        let scale_in_shape = hull.is_some().then(|| ScaleInShape { scale: std::mem::replace(&mut at.scale, Vec3::ONE), collision: shape });
+        let scale_in_shape = simple.is_some().then(|| ScaleInShape { scale: std::mem::replace(&mut at.scale, Vec3::ONE), collision: shape });
+        let hull = simple;
         // Without this flag, sliding props trip over the seams between triangles.
         let build = || Collider::trimesh_from_mesh_with_config(mesh, TrimeshFlags::FIX_INTERNAL_EDGES);
         let collider = hull.or_else(|| match copy {
@@ -1156,17 +1296,23 @@ impl CollisionHooks for Carriers<'_, '_> {
 fn follow_sources(
     mut commands: Commands,
     mut colliders: Query<(Entity, &WorldCollider, &mut Transform, Option<(&mut Collider, &mut ScaleInShape)>)>,
-    sources: Query<Ref<GlobalTransform>, With<Mesh3d>>,
+    sources: Query<(Ref<GlobalTransform>, AnyOf<(&Mesh3d, &CollisionPart)>)>,
+    meshes: Res<Assets<Mesh>>,
     mut moved: ResMut<MovedColliders>,
 ) {
     for (entity, collider, mut transform, in_shape) in &mut colliders {
         match sources.get(collider.source) {
-            Ok(global) if global.is_changed() => {
+            Ok((global, mesh)) if global.is_changed() => {
                 let mut now = global.compute_transform();
                 if let Some((mut shape, mut in_it)) = in_shape {
                     let new = std::mem::replace(&mut now.scale, Vec3::ONE);
+                    let again = || match in_it.collision {
+                        // A ball or capsule fitted again, to what's longest now.
+                        ModelCollision::Sphere | ModelCollision::Capsule => simple_shape(meshes.get(mesh_of(mesh))?, in_it.collision, new),
+                        _ => scaled_hull(&shape, in_it.collision, new / in_it.scale),
+                    };
                     // (Flattened to nothing, it has no hull: it stays as it was.)
-                    if let Some(hull) = (new != in_it.scale).then(|| scaled_hull(&shape, in_it.collision, new / in_it.scale)).flatten() {
+                    if let Some(hull) = (new != in_it.scale).then(again).flatten() {
                         (*shape, in_it.scale) = (hull, new);
                         moved.0.insert(entity);
                     }
@@ -1197,10 +1343,11 @@ fn build_props(
         (Entity, &PhysicsProp, &LevelObject, &Transform, &GlobalTransform, Option<&EarlyPushes>, Option<&NewBody>, Has<ObjectHeld>),
         (Without<PropState>, Without<ChildOf>),
     >,
-    parts: Query<(&Mesh3d, &GlobalTransform, Has<ColliderBuilt>)>,
+    parts: Query<(AnyOf<(&Mesh3d, &CollisionPart)>, &GlobalTransform, Has<ColliderBuilt>)>,
     (children, objects): (Query<&Children>, Query<(), With<LevelObject>>),
     colliders: Query<(Entity, &WorldCollider)>,
     files: Option<Res<ModelImports>>,
+    as_parts: Query<(), With<SolidAsParts>>,
 ) {
     // Nothing may fall before there is something to land on.
     if !ready.loaded {
@@ -1216,7 +1363,7 @@ fn build_props(
         let own = parts_of(source, |e| children.get(e).map(|c| c.to_vec()).unwrap_or_default(), |e| objects.contains(e));
         let parts: Vec<_> = own.iter().filter_map(|e| parts.get(*e).ok()).collect();
         // Still loading: try again next frame.
-        if parts.is_empty() || parts.iter().any(|(mesh, ..)| meshes.get(&mesh.0).is_none()) {
+        if parts.is_empty() || parts.iter().any(|(mesh, ..)| meshes.get(mesh_of(*mesh)).is_none()) {
             continue;
         }
 
@@ -1240,15 +1387,17 @@ fn build_props(
             _ => None,
         };
         let collision = collision_of(object, files.as_deref());
+        // Of its collision parts only, if it has them, each as it's named.
+        let only_parts = as_parts.contains(source);
         let collider = exact.or_else(|| {
             let hulls: Vec<_> = parts
                 .iter()
-                .filter_map(|(mesh, part, _)| {
-                    let to_body = to_body * part.compute_matrix();
-                    let points = hull_points(meshes.get(&mesh.0)?, collision)?;
-                    hull_of(points.into_iter().map(|p| to_body.transform_point3(p)).collect(), collision)
+                .filter(|((_, part), ..)| part.is_some() || !only_parts)
+                .filter_map(|((drawn, part), at, _)| {
+                    let shape = part.map_or(collision, |part| part.shape);
+                    body_part(meshes.get(mesh_of((*drawn, *part)))?, shape, to_body * at.compute_matrix())
                 })
-                .map(|hull| (Position::default(), Rotation::default(), hull))
+                .map(|(at, shape)| (Position(at), Rotation::default(), shape))
                 .collect();
             (!hulls.is_empty()).then(|| Collider::compound(hulls))
         });
@@ -1350,6 +1499,7 @@ mod tests {
         level::{spawn_object, LevelObjectData},
         testing::{floor, run, solid, stop, test_app},
     };
+    use bevy::render::primitives::Aabb;
 
     fn ball(x: f32, y: f32, prop: PhysicsProp) -> LevelObjectData {
         let mut ball = solid(Shape::Sphere { radius: 0.25 }, Transform::from_xyz(x, y, 0.0));
@@ -1493,6 +1643,11 @@ mod tests {
         let wall = |x: f32| Mesh::from(Cuboid::new(0.5, 1.0, 2.0)).translated_by(Vec3::new(x, 0.5, 0.0));
         let mut mesh = wall(-0.75);
         mesh.merge(&wall(0.75)).unwrap();
+        model(app, x, collision, mesh, look)
+    }
+
+    /// A model of one part, `mesh`, whose file is solid as `collision`.
+    fn model(app: &mut App, x: f32, collision: ModelCollision, mesh: Mesh, look: impl FnOnce(&mut LevelObjectData)) -> Entity {
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
         let path = format!("{collision:?}.glb");
         let files = app.world_mut().get_resource_or_init::<ModelImports>().clone();
@@ -1502,6 +1657,133 @@ mod tests {
         let tray = spawn_object(app.world_mut(), &data);
         app.world_mut().entity_mut(tray).with_child((Mesh3d(mesh), Transform::default()));
         tray
+    }
+
+    /// A [`tray`] with parts named `names` too, each a block 2 m wide and deep and 1 m high
+    /// round the whole tray, as a model's file would have them: their collision parts taken
+    /// out as it's placed.
+    fn tray_with_parts(app: &mut App, x: f32, collision: ModelCollision, names: &[&str], look: impl FnOnce(&mut LevelObjectData)) -> (Entity, Vec<Entity>) {
+        let tray = tray(app, x, collision, look);
+        let block = Mesh::from(Cuboid::new(2.0, 1.0, 2.0)).translated_by(Vec3::Y * 0.5);
+        let block = app.world_mut().resource_mut::<Assets<Mesh>>().add(block);
+        let parts = names.iter().map(|name| app.world_mut().spawn((Name::new(name.to_string()), Mesh3d(block.clone()), Transform::default(), ChildOf(tray))).id());
+        let parts = parts.collect();
+        take_collision_parts(app.world_mut(), tray);
+        (tray, parts)
+    }
+
+    /// How far down from 5 m above (x, z) the first collider of `object` is met, while playing.
+    fn top_of(app: &mut App, object: Entity, x: f32, z: f32) -> Option<f32> {
+        let world = app.world_mut();
+        let mut colliders = world.query::<(&Collider, &Position, &Rotation, &ColliderOwner)>();
+        let of = |owner: Entity| object_of(owner, |e| world.get::<ChildOf>(e).map(ChildOf::parent), |e| world.get::<LevelObject>(e).is_some());
+        let hits = colliders.iter(world).filter(|(.., owner)| of(owner.0) == object);
+        let far = hits.filter_map(|(shape, at, turn, _)| shape.cast_ray(at.0, turn.0, Vec3::new(x, 5.0, z), Vec3::NEG_Y, 10.0, true)).map(|(far, _)| far);
+        far.reduce(f32::min).map(|far| ((5.0 - far) * 100.0).round() / 100.0)
+    }
+
+    /// A model with parts made to be its collision (Blender's `UCX_`, `UBX_`, `USP_` and
+    /// `UCP_`, as Unreal's) is solid as them only, in play and to tools, and they aren't
+    /// drawn; Not Solid in its file still counts. A part only named like one is drawn.
+    #[test]
+    fn a_model_is_solid_as_its_collision_parts() {
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &floor());
+        let player = LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 10.0), ObjectKind::Player);
+        spawn_object(app.world_mut(), &player);
+        let (boxed, parts) = tray_with_parts(&mut app, 0.0, ModelCollision::Triangles, &["UBX_Tray"], |_| {});
+        let (round, _) = tray_with_parts(&mut app, 4.0, ModelCollision::Box, &["usp_Tray_01"], |_| {});
+        let (walked, _) = tray_with_parts(&mut app, 8.0, ModelCollision::Triangles, &["UCX_Tray"], |object| object.no_collision = true);
+        let (none, _) = tray_with_parts(&mut app, 12.0, ModelCollision::None, &["UCX_Tray"], |_| {});
+        let (plain, kept) = tray_with_parts(&mut app, 16.0, ModelCollision::Triangles, &["Tray_UCX"], |_| {});
+        let world = app.world();
+        assert!(world.get::<Mesh3d>(parts[0]).is_none() && world.get::<Aabb>(parts[0]).is_none(), "not drawn");
+        assert_eq!(world.get::<CollisionPart>(parts[0]).map(|part| part.shape), Some(ModelCollision::Box));
+        assert!(world.get::<SolidAsParts>(boxed).is_some() && world.get::<SolidAsParts>(plain).is_none());
+        assert!(world.get::<Mesh3d>(kept[0]).is_some() && world.get::<CollisionPart>(kept[0]).is_none());
+        app.update();
+        let world = app.world_mut();
+        let player = world.query_filtered::<Entity, With<Character>>().single(world).unwrap();
+        let mut floors = |x: f32| {
+            let down = Ray3d::new(Vec3::new(x, 5.0, 0.0), Dir3::NEG_Y);
+            crate::character::place_to_stand(world, player, down).map(|place| (place.y * 10.0).round() / 10.0)
+        };
+        // Inside: the box over it, the top of the ball round it, the floor, the block drawn.
+        assert_eq!([0.0, 4.0, 8.0, 12.0, 16.0].map(&mut floors), [1.0, 2.0, 0.0, 0.0, 1.0].map(Ok));
+
+        run(&mut app, 0.2);
+        assert_eq!([0.0, 4.0, 8.0, 12.0, 16.0].map(|x| top_of(&mut app, [boxed, round, walked, none, plain][(x / 4.0) as usize], x, 0.0)), [Some(1.0), Some(2.0), None, None, Some(1.0)]);
+        let world = app.world_mut();
+        let sources: Vec<Entity> = world.query::<&WorldCollider>().iter(world).map(|collider| collider.source).collect();
+        assert!(sources.contains(&parts[0]) && !sources.iter().any(|source| world.get::<ChildOf>(*source).is_some_and(|of| of.parent() == boxed) && *source != parts[0]), "only its part");
+        let balls = [0.0, 8.0].map(|x| spawn_object(app.world_mut(), &ball(x, 2.0, default())));
+        run(&mut app, 1.5);
+        assert_eq!(balls.map(|ball| place(&app, ball).y > 1.0), [true, false]);
+    }
+
+    /// A model whose file says Sphere or Capsule is solid as the ball or capsule round each
+    /// part, in play and to tools, and moved by those with physics; its triangles aren't.
+    #[test]
+    fn a_model_is_solid_as_the_sphere_or_capsule_its_file_says() {
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &floor());
+        let player = LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 10.0), ObjectKind::Player);
+        spawn_object(app.world_mut(), &player);
+        let ball_round = tray(&mut app, 0.0, ModelCollision::Sphere, |_| {});
+        // A post 3 m high, 0.6 m wide: a capsule along it, as wide.
+        let post = || Mesh::from(Cuboid::new(0.6, 3.0, 0.6)).translated_by(Vec3::Y * 1.5);
+        let capsule = model(&mut app, 4.0, ModelCollision::Capsule, post(), |_| {});
+        let as_drawn = model(&mut app, 8.0, ModelCollision::Triangles, post(), |_| {});
+        // A cube scaled into a post (in Blender, not applied): along what's long as it's seen.
+        let cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0)).translated_by(Vec3::Y * 0.5);
+        let scaled = model(&mut app, 16.0, ModelCollision::Capsule, cube, |_| {});
+        app.world_mut().get_mut::<Transform>(scaled).unwrap().scale = Vec3::new(0.6, 3.0, 0.6);
+        app.update();
+        let world = app.world_mut();
+        let player = world.query_filtered::<Entity, With<Character>>().single(world).unwrap();
+        let down = Ray3d::new(Vec3::new(0.0, 5.0, 0.0), Dir3::NEG_Y);
+        let on_top = crate::character::place_to_stand(world, player, down).map(|place| (place.y * 10.0).round() / 10.0);
+        assert_eq!(on_top, Ok(2.0), "the top of the ball round the tray (1.5 m from its middle)");
+
+        run(&mut app, 0.2);
+        assert_eq!(top_of(&mut app, ball_round, 0.0, 0.0), Some(2.0));
+        assert_eq!(top_of(&mut app, capsule, 4.0, 0.0), Some(3.0));
+        // A corner of the post is outside its capsule.
+        assert_eq!(top_of(&mut app, capsule, 4.27, 0.27), None);
+        assert_eq!(top_of(&mut app, as_drawn, 8.27, 0.27), Some(3.0));
+        assert_eq!([top_of(&mut app, scaled, 16.0, 0.0), top_of(&mut app, scaled, 16.27, 0.27)], [Some(3.0), None]);
+        // Made wider while playing: fitted again.
+        app.world_mut().get_mut::<Transform>(scaled).unwrap().scale = Vec3::new(4.0, 1.0, 1.0);
+        run(&mut app, 0.1);
+        assert_eq!([top_of(&mut app, scaled, 16.0, 0.0), top_of(&mut app, scaled, 17.8, 0.0)], [Some(1.0), Some(0.9)]);
+        let world = app.world_mut();
+        let mut shapes = world.query_filtered::<&Collider, With<WorldCollider>>();
+        assert!(shapes.iter(world).any(|shape| shape.shape_scaled().as_capsule().is_some_and(|capsule| (capsule.radius - 0.3).abs() < 1e-4)));
+
+        // Moved by physics: as a ball.
+        let rolled = tray(&mut app, 12.0, ModelCollision::Sphere, |object| object.physics = Some(default()));
+        run(&mut app, 0.3);
+        let Some(PropState::Simulated(body)) = app.world().get(rolled) else { panic!("not simulated") };
+        let volume = app.world().get::<Collider>(*body).unwrap().mass(1.0);
+        assert!((volume - 4.0 / 3.0 * std::f32::consts::PI * 1.5f32.powi(3)).abs() < 0.1, "{volume}");
+    }
+
+    /// Of two hits between the same two objects close together (a floor of two meshes met
+    /// a step apart, or a floor then a wall of one model), the second is told only if it's
+    /// harder; a while later any is.
+    #[test]
+    fn of_two_hits_close_together_the_harder_is_told() {
+        let mut told = ToldContacts::default();
+        let (a, b) = (Entity::from_raw(1), Entity::from_raw(2));
+        assert!(told.tell((a, b), 2.0));
+        assert!(!told.tell((b, a), 2.0), "the same landing, through another part");
+        assert!(told.tell((b, a), 5.0), "harder: into the wall after the floor");
+        assert!(told.tell((a, Entity::from_raw(3)), 1.0), "another object");
+        told.step();
+        told.step();
+        assert!(!told.tell((a, b), 4.0));
+        told.step();
+        assert!(told.tell((a, b), 1.0), "a while later, another hit");
     }
 
     /// A model is solid as its file's import settings say, unless the object isn't at all;

@@ -26,7 +26,7 @@ use crate::{
     anim::{clips_in, ClipFacts, ClipPlay},
     import::{files_of_gltf, reimport::Reimports, ModelCollision},
     models::text_of_model,
-    physics::{own_parts, simple_triangles, triangles_of},
+    physics::{own_parts, simple_triangles, triangles_of, CollisionPart},
 };
 
 /// Degrees the picture sees from its bottom to its top.
@@ -326,7 +326,13 @@ fn place_in(world: &World, root: Entity, part: Entity) -> Option<Affine3A> {
 }
 
 fn mesh_of(world: &World, part: Entity) -> Option<&Mesh> {
-    world.get_resource::<Assets<Mesh>>()?.get(&world.get::<Mesh3d>(part)?.0)
+    let mesh = world.get::<Mesh3d>(part).map(|mesh| &mesh.0).or_else(|| world.get::<CollisionPart>(part).map(|part| &part.mesh))?;
+    world.get_resource::<Assets<Mesh>>()?.get(mesh)
+}
+
+/// The parts of the model made to be its collision, and what each is solid as.
+fn collision_parts(world: &World, root: Entity) -> Vec<(Entity, ModelCollision)> {
+    own_parts(world, root).into_iter().filter_map(|part| Some((part, world.get::<CollisionPart>(part)?.shape))).collect()
 }
 
 /// The vertices of a mesh where they're drawn, from `root`: with its bones' pose.
@@ -368,7 +374,10 @@ fn solid_triangles(world: &World, root: Entity, part: Entity, collision: ModelCo
         return Vec::new();
     }
     let place = GlobalTransform::from(place).compute_transform();
-    let corners = simple_triangles(mesh, collision).or_else(|| triangles_of(mesh)).unwrap_or_default();
+    let (corners, place) = match simple_triangles(mesh, collision, place.scale) {
+        Some(corners) => (corners, place.with_scale(Vec3::ONE)), // the scale in them
+        None => (triangles_of(mesh).unwrap_or_default(), place),
+    };
     corners.into_iter().map(|corner| place.transform_point(corner)).collect()
 }
 
@@ -703,8 +712,14 @@ fn lines(world: &World, root: Entity, look: &ModelLook, facts: &ModelFacts) -> O
         within.cuboid(Transform::from_translation((facts.low + facts.high) / 2.0).with_scale(facts.high - facts.low), BOUNDS);
     }
     if let Some(collision) = look.solid {
-        for part in &facts.parts {
-            let corners = solid_triangles(world, root, part.entity, collision);
+        // Its collision parts instead of what's drawn, if it has them (but for Not Solid).
+        let mut parts: Vec<(Entity, ModelCollision)> = facts.parts.iter().map(|part| (part.entity, collision)).collect();
+        let made = collision_parts(world, root);
+        if !made.is_empty() {
+            parts = made.into_iter().map(|(part, shape)| (part, if collision == ModelCollision::None { collision } else { shape })).collect();
+        }
+        for (part, collision) in parts {
+            let corners = solid_triangles(world, root, part, collision);
             edges(&corners, collision != ModelCollision::Triangles).into_iter().for_each(|[a, b]| within.line(a, b, SOLID));
         }
     }

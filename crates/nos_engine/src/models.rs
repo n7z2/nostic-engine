@@ -318,6 +318,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A model whose file has a part named as collision (`UCX_`, as Blender names it from
+    /// its object) has that part taken out of what's drawn as it's placed; the other stays.
+    #[test]
+    fn a_part_named_as_collision_is_not_drawn() {
+        use crate::{import::ModelCollision, physics::{CollisionPart, SolidAsParts}};
+        let folder = std::env::temp_dir().join(format!("nos_models_collision_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let floats: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let text = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,1]}}],
+            "nodes":[{{"name":"Seat","mesh":0}},{{"name":"UCX_Seat","mesh":1}}],
+            "meshes":[{{"name":"Seat","primitives":[{{"attributes":{{"POSITION":0}}}}]}},{{"name":"Cube.001","primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "buffers":[{{"byteLength":{},"uri":"seat.bin"}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":48}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,1]}}]}}"#,
+            floats.len()
+        );
+        std::fs::write(folder.join("seat.gltf"), text).unwrap();
+        std::fs::write(folder.join("seat.bin"), floats).unwrap();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin { file_path: folder.to_string_lossy().into_owned(), ..default() },
+            TransformPlugin,
+            ScenePlugin,
+            MeshPlugin,
+            VisibilityPlugin,
+            ModelLoaderPlugin,
+            ModelsPlugin,
+        ))
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<bevy::render::primitives::Aabb>()
+        .register_type::<Mesh3d>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<Image>()
+        .register_type::<MeshMaterial3d<StandardMaterial>>()
+        .init_resource::<BakeCountdown>()
+        .add_observer(crate::physics::on_scene_ready);
+        app.finish();
+        let scene = app.world().resource::<AssetServer>().load::<Scene>("seat.gltf#Scene0");
+        let root = app.world_mut().spawn(SceneRoot(scene)).id();
+        let seat = part(&mut app, None);
+        app.update();
+        let world = app.world_mut();
+        let drawn: Vec<Entity> = world.query_filtered::<Entity, With<Mesh3d>>().iter(world).collect();
+        let parts: Vec<CollisionPart> = world.query::<&CollisionPart>().iter(world).cloned().collect();
+        assert_eq!(drawn, [seat]);
+        assert_eq!(parts.iter().map(|part| part.shape).collect::<Vec<_>>(), [ModelCollision::Hull]);
+        assert!(world.get::<SolidAsParts>(root).is_some());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// In a game, where files aren't watched, a file that's read again leaves
     /// what's placed alone.
     #[test]

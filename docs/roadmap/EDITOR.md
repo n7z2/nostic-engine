@@ -395,7 +395,8 @@ prefabs and textures in.
 **The viewport toolbar** (along the viewport's top, as in Unreal 5.8):
 - [x] **View mode** dropdown with radio buttons: Lit, Unlit, Wireframe, Lit
       Wireframe, Lighting Only, Light Complexity (how many lights reach a surface),
-      Collision (what's solid: blue stays put, orange is a physics prop), Vertex
+      Collision (what's solid, as it's solid: a simple shape as that shape, the rest
+      as its triangles; blue stays put, orange is a physics prop; item 40 part 2), Vertex
       Colours, Baked Lighting (the bake alone); Alt+2 to Alt+7 as Unreal's (Alt+5,
       Unreal's Detail Lighting, is Lit Wireframe). The engine's `DrawMode`, also set
       from game code
@@ -1972,6 +1973,17 @@ a game needs them:
 - [ ] Properties > Collision and Project Settings > Collision: a filter's
       description (Unreal's preset Description) shown as its hint (left out of
       roadmap item 40 part 1)
+- [ ] Import settings > Model: a switch to leave a model's collision parts
+      (`UCX_` and the rest) unused (Unreal's Import Collision According to Mesh
+      Name), and how many it has shown beside Solid As; for now they're always
+      used, said in Solid As's hint (left out of roadmap item 40 part 2)
+- [ ] The Model tab: simple collision shapes made, moved and sized in the editor
+      (Unreal's Static Mesh Editor: Add Box / Sphere / Capsule Simplified
+      Collision, Auto Convex Collision with its hull count); for now in Blender, as
+      `UCX_` parts, or Solid As (left out of roadmap item 40 part 2)
+- [ ] View mode: a second Collision view of what blocks Sight rays beside the one
+      of what blocks characters (Unreal's Visibility Collision beside Player
+      Collision) (left out of roadmap item 40 part 2)
 - [ ] Physics: a kind of ray of its own for sound through walls and for the
       senses (for now Sight's), and `physics.set_collision_kind` to change only
       an object's kind from code (for now `set_collision_response` and a Custom

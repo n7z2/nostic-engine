@@ -8,6 +8,8 @@ const CLOCK: &str = "Meshes/Living Room/Living Room Props/wall_clock.glb";
 /// As the level's clock has them.
 const CLOCK_SOUNDS: [(&str, &str); 2] = [("tick_sound", "\"Sounds/Clock/tick.wav\""), ("tock_sound", "\"Sounds/Clock/tock.wav\"")];
 const TAPE: &str = "Meshes/Living Room/Living Room Props/vhs_tape.glb";
+const FRIDGE: &str = "Meshes/Kitchen/Kitchen Furniture/fridge.glb";
+const STOOL: &str = "Meshes/Kitchen/Kitchen Furniture/stool.glb";
 
 /// An app that reads models, as `import`'s own tests make one.
 fn model_app() -> App {
@@ -105,4 +107,36 @@ fn the_tape_is_held_by_its_grip() {
         let held = tape.transform_point(grip);
         assert!(held.distance(in_hands) < 0.01, "{turn}: held at {held}, not {in_hands}");
     }
+}
+
+/// The fridge is solid as boxes and the stools as their hulls, as their import settings
+/// say, not as their triangles: nothing catches on a handle or between the legs. Each of
+/// the fridge's parts is a box: its body, and its handles one between them, so just in
+/// front of the door, between the two handles where its triangles have nothing, is the
+/// top of the handles' box.
+#[test]
+fn the_fridge_is_solid_as_a_box_and_the_stools_as_hulls() {
+    use nos_engine::{character::place_to_stand, import::{ModelCollision, ModelImports}};
+    let mut app = model_app();
+    let fridge = LevelObjectData::new("Fridge", Transform::default(), ObjectKind::Model { path: FRIDGE.into(), animated: false, autoplay: None });
+    let stool = LevelObjectData::new("Stool", Transform::from_xyz(3.0, 0.0, 0.0), ObjectKind::Model { path: STOOL.into(), animated: false, autoplay: None });
+    for object in [floor(), fridge, stool, LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 5.0), ObjectKind::Player)] {
+        spawn_object(app.world_mut(), &object);
+    }
+    until(&mut app, "the fridge and stool were never read", |app| {
+        let mut parts = app.world_mut().query_filtered::<&Name, With<Mesh3d>>();
+        let names: Vec<String> = parts.iter(app.world()).map(|name| name.to_string()).collect();
+        (names.iter().any(|name| name.starts_with("fridge")) && names.iter().any(|name| name.starts_with("stool"))).then_some(())
+    });
+    let files = app.world().resource::<ModelImports>();
+    assert_eq!([FRIDGE, STOOL].map(|model| files.of(model).collision), [ModelCollision::Box, ModelCollision::Hull]);
+    run(&mut app, 0.1);
+    let world = app.world_mut();
+    let player = world.query_filtered::<Entity, With<Character>>().single(world).unwrap();
+    let mut on = |x: f32, z: f32| {
+        let down = Ray3d::new(Vec3::new(x, 5.0, z), Dir3::NEG_Y);
+        place_to_stand(world, player, down).map(|place| (place.y * 100.0).round() / 100.0)
+    };
+    assert_eq!(on(0.0, 0.0), Ok(1.79), "on the fridge's body, as high as it is");
+    assert_eq!(on(0.0, 0.37), Ok(1.65), "on the box round the handles, between them");
 }
