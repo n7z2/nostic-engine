@@ -4,7 +4,11 @@ use std::collections::{BTreeSet, HashSet};
 
 use bevy::{ecs::system::InMut, pbr::LightProbe, prelude::*};
 use bevy_egui::egui;
-use nos_engine::{level::object_data, prelude::*};
+use nos_engine::{
+    actor::place_kept_attached,
+    level::{apply_object, despawn_object, object_data, LevelAttach},
+    prelude::*,
+};
 
 use crate::{
     content::{after_move, file_name, join, parent},
@@ -71,6 +75,9 @@ struct Item {
     in_level: bool,
     hidden: bool,
     locked: bool,
+    /// The object it's attached to, under whose row it's listed (as Unreal's attached
+    /// actors); its folder is that one's.
+    under: Option<Entity>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,7 +85,10 @@ enum Action {
     Rename(Entity, String),
     Duplicate(Vec<Entity>),
     Delete(Vec<Entity>),
+    /// Also lets go of those attached, where they are, as Unreal's.
     MoveObjects(Vec<Entity>, String),
+    /// Attaches them to the object, where they are (dropped on its row).
+    Attach(Vec<Entity>, Entity),
     Hide(Vec<Entity>, bool),
     Lock(Vec<Entity>, bool),
     ShowAll,
@@ -228,6 +238,16 @@ impl<'v> View<'v> {
             || item.folder.to_lowercase().contains(&self.search)
     }
 
+    /// The objects attached to `entity`, listed under it.
+    fn attached_to(&self, entity: Entity) -> impl Iterator<Item = &'v Item> + '_ {
+        self.items.iter().filter(move |i| i.under == Some(entity))
+    }
+
+    /// It matches the search, or something attached to it does (shown under it).
+    fn shows(&self, item: &Item) -> bool {
+        self.matches(item) || self.attached_to(item.entity).any(|child| self.shows(child))
+    }
+
     fn count(&self, folder: &str) -> usize {
         let inside = |f: &str| after_move(f, folder, "").is_some();
         self.items.iter().filter(|i| inside(&i.folder) && self.matches(i)).count()
@@ -295,8 +315,8 @@ impl<'v> View<'v> {
         for folder in self.folders.iter().filter(|f| parent(f) == at) {
             self.folder(ui, outliner, folder, depth, selected);
         }
-        for item in self.items.iter().filter(|i| i.folder == at) {
-            if self.matches(item) {
+        for item in self.items.iter().filter(|i| i.folder == at && i.under.is_none()) {
+            if self.shows(item) {
                 self.object(ui, outliner, item, depth, selected);
             }
         }
@@ -432,7 +452,9 @@ impl<'v> View<'v> {
             }
             return;
         }
-        let open = item.has_parts.then(|| outliner.open.contains(&node));
+        // Open while searching for what's attached to it.
+        let searched = !self.search.is_empty() && self.attached_to(item.entity).any(|child| self.shows(child));
+        let open = item.has_parts.then(|| outliner.open.contains(&node) || searched);
         let row = Row {
             depth,
             open,
@@ -485,15 +507,37 @@ impl<'v> View<'v> {
                 };
                 theme::drag_label(ui, item.icon, &label);
             }
+            self.take_attach(ui, &response, item, selected);
             response.context_menu(|ui| self.object_menu(ui, outliner, item, selected));
         } else if item.in_level {
             // A right-click selected it, if it wasn't.
             response.context_menu(|ui| self.playing_menu(ui, selected.all().len()));
         }
         if open == Some(true) {
+            for child in self.attached_to(item.entity).filter(|child| self.shows(child)).collect::<Vec<_>>() {
+                self.object(ui, outliner, child, depth + 1, selected);
+            }
             for part in (self.parts)(item.entity) {
                 self.object(ui, outliner, &part, depth + 1, selected);
             }
+        }
+    }
+
+    /// Objects dropped on this object's row are attached to it, where they are, as
+    /// Unreal's Outliner does; not if it's one of them or attached to one of them.
+    fn take_attach(&mut self, ui: &egui::Ui, response: &egui::Response, item: &Item, selected: &Selection) {
+        let Some(Node::Object(dragged)) = response.dnd_hover_payload::<Node>().as_deref().cloned() else { return };
+        let objects = self.together(dragged, selected);
+        let mut up = Some(item.entity);
+        while let Some(at) = up {
+            if objects.contains(&at) {
+                return;
+            }
+            up = self.items.iter().find(|i| i.entity == at).and_then(|i| i.under);
+        }
+        theme::drop_mark(ui, response.rect);
+        if response.dnd_release_payload::<Node>().is_some() {
+            self.action = Some(Action::Attach(objects, item.entity));
         }
     }
 
@@ -585,6 +629,12 @@ fn panel(
     if outliner.shown != selected.main() {
         outliner.shown = selected.main();
         if let Some(item) = items.iter().find(|i| Some(i.entity) == selected.main()) {
+            // Also the rows of what it's attached to.
+            let mut up = item.under;
+            while let Some(on) = up {
+                outliner.open.insert(Node::Object(on));
+                up = items.iter().find(|i| i.entity == on).and_then(|i| i.under);
+            }
             let mut folder = item.folder.as_str();
             while !folder.is_empty() {
                 outliner.open.insert(Node::Folder(folder.to_owned()));
@@ -715,6 +765,7 @@ pub fn ui_outliner(
         (Without<EditorHidden>, Without<Effect>, Without<LightProbe>),
     >,
     unlisted: Query<(), With<EditorHidden>>,
+    level: Query<(), With<LevelObject>>,
     names: Query<(Option<&Name>, Has<Children>)>,
     children: Query<&Children>,
     copies: Query<(), With<ModelCopy>>,
@@ -724,10 +775,13 @@ pub fn ui_outliner(
         .iter()
         // Helpers of the engine only get in the way while editing.
         .filter(|(_, _, object, ..)| object.is_some() || !editing)
-        // What's on something is listed as its part; not an object game code
-        // attached to the player's view, which isn't listed itself.
-        .filter(|(_, _, object, .., (_, _, on))| on.is_none_or(|on| object.is_some() && unlisted.contains(on.parent())))
-        .map(|(entity, name, object, folder, order, actor, has_parts, (hidden, locked, _))| {
+        // What's on something is listed as its part, an object attached to another
+        // under that one; not an object game code attached to the player's view, which
+        // isn't listed itself.
+        .filter(|(_, _, object, .., (_, _, on))| {
+            on.is_none_or(|on| object.is_some() && (unlisted.contains(on.parent()) || level.contains(on.parent())))
+        })
+        .map(|(entity, name, object, folder, order, actor, has_parts, (hidden, locked, on))| {
             let (icon, color) = match object {
                 Some(object) => look_of(&object.0, actor),
                 None => (icons::CIRCLE_DASHED, theme::TEXT_DIM),
@@ -742,12 +796,22 @@ pub fn ui_outliner(
                 in_level: object.is_some(),
                 hidden,
                 locked,
+                under: on.map(ChildOf::parent).filter(|parent| level.contains(*parent)),
             };
             (object.is_none(), order.copied(), item)
         })
         .collect();
     found.sort_by_key(|(helper, order, item)| (*helper, *order, item.entity));
-    let items: Vec<Item> = found.into_iter().map(|(_, _, item)| item).collect();
+    let mut items: Vec<Item> = found.into_iter().map(|(_, _, item)| item).collect();
+    // What's attached is in the folder of what it's on.
+    for i in 0..items.len() {
+        let mut top = i;
+        for _ in 0..items.len() {
+            let Some(up) = items[top].under.and_then(|under| items.iter().position(|o| o.entity == under)) else { break };
+            top = up;
+        }
+        items[i].folder = items[top].folder.clone();
+    }
     let used = items.iter().map(|i| i.folder.as_str());
     let folders = all_folders(used.chain(folders.0.iter().map(String::as_str)));
 
@@ -767,9 +831,11 @@ pub fn ui_outliner(
                 in_level: false,
                 hidden: false,
                 locked: false,
+                under: None,
             })
         };
-        parts.into_iter().filter(|part| !is_copy(*part)).filter_map(item).collect()
+        // Objects attached to it are listed as such (`Item::under`).
+        parts.into_iter().filter(|part| !is_copy(*part) && !level.contains(*part)).filter_map(item).collect()
     };
 
     let state = &mut *state;
@@ -813,13 +879,16 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
     } else {
         around
     };
+    let mut renamed = Vec::new();
     for object in &mut objects {
-        object.name = free_name(&object.name, |name| taken.contains(name));
-        taken.insert(object.name.clone());
+        let name = free_name(&object.name, |name| taken.contains(name));
+        renamed.push((std::mem::replace(&mut object.name, name.clone()), name.clone()));
+        taken.insert(name);
         if object.folder.is_empty() {
             object.folder.clone_from(&folder);
         }
     }
+    attach_to_renamed(&mut objects, &renamed);
     let mut added = Vec::new();
     for object in &objects {
         added.push(spawn_object(world, object));
@@ -835,16 +904,37 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
     state.level_has_keys();
 }
 
-/// Copies next to the originals, which end up selected.
+/// Objects added together whose names changed (`renamed`, from and to): one attached to
+/// another of them is attached to that one's copy, not to the object it was copied from.
+fn attach_to_renamed(objects: &mut [LevelObjectData], renamed: &[(String, String)]) {
+    for object in objects {
+        let Some(attach) = &mut object.attach else { continue };
+        if let Some((_, to)) = renamed.iter().find(|(from, _)| *from == attach.to) {
+            attach.to.clone_from(to);
+        }
+    }
+}
+
+/// Copies next to the originals, which end up selected. A copy of something attached
+/// to another that's copied too is attached to that one's copy.
 pub fn duplicate(world: &mut World, entities: &[Entity]) {
     let mut taken = names_in(world);
     let mut copies = Vec::new();
-    for entity in entities {
-        let Some(mut data) = world.get_entity(*entity).ok().and_then(object_data) else { continue };
-        // Not in the same place, or it would look as if nothing happened.
-        data.transform.translation[0] += 0.5;
-        data.name = free_name(&data.name, |name| taken.contains(name));
-        taken.insert(data.name.clone());
+    let mut all: Vec<LevelObjectData> = entities.iter().filter_map(|e| world.get_entity(*e).ok().and_then(object_data)).collect();
+    let mut renamed = Vec::new();
+    for data in &mut all {
+        let name = free_name(&data.name, |name| taken.contains(name));
+        renamed.push((std::mem::replace(&mut data.name, name.clone()), name.clone()));
+        taken.insert(name);
+    }
+    attach_to_renamed(&mut all, &renamed);
+    for mut data in all {
+        // Not in the same place, or it would look as if nothing happened; one on a copy
+        // moves with that.
+        let on_a_copy = data.attach.as_ref().is_some_and(|a| renamed.iter().any(|(_, to)| *to == a.to));
+        if !on_a_copy {
+            data.transform.translation[0] += 0.5;
+        }
         (data.hidden_in_editor, data.locked) = (false, false);
         copies.push(spawn_object(world, &data));
         if data.static_geometry {
@@ -856,17 +946,52 @@ pub fn duplicate(world: &mut World, entities: &[Entity]) {
     }
 }
 
+/// Attaches `objects` to `to` where they are, as Unreal's Outliner does when they're
+/// dropped on its row (`KeepWorldTransform`), or lets go of them where they are for
+/// none. Not one that's a character, nor `to` itself or what's attached to one of them
+/// (a toast says so).
+pub fn attach_objects(world: &mut World, objects: &[Entity], to: Option<Entity>) {
+    let target = match to {
+        Some(to) => match world.get::<Name>(to) {
+            Some(name) => Some(LevelAttach::to(name.as_str())),
+            None => return,
+        },
+        None => None,
+    };
+    let mut refused = Vec::new();
+    for &object in objects {
+        let Some(mut data) = world.get_entity(object).ok().and_then(object_data) else { continue };
+        if data.attach.as_ref().map(|a| &a.to) == target.as_ref().map(|t| &t.to) {
+            continue;
+        }
+        let character = matches!(data.kind, ObjectKind::Player);
+        let place = if character && target.is_some() { None } else { place_kept_attached(world, object, target.as_ref()) };
+        let Some(place) = place else {
+            refused.push(data.name);
+            continue;
+        };
+        data.attach = target.clone();
+        data.transform = (&place).into();
+        apply_object(world, object, &data);
+    }
+    if let (Some(first), Some(to)) = (refused.first(), &target) {
+        let what = if refused.len() == 1 { first.clone() } else { format!("{} objects", refused.len()) };
+        world.resource_mut::<EditorState>().toasts.fail(format!("{what} can't be attached to {}", to.to));
+    }
+}
+
 /// All but the locked ones.
 pub fn delete(world: &mut World, entities: &[Entity]) {
     let mut locked = 0;
     for entity in entities {
         // One may have been part of another.
-        let Ok(object) = world.get_entity_mut(*entity) else { continue };
+        let Ok(object) = world.get_entity(*entity) else { continue };
         if object.contains::<Locked>() {
             locked += 1;
             continue;
         }
-        object.despawn();
+        // What's attached to it stays, let go of where it is.
+        despawn_object(world, *entity, true);
         world.resource_mut::<EditorState>().selected.remove(*entity);
     }
     if locked > 0 {
@@ -890,8 +1015,10 @@ fn apply(world: &mut World, action: Action) {
         Action::Duplicate(entities) => duplicate(world, &entities),
         Action::Delete(entities) => delete(world, &entities),
         Action::MoveObjects(entities, folder) => {
+            attach_objects(world, &entities, None);
             entities.iter().for_each(|entity| set_folder(world, *entity, &folder));
         }
+        Action::Attach(entities, to) => attach_objects(world, &entities, Some(to)),
         Action::Hide(entities, hidden) => set_hidden(world, &entities, hidden),
         Action::Lock(entities, locked) => set_locked(world, &entities, locked),
         Action::ShowAll => show_all(world),
@@ -951,7 +1078,14 @@ fn save_asset(world: &mut World, entities: &[Entity], name: &str) {
     let mut entities: Vec<Entity> =
         entities.iter().copied().filter(|e| world.get_entity(*e).is_ok()).collect();
     entities.sort_by_key(|e| world.get::<ListOrder>(*e).copied());
-    let objects: Vec<_> = entities.iter().filter_map(|e| object_data(world.entity(*e))).collect();
+    let mut objects: Vec<_> = entities.iter().filter_map(|e| object_data(world.entity(*e))).collect();
+    // One attached to something left out is kept where it is, attached to nothing.
+    for (entity, i) in entities.iter().zip(0..objects.len()) {
+        if objects[i].attach.is_some() && !nos_engine::level::attached_among(&objects[i], &objects) {
+            let place = place_kept_attached(world, *entity, None).unwrap_or_else(|| Transform::from(&objects[i].transform));
+            (objects[i].attach, objects[i].transform) = (None, (&place).into());
+        }
+    }
     let root = assets_root();
     let safe = |c: char| if c.is_alphanumeric() || " _-()".contains(c) { c } else { '-' };
     let name: String = name.chars().map(safe).collect();
@@ -1103,6 +1237,7 @@ mod tests {
                 in_level: true,
                 hidden: false,
                 locked: false,
+                under: None,
             };
             let ctx = egui::Context::default();
             ctx.set_fonts(theme::fonts());
@@ -1189,6 +1324,83 @@ mod tests {
         // Afterwards a click selects again.
         test.click(loose);
         assert_eq!(test.selected.all(), [Entity::from_raw(2)]);
+    }
+
+    /// A row dropped on another object's row is attached to it, as in Unreal's Outliner;
+    /// not onto itself.
+    #[test]
+    fn dropped_on_an_object_it_is_attached_to_it() {
+        let mut test = Test::new();
+        let kitchen = test.find("Kitchen").unwrap();
+        test.click(egui::pos2(20.0, kitchen.y));
+        let (loose, fridge) = (test.find("Loose").unwrap(), test.find("Fridge").unwrap());
+        assert_eq!(test.drag(loose, fridge), Some(Action::Attach(vec![Entity::from_raw(2)], Entity::from_raw(1))));
+        assert_eq!(test.drag(loose, loose + egui::vec2(10.0, 0.0)), None, "not onto itself");
+    }
+
+    /// The texts of one frame of the whole panel, after another (to settle).
+    fn shown(world: &mut World) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| world.run_system_cached_with(ui_outliner, ui).unwrap());
+            });
+            shown = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            }).collect();
+        }
+        shown
+    }
+
+    /// Attached, an object stays where it is and is listed under what it's on, in that
+    /// one's folder (its row opened when it's selected); moved to a folder, it's let
+    /// go of where it is. Not attached in a loop.
+    #[test]
+    fn attached_objects_are_listed_under_what_theyre_on() {
+        let mut world = world();
+        world.insert_resource(State::new(EngineMode::Editing));
+        let place = |name: &str, at: Vec3| LevelObjectData::new(name, Transform::from_translation(at), ObjectKind::Empty);
+        let table = spawn_object(&mut world, &place("Table", Vec3::new(2.0, 0.0, 0.0)).in_folder("Kitchen"));
+        let lamp = spawn_object(&mut world, &place("Lamp", Vec3::new(2.0, 1.0, 0.0)));
+        apply(&mut world, Action::Attach(vec![lamp], table));
+        let data = object_data(world.entity(lamp)).unwrap();
+        assert_eq!((data.attach, data.transform.translation), (Some(LevelAttach::to("Table")), [0.0, 1.0, 0.0]));
+        assert_eq!(world.get::<ChildOf>(lamp).map(ChildOf::parent), Some(table));
+
+        apply(&mut world, Action::Attach(vec![table], lamp));
+        assert!(world.get::<ChildOf>(table).is_none(), "not onto what's attached to it");
+        assert!(!std::mem::take(&mut world.resource_mut::<EditorState>().toasts).is_empty(), "said");
+
+        world.resource_mut::<EditorState>().selected.set([lamp]);
+        let listed = shown(&mut world);
+        let at = |name: &str| listed.iter().position(|t| t == name);
+        assert!(at("Kitchen") < at("Table") && at("Table") < at("Lamp") && at("Lamp").is_some(), "{listed:?}");
+
+        apply(&mut world, Action::MoveObjects(vec![lamp], "Props".into()));
+        let data = object_data(world.entity(lamp)).unwrap();
+        assert_eq!((data.attach, data.transform.translation, data.folder.as_str()), (None, [2.0, 1.0, 0.0], "Props"));
+    }
+
+    /// Deleting what something's attached to leaves that where it is; duplicated
+    /// together, a copy is attached to the other's copy.
+    #[test]
+    fn deleting_or_duplicating_what_things_are_attached_to() {
+        let mut world = world();
+        let place = |name: &str, at: Vec3| LevelObjectData::new(name, Transform::from_translation(at), ObjectKind::Empty);
+        let table = spawn_object(&mut world, &place("Table", Vec3::new(2.0, 0.0, 0.0)));
+        let lamp = spawn_object(&mut world, &LevelObjectData { attach: Some(LevelAttach::to("Table")), ..place("Lamp", Vec3::Y) });
+        duplicate(&mut world, &[table, lamp]);
+        let copies = world.resource::<EditorState>().selected.all().to_vec();
+        let lamp_copy = copies.iter().copied().find(|e| world.get::<Name>(*e).unwrap().as_str() == "Lamp 2").unwrap();
+        let data = object_data(world.entity(lamp_copy)).unwrap();
+        assert_eq!((data.attach, data.transform.translation), (Some(LevelAttach::to("Table 2")), [0.0, 1.0, 0.0]));
+
+        delete(&mut world, &[table]);
+        let data = object_data(world.entity(lamp)).unwrap();
+        assert_eq!((data.attach, data.transform.translation), (None, [2.0, 1.0, 0.0]), "let go of, still there");
     }
 
     #[test]

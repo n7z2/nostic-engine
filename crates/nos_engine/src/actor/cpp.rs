@@ -3171,7 +3171,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         entity.insert(CppActor(Arc::new(object)));
         Ok(())
     });
-    let actor = ActorClass { fields: list, events, component, insert, end: end_cpp_actor, call: call_cpp };
+    let actor = ActorClass { fields: list, events, component, insert, end: end_cpp_actor, call: call_cpp, begin: |world, e| super::begin_actor(world, e, &DRIVER) };
     super::add_class(world, name.clone(), actor);
     Ok(name)
 }

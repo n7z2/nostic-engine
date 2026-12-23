@@ -9,7 +9,8 @@
 //! Files live in `assets/levels/*.level.ron`. Drive it with [`LevelCommand`]
 //! events; [`CurrentLevel`] tracks the open file.
 //!
-//! Only root objects are saved: edits to a model's children are not kept.
+//! Only root objects, and those attached to another in the level ([`LevelAttach`]), are
+//! saved: edits to a model's children are not kept.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +22,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, AttachedInPlay},
+    actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, Attached},
     cctv::{CameraFeed, SecurityCamera},
     character::Character,
     collision::{CollisionFilter, ObjectCollision, ObjectRole},
@@ -939,7 +940,15 @@ pub struct LevelObjectData {
     /// Where it is in the editor's list: "Kitchen/Lights", or empty.
     #[serde(default)]
     pub folder: String,
+    /// Where it is: in the level, or from what [`attach`](Self::attach) attaches it to
+    /// (that object, or the point of it), as Unreal's relative transform.
     pub transform: TransformData,
+    /// What it's attached to in the level, so it moves with that: another object, by its
+    /// name, at a point of its model or none. Not written when it isn't attached (older
+    /// levels read as before). Unreal: `USceneComponent::AttachParent` and
+    /// `AttachSocketName` of an actor's root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<LevelAttach>,
     pub kind: ObjectKind,
     #[serde(default)]
     pub static_geometry: bool,
@@ -1045,6 +1054,9 @@ impl LevelObjectData {
         if let ObjectKind::Tv { camera: Some(camera), .. } = &mut self.kind {
             names.push(camera);
         }
+        if let Some(attach) = &mut self.attach {
+            names.push(&mut attach.to);
+        }
         let components = self.components.iter_mut().filter_map(|c| c.actor.as_mut());
         for actor in self.actor.iter_mut().chain(components) {
             if let Some(class) = classes.0.get(&actor.class) {
@@ -1059,6 +1071,7 @@ impl LevelObjectData {
             name: name.into(),
             folder: String::new(),
             transform: (&transform).into(),
+            attach: None,
             kind,
             static_geometry: false,
             blob_shadow: None,
@@ -1158,6 +1171,55 @@ pub struct LevelObject(pub ObjectKind);
 /// [`LevelObjectData::folder`] of an object that's in one.
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct Folder(pub String);
+
+/// What an object is attached to in the level ([`LevelObjectData::attach`]), and on
+/// the object while it is: another object of the level, by its name, and a point of
+/// that one's model (a bone, an empty, a point added in the Model tab; "" for the
+/// object itself). Moves with it in the editor and while playing; game code letting go
+/// of it (`transform.detach`) or attaching it elsewhere takes this off until Stop.
+/// Unreal: an actor's root `AttachParent` and `AttachSocketName`.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelAttach {
+    /// The object's name.
+    pub to: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub point: String,
+}
+
+impl LevelAttach {
+    /// Attached to `to` itself.
+    pub fn to(object: impl Into<String>) -> Self {
+        Self { to: object.into(), point: String::new() }
+    }
+}
+
+/// Whether `object` is attached to another of `objects` (placed together: a prefab,
+/// what's pasted), so its place is from that one, not in the level.
+pub fn attached_among(object: &LevelObjectData, objects: &[LevelObjectData]) -> bool {
+    object.attach.as_ref().is_some_and(|attach| objects.iter().any(|other| other.name == attach.to && other.name != object.name))
+}
+
+/// Where each of `objects`, placed together, is in the level: one attached to another
+/// of them from where that one is (to a point of its model, as from the model itself:
+/// its parts aren't known here).
+pub fn places_together(objects: &[LevelObjectData]) -> Vec<Transform> {
+    let place_of = |mut i: usize| {
+        let mut place = Transform::from(&objects[i].transform);
+        // At most as many steps as there are objects: a loop goes no further.
+        for _ in 0..objects.len() {
+            let Some(attach) = objects[i].attach.as_ref().filter(|_| attached_among(&objects[i], objects)) else { break };
+            let Some(up) = objects.iter().position(|o| o.name == attach.to) else { break };
+            place = Transform::from(&objects[up].transform).mul_transform(place);
+            i = up;
+        }
+        place
+    };
+    (0..objects.len()).map(place_of).collect()
+}
+
+/// The objects of the level, as saved: those not on another (parts of a model, objects
+/// game code attached while playing) and those attached in the level.
+pub type InLevel = (With<LevelObject>, Or<(Without<ChildOf>, With<LevelAttach>)>);
 
 /// [`LevelObjectData::tags`] of an object that has any.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
@@ -1351,7 +1413,7 @@ fn show_or_hide(
     new: Query<Entity, Or<(Added<HiddenInEditor>, Added<HiddenInGame>)>>,
     mut not_in_editor: RemovedComponents<HiddenInEditor>,
     mut not_in_game: RemovedComponents<HiddenInGame>,
-    mut objects: Query<(&mut Visibility, Has<HiddenInEditor>, Has<HiddenInGame>, Has<AttachedInPlay>)>,
+    mut objects: Query<(&mut Visibility, Has<HiddenInEditor>, Has<HiddenInGame>, Has<Attached>)>,
 ) {
     let editing = *mode.get() == EngineMode::Editing;
     let mut changed: Vec<Entity> = not_in_editor.read().chain(not_in_game.read()).collect();
@@ -1383,7 +1445,7 @@ pub(crate) fn set_shown(object: &mut EntityWorldMut, shown: bool) {
     if object.contains::<LevelObject>() {
         set_marker(object, HiddenInGame, !shown);
     }
-    let attached = object.contains::<AttachedInPlay>();
+    let attached = object.contains::<Attached>();
     if object.contains::<Visibility>() {
         object.insert(shown_or_hidden(shown, attached));
     }
@@ -1508,7 +1570,31 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     if !data.components.is_empty() {
         components::set_components(world, id, &data.components);
     }
+    if data.attach.is_some() {
+        crate::actor::set_level_attach(world, id, data.attach.as_ref(), transform);
+    }
     id
+}
+
+/// Removes an object of the level. The objects attached to it aren't removed with it
+/// (Bevy's children are): with `let_go` they're let go of where they are and stay so,
+/// as Unreal's when their parent is deleted; else they wait, where they are from it, for
+/// an object of its name to attach to again (it's being built anew).
+pub fn despawn_object(world: &mut World, entity: Entity, let_go: bool) {
+    let on_it: Vec<Entity> = world
+        .get::<Children>(entity)
+        .map(|children| children.iter().filter(|c| world.get::<LevelObject>(*c).is_some()).collect())
+        .unwrap_or_default();
+    for child in on_it {
+        if let_go {
+            crate::actor::detach_from(world, child);
+        } else {
+            crate::actor::wait_to_attach(world, child);
+        }
+    }
+    if let Ok(entity) = world.get_entity_mut(entity) {
+        entity.despawn();
+    }
 }
 
 /// The material of a primitive; `None` for other kinds.
@@ -1616,6 +1702,8 @@ pub fn replace_level(world: &mut World, level: &Level) {
     for object in &level.objects {
         spawn_object(world, object);
     }
+    // Those attached to an object spawned after them.
+    crate::actor::attach_waiting(world);
     world.resource_mut::<BakeCountdown>().0 = Some(3);
     // The old level's bake is dropped: its light can't land on this one.
     if let Some(mut build) = world.get_resource_mut::<LightingBuild>() {
@@ -1660,7 +1748,7 @@ fn light_to_kind(light: &NosPointLight, intensity: f32) -> ObjectKind {
 /// Current state of one level object, or `None` if it isn't one.
 pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
     let mut kind = entity.get::<LevelObject>()?.0.clone();
-    let mut transform = TransformData::from(entity.get::<Transform>()?);
+    let mut transform = TransformData::from(&crate::actor::level_place(entity)?);
     let orbit = entity.get::<DemoOrbit>();
     let flicker = entity.get::<DemoFlicker>();
 
@@ -1688,6 +1776,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
             .map_or_else(|| "Object".into(), |n| n.as_str().to_owned()),
         folder: entity.get::<Folder>().map(|f| f.0.clone()).unwrap_or_default(),
         transform,
+        attach: entity.get::<LevelAttach>().cloned(),
         kind,
         static_geometry: entity.contains::<StaticGeometry>(),
         blob_shadow: entity.get::<BlobShadow>().map(|b| BlobShadowData {
@@ -1773,7 +1862,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     }
 
     let mut entity = world.entity_mut(id);
-    entity.insert((Name::new(data.name.clone()), Transform::from(&data.transform)));
+    entity.insert(Name::new(data.name.clone()));
     if data.static_geometry && !current.static_geometry {
         entity.insert(StaticGeometry);
     }
@@ -1835,6 +1924,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_light_groups(&mut entity, data.light_groups);
     set_distances(&mut entity, data);
     components::set_components(world, id, &data.components);
+    crate::actor::set_level_attach(world, id, data.attach.as_ref(), Transform::from(&data.transform));
     true
 }
 
@@ -1842,7 +1932,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
 pub fn collect_level(world: &mut World, name: &str) -> Level {
     let environment = EnvironmentData::from(world.resource::<NosEnvironment>());
     let mut ids: Vec<(Option<ListOrder>, Entity)> = world
-        .query_filtered::<(Option<&ListOrder>, Entity), (With<LevelObject>, Without<ChildOf>)>()
+        .query_filtered::<(Option<&ListOrder>, Entity), InLevel>()
         .iter(world)
         .map(|(order, id)| (order.copied(), id))
         .collect();

@@ -9,34 +9,51 @@
 //! not be there yet (it's loading). Where it is from that object is worked out each
 //! frame after the animations ([`place_attached`]), so it's drawn with the pose of
 //! that frame.
+//!
+//! Objects are attached in the level too ([`LevelAttach`], chosen in Properties or by
+//! dragging in Scene): the same, in the editor and while playing, until game code lets
+//! go of one or attaches it elsewhere; Stop attaches it again as the level has it.
 
 use bevy::{ecs::entity_disabling::Disabled, prelude::*, transform::TransformSystem};
 
 use super::{
     group::{CameraGroup, TransformGroup},
     looking::{eyes_now, world_transform},
-    LogLevel, StopSet,
+    LogLevel, PlaySet, SpawnedInPlay, StopSet,
 };
 use crate::{
     character::{Character, Pawn},
     import::{ModelImport, ModelImports, ModelPoint},
-    level::{LevelObject, ObjectKind},
-    physics::{has_parts, move_props, own_parts, take_along},
+    level::{LevelAttach, LevelObject, ObjectKind},
+    physics::{has_parts, move_props, own_parts, take_along, PhysicsProp},
     player::{PlayerCamera, PlayerController, PlayerViewArm},
     EngineMode,
 };
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(OnExit(EngineMode::Playing), detach_all.in_set(StopSet::Cleanup))
+        // As Unreal's: what simulates physics is let go of as play starts, after the
+        // level was noted as it is (for Stop).
+        .add_systems(
+            Update,
+            let_go_of_simulated
+                .after(super::remember_level)
+                .in_set(PlaySet::Begin)
+                .run_if(any_with_component::<LevelAttach>),
+        )
         // Once what it follows is where it will be drawn: the player's view
-        // (`Update`), what physics moves and the bones.
+        // (`Update`), what physics moves and the bones. In the editor too, for what's
+        // attached in the level.
         .add_systems(
             PostUpdate,
-            place_attached
+            (
+                attach_in_level.run_if(any_with_component::<LevelAttach>),
+                place_attached.run_if(any_with_component::<Attached>),
+            )
+                .chain()
                 .after(bevy::app::Animation)
                 .after(move_props)
-                .before(TransformSystem::TransformPropagate)
-                .run_if(in_state(EngineMode::Playing).and(any_with_component::<AttachedInPlay>)),
+                .before(TransformSystem::TransformPropagate),
         );
 }
 
@@ -108,12 +125,15 @@ fn from(target: Transform, place: Transform) -> Transform {
     }
 }
 
-/// Attached by game code; let go of when play stops.
+/// Attached to another object: by game code, let go of when play stops; or in the level
+/// ([`LevelAttach`]).
 #[derive(Component)]
-pub(crate) struct AttachedInPlay {
+pub(crate) struct Attached {
     /// From what it's attached to: the object, or the point of it.
     offset: Transform,
     point: Option<AtPoint>,
+    /// By game code, not as the level has it.
+    by_game: bool,
 }
 
 /// The point of a model something is attached to.
@@ -134,7 +154,7 @@ struct AtPoint {
     missed: bool,
 }
 
-impl AttachedInPlay {
+impl Attached {
     /// Its place, from the object it's attached to.
     fn place(&self) -> Transform {
         self.point.as_ref().map_or(self.offset, |point| point.pose.mul_transform(self.offset))
@@ -361,8 +381,11 @@ fn place_now(world: &mut World, parent: Entity) -> Transform {
     }
 }
 
-/// `transform.attach_to`. What it can't do is an error, with why if that's for the log.
-fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut offset: Transform, rules: AttachRules) -> Result<(), Option<String>> {
+/// `transform.attach_to` (`by_game`), or as the level has it. What it can't do is an
+/// error, with why if that's for the log. One attached in the level waits for a point
+/// its object's model hasn't got (it may be added in the Model tab), where game code is
+/// refused.
+fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut offset: Transform, rules: AttachRules, by_game: bool) -> Result<(), Option<String>> {
     if !is_there(world, child) || !is_there(world, parent) || !offset.is_finite() {
         return Err(None);
     }
@@ -380,7 +403,7 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
     let mut at_point = None;
     if !point.is_empty() {
         let part = find_point(world, parent, point);
-        if part.is_none() && !is_loading(world, parent) {
+        if part.is_none() && !is_loading(world, parent) && by_game {
             return Err(Some(why_no_point(world, parent, point)));
         }
         let pose = part.and_then(|part| part.pose(world, parent)).unwrap_or_default();
@@ -390,12 +413,16 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
     let now = world_transform(world, child);
     take_along(world, child);
     let target = place_now(world, parent).mul_transform(at_point.as_ref().map_or_else(default, |at| at.pose));
-    let mut attached = AttachedInPlay { offset: rules.offset(offset, target, now), point: at_point };
+    let mut attached = Attached { offset: rules.offset(offset, target, now), point: at_point, by_game };
     let place = attached.place();
     if let Some(point) = &mut attached.point {
         point.placed = place;
     }
     let mut child = world.entity_mut(child);
+    if by_game {
+        // Not as the level has it any more, until Stop.
+        child.remove::<LevelAttach>();
+    }
     child.insert((ChildOf(parent), place, attached));
     // Hidden by itself only, not with what it's attached to.
     if child.get::<Visibility>() == Some(&Visibility::Inherited) {
@@ -405,18 +432,19 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
 }
 
 /// Lets go of `child` where it is; false if it isn't attached. Physics moves it again
-/// if it's set to.
+/// if it's set to. One attached in the level isn't any more, until Stop.
 pub(crate) fn detach(world: &mut World, child: Entity) -> bool {
-    if world.get::<AttachedInPlay>(child).is_none() {
+    if world.get::<Attached>(child).is_none() {
         return false;
     }
+    world.entity_mut(child).remove::<LevelAttach>();
     let place = world_transform(world, child);
     // A later attach starts from where it is then, not from here.
     if let Some(mut lag) = world.get_mut::<AttachLag>(child) {
         lag.last = None;
     }
     let mut entity = world.entity_mut(child);
-    entity.remove::<(ChildOf, AttachedInPlay)>().insert(place);
+    entity.remove::<(ChildOf, Attached)>().insert(place);
     if entity.get::<Visibility>() == Some(&Visibility::Visible) {
         entity.insert(Visibility::Inherited);
     }
@@ -427,7 +455,7 @@ pub(crate) fn detach(world: &mut World, child: Entity) -> bool {
 pub(crate) fn attached_to(world: &World, to: Entity) -> Vec<Entity> {
     let of_part = |part| world.get::<Children>(part).map(|c| c.to_vec()).unwrap_or_default();
     let mut found: Vec<Entity> = own_parts(world, to).into_iter().flat_map(of_part).collect();
-    found.retain(|e| world.get::<AttachedInPlay>(*e).is_some() && world.get::<Disabled>(*e).is_none());
+    found.retain(|e| world.get::<Attached>(*e).is_some() && world.get::<Disabled>(*e).is_none());
     found
 }
 
@@ -454,6 +482,205 @@ pub(super) fn carried_by(world: &mut World, who: Entity) -> Vec<Entity> {
     found
 }
 
+// ---------------------------------------------------------------------------
+// Attached in the level
+// ---------------------------------------------------------------------------
+
+/// An object's place as the level keeps it: its `Transform`, but from the point it's
+/// attached to rather than from the object that point is of.
+pub(crate) fn level_place(entity: EntityRef) -> Option<Transform> {
+    let transform = *entity.get::<Transform>()?;
+    match entity.get::<Attached>().and_then(|a| a.point.as_ref()) {
+        Some(point) => Some(from(point.pose, transform)),
+        None => Some(transform),
+    }
+}
+
+/// The object of the level called `name`, but `but`: none removed until Stop nor made
+/// while playing (Stop takes those away, and what's attached with them).
+fn level_object_named(world: &World, name: &str, but: Entity) -> Option<Entity> {
+    if name.is_empty() {
+        return None;
+    }
+    // (Nothing spawned in play may not be known to the world yet.)
+    let mut objects = world.try_query_filtered::<(Entity, &Name), With<LevelObject>>()?;
+    let in_level = |e: Entity| world.get::<SpawnedInPlay>(e).is_none();
+    objects.iter(world).filter(|(e, n)| *e != but && n.as_str() == name && in_level(*e)).map(|(e, _)| e).min()
+}
+
+/// Puts `entity` as `attach` says, `place` from what that attaches it to (or in the
+/// level for none): for an object of the level as it's spawned or set to its data.
+pub(crate) fn set_level_attach(world: &mut World, entity: Entity, attach: Option<&LevelAttach>, place: Transform) {
+    let same = world.get::<LevelAttach>(entity) == attach && world.get::<Attached>(entity).is_some_and(|a| !a.by_game);
+    if same {
+        let Some(mut attached) = world.get_mut::<Attached>(entity) else { return };
+        attached.offset = place;
+        let now = attached.place();
+        if let Some(point) = &mut attached.point {
+            (point.placed, point.waiting) = (now, None);
+        }
+        world.entity_mut(entity).insert(now);
+        return;
+    }
+    if world.get::<Attached>(entity).is_some() {
+        let mut child = world.entity_mut(entity);
+        child.remove::<(ChildOf, Attached)>();
+        if child.get::<Visibility>() == Some(&Visibility::Visible) {
+            child.insert(Visibility::Inherited);
+        }
+    }
+    let mut child = world.entity_mut(entity);
+    child.insert(place);
+    let Some(attach) = attach else {
+        child.remove::<LevelAttach>();
+        return;
+    };
+    child.insert(attach.clone());
+    // Its object may come later (`attach_in_level` says why not then).
+    let _ = attach_as_level(world, entity);
+}
+
+/// Attaches `entity` as its [`LevelAttach`] says, from where it is now (its
+/// `Transform`, from that). Why not, for the log, if it can't be: no object of that
+/// name (yet), a loop, or it's a character.
+fn attach_as_level(world: &mut World, entity: Entity) -> Result<(), String> {
+    let Some(wanted) = world.get::<LevelAttach>(entity).cloned() else { return Ok(()) };
+    let name = name_of(world, entity);
+    let Some(parent) = level_object_named(world, &wanted.to, entity) else {
+        return Err(format!("{name} is attached to \"{}\", which the level hasn't got: it stays where it is", wanted.to));
+    };
+    let mut up = Some(parent);
+    while let Some(at) = up {
+        if at == entity {
+            return Err(format!("{name} can't be attached to \"{}\", which is attached to it", wanted.to));
+        }
+        up = world.get::<ChildOf>(at).map(ChildOf::parent);
+    }
+    if world.get::<Character>(entity).is_some() {
+        return Err(format!("{name} is a character, which its own movement moves: not attached"));
+    }
+    let offset = world.get::<Transform>(entity).copied().unwrap_or_default();
+    attach(world, entity, parent, &wanted.point, offset, AttachRules::SNAP, false).map_err(|why| why.unwrap_or_else(|| format!("{name} can't be attached")))
+}
+
+/// Attaches the objects of the level that wait to be: their object spawned after them,
+/// renamed to the name they're attached to, or back. Says once why one can't be.
+pub(crate) fn attach_waiting(world: &mut World) {
+    let mut waiting = world.query_filtered::<Entity, (With<LevelAttach>, Without<Attached>, Without<Disabled>)>();
+    let waiting: Vec<Entity> = waiting.iter(world).collect();
+    for entity in waiting {
+        let _ = attach_as_level(world, entity);
+    }
+}
+
+/// [`attach_waiting`] each frame something it may wait for changed: an object came,
+/// was renamed or was attached otherwise. The log says once why one can't be.
+#[allow(clippy::type_complexity)]
+fn attach_in_level(
+    world: &mut World,
+    waiting: &mut QueryState<Entity, (With<LevelAttach>, Without<Attached>)>,
+    changed: &mut QueryState<(), Or<(Added<LevelObject>, Changed<Name>, Changed<LevelAttach>)>>,
+    mut told: Local<Vec<(Entity, String)>>,
+) {
+    let waiting: Vec<Entity> = waiting.iter(world).collect();
+    if waiting.is_empty() {
+        told.clear();
+        return;
+    }
+    if changed.iter(world).next().is_none() && waiting.iter().all(|e| told.iter().any(|(t, _)| t == e)) {
+        return;
+    }
+    for entity in waiting {
+        match attach_as_level(world, entity) {
+            Ok(()) => told.retain(|(e, _)| *e != entity),
+            Err(why) if !told.iter().any(|(e, said)| *e == entity && *said == why) => {
+                warn!("{why}");
+                told.retain(|(e, _)| *e != entity);
+                told.push((entity, why));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Objects spawned together from code (a prefab: `made`, each with its data): one
+/// attached to another of them is attached to that one, not to an object of that name
+/// elsewhere (the level's, another copy).
+pub(crate) fn attach_within(world: &mut World, made: &[(Entity, &crate::level::LevelObjectData)]) {
+    for (child, data) in made {
+        let Some(wanted) = data.attach.as_ref() else { continue };
+        let Some(&(parent, _)) = made.iter().find(|(e, other)| other.name == wanted.to && e != child) else { continue };
+        if world.get::<ChildOf>(*child).map(ChildOf::parent) == Some(parent) {
+            continue;
+        }
+        if world.get::<Attached>(*child).is_some() {
+            world.entity_mut(*child).remove::<(ChildOf, Attached)>();
+        }
+        let offset = Transform::from(&data.transform);
+        world.entity_mut(*child).insert(offset);
+        if let Err(Some(why)) = attach(world, *child, parent, &wanted.point, offset, AttachRules::SNAP, false) {
+            warn!("{why}");
+        }
+    }
+}
+
+/// Lets go of `child`, attached in the level, where it is, and it isn't any more (its
+/// object was deleted: Unreal's attached actors stay, detached).
+pub(crate) fn detach_from(world: &mut World, child: Entity) {
+    if !detach(world, child) {
+        world.entity_mut(child).remove::<LevelAttach>();
+    }
+}
+
+/// `child` stops being attached but waits, where it is from its object, for one of that
+/// name to attach to again ([`attach_waiting`]): its object is being built anew.
+pub(crate) fn wait_to_attach(world: &mut World, child: Entity) {
+    let Some(place) = world.get_entity(child).ok().and_then(level_place) else { return };
+    let mut entity = world.entity_mut(child);
+    if entity.take::<Attached>().is_some() {
+        entity.remove::<ChildOf>().insert(place);
+    }
+}
+
+/// Where `object` is now, seen from what `to` would attach it to (an object of the level
+/// by its name, at a point of it), so attached there it stays where it is: its
+/// transform then, as Unreal's `KeepWorldTransform`; for none, where it is in the level.
+/// Nothing if `to` names no object, itself or one attached to it, or a point its model
+/// hasn't got (or not yet: still loading). What Properties and Scene attach and let go
+/// with.
+pub fn place_kept_attached(world: &World, object: Entity, to: Option<&LevelAttach>) -> Option<Transform> {
+    let now = world_transform(world, object);
+    let Some(to) = to else { return Some(now) };
+    let parent = level_object_named(world, &to.to, object)?;
+    let mut up = Some(parent);
+    while let Some(at) = up {
+        if at == object {
+            return None;
+        }
+        up = world.get::<ChildOf>(at).map(ChildOf::parent);
+    }
+    let mut target = world_transform(world, parent);
+    if !to.point.is_empty() {
+        target = target.mul_transform(find_point(world, parent, &to.point)?.pose(world, parent)?);
+    }
+    Some(from(target, now))
+}
+
+/// The names of the points of `of`'s model things can be attached to:
+/// [`TransformGroup::attach_points`], for tools.
+pub fn attach_points_of(world: &World, of: Entity) -> Vec<String> {
+    names_of_points(world, of)
+}
+
+/// What simulates physics is let go of as play starts, where it is, as Unreal's
+/// simulated components; Stop attaches it again.
+fn let_go_of_simulated(world: &mut World, props: &mut QueryState<Entity, (With<PhysicsProp>, With<LevelAttach>, With<Attached>)>) {
+    let props: Vec<Entity> = props.iter(world).collect();
+    for prop in props {
+        detach(world, prop);
+    }
+}
+
 impl TransformGroup<'_, '_> {
     /// Attaches `child` to `parent`, `offset` from it in the parent's own
     /// directions (−Z ahead, +Y up): from then on it moves and turns with it,
@@ -477,6 +704,7 @@ impl TransformGroup<'_, '_> {
     /// they are in the world now ([`AttachRules`]). A point has no size of its own,
     /// whatever the skeleton's is; the object's counts.
     ///
+    /// One attached in the level is then attached here instead, until Stop puts it back.
     /// While attached:
     /// - its transform is from the object it's attached to, also at a point: moved by
     ///   `set_of` or `teleport`, it stays attached there
@@ -504,7 +732,7 @@ impl TransformGroup<'_, '_> {
         if super::light::refuses_change(self.ctx.ecs, child, called) {
             return false;
         }
-        match attach(self.ctx.ecs, child, parent, point, offset, rules) {
+        match attach(self.ctx.ecs, child, parent, point, offset, rules, true) {
             Ok(()) => true,
             Err(why) => {
                 if let Some(why) = why {
@@ -534,15 +762,16 @@ impl TransformGroup<'_, '_> {
         Some(world_transform(world, of).mul_transform(pose))
     }
 
-    /// What `child` is attached to: the object, also at a point of it. Nothing if it
-    /// isn't attached. Unreal: `AActor::GetAttachParentActor`.
+    /// What `child` is attached to: the object, also at a point of it, by game code or
+    /// in the level (Properties > Transform > Attached To). Nothing if it isn't
+    /// attached. Unreal: `AActor::GetAttachParentActor`.
     pub fn attach_parent(self, child: Entity) -> Option<Entity> {
-        self.ctx.get::<AttachedInPlay>(child)?;
+        self.ctx.get::<Attached>(child)?;
         self.ctx.get::<ChildOf>(child).map(ChildOf::parent)
     }
 
-    /// The objects attached to `parent`, at any point of it; not those attached to
-    /// them. Unreal: `AActor::GetAttachedActors`.
+    /// The objects attached to `parent`, at any point of it, by game code or in the
+    /// level; not those attached to them. Unreal: `AActor::GetAttachedActors`.
     pub fn attached_to(self, parent: Entity) -> Vec<Entity> {
         attached_to(self.ctx.ecs, parent)
     }
@@ -566,7 +795,7 @@ impl TransformGroup<'_, '_> {
         if location_speed == 0.0 && rotation_speed == 0.0 {
             entity.remove::<AttachLag>();
             // Back in its place.
-            if let Some(place) = entity.get::<AttachedInPlay>().map(AttachedInPlay::place) {
+            if let Some(place) = entity.get::<Attached>().map(Attached::place) {
                 entity.insert(place);
             }
             return;
@@ -581,7 +810,8 @@ impl TransformGroup<'_, '_> {
 
     /// Lets go of an attached object where it is now. Physics moves it from there if
     /// it's set to, from standing still: give it a speed with `physics.set_velocity`
-    /// or a push to throw it. Nothing if it isn't attached. Unreal:
+    /// or a push to throw it. One attached in the level stays let go of until Stop,
+    /// which attaches it again. Nothing if it isn't attached. Unreal:
     /// `AActor::DetachFromActor`.
     pub fn detach(self, child: Entity) {
         detach(self.ctx.ecs, child);
@@ -592,7 +822,7 @@ impl TransformGroup<'_, '_> {
 /// ([`crate::teleport`]): its place from now on, also with a lag. Nothing for one
 /// that isn't attached.
 pub(crate) fn set_attached_place(world: &mut World, child: Entity, to: Transform) {
-    let Some(mut attached) = world.get_mut::<AttachedInPlay>(child) else { return };
+    let Some(mut attached) = world.get_mut::<Attached>(child) else { return };
     attached.moved(to);
     let place = world_transform(world, child);
     if let Some(mut lag) = world.get_mut::<AttachLag>(child) {
@@ -600,7 +830,7 @@ pub(crate) fn set_attached_place(world: &mut World, child: Entity, to: Transform
     }
 }
 
-impl AttachedInPlay {
+impl Attached {
     /// It was put at `to`, from the object it's attached to.
     fn moved(&mut self, to: Transform) {
         self.offset = match &mut self.point {
@@ -614,20 +844,25 @@ impl AttachedInPlay {
     }
 }
 
-/// Before the level is put back as it was.
-fn detach_all(mut commands: Commands, mut attached: Query<(Entity, Option<&mut Visibility>), Or<(With<AttachedInPlay>, With<AttachLag>)>>) {
-    for (entity, visibility) in &mut attached {
+/// Before the level is put back as it was: what game code attached is let go of (what
+/// the level attaches stays, or is attached again as the level is put back).
+fn detach_all(mut commands: Commands, mut attached: Query<(Entity, Option<&Attached>, Option<&mut Visibility>), Or<(With<Attached>, With<AttachLag>)>>) {
+    for (entity, attached, visibility) in &mut attached {
+        commands.entity(entity).remove::<AttachLag>();
+        if attached.is_some_and(|a| !a.by_game) {
+            continue;
+        }
         if let Some(mut shown) = visibility.filter(|v| **v == Visibility::Visible) {
             *shown = Visibility::Inherited;
         }
-        commands.entity(entity).remove::<(ChildOf, AttachedInPlay, AttachLag)>();
+        commands.entity(entity).remove::<(ChildOf, Attached)>();
     }
 }
 
 /// Puts each object that's attached to a point, or has a lag, where it is this frame:
 /// with the point, or a share of the way to its place. What carries others first.
 #[allow(clippy::type_complexity)]
-fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf, &AttachedInPlay, Has<AttachLag>)>) {
+fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf, &Attached, Has<AttachLag>)>) {
     let mut list: Vec<(usize, Entity, Entity)> = attached
         .iter(world)
         .filter(|(.., attached, lags)| attached.point.is_some() || *lags)
@@ -648,7 +883,7 @@ fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf
     let dt = world.resource::<Time>().delta_secs();
     for (_, child, parent) in list {
         follow_point(world, child, parent);
-        let Some(place) = world.get::<AttachedInPlay>(child).map(AttachedInPlay::place) else { continue };
+        let Some(place) = world.get::<Attached>(child).map(Attached::place) else { continue };
         let parent_place = world_transform(world, parent);
         let local = match world.get_mut::<AttachLag>(child) {
             None => place,
@@ -670,7 +905,7 @@ fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf
         if let Some(mut transform) = world.get_mut::<Transform>(child) {
             transform.set_if_neq(local);
         }
-        if let Some(point) = world.get_mut::<AttachedInPlay>(child).and_then(|a| a.into_inner().point.as_mut()) {
+        if let Some(point) = world.get_mut::<Attached>(child).and_then(|a| a.into_inner().point.as_mut()) {
             point.placed = local;
         }
     }
@@ -679,7 +914,7 @@ fn place_attached(world: &mut World, attached: &mut QueryState<(Entity, &ChildOf
 /// Notes where the point `child` is attached to is now, if it's attached to one, and
 /// whether game code moved it from there.
 fn follow_point(world: &mut World, child: Entity, parent: Entity) {
-    let Some(point) = world.get::<AttachedInPlay>(child).and_then(|a| a.point.as_ref()) else { return };
+    let Some(point) = world.get::<Attached>(child).and_then(|a| a.point.as_ref()) else { return };
     let seen = |part: Point| Some((part, part.pose(world, parent)?));
     // (Its points may have been changed in the editor since it was found.)
     let version = version(world);
@@ -689,7 +924,7 @@ fn follow_point(world: &mut World, child: Entity, parent: Entity) {
     let now = world.get::<Transform>(child).copied().unwrap_or_default();
     let parent_place = world_transform(world, parent);
     let lags = world.get::<AttachLag>(child).is_some();
-    let Some(attached) = world.get_mut::<AttachedInPlay>(child).map(Mut::into_inner) else { return };
+    let Some(attached) = world.get_mut::<Attached>(child).map(Mut::into_inner) else { return };
     if !lags && attached.point.as_ref().is_some_and(|p| p.placed != now) {
         attached.moved(now);
     }
@@ -1400,5 +1635,182 @@ mod tests {
         run(&mut app, 0.1);
         let mut ctx = ActorContext { ecs: app.world_mut(), entity: me };
         assert_eq!(ctx.physics().overlap_box(Vec3::new(0.5, 1.25, 0.0), Vec3::splat(0.15), Quat::IDENTITY, &[]), [], "not solid");
+    }
+
+    // --- Attached in the level ---
+
+    fn editing(app: &mut App) {
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Editing);
+        app.update();
+    }
+
+    fn named(name: &str, data: LevelObjectData) -> LevelObjectData {
+        LevelObjectData { name: name.into(), ..data }
+    }
+
+    fn on(to: &str, point: &str, data: LevelObjectData) -> LevelObjectData {
+        LevelObjectData { attach: Some(LevelAttach { to: to.into(), point: point.into() }), ..data }
+    }
+
+    fn data_of(app: &App, of: Entity) -> LevelObjectData {
+        crate::level::object_data(app.world().entity(of)).unwrap()
+    }
+
+    /// Attached in the level, it moves with what it's on in the editor, its place kept
+    /// from that one, also when that one is spawned after it; not attached, nothing new
+    /// is written.
+    #[test]
+    fn objects_attached_in_the_level_move_with_what_theyre_on() {
+        let mut app = test_app(60.0);
+        editing(&mut app);
+        let lamp = spawn_object(app.world_mut(), &on("Table", "", named("Lamp", cube(0.2, Vec3::Y))));
+        app.update();
+        assert!(app.world().get::<ChildOf>(lamp).is_none(), "no table yet: it waits");
+        assert!(near(drawn(&app, lamp).translation, Vec3::Y));
+        let table = spawn_object(app.world_mut(), &named("Table", cube(1.0, Vec3::new(2.0, 0.0, 0.0))));
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(lamp).map(ChildOf::parent), Some(table));
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(2.0, 1.0, 0.0)), "{:?}", drawn(&app, lamp));
+
+        app.world_mut().get_mut::<Transform>(table).unwrap().translation.z = 3.0;
+        app.update();
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(2.0, 1.0, 3.0)));
+        let saved = data_of(&app, lamp);
+        assert_eq!((saved.transform.translation, saved.attach.clone()), ([0.0, 1.0, 0.0], Some(LevelAttach::to("Table"))));
+        let level = crate::level::collect_level(app.world_mut(), "Test");
+        assert_eq!(level.objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Lamp", "Table"], "both saved");
+        let text = ron::to_string(&data_of(&app, table)).unwrap();
+        assert!(!text.contains("attach"), "{text}");
+        let older: LevelObjectData = ron::from_str(&text).unwrap();
+        assert_eq!(older.attach, None);
+
+        // Set loose by its data, it's where its data says, in the level.
+        crate::level::apply_object(app.world_mut(), lamp, &LevelObjectData { attach: None, ..saved.clone() });
+        app.update();
+        assert!(app.world().get::<ChildOf>(lamp).is_none());
+        assert!(near(drawn(&app, lamp).translation, Vec3::Y));
+        crate::level::apply_object(app.world_mut(), lamp, &saved);
+        app.update();
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(2.0, 1.0, 3.0)));
+
+        // A level spawned with the lamp first.
+        let level = crate::level::collect_level(app.world_mut(), "Test");
+        app.init_resource::<crate::bake::BakeCountdown>().init_resource::<crate::level::CurrentLevel>();
+        crate::level::replace_level(app.world_mut(), &level);
+        let mut names = app.world_mut().query::<(Entity, &Name)>();
+        let lamp = names.iter(app.world()).find(|(_, name)| name.as_str() == "Lamp").unwrap().0;
+        assert!(app.world().get::<ChildOf>(lamp).is_some(), "attached as the level is spawned");
+    }
+
+    /// A to B and B to A: the second is refused (it stays where it is); a character
+    /// isn't attached; one renamed to the name something's attached to is then.
+    #[test]
+    fn loops_and_characters_are_refused() {
+        let mut app = test_app(60.0);
+        editing(&mut app);
+        let a = spawn_object(app.world_mut(), &on("B", "", named("A", cube(0.5, Vec3::X))));
+        let b = spawn_object(app.world_mut(), &on("A", "", named("B", cube(0.5, Vec3::Z))));
+        run(&mut app, 0.1);
+        let parents = [a, b].map(|e| app.world().get::<ChildOf>(e).map(ChildOf::parent));
+        assert!(matches!(parents, [Some(_), None] | [None, Some(_)]), "{parents:?}");
+        assert_eq!(place_kept_attached(app.world(), b, Some(&LevelAttach::to("A"))).is_none(), parents[0] == Some(b));
+
+        let player = spawn_object(app.world_mut(), &on("A", "", LevelObjectData::new("Player", Transform::default(), ObjectKind::Player)));
+        run(&mut app, 0.1);
+        assert!(app.world().get::<ChildOf>(player).is_none(), "its movement moves it");
+
+        let shelf = spawn_object(app.world_mut(), &on("Shelf", "", named("Book", cube(0.1, Vec3::Y))));
+        app.update();
+        assert!(app.world().get::<ChildOf>(shelf).is_none());
+        let wall = spawn_object(app.world_mut(), &named("Wall", cube(1.0, Vec3::new(0.0, 0.0, -4.0))));
+        app.update();
+        app.world_mut().entity_mut(wall).insert(Name::new("Shelf"));
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(shelf).map(ChildOf::parent), Some(wall));
+    }
+
+    /// At a point of a model: it follows the bone, also once the model is there, and the
+    /// level keeps its place from the point.
+    #[test]
+    fn attached_at_a_point_in_the_level_follows_it() {
+        let mut app = robot_app();
+        editing(&mut app);
+        let robot = robot(&mut app, Transform::from_xyz(2.0, 0.0, 0.0));
+        let offset = Transform::from_xyz(0.0, 0.1, 0.0);
+        let thing = spawn_object(app.world_mut(), &on("Robot", "Grip", named("Torch", solid(Shape::Cuboid { size: [0.1; 3] }, offset))));
+        app.update();
+        assert_eq!(data_of(&app, thing).transform, (&offset).into(), "kept while the model loads");
+        let arm = rig(&mut app, robot);
+        app.update();
+        assert_eq!(attach_points_of(app.world(), robot), ["Armature", "Arm", "Hand", "Grip"]);
+        let grip = find_point(app.world(), robot, "Grip").unwrap().part;
+        assert!(near(drawn(&app, thing).translation, drawn(&app, grip).translation + Vec3::Y * 0.1), "{:?}", drawn(&app, thing));
+        app.world_mut().entity_mut(arm).insert(Swinging);
+        for _ in 0..5 {
+            app.update();
+            let (grip, held) = (drawn(&app, grip), drawn(&app, thing));
+            assert!(near(held.translation, grip.translation + grip.rotation * Vec3::Y * 0.1), "{held:?} {grip:?}");
+        }
+        app.world_mut().entity_mut(arm).remove::<Swinging>();
+        app.update();
+        let saved = data_of(&app, thing);
+        assert!(near(Vec3::from(saved.transform.translation), Vec3::Y * 0.1), "from the point: {saved:?}");
+        // Where it is now, seen from the robot itself.
+        let kept = place_kept_attached(app.world(), thing, Some(&LevelAttach::to("Robot"))).unwrap();
+        let robot_at = drawn(&app, robot);
+        assert!(near(robot_at.mul_transform(kept).translation, drawn(&app, thing).translation));
+    }
+
+    /// While playing, game code sees what's attached in the level; let go of (also as it
+    /// simulates physics), it stays so until Stop, which attaches it again.
+    #[test]
+    fn game_code_lets_go_of_whats_attached_in_the_level_until_stop() {
+        let mut app = test_app(60.0);
+        editing(&mut app);
+        let table = spawn_object(app.world_mut(), &named("Table", cube(1.0, Vec3::new(2.0, 0.5, 0.0))));
+        let lamp = spawn_object(app.world_mut(), &on("Table", "", named("Lamp", cube(0.2, Vec3::Y))));
+        let crate_ = LevelObjectData { physics: Some(PhysicsProp::default()), ..on("Table", "", named("Crate", cube(0.3, Vec3::new(0.0, 2.0, 0.0)))) };
+        let crate_ = spawn_object(app.world_mut(), &crate_);
+        spawn_object(app.world_mut(), &floor());
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(crate_).map(ChildOf::parent), Some(table));
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        run(&mut app, 0.2);
+        assert_eq!(ctx(&mut app, lamp).transform().attach_parent(lamp), Some(table));
+        assert_eq!(ctx(&mut app, lamp).transform().attached_to(table), [lamp]);
+        assert_eq!(ctx(&mut app, lamp).transform().attach_parent(crate_), None, "physics let go of it");
+
+        ctx(&mut app, lamp).transform().detach(lamp);
+        app.world_mut().get_mut::<Transform>(table).unwrap().translation.x = 5.0;
+        run(&mut app, 0.1);
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(2.0, 1.5, 0.0)), "stays let go of");
+        stop(&mut app);
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(lamp).map(ChildOf::parent), Some(table), "attached again");
+        assert_eq!(app.world().get::<ChildOf>(crate_).map(ChildOf::parent), Some(table));
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(2.0, 1.5, 0.0)));
+        assert_eq!(data_of(&app, crate_).transform.translation, [0.0, 2.0, 0.0]);
+    }
+
+    /// Removing what something's attached to doesn't remove that: let go of where it is,
+    /// or waiting for one of its name (built anew).
+    #[test]
+    fn removing_what_its_attached_to_lets_go_of_it_or_waits() {
+        let mut app = test_app(60.0);
+        editing(&mut app);
+        let table = spawn_object(app.world_mut(), &named("Table", cube(1.0, Vec3::new(2.0, 0.5, 0.0))));
+        let lamp = spawn_object(app.world_mut(), &on("Table", "", named("Lamp", cube(0.2, Vec3::Y))));
+        app.update();
+        crate::level::despawn_object(app.world_mut(), table, false);
+        app.update();
+        assert_eq!(data_of(&app, lamp).attach, Some(LevelAttach::to("Table")), "waits");
+        let again = spawn_object(app.world_mut(), &named("Table", cube(1.0, Vec3::new(-2.0, 0.5, 0.0))));
+        app.update();
+        assert_eq!(app.world().get::<ChildOf>(lamp).map(ChildOf::parent), Some(again));
+        assert!(near(drawn(&app, lamp).translation, Vec3::new(-2.0, 1.5, 0.0)));
+        crate::level::despawn_object(app.world_mut(), again, true);
+        app.update();
+        let loose = data_of(&app, lamp);
+        assert_eq!((loose.attach, loose.transform.translation), (None, [-2.0, 1.5, 0.0]), "let go of where it was");
     }
 }

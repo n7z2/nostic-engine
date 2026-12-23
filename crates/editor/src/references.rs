@@ -271,9 +271,9 @@ fn quoted(text: &str) -> Vec<Quoted<'_>> {
 /// What a level or prefab says in quotes that is no asset's path, also in a list
 /// or a `Some(...)`. All else [`LevelObjectData::asset_paths_mut`] gives; a test
 /// compares the two for every text a level can have.
-const NAMES: [&str; 18] = [
+const NAMES: [&str; 20] = [
     "autoplay", "camera", "class", "filter", "folder", "folders", "group", "hud_class", "kind", "mesh", "name", "only_tag",
-    "player_class", "responses", "rules_class", "tags", "values", "vectors",
+    "player_class", "point", "responses", "rules_class", "tags", "to", "values", "vectors",
 ];
 
 /// The texts of `text`, a `.ron` file's, that are the path `path`, or that of
@@ -484,7 +484,7 @@ pub fn retarget_open_level(world: &mut World, from: &str, to: &str) -> usize {
         any
     };
     let objects: Vec<Entity> = world
-        .query_filtered::<Entity, (With<LevelObject>, Without<ChildOf>)>()
+        .query_filtered::<Entity, nos_engine::level::InLevel>()
         .iter(world)
         .collect();
     let mut changed = 0;
@@ -527,7 +527,7 @@ pub fn follow_rename(world: &mut World, from: &str, to: &str) -> usize {
     if from == to || from.is_empty() {
         return 0;
     }
-    let mut query = world.query_filtered::<(Entity, &Name), (With<LevelObject>, Without<ChildOf>)>();
+    let mut query = world.query_filtered::<(Entity, &Name), nos_engine::level::InLevel>();
     let objects: Vec<(Entity, String)> = query.iter(world).map(|(e, n)| (e, n.as_str().to_owned())).collect();
     let called = |wanted: &str| objects.iter().filter(|(_, name)| name == wanted).count();
     // The renamed object is called `to` now.

@@ -1919,7 +1919,8 @@ fn objects_of(path: &str, animated: bool) -> Result<Vec<LevelObjectData>, String
 /// points. On a wall or ceiling the lowest one's middle goes there.
 fn way_to(objects: &[LevelObjectData], point: Vec3, normal: Vec3) -> Vec3 {
     let on_floor = normal.y > 0.5;
-    let lowest = objects.iter().map(|o| o.transform.translation[1]).fold(f32::INFINITY, f32::min);
+    let places = nos_engine::level::places_together(objects);
+    let lowest = places.iter().map(|place| place.translation.y).fold(f32::INFINITY, f32::min);
     let up = if on_floor { 0.0 } else { -lowest };
     point + Vec3::Y * up
 }
@@ -1935,10 +1936,12 @@ fn show_preview(world: &mut World, path: String, objects: Vec<LevelObjectData>, 
     // Horror levels are dark; what's in your hand shouldn't be.
     let lamp = NosPointLight { intensity: 1.2, range: 4.0, mode: LightMobility::Dynamic, ..default() };
     world.spawn((lamp, Transform::from_xyz(0.0, 2.2, 0.0), Visibility::default(), ChildOf(root)));
-    for mut object in objects {
-        // Only its looks. It isn't part of the level yet.
+    let places = nos_engine::level::places_together(&objects);
+    for (mut object, place) in objects.into_iter().zip(places) {
+        // Only its looks. It isn't part of the level yet, nor attached to anything there.
         object.static_geometry = false;
         (object.blob_shadow, object.physics, object.actor) = (None, None, None);
+        (object.attach, object.transform) = (None, (&place).into());
         let id = spawn_object(world, &object);
         world.entity_mut(id).remove::<(LevelObject, ListOrder)>().insert(ChildOf(root));
     }
@@ -1999,9 +2002,13 @@ pub fn place_assets(
         }
         return;
     }
-    for object in &mut objects {
-        let at = Vec3::from_array(object.transform.translation) + way;
-        object.transform.translation = at.to_array();
+    let among: Vec<bool> = objects.iter().map(|o| nos_engine::level::attached_among(o, &objects)).collect();
+    for (object, among) in objects.iter_mut().zip(among) {
+        // One attached to another of them goes with that one.
+        if !among {
+            let at = Vec3::from_array(object.transform.translation) + way;
+            object.transform.translation = at.to_array();
+        }
     }
     let name = shown_name(&placing.path, Some(kind_of(file_name(&placing.path))));
     commands.queue(move |world: &mut World| add_objects(world, objects, &name));

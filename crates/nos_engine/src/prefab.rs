@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use bevy::prelude::Transform;
+use bevy::prelude::{Transform, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::level::{LevelObjectData, TransformData};
@@ -21,14 +21,17 @@ pub struct Prefab {
 
 impl Prefab {
     /// From objects in a level, which stay as they are. The first one's place is
-    /// the middle.
+    /// the middle. One attached to another of them keeps its place from that one.
     pub fn new(mut objects: Vec<LevelObjectData>) -> Self {
-        let middle = objects.first().map_or([0.0; 3], |o| o.transform.translation);
-        for object in &mut objects {
+        let middle = crate::level::places_together(&objects).first().map_or(Vec3::ZERO, |place| place.translation);
+        let among: Vec<bool> = objects.iter().map(|o| crate::level::attached_among(o, &objects)).collect();
+        for (object, among) in objects.iter_mut().zip(among) {
             object.folder.clear();
             (object.hidden_in_editor, object.locked) = (false, false);
-            object.transform.translation[0] -= middle[0];
-            object.transform.translation[2] -= middle[2];
+            if !among {
+                object.transform.translation[0] -= middle.x;
+                object.transform.translation[2] -= middle.z;
+            }
         }
         Self { objects }
     }
@@ -44,7 +47,10 @@ impl Prefab {
     pub fn objects_at(&self, at: Transform) -> Vec<LevelObjectData> {
         let mut objects = self.objects.clone();
         for object in &mut objects {
-            object.transform = TransformData::from(&(at * Transform::from(&object.transform)));
+            // One attached to another of them goes with that one.
+            if !crate::level::attached_among(object, &self.objects) {
+                object.transform = TransformData::from(&(at * Transform::from(&object.transform)));
+            }
         }
         objects
     }
@@ -76,5 +82,22 @@ mod tests {
         assert!(place(1).rotation.abs_diff_eq(at.rotation, 1e-5));
         assert_eq!(placed[1].name, "Shade");
         assert_eq!(prefab.objects_at(Transform::IDENTITY), prefab.objects, "the file's own places");
+    }
+
+    /// One attached to another of them keeps its place from that one, and goes with it.
+    #[test]
+    fn what_is_attached_inside_it_goes_with_what_its_on() {
+        let table = LevelObjectData::new("Table", Transform::from_xyz(2.0, 0.0, 0.0), ObjectKind::Empty);
+        let lamp = LevelObjectData {
+            attach: Some(crate::level::LevelAttach::to("Table")),
+            ..LevelObjectData::new("Lamp", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty)
+        };
+        let prefab = Prefab::new(vec![lamp, table]);
+        assert_eq!(prefab.objects[0].transform.translation, [0.0, 1.0, 0.0], "from the table");
+        assert_eq!(prefab.objects[1].transform.translation, [0.0, 0.0, 0.0], "the lamp's place in the level is the middle");
+        let placed = prefab.objects_at(Transform::from_xyz(5.0, 0.0, 5.0));
+        assert_eq!(placed[0].transform, prefab.objects[0].transform);
+        let places = crate::level::places_together(&placed);
+        assert!(places[0].translation.abs_diff_eq(Vec3::new(5.0, 1.0, 5.0), 1e-5), "{}", places[0].translation);
     }
 }

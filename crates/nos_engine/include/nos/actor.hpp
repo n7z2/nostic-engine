@@ -2850,9 +2850,11 @@ protected:
 /// classes, each with its own settings. It runs on the component, which is `self`:
 /// its place is the component's (transform.get is from its object), and its
 /// on_overlap_begin / _end are for the component's own collision volume. Its object
-/// is components.owner_of(self). Unreal: a UActorComponent subclass (a
-/// USceneComponent: ours have a place), BeginPlay and TickComponent as on_begin and
-/// on_tick.
+/// is components.owner_of(self). The components of an object placed in the level
+/// begin (on_begin) before the object's own class, as Unreal's components'
+/// BeginPlay runs in their actor's, before its own. Unreal: a UActorComponent
+/// subclass (a USceneComponent: ours have a place), BeginPlay and TickComponent as
+/// on_begin and on_tick.
 class Component : public Actor {
 public:
     static constexpr const char* base = "Component";

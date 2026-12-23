@@ -113,8 +113,9 @@ this step brings components.
       part 3b: a class on each component)
 - [ ] Ready-made classes in the game's Custom Scripts: spin, float up and down,
       move between points, open and close (game code, rule 13, offered as examples)
-- [ ] Attach to another object, or to a bone or socket, in Details and by dragging in
-      the Outliner
+- [x] Attach to another object, or to a bone or socket, in Details and by dragging in
+      the Outliner (item 40 part 3c: Properties > Attach, dragging in Scene; a component on
+      a component is part 3d)
 - [x] Mobility: Static (baked, can't move), Movable, in Details > Transform as Unreal's
       (roadmap item 19 part 1; was a Static check box under Rendering). Lights keep
       their own Baked / Dynamic / Both in the Light section for now ([Editor](EDITOR.md) 4)
@@ -154,7 +155,7 @@ comes with part 3's components made by C++.
       drawn, the model solid as them only; the Collision view mode drawing simple shapes;
       hits as hard as they meet, the harder of two close together told; the Apartment's
       fridge a box and stools hulls; nothing new for game code, C API stays 63)
-- Part 3: components, in three (planned 2026-12-23, Sessions 171 and 172: too big for one session)
+- Part 3: components, in four (planned 2026-12-23, Sessions 171 to 173: too big for one session)
   - [x] **Part 3a: components on an object.** An object holds several (a model, a light, a
         sound, a collision volume with its own filter, particles), each with its own place,
         listed at the top of Properties with **+ Add** as Unreal's, saved in the level and
@@ -173,14 +174,28 @@ comes with part 3's components made by C++.
         + Add's Game Classes and a component's Game Class section; `components.add` /
         `remove`; the gizmo on the component chosen in Properties; the Apartment's `Spin`
         component class, placed in part 4)
-  - [ ] **Part 3c: attaching.** Attach to another object, a bone or a socket in Properties
-        and by dragging in Scene (Unreal: Attach To, `AttachToComponent` with its rules and
-        socket); a component attached to another component (its own parent in the list, as
-        Unreal's scene component tree); a physics object's model components with their own
-        Solid As in its body (now its object's Solid As counts for them); from 3b's review:
-        an object's components begin before its own class, as Unreal's (now the order is
-        not defined), and a component whose class failed to load still tells its object's
-        `on_component_overlap_*` (now its volume is skipped for good)
+  - [x] **Part 3c: attaching objects.** Attach to another object, a bone or a socket in
+        Properties and by dragging in Scene (Unreal: attaching in the Outliner,
+        `KeepWorldTransform`, Parent Socket); from 3b's review: an object's components
+        begin before its own class, as Unreal's, and a component whose class failed to load
+        still tells its object's `on_component_overlap_*` (done 2026-12-23, Session 173:
+        `LevelObjectData::attach`, its transform from what it's on; Properties > Attach
+        with Attached To and Attach Point; Scene lists it under what it's on, a row dropped
+        on another attached, on a folder let go of; loops refused; physics let go of as play
+        starts; game code's `attach_parent` / `detach` see it, Stop attaches it again;
+        nothing new in the C API, 65; the Apartment's neon sign lights on the sign)
+  - [ ] **Part 3d: a component on a component.** A component attached to another
+        component (its own parent in the list, dragged onto another there, as Unreal's
+        scene component tree), and to a point of a model component; game code attaching
+        a component (Unreal `AttachToComponent` / `DetachFromComponent` /
+        `GetAttachParent`, a C API raise); a physics object's model components with their
+        own Solid As in its body (now its object's Solid As counts for them); from 3c's
+        review: attaching a Baked light or a Static object to something not Static warns
+        in the log and under Properties > Attach, as Unreal refuses it (now its baked
+        light goes stale silently if game code moves the parent; the Apartment's Neon
+        Sign is Movable with Baked lights, so make the sign Static or its lights Dynamic),
+        and an attachment to a point saved by its own offset, exact over any number of
+        saves (now it goes through the point's pose each time)
 - [ ] **Part 4: the Apartment built with them,** and ready-made example classes in its
       C++ (spin, float up and down, move between points, open and close; rule 13; `Spin`,
       a component's class, came with part 3b, not yet placed; put it on Movable objects)

@@ -43,7 +43,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::{AttachedInPlay, StopSet},
+    actor::{Attached, StopSet},
     anim::AnimatedModel,
     bake::StaticGeometry,
     character::Character,
@@ -1282,7 +1282,7 @@ pub(crate) fn own_parts(world: &World, object: Entity) -> Vec<Entity> {
 /// its collision hooks.
 #[derive(SystemParam)]
 pub(crate) struct Carriers<'w, 's> {
-    attached: Query<'w, 's, (), With<AttachedInPlay>>,
+    attached: Query<'w, 's, (), With<Attached>>,
     owners: Query<'w, 's, &'static ColliderOwner>,
     parents: Query<'w, 's, &'static ChildOf>,
     views: Query<'w, 's, (), Or<(With<PlayerCamera>, With<PlayerViewArm>)>>,

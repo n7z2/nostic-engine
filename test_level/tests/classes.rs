@@ -630,6 +630,37 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
 }
 
+/// The neon sign's four lights are attached to it in the level: where they were
+/// before, in front of its letters, and moving with it.
+#[test]
+fn apartment_neon_sign_lights_are_attached_to_it() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let mut app = app(&[]);
+    app.init_asset::<bevy::gltf::Gltf>();
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    run(&mut app, 0.1);
+    let sign = object_named(&mut app, "Neon Sign");
+    let drawn = |app: &mut App, name: &str| {
+        let light = object_named(app, name);
+        app.world().get::<GlobalTransform>(light).unwrap().compute_transform()
+    };
+    for (name, at) in [
+        ("Neon Sign Light V", Vec3::new(0.74, 1.79, 1.18)),
+        ("Neon Sign Light H", Vec3::new(0.74, 1.79, 1.6)),
+        ("Neon Sign Light S", Vec3::new(0.74, 1.79, 2.035)),
+        ("Neon Sign Light Underline", Vec3::new(0.74, 1.48, 1.6)),
+    ] {
+        let light = object_named(&mut app, name);
+        assert_eq!(app.world().get::<ChildOf>(light).map(ChildOf::parent), Some(sign), "{name}");
+        let now = drawn(&mut app, name);
+        assert!(now.translation.abs_diff_eq(at, 1e-4), "{name} at {}", now.translation);
+    }
+    // The letters' lights still face away from the wall, as before.
+    let before = Quat::from_xyzw(0.5, -0.5, -0.5, 0.5);
+    assert!(drawn(&mut app, "Neon Sign Light V").rotation.angle_between(before) < 1e-4);
+}
+
 #[test]
 fn apartment_doors_and_things_have_tags() {
     let level = Level::load(&level_path("Apartment")).unwrap();
@@ -1222,6 +1253,8 @@ extern "C" {
     fn pusher_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/Carrier.cpp.
     fn carrier_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/AttachReader.cpp.
+    fn attach_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/HitProbe.cpp.
     fn hit_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ModelProbe.cpp.
@@ -1561,6 +1594,29 @@ fn cpp_attaches_hides_and_switches_physics() {
     stop(&mut app);
     assert_eq!(world_position(&mut app, "Ball"), Vec3::new(9.0, 2.0, 0.0));
     assert_eq!(world_position(&mut app, "Lamp"), Vec3::new(1.0, 3.0, 2.0));
+}
+
+/// What's attached in the level, seen and let go of from C++: let go of until Stop,
+/// which attaches it again.
+#[test]
+fn cpp_sees_and_lets_go_of_whats_attached_in_the_level() {
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(attach_reader_test_classes);
+    let shelf = LevelObjectData { name: "Shelf".into(), ..solid(Shape::Cuboid { size: [1.0, 0.1, 0.4] }, Transform::from_xyz(2.0, 1.0, 0.0)) };
+    let shelf = spawn_object(app.world_mut(), &shelf);
+    let book = solid(Shape::Cuboid { size: [0.2; 3] }, Transform::from_xyz(0.0, 0.15, 0.0));
+    let book = LevelObjectData { name: "Book".into(), attach: Some(nos_engine::level::LevelAttach::to("Shelf")), ..book };
+    let book = spawn_object(app.world_mut(), &book);
+    let fields = [("shelf", "\"Shelf\""), ("book", "\"Book\"")];
+    let reader = spawn_object(app.world_mut(), &LevelObjectData::new("Reader", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("AttachReader", &fields)));
+    run(&mut app, 0.4);
+    let tags = app.world().get::<nos_engine::level::Tags>(reader).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Seen", "LetGo", "StaysLetGo"]);
+    assert!(world_position(&mut app, "Book").abs_diff_eq(Vec3::new(2.0, 1.15, 0.0), 0.001));
+    stop(&mut app);
+    app.update();
+    assert_eq!(app.world().get::<ChildOf>(book).map(ChildOf::parent), Some(shelf), "attached again on Stop");
+    assert_eq!(app.world().get::<Transform>(book).unwrap().translation, Vec3::new(0.0, 0.15, 0.0));
 }
 
 #[test]
@@ -2995,12 +3051,12 @@ fn the_apartments_moonlight_shows_in_the_living_rooms_air() {
     assert!(object("Neon Sign").look.glow_brightness > 1.0);
 
     // The sign's light comes from its letters and the line under them: a light
-    // on each, right in front of it.
-    let sign = place("Neon Sign");
+    // on each, right in front of it, attached to it (their places from it).
     let lights: Vec<_> = level.objects.iter().filter(|o| o.name.starts_with("Neon Sign Light")).collect();
     assert_eq!(lights.len(), 4, "V, H, S and the underline");
     for light in lights {
-        let at = sign.compute_matrix().inverse().transform_point3(Transform::from(&light.transform).translation);
+        assert_eq!(light.attach, Some(nos_engine::level::LevelAttach::to("Neon Sign")), "{}", light.name);
+        let at = Vec3::from(light.transform.translation);
         assert!(at.x.abs() < 0.62 && at.y.abs() < 0.3 && at.z > 0.0 && at.z < 0.25, "{} at {at}", light.name);
     }
 }

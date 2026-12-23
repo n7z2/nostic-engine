@@ -18,7 +18,7 @@ use super::{
     call_actor,
     group::PhysicsGroup,
     looking::{root_of, world_transform},
-    ActorData, BeforePlay, Begun, Call, PlaySet, StopSet,
+    ActorData, BeforePlay, Begun, Call, ClassFailed, PlaySet, StopSet,
 };
 use crate::{
     collision::{resolved_of, CollisionChannels, CollisionFilter, CollisionResponse, ResolvedCollision},
@@ -150,8 +150,9 @@ fn update_overlaps(
     for (e, volume) in volumes {
         let owner = owner_of(world, e);
         let (Ok(entity), Ok(object)) = (world.get_entity(e), world.get_entity(owner)) else { continue };
-        // Removed by an earlier event this frame, or its class (or the component's) hasn't begun.
-        let waits = |e: EntityRef| e.contains::<ActorData>() && !e.contains::<Begun>();
+        // Removed by an earlier event this frame, or its class (or the component's) hasn't
+        // begun. One that couldn't be made never will: its volume still tells its object.
+        let waits = |e: EntityRef| e.contains::<ActorData>() && !e.contains::<Begun>() && !e.contains::<ClassFailed>();
         if entity.contains::<Disabled>() || object.contains::<Disabled>() || waits(object) || waits(entity) {
             continue;
         }
@@ -715,6 +716,61 @@ mod tests {
         assert_eq!(component_entities(app.world(), shed), [near, far]);
         assert!(app.world().get::<Disabled>(near).is_none() && app.world().get::<Disabled>(far).is_none());
         assert_eq!(ctx(&mut app, shed).components().list(shed), [near, far]);
+    }
+
+    /// A component's class that says when it began.
+    #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Starter {
+        range: f32,
+    }
+
+    impl Actor for Starter {
+        const TICKS: bool = false;
+        const COMPONENT: bool = true;
+        fn on_begin(&mut self, ctx: &mut ActorContext) {
+            let said = format!("{} began", name(ctx, ctx.me()));
+            tell(ctx, said);
+        }
+    }
+
+    /// An object's class that says when it began, and which volume (as [`Keeper`]).
+    #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Owner {
+        range: f32,
+    }
+
+    impl Actor for Owner {
+        const TICKS: bool = false;
+        fn on_begin(&mut self, ctx: &mut ActorContext) {
+            tell(ctx, "Shed began".into());
+        }
+        fn on_component_overlap_begin(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {
+            let said = format!("Shed {} +{}", ctx.components().name_of(component), name(ctx, other));
+            tell(ctx, said);
+        }
+    }
+
+    /// An object's components begin before its own class, as Unreal's, though its class
+    /// runs first; a component whose class can't be made still tells its object which
+    /// volume something came into.
+    #[test]
+    fn components_begin_first_and_one_without_its_class_still_tells_its_object() {
+        let mut app = test_app_with(60.0, |app: &mut App| {
+            app.add_actor::<Owner>().add_actor::<Starter>();
+        });
+        spawn_object(app.world_mut(), &floor().with_static());
+        let mut shed = LevelObjectData::new("Shed", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(crate::actor::ActorData::new("Owner"));
+        shed.components = vec![component_volume("Near", 2.0, Some("Starter")), component_volume("Lost", 6.0, Some("NoSuchClass"))];
+        spawn_object(app.world_mut(), &shed);
+        let crate_ = spawn_object(app.world_mut(), &crate_at("Crate", Vec3::new(9.0, 1.5, 0.0)));
+        run(&mut app, 0.5);
+        assert_eq!(told(&mut app), ["Near began", "Shed began"]);
+        put(&mut app, crate_, Vec3::new(6.0, 1.5, 0.0));
+        run(&mut app, 0.2);
+        assert_eq!(told(&mut app), ["Shed Lost +Crate"], "its class failed, its volume still tells");
+        stop(&mut app);
     }
 
     /// Components added from code: of a kind or a component class, named apart, gone

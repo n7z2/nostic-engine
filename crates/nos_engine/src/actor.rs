@@ -58,8 +58,8 @@ pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
-pub use attach::{place_of_part, place_of_point, places_of_points, AttachRule, AttachRules, PointPlace};
-pub(crate) use attach::{parts_of_model, set_attached_place, AttachedInPlay};
+pub use attach::{attach_points_of, place_kept_attached, place_of_part, place_of_point, places_of_points, AttachRule, AttachRules, PointPlace};
+pub(crate) use attach::{attach_waiting, detach_from, level_place, parts_of_model, set_attached_place, set_level_attach, wait_to_attach, Attached};
 pub(crate) use looking::{cast, world_transform};
 pub use routines::{ConditionFunction, Routine, RoutineHandle};
 pub use timers::{TimerFunction, TimerHandle};
@@ -69,7 +69,7 @@ pub use group::LogLevel;
 use crate::{
     nav::MoveEnd,
     pause::{self, not_held, not_paused},
-    level::{apply_object, object_data, set_marker, LevelObject, LevelObjectData},
+    level::{apply_object, object_data, set_marker, LevelObjectData},
     render::{
         lighting::CastsNoShadow,
         screen_effect::{ScreenEffects, ScreenEffectsFromPlay},
@@ -211,9 +211,11 @@ pub trait Actor:
     /// Set to true for a class that goes on a component of an object (Properties'
     /// Components list, + Add, `ctx.components().add`), not on an object itself: so
     /// one object holds several classes. It runs on the component, which is
-    /// `ctx.me()`; `ctx.components().owner_of(ctx.me())` is its object. Unreal: a
-    /// class deriving from `UActorComponent` (a `USceneComponent`, as ours have a
-    /// place) rather than `AActor`; C++: deriving from `nos::Component`.
+    /// `ctx.me()`; `ctx.components().owner_of(ctx.me())` is its object. The
+    /// components of an object begin (`on_begin`) before the object's own class, as
+    /// Unreal's components' `BeginPlay` runs in their actor's, before its own.
+    /// Unreal: a class deriving from `UActorComponent` (a `USceneComponent`, as ours
+    /// have a place) rather than `AActor`; C++: deriving from `nos::Component`.
     const COMPONENT: bool = false;
 
     /// Says more about its fields for Details: a tooltip (where the `///`
@@ -397,6 +399,8 @@ pub struct ActorClass {
     end: fn(&mut World, Entity),
     /// Runs one of its events on an object of the class.
     call: fn(&mut World, Entity, Call),
+    /// Runs `on_begin` of one of its objects that hasn't begun.
+    begin: fn(&mut World, Entity),
 }
 
 impl std::ops::Deref for ActorClass {
@@ -462,6 +466,7 @@ impl ActorAppExt for App {
             }),
             component: T::COMPONENT,
             end: end_actor::<T>,
+            begin: |world, e| begin_actor(world, e, &rust_driver::<T>()),
             call: call_rust::<T>,
         };
         self.init_resource::<ActorRegistry>();
@@ -643,6 +648,11 @@ struct ActorCreated(Vec<ComponentId>);
 #[derive(Component)]
 struct Begun;
 
+/// Its class couldn't be made (there's none of that name, or it's a component's on an
+/// object): it never begins, and nothing waits for it to.
+#[derive(Component)]
+pub(crate) struct ClassFailed;
+
 /// Its class ticks while the game is paused too
 /// ([`Actor::TICKS_WHEN_PAUSED`]); there once it has begun.
 #[derive(Component)]
@@ -653,7 +663,7 @@ fn remember_level(
     world: &mut World,
     new: &mut QueryState<
         Entity,
-        (With<LevelObject>, Without<ChildOf>, Without<BeforePlay>, Without<SpawnedInPlay>),
+        (crate::level::InLevel, Without<BeforePlay>, Without<SpawnedInPlay>),
     >,
 ) {
     let new: Vec<Entity> = new.iter(world).collect();
@@ -747,6 +757,7 @@ fn create_actors(
         added.retain(|id| !before.contains(id));
         entity.insert(ActorCreated(added));
         if let Err(error) = result {
+            entity.insert(ClassFailed);
             error!("Actor {} on {e}: {error}", data.class);
         }
     }
@@ -932,15 +943,7 @@ fn run_actors<T: Actor>(world: &mut World, actors: &mut QueryState<(Entity, Has<
 /// timers and routines wait, and only a class that asked to gets `on_tick`.
 pub(crate) fn run_actor(world: &mut World, e: Entity, has_begun: bool, driver: &Driver) {
     if !has_begun {
-        let when_paused = (driver.ticks_when_paused)(world, e);
-        let Ok(mut entity) = world.get_entity_mut(e) else {
-            return;
-        };
-        entity.insert(Begun);
-        if when_paused {
-            entity.insert(TicksWhenPaused);
-        }
-        (driver.call)(world, e, Call::Begin);
+        begin_actor(world, e, driver);
     }
     let events: Vec<_> = world
         .resource::<ActorEvents>()
@@ -973,6 +976,38 @@ pub(crate) fn run_actor(world: &mut World, e: Entity, has_begun: bool, driver: &
         let dt = pause::frame_seconds(world);
         (driver.call)(world, e, Call::Tick(dt));
     }
+}
+
+/// `on_begin` of the actor on `e`, if it hasn't begun (another's may have begun it
+/// this frame): first those of its object's components whose classes were made, as
+/// Unreal's components' `BeginPlay` runs in their actor's, before its own.
+pub(crate) fn begin_actor(world: &mut World, e: Entity, driver: &Driver) {
+    if world.get::<Begun>(e).is_some() {
+        return;
+    }
+    if world.get::<crate::level::ObjectComponent>(e).is_none() {
+        for component in crate::level::components::component_entities(world, e) {
+            let made = world.get::<ActorCreated>(component).is_some() && world.get::<ClassFailed>(component).is_none();
+            let begun = world.get::<Begun>(component).is_some();
+            let class = world.get::<ActorData>(component).map(|data| data.class.clone()).filter(|_| made && !begun);
+            if let Some(begin) = class.and_then(|class| world.resource::<ActorRegistry>().0.get(&class).map(|c| c.begin)) {
+                begin(world, component);
+            }
+        }
+    }
+    let when_paused = (driver.ticks_when_paused)(world, e);
+    let Ok(mut entity) = world.get_entity_mut(e) else {
+        return;
+    };
+    // Destroyed by a component's `on_begin`.
+    if entity.contains::<Disabled>() {
+        return;
+    }
+    entity.insert(Begun);
+    if when_paused {
+        entity.insert(TicksWhenPaused);
+    }
+    (driver.call)(world, e, Call::Begin);
 }
 
 fn end_actor<T: Actor>(world: &mut World, entity: Entity) {

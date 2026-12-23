@@ -20,7 +20,7 @@ use nos_engine::{
         ActorRegistry,
     },
     bake::BakeCountdown,
-    level::{apply_object, object_data, EnvironmentData, LevelCommandSet},
+    level::{apply_object, despawn_object, object_data, EnvironmentData, InLevel, LevelCommandSet},
     prelude::*,
     world_rules::WorldRules,
 };
@@ -224,11 +224,11 @@ pub fn follow_hot_reload(
 
 /// Builds an object again from `data` where [`apply_object`] can't change it in
 /// place (another model file), keeping its undo steps and its place in the
-/// Outliner. Gives the new entity.
+/// Outliner, and what's attached to it. Gives the new entity.
 pub fn rebuild_object(world: &mut World, entity: Entity, data: &LevelObjectData) -> Entity {
     let id = world.get::<HistoryId>(entity).copied();
     let order = world.get::<ListOrder>(entity).copied();
-    world.entity_mut(entity).despawn();
+    despawn_object(world, entity, false);
     if let Some(mut state) = world.get_resource_mut::<EditorState>() {
         state.selected.remove(entity);
     }
@@ -392,7 +392,7 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
     let folders = world.get_resource::<LevelFolders>().cloned().unwrap_or_default();
     let picked = world.get_resource::<crate::colour_picker::PickedNow>().and_then(|p| p.0.clone());
     let mut query = world
-        .query_filtered::<(Entity, Option<&HistoryId>), (With<LevelObject>, Without<ChildOf>)>();
+        .query_filtered::<(Entity, Option<&HistoryId>), InLevel>();
     let found: Vec<_> = query.iter(world).map(|(e, id)| (e, id.copied())).collect();
     let mut objects = BTreeMap::new();
     for (entity, id) in found {
@@ -563,7 +563,7 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
         let existing = entities.get(id).copied();
         let Some(data) = change.target(request) else {
             if let Some(e) = existing {
-                world.entity_mut(e).despawn();
+                despawn_object(world, e, true);
                 world.resource_mut::<EditorState>().selected.remove(e);
             }
             continue;
@@ -573,7 +573,7 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
         }
         // Deleted (or has to be rebuilt): spawn it again under the same id.
         if let Some(e) = existing {
-            world.entity_mut(e).despawn();
+            despawn_object(world, e, false);
         }
         let e = spawn_object(world, data);
         world.entity_mut(e).insert(*id);

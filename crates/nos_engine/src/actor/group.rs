@@ -1205,7 +1205,10 @@ pub(super) fn prefab_objects(ctx: &mut ActorContext, path: &str, at: Transform) 
 /// fields of one naming another of them link to that one, not to an object of
 /// the same name elsewhere (another copy of the prefab).
 pub(super) fn spawn_all(ctx: &mut ActorContext, objects: &[LevelObjectData]) -> Vec<Entity> {
-    let made: Vec<Entity> = objects.iter().filter_map(|object| ctx.world().spawn(object)).collect();
+    let made: Vec<(Entity, &LevelObjectData)> = objects.iter().filter_map(|object| Some((ctx.world().spawn(object)?, object))).collect();
+    // As their fields, one attached to another of them goes on that one.
+    super::attach::attach_within(ctx.ecs, &made);
+    let made: Vec<Entity> = made.into_iter().map(|(e, _)| e).collect();
     super::object_ref::link_within(ctx.ecs, &made);
     made
 }

@@ -31,7 +31,7 @@ use bevy::{animation::{advance_animations, RepeatAnimation}, prelude::*};
 
 use super::{AnimatedModel, AnimationLibrary};
 use crate::{
-    actor::{ActorData, ActorEvents, AttachedInPlay},
+    actor::{ActorData, ActorEvents, Attached},
     import::{ClipEvent, ModelImports},
     shadows::Effect,
     EngineMode,
@@ -118,7 +118,7 @@ fn tell_events(
     players: Query<(&AnimationPlayer, Option<&AnimationTransitions>)>,
     classes: Query<(), With<ActorData>>,
     above: Query<&ChildOf>,
-    attached: Query<(), With<AttachedInPlay>>,
+    attached: Query<(), With<Attached>>,
 ) {
     let (Some(imports), Some(mut told), seconds) = (imports, told, time.delta_secs()) else { return };
     if seconds <= 0.0 {
@@ -164,7 +164,7 @@ fn tell_events(
 
 /// Who's told of the events in the clips of `object`'s model: itself, or the nearest it's a
 /// part of, with a class.
-fn listener(object: Entity, classes: &Query<(), With<ActorData>>, above: &Query<&ChildOf>, attached: &Query<(), With<AttachedInPlay>>) -> Option<Entity> {
+fn listener(object: Entity, classes: &Query<(), With<ActorData>>, above: &Query<&ChildOf>, attached: &Query<(), With<Attached>>) -> Option<Entity> {
     let mut at = object;
     while !classes.contains(at) {
         if attached.contains(at) {

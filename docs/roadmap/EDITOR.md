@@ -2160,3 +2160,10 @@ a game needs them:
       (a click chooses its object, then the list); a component class's own icon and
       category in + Add (all under Game Classes with one icon); + Add's own search
       box; a new C++ component class made from + Add (as Unreal's New C++ Component)
+- [ ] Attaching (item 40 part 3c): Scene's and the viewport's right-click Attach To (a
+      list of objects, then of points) and a Detach row; dropping a row on a bone or point
+      row of a model in Scene; Alt+drag in the viewport onto another object; what's
+      attached outlined with its object when that's selected only if it's selected
+      too (now its meshes are boxed with it); hiding an object in Scene hiding what's
+      attached to it (now each by itself, as game code's attaching); a Static object
+      attached to a Movable one warned about, as Unreal's

@@ -12,9 +12,9 @@ pub(crate) mod components;
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{answered_by, display_name, set_part_transform, EventCall, EventInfo, FieldKind, FieldList, StopSet},
+    actor::{answered_by, attach_points_of, display_name, place_kept_attached, set_part_transform, EventCall, EventInfo, FieldKind, FieldList, StopSet},
     anim::SkeletonBakeJob,
-    level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, TransformData},
+    level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, LevelAttach, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     look::{SwayProblem, TextureLayersProblem},
     prelude::*,
@@ -81,6 +81,11 @@ pub(crate) struct Files<'w> {
     /// Every object of the level, with its class ("" for none), for class
     /// fields that name an object.
     objects: Vec<(Candidate, String)>,
+    /// The objects the one shown can be attached to: not itself nor what's attached
+    /// to it, for Attach > Attached To.
+    attachable: Vec<Candidate>,
+    /// The points of the model of what it's attached to, for Attach > Attach Point.
+    attach_points: Vec<String>,
     /// The events each object of the level answers, by its name, for the
     /// dropdowns of event calls (only while the object shown has one).
     events: BTreeMap<String, Vec<EventInfo>>,
@@ -275,6 +280,9 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     files.scene = PickerScene { selected: alive.clone(), editing: main, picking, picked };
     files.cameras = level_objects(world, |kind| matches!(kind, ObjectKind::Camera(_)));
     files.objects = class_objects(world);
+    if let Some(main) = main {
+        (files.attachable, files.attach_points) = attach_choices(world, main);
+    }
     if main.is_some_and(|e| has_event_calls(world, e)) {
         files.events = object_events(world);
     }
@@ -399,6 +407,8 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
 /// undo steps and place in the Outliner kept) and stays selected. Not while
 /// playing: Stop puts back the object that was there, not one made anew.
 pub(crate) fn set_object(world: &mut World, entity: Entity, data: &LevelObjectData) {
+    let kept = kept_in_place(world, entity, data);
+    let data = kept.as_ref().unwrap_or(data);
     if is_playing(world) {
         // Moved with what moves it, physics say, after the rest of what changed.
         let to = Transform::from(&data.transform);
@@ -427,6 +437,20 @@ pub(crate) fn set_object(world: &mut World, entity: Entity, data: &LevelObjectDa
     }
     let new = rebuild_object(world, entity, data);
     world.resource_mut::<EditorState>().selected.add([new]);
+}
+
+/// `data` attaching `entity` to another object (or none) than it is: as it, but where
+/// the object is now, its transform from the new one (Unreal's `KeepWorldTransform`).
+/// Nothing where the attachment stays (Attach Point keeps the transform, as Unreal's
+/// Parent Socket), its transform changed too, or it can't be attached there.
+fn kept_in_place(world: &World, entity: Entity, data: &LevelObjectData) -> Option<LevelObjectData> {
+    let current = world.get_entity(entity).ok().and_then(object_data)?;
+    let to = |object: &LevelObjectData| object.attach.as_ref().map(|attach| attach.to.clone());
+    if to(&current) == to(data) || current.transform != data.transform {
+        return None;
+    }
+    let place = place_kept_attached(world, entity, data.attach.as_ref())?;
+    Some(LevelObjectData { transform: (&place).into(), ..data.clone() })
 }
 
 /// The object's name, or how many are selected. As Unreal's: a new name counts
@@ -957,6 +981,24 @@ fn level_objects(world: &mut World, fits: impl Fn(&ObjectKind) -> bool) -> Vec<C
     found
 }
 
+/// What `object` can be attached to (the level's objects but itself and what's attached
+/// to it), and the points of what it's attached to now.
+fn attach_choices(world: &mut World, object: Entity) -> (Vec<Candidate>, Vec<String>) {
+    let mut on_it = vec![object];
+    let mut next = 0;
+    while let Some(&at) = on_it.get(next) {
+        let children = world.get::<Children>(at).map(|c| c.to_vec()).unwrap_or_default();
+        on_it.extend(children.into_iter().filter(|c| world.get::<LevelObject>(*c).is_some()));
+        next += 1;
+    }
+    let mut all = level_objects(world, |_| true);
+    all.retain(|candidate| !on_it.contains(&candidate.entity));
+    let to = world.get::<LevelAttach>(object).map(|attach| attach.to.clone());
+    let parent = world.get::<ChildOf>(object).map(ChildOf::parent).filter(|p| world.get::<Name>(*p).map(Name::as_str) == to.as_deref());
+    let points = parent.map(|parent| attach_points_of(world, parent)).unwrap_or_default();
+    (all, points)
+}
+
 /// Whether volumetric fog can be seen anywhere in the level: an Effect Volume
 /// sets some, and the project's quality for it isn't Off.
 fn has_volumetric_fog(world: &mut World) -> bool {
@@ -1103,6 +1145,8 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.collision(object);
     panel.collision_volume(object);
     panel.rendering(object);
+    // Low, as Unreal's Sockets (Parent Socket): the object's own settings first.
+    panel.attach(object, commands);
     panel.tags(object, entity);
     panel.class(object, entity, classes, commands);
     panel.animation(object, world, entity, commands);
@@ -1172,6 +1216,49 @@ impl Panel<'_, '_> {
             }
         });
         in_proportion
+    }
+
+    /// What it's attached to in the level, so it moves with that (Unreal: attaching in
+    /// the Outliner, and Sockets > Parent Socket): chosen, it stays where it is and its
+    /// Transform is from there; its Attach Point keeps its Transform, from the point.
+    fn attach(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
+        // A character's movement moves it.
+        if matches!(object.kind, ObjectKind::Player) {
+            return;
+        }
+        self.section("Attach", "attached to parent socket point bone empty follow", |ui, files| {
+            grid(ui, "attach", |ui| {
+                let mut to = object.attach.as_ref().map(|attach| attach.to.clone());
+                let hint = "What it moves with: chosen, it stays where it is, its Transform from that one. Or drag it onto \
+                    that one in Scene";
+                field(ui, "Attached To", hint, &mut to, &None, |ui, v| {
+                    files.object_picker(ui, "attach_to", v, "Object", "None", &files.attachable, commands);
+                });
+                match (to, &mut object.attach) {
+                    (None, _) => object.attach = None,
+                    (Some(to), Some(attach)) if attach.to == to => {}
+                    (Some(to), _) => object.attach = Some(LevelAttach::to(to)),
+                }
+                let Some(attach) = &mut object.attach else { return };
+                if files.attach_points.is_empty() && attach.point.is_empty() {
+                    return;
+                }
+                let hint = "A bone, an empty or a point added in the Model tab of what it's attached to: it moves with that \
+                    one, its Transform from there";
+                field(ui, "Attach Point", hint, &mut attach.point, &String::new(), |ui, point| {
+                    let shown = if point.is_empty() { "None" } else { point.as_str() };
+                    egui::ComboBox::from_id_salt("attach_point").selected_text(shown).show_ui(ui, |ui| {
+                        ui.selectable_value(point, String::new(), "None");
+                        for name in &files.attach_points {
+                            ui.selectable_value(point, name.clone(), name);
+                        }
+                    });
+                });
+            });
+            if object.attach.is_some() && object.physics.is_some() && details_view::shows_extras(ui) {
+                note(ui, "It simulates physics: it's let go of where it is as play starts.");
+            }
+        });
     }
 
     fn shape(&mut self, object: &mut LevelObjectData) {
@@ -2581,6 +2668,10 @@ pub(crate) fn copy_changes_to(to: &mut LevelObjectData, before: &LevelObjectData
     }
     copy_kind_changes(&mut to.kind, &before.kind, &after.kind);
     copy_changes!(to, before, after, flicker hidden_in_game);
+    // Not onto itself.
+    if before.attach != after.attach && after.attach.as_ref().is_none_or(|attach| attach.to != to.name) {
+        to.attach.clone_from(&after.attach);
+    }
     if has_surface(&to.kind) {
         let (own, was, now) = (&mut to.collision, &before.collision, &after.collision);
         copy_changes!(own, was, now, filter custom overlap_events hit_events);
@@ -5579,6 +5670,32 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<NosEnvironment>().wind.strength, 1.5);
         assert_eq!(app.world().get::<Transform>(shade).unwrap().translation.x, 3.0);
+    }
+
+    /// Attached To changed in Properties: the object stays where it is, its transform
+    /// from what it's on now (Unreal's `KeepWorldTransform`); let go of, from the level.
+    #[test]
+    fn attached_in_properties_it_stays_where_it_is() {
+        let mut app = nos_engine::testing::test_app_with(60.0, build);
+        app.init_resource::<EditorState>().init_resource::<CurrentLevel>();
+        let world = app.world_mut();
+        let table = spawn_object(world, &LevelObjectData::new("Table", Transform::from_xyz(2.0, 0.0, 0.0), ObjectKind::Empty));
+        let lamp = spawn_object(world, &LevelObjectData::new("Lamp", Transform::from_xyz(2.5, 1.0, 0.0), ObjectKind::Empty));
+        app.update();
+        let data = |app: &App, e| object_data(app.world().entity(e)).unwrap();
+        let on_table = LevelObjectData { attach: Some(LevelAttach::to("Table")), ..data(&app, lamp) };
+        set_object(app.world_mut(), lamp, &on_table);
+        app.update();
+        let lamp = app.world().resource::<EditorState>().selected.main().unwrap_or(lamp);
+        assert_eq!(app.world().get::<ChildOf>(lamp).map(ChildOf::parent), Some(table));
+        assert_eq!(data(&app, lamp).transform.translation, [0.5, 1.0, 0.0], "from the table");
+        // Its transform changed too: as given.
+        let moved = LevelObjectData { attach: None, transform: (&Transform::from_xyz(0.0, 3.0, 0.0)).into(), ..data(&app, lamp) };
+        set_object(app.world_mut(), lamp, &moved);
+        app.update();
+        let lamp = app.world().resource::<EditorState>().selected.main().unwrap_or(lamp);
+        assert_eq!(data(&app, lamp).transform.translation, [0.0, 3.0, 0.0]);
+        assert!(app.world().get::<ChildOf>(lamp).is_none());
     }
 
     #[test]

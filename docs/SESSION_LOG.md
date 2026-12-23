@@ -5,6 +5,80 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 173, attaching objects in the level (item 40 part 3c of 4, now of five parts with 3d)
+
+**Done**
+- Part 3c split (OBJECTS.md "Roadmap item 40 in parts", its ROADMAP line): 3c attaching objects as below; **3d** a
+  component on a component (and at a model component's point), game code attaching components, and a physics
+  object's model components with their own Solid As in its body
+- Engine: **objects attached in the level** (`LevelObjectData::attach: Option<LevelAttach { to, point }>`, Unreal's
+  root `AttachParent` / `AttachSocketName`): to another object by name, at a point of its model (bone, empty, Model
+  tab point) or the object itself; its `transform` then relative; written only when attached (older levels and
+  prefabs load unchanged); attached as the level spawns, to one spawned or renamed later, again when what it's on is
+  rebuilt; loops and characters refused, a missing name waited for (said once); moves with what it's on while
+  editing and playing; what simulates physics let go of where it is as play starts; game code's `attach_parent` /
+  `attached_to` / `detach` / `attach_to` see it, Stop attaches it again (nothing new in the C API: 65); renames
+  followed; deleting what it's on lets it go where it is (`level::despawn_object`); in a prefab, one on another of
+  its objects goes with it (`world.spawn_prefab` attaching it to that copy)
+- From 3b's review: an object's components **begin before its own class** (`Actor::COMPONENT`, `nos::Component`
+  say so), and a component whose class failed (`ClassFailed`) still tells its object's `on_component_overlap_*`
+- Editor: Properties > **Attach** (low, as Unreal's Sockets): **Attached To** (object picker: the level's objects but
+  itself and what's on it; chosen, it stays where it is) and **Attach Point** (dropdown of what it's on's points,
+  keeping the transform, as Unreal's Parent Socket); not for the Player; **Scene** lists an attached object under what
+  it's on (in its folder, opened as it's selected, shown while searching); a row dropped on an object's row attaches
+  it where it is, on a folder or below lets go; deleting / duplicating / saving as prefab / placing a prefab keep or
+  let go as above; Later line in EDITOR.md for the extras (right-click Attach To, Alt+drag in the viewport, hiding
+  with the parent, a Static on Movable warning)
+- The Apartment: the neon sign's four lights attached to the Neon Sign, where they were (same world places, tested)
+- Tests: engine (moving with what they're on, loops and characters, at a point, game code letting go until Stop,
+  deleting what they're on, older data, components beginning first and a failed one still telling, prefabs), editor
+  (Scene drop onto a row, listing under, folders, delete and duplicate, Properties keeping it in place, the paths test
+  knowing `to` / `point`), the Apartment (the neon lights attached; C++ `AttachReader` seeing and letting go)
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`); `cargo.exe test
+  --workspace --lib --bins --tests --no-fail-fast` on the final code: 1434 passed, 0 failed, 1 ignored (nos_engine lib
+  670 passed, 1 ignored; cpp_parity 3, C API 65; editor lib 498; Apartment classes 128, game_library 11,
+  editor_speed 2). Before: the first full run failed the new C++ `AttachReader` (it compared a location from the shelf
+  with one in the level: fixed) and both editor_speed tests (Windows awake, no Kernel-Power 506/507 since the day
+  before): Tube length pushed off the panel by Attach (moved below Rendering), and one 285 ms frame (73) in the
+  static shape test; that file alone 3 times after: ok, ok, ok (2 passed each); then the full run again
+
+**Checked by eye** (`target/s128/i40p3c`, on a copy of the project; `0_before.png` on one with the committed level)
+- `1_neon_light_attached.png`: Neon Sign Light V selected: Scene lists the four lights under Neon Sign (before Part
+  262), Transform -0.42 / 0.04 / 0.19 m, rotation 0 / 0 / -90 (from the sign), Attach > Attached To Neon Sign, Attach
+  Point None; the viewport the same as `0_before.png` (the lights' shapes where they were; "Lighting needs baking" is
+  in both)
+- `2_attach_point_list.png` (`2_crop.png`): Attach Point's dropdown: None, neon_vhs (the sign model's node)
+- `3_attached_to_picker.png` (`3_crop.png`): Neon Sign's Attached To picker: 117 objects (122 less itself and its
+  four lights), with Copy / Paste / Clear and a search
+- `4_tv_light_dragged_onto_stand.png`: TV Light's row dragged onto TV Stand's: TV Stand outlined as where it goes;
+  `5_tv_light_on_stand.png` after: TV Light gone from the folder, "1 to save"; `6_tv_stand_opened.png`
+  (`6_crop.png`): TV Stand opened: TV Light under it, before its parts
+- Pictures 1 to 6 were taken with Attach right below Transform; it was moved below Rendering afterwards (it pushed
+  editor_speed's Tube length row off the panel): `7_attach_below_rendering.png` (`7_crop.png`) shows it there, found
+  by Properties' search "attach" (its place among the sections not pictured: the panel would need scrolling)
+
+**Unverified**
+- By hand: dragging rows with the mouse (the `--drag` run and tests do it), the gizmo moving an attached object or
+  what it's on in the viewport (tests move them by data), a skinned model's bone moving what's attached in the
+  editor (tested with a point's pose, not a playing animation), the neon sign in the game (its lights' world places are
+  tested equal; no game picture)
+- Static lights attached to a Movable object bake where they are and don't follow (as Unreal's, which warns: Later)
+
+**Decided myself**
+- Bevy's `ChildOf` for attached level objects (the editor's gizmo, picking and Scene already follow it), the level
+  saving them by `InLevel` (roots and attached ones); kept where they are when attached or let go (Unreal's Outliner
+  `KeepWorldTransform`), Attach Point keeping the relative transform (Unreal's Parent Socket)
+- Attach sits low in Properties (after Rendering), as Unreal's Sockets category, not under Transform
+- Physics objects let go of as play starts, as Unreal's simulated components; component-on-component and game code
+  attaching components left for 3d with a C API raise
+
+**Next**
+- Item 40 part 3d: a component on a component, game code attaching components, a physics object's model components
+  with their own Solid As
+
+---
+
 ## 2026-12-23: Session 172, component classes, components from code, the gizmo on a component (item 40 part 3b of 4)
 
 **Done**
