@@ -5,6 +5,71 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 175, the Apartment built with components, ready-made example classes (item 40 part 4 of 4; item 40 done)
+
+**Done**
+- The Apartment's C++, ready-made **component classes** (`nos::Component`) a game copies, each on its own component
+  (and what's on it) or, with **Moves Object**, its whole object (Unreal's movement components move the root):
+  `Spin` (gains `moves_object`; Unreal `URotatingMovementComponent`), **`FloatUpDown`** (bobs `height` up and down
+  every `seconds`, from where it's placed), **`MoveBetweenPoints`** (through Empties of the level at `speed`, `wait`
+  at each, round again from the last, `ping_pong`, `loop` off to stop at the end, `start_moving` and the events
+  `start` / `stop`; Unreal `UInterpToMovementComponent`), **`OpenClose`** (turns `angle` round its own up and slides
+  `slide_x/y/z` over `seconds`, eased, on `open` / `close` / `toggle`, `start_open`, open and close sounds; a door's
+  hinge is the component, its model on it; Unreal a Timeline in a door Blueprint). FloatUpDown and MoveBetweenPoints move
+  by how far they went each frame, so a FloatUpDown and a Spin on one object both work. `Float` became
+  `FloatUpDown`: a `Float.h` in `src/` hides the compiler's `float.h` on Windows
+- The Apartment: the TV's static is a **component of the TV Stand** ("TV Static", where the object was, as the
+  fridge's Hum), and of the Haunted TV prefab's TV; the **sofa solid as four `UCX_` boxes** (seat, back, arms) made
+  by `make_furniture.py`'s new `collision_box` and exported with Blender 5.3 (`-- --only sofa`): its drawn
+  triangles, normals, UVs and textures the same as before (compared: only their order differs)
+- Looked at and left as they are: the moving examples aren't placed, as nothing in the Apartment moves that way (its
+  doors are its `Door` class with locks, keys and a sweep; the stool slides by its zone's Move; the light round the
+  window by NightPassing), and a new moving thing would change how it plays; the TV Light (it flickers, which a
+  component can't), the Standby, neon strip and ceiling tube lights (Baked on Movable objects, or named by the lights-out
+  zone, which can't name a component), the zones (EventZone is an object's class); the Neon Sign untouched
+- Nothing new in the engine (C API stays 66). Later lines in OBJECTS.md: an Event Call naming a component (now a zone
+  can't tell an `OpenClose`; code can, with `events.send`), and vector fields for classes (Unreal `FVector`)
+- Tests: the Apartment (each class: Spin turning its object; FloatUpDown with a Spin on one object; MoveBetweenPoints
+  round its points with waits, ping-pong once, a component of a turned object going to the points' world places,
+  started and stopped by events; OpenClose opening, toggled, eased, start open; Stop putting all back; the TV's
+  component and the prefab's; the sofa standing heights on its `UCX_` boxes, none drawn); C++ `EventSender` for tests
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`, no warnings);
+  `cargo.exe test --workspace --lib --bins --tests --no-fail-fast` on the final code: 1453 passed, 0 failed, 1 ignored
+  (nos_engine lib 677 passed, 1 ignored; cpp_parity 3, C API 66; editor lib 502; Apartment classes 136, game_library
+  11, editor_speed 2 in 29.9 s). Before: the first new tests' timings were too tight (fixed, and MoveBetweenPoints now
+  goes on past a point in the same frame); a `Float.h` hid `float.h` (renamed); the C++ build warned of a parameter
+  hiding a member in OpenClose (renamed); editor_speed failed twice with single frames of 447 to 895 ms, both runs
+  while Windows was in standby (Kernel-Power 506 at 10:40:57 and 11:05:59, 507 at 10:45:25 and 11:24:42); a full run
+  between them, awake, passed whole (before the last rename), and so did the final one after 11:24:42
+
+**Checked by eye** (`target/s128/i40p4`, on copies of the project with the committed `project.ron`; `before` with the
+committed level, prefab and sofa)
+- `game_start_before.png` / `game_start_after.png`: the game from where play starts, the sofa in view: the same (a mean
+  difference of 0.15 of 255, at most 28 in a 53 x 34 px box: the CCTV monitor's live picture)
+- `editor_before.png` / `editor_after.png`: the editor with TV Stand selected: the viewport the same (but the rain);
+  Properties > Components lists TV Stand (root) Model and TV Static Sound; Scene 121 objects (122 before), Sounds 10
+- `collision_sofa.png`: tried the Collision view mode on the sofa (selected, F, the ceilings hidden in that copy): the
+  view from above stayed filled with blue (something solid above it), so the boxes aren't seen: not checked by eye
+  (the test checks them)
+
+**Unverified**
+- The examples seen moving in the editor or game (none is placed; their tests check places and turns); their sounds
+  (OpenClose's open and close sounds aren't set in the tests); the TV's static heard (its place is tested equal)
+- The sofa's `UCX_` boxes in the Collision view mode (above); the test's spot between the cushions wasn't tried on the
+  old sofa
+
+**Decided myself**
+- Moves Object on every example (default off, as Spin was); MoveBetweenPoints' points are Empties placed in the level
+  (as EventZone's Move To), a component's taken into its object's place; OpenClose's slide as three numbers (no vector
+  fields yet); events sent to the component, as a level's Event Calls can't name one
+- Which of the Apartment to change: only the TV's static and the sofa's collision (above, why the rest stays)
+
+**Next**
+- Item 41: animation and navigation
+
+---
+
 ## 2026-12-23: Session 174, a component on a component (item 40 part 3d of 5; part 3 done)
 
 **Done**

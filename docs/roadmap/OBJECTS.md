@@ -111,8 +111,10 @@ this step brings components.
       component classes with their settings, added and removed from code)
 - [x] Several classes on one object (Unreal's Actor Components with logic) (item 40
       part 3b: a class on each component)
-- [ ] Ready-made classes in the game's Custom Scripts: spin, float up and down,
+- [x] Ready-made classes in the game's Custom Scripts: spin, float up and down,
       move between points, open and close (game code, rule 13, offered as examples)
+      (item 40 part 4: the Apartment's `Spin`, `FloatUpDown`, `MoveBetweenPoints`,
+      `OpenClose`, component classes in its C++)
 - [x] Attach to another object, or to a bone or socket, in Details and by dragging in
       the Outliner (item 40 part 3c: Properties > Attach, dragging in Scene; part 3d: a
       component on a component, dragged in Properties' Components list)
@@ -204,9 +206,22 @@ comes with part 3's components made by C++.
         exact saves at a point; `components.remove` putting what's on the removed one on
         what it was on, as the editor does; the Apartment's neon sign and its lights as before
         3c, unattached, as how they're lit is a question parked for the user)
-- [ ] **Part 4: the Apartment built with them,** and ready-made example classes in its
+- [x] **Part 4: the Apartment built with them,** and ready-made example classes in its
       C++ (spin, float up and down, move between points, open and close; rule 13; `Spin`,
       a component's class, came with part 3b, not yet placed; put it on Movable objects)
+      (done 2026-12-23, Session 175: `FloatUpDown`, `MoveBetweenPoints` and `OpenClose`
+      beside `Spin`, each with Moves Object (Unreal's movement components move the root);
+      the TV's static a component of the TV Stand, and of the Haunted TV prefab's TV; the
+      sofa solid as four `UCX_` boxes made in `make_furniture.py`; the moving examples not
+      placed, as nothing in the Apartment moves that way and placing one would change how
+      it plays; nothing new in the engine, C API stays 66)
+- [ ] Later (from item 40 part 4): an Event Call in Properties naming a component of an
+      object, so a zone or keypad tells a component's class (an `OpenClose`) without code
+      (Unreal: a Level Blueprint calling a component's function); now only code can, with
+      `events.send` to the component
+- [ ] Later (from item 40 part 4): class fields of a vector (Unreal's `FVector`
+      UPROPERTY, with its X / Y / Z boxes), so `OpenClose`'s slide is one setting, not
+      three
 - [ ] Later (from item 40 part 3b's review): game code moving an object or a component
       on a Static object warns, as Unreal's "Mobility of X is Static" (now nothing stops
       it, and its baked light stays where it was baked)

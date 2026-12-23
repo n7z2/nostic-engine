@@ -41,8 +41,9 @@ fn the_apartment_is_a_library_of_its_own() {
     let game = load_cpp_game_library(&cpp_game_file("Apartment")).unwrap();
     assert!(game.file.ends_with("Binaries/Apartment.dll"), "{}", game.file.display());
     let expected = [
-        "Camcorder", "CctvOverlay", "Clock", "Door", "EventZone", "Flashlight", "Hands", "Inventory", "Keypad", "NightPassing",
-        "Notice", "Pickup", "PlayerCharacter", "RoomSwitch", "SaveSlot", "ScreenOptions", "Spin", "Stalker",
+        "Camcorder", "CctvOverlay", "Clock", "Door", "EventZone", "Flashlight", "FloatUpDown", "Hands", "Inventory", "Keypad",
+        "MoveBetweenPoints", "NightPassing", "Notice", "OpenClose", "Pickup", "PlayerCharacter", "RoomSwitch", "SaveSlot",
+        "ScreenOptions", "Spin", "Stalker",
     ];
     assert_eq!(game.classes, expected);
     assert_eq!(game.data_kinds, ["Item"], "its kinds of data, not classes");

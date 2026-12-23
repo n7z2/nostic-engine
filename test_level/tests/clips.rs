@@ -10,6 +10,7 @@ const CLOCK_SOUNDS: [(&str, &str); 2] = [("tick_sound", "\"Sounds/Clock/tick.wav
 const TAPE: &str = "Meshes/Living Room/Living Room Props/vhs_tape.glb";
 const FRIDGE: &str = "Meshes/Kitchen/Kitchen Furniture/fridge.glb";
 const STOOL: &str = "Meshes/Kitchen/Kitchen Furniture/stool.glb";
+const SOFA: &str = "Meshes/Living Room/Living Room Furniture/sofa.glb";
 
 /// An app that reads models, as `import`'s own tests make one.
 fn model_app() -> App {
@@ -139,4 +140,33 @@ fn the_fridge_is_solid_as_a_box_and_the_stools_as_hulls() {
     };
     assert_eq!(on(0.0, 0.0), Ok(1.79), "on the fridge's body, as high as it is");
     assert_eq!(on(0.0, 0.37), Ok(1.65), "on the box round the handles, between them");
+}
+
+/// The sofa is solid as the four `UCX_` boxes made with it in Blender (make_furniture.py:
+/// its seat, back and arms), not as its triangles, and they're never drawn: on the seat
+/// between its two cushions, where its bevelled triangles dip, is the seat box's top.
+#[test]
+fn the_sofa_is_solid_as_its_collision_parts_from_blender() {
+    use nos_engine::character::place_to_stand;
+    let mut app = model_app();
+    let sofa = LevelObjectData::new("Sofa", Transform::default(), ObjectKind::Model { path: SOFA.into(), animated: false, autoplay: None });
+    for object in [floor(), sofa, LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, 5.0), ObjectKind::Player)] {
+        spawn_object(app.world_mut(), &object);
+    }
+    let drawn = until(&mut app, "the sofa was never read", |app| {
+        let mut parts = app.world_mut().query_filtered::<&Name, With<Mesh3d>>();
+        let names: Vec<String> = parts.iter(app.world()).map(|name| name.to_string()).collect();
+        names.iter().any(|name| name.starts_with("sofa")).then_some(names)
+    });
+    assert!(drawn.iter().all(|name| !name.to_lowercase().starts_with("ucx_")), "its collision parts aren't drawn: {drawn:?}");
+    run(&mut app, 0.1);
+    let world = app.world_mut();
+    let player = world.query_filtered::<Entity, With<Character>>().single(world).unwrap();
+    let mut on = |x: f32, z: f32| {
+        let down = Ray3d::new(Vec3::new(x, 5.0, z), Dir3::NEG_Y);
+        place_to_stand(world, player, down).map(|place| (place.y * 100.0).round() / 100.0)
+    };
+    assert_eq!(on(0.0, 0.1), Ok(0.48), "on the seat's box, between the cushions");
+    assert_eq!(on(0.5, -0.3), Ok(0.88), "on the back's box");
+    assert_eq!(on(1.0, 0.0), Ok(0.64), "on an arm's box");
 }

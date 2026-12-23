@@ -177,14 +177,39 @@ def cylinder(radius, height, at, mat, top=None, sides=10):
     finish(obj, mat, 0.0)
 
 
+# Marks the boxes `collision_box` makes, kept apart from what's drawn.
+COLLISION = "collision"
+
+
+def collision_box(size, at):
+    """A box the piece is solid as instead of its own triangles, never drawn: named
+    `UCX_<piece>_01`, `_02`... as it's exported, Unreal's names for collision made in
+    Blender (`UBX_` would do for a box too). Each must be convex; they may overlap.
+    `at` is the middle of the bottom."""
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    obj = bpy.context.object
+    for v in obj.data.vertices:
+        v.co = [v.co[i] * size[i] + at[i] + (size[2] / 2 if i == 2 else 0) for i in range(3)]
+    obj[COLLISION] = True
+
+
 def export(name, build):
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete()
     build()
-    bpy.ops.object.select_all(action="SELECT")
+    # What's drawn is joined into one object; collision boxes stay objects of their own.
+    parts = [o for o in bpy.context.scene.objects if o.get(COLLISION)]
+    drawn = [o for o in bpy.context.scene.objects if not o.get(COLLISION)]
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in drawn:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = drawn[0]
     bpy.ops.object.join()
     obj = bpy.context.object
     obj.name = obj.data.name = name
+    for i, part in enumerate(parts, 1):
+        part.name = part.data.name = f"UCX_{name}_{i:02}"
+    bpy.ops.object.select_all(action="SELECT")
     bpy.ops.export_scene.gltf(
         filepath=file(f"{name}.gltf" if TEST else f"{name}.glb"),
         # Separate for the test: its large textures are shared between models.
@@ -221,6 +246,12 @@ def sofa():
         box((0.2, 0.9, 0.58), (x, 0, 0.06), sofa_cloth, 0.05)
         for y in (-0.36, 0.36):
             box((0.06, 0.06, 0.06), (x, y, 0), sofa_feet, 0.005)
+    # Solid as four boxes, not its bevelled triangles: the seat, the back and the arms,
+    # down to the floor, so nothing catches between the cushions or under it.
+    collision_box((1.8, 0.85, 0.48), (0, 0, 0))
+    collision_box((1.8, 0.255, 0.88), (0, 0.2975, 0))
+    for x in (-1.0, 1.0):
+        collision_box((0.2, 0.9, 0.64), (x, 0, 0))
 
 
 def coffee_table():

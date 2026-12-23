@@ -325,6 +325,27 @@ fn the_fridge_hums_from_its_own_component() {
     assert!(heard_at.distance(Vec3::new(-4.55, 0.9, -4.4)) < 1e-4, "{heard_at}");
 }
 
+/// The TV hisses from itself: its static is a component of the TV Stand (it was an
+/// object of its own in front of it), where that object was; the Haunted TV prefab's
+/// the same.
+#[test]
+fn the_tv_hisses_from_its_own_component() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    assert!(level.objects.iter().all(|o| o.name != "Sound: TV Static"), "no longer an object of its own");
+    let stand = level.objects.iter().find(|o| o.name == "TV Stand").expect("the living room's TV");
+    let [hiss] = stand.components.as_slice() else { panic!("{:?}", stand.components) };
+    assert_eq!(hiss.name, "TV Static");
+    let ObjectKind::Sound(source) = &hiss.kind else { panic!("{:?}", hiss.kind) };
+    assert!(source.looping && source.auto_play && source.sound.ends_with("tv_static.wav"));
+    let at = Transform::from(&stand.transform) * Transform::from(&hiss.transform);
+    assert!(at.translation.distance(Vec3::new(-4.5, 0.9, 1.6)) < 1e-4, "where it was: {}", at.translation);
+
+    let prefab = nos_engine::prefab::Prefab::load(&asset_root().join("Meshes/Living Room/Living Room Furniture/Haunted TV.prefab.ron")).unwrap();
+    let names: Vec<&str> = prefab.objects.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["TV", "TV Glow"]);
+    assert_eq!(prefab.objects[0].components, stand.components, "the same static on the prefab's TV");
+}
+
 #[test]
 fn nothing_movable_is_in_an_apartment_doors_swing() {
     // Doors swing through movable objects that don't simulate physics (their
@@ -1263,6 +1284,8 @@ extern "C" {
     fn collision_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ComponentProbe.cpp.
     fn component_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/EventSender.cpp.
+    fn event_sender_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -1481,6 +1504,189 @@ fn spin_turns_its_component_and_not_its_object() {
     assert_eq!(app.world().get::<Transform>(fan).unwrap().rotation, Quat::IDENTITY, "its object stays");
     stop(&mut app);
     assert_eq!(app.world().get::<Transform>(blades).unwrap().rotation, Quat::IDENTITY, "as placed after Stop");
+}
+
+/// An object with one of the Apartment's moving component classes on a component of its
+/// own called `name`, at `at`, and the component's entity.
+fn with_mover(app: &mut App, object: &str, at: Vec3, name: &str, class: &str, fields: &[(&str, &str)]) -> (Entity, Entity) {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut data = LevelObjectData::new(object, Transform::from_translation(at), ObjectKind::Empty);
+    let mut component = ObjectComponentData::of_class(class, name);
+    component.actor = Some(actor(class, fields));
+    data.components = vec![component];
+    let object = spawn_object(app.world_mut(), &data);
+    (object, component_entities(app.world(), object)[0])
+}
+
+/// Spin with Moves Object turns its whole object, round the object's own up.
+#[test]
+fn spin_can_turn_its_whole_object() {
+    let mut app = game_app(GamePlugin);
+    let (wheel, spoke) = with_mover(&mut app, "Wheel", Vec3::new(1.0, 2.0, 0.0), "Spoke", "Spin", &[("speed", "180.0"), ("moves_object", "true")]);
+    run(&mut app, 0.5);
+    let turned = app.world().get::<Transform>(wheel).unwrap();
+    let angle = turned.rotation.angle_between(Quat::IDENTITY).to_degrees();
+    assert!((60.0..100.0).contains(&angle), "about 90 degrees in half a second: {angle}");
+    assert_eq!(turned.translation, Vec3::new(1.0, 2.0, 0.0), "where it was");
+    assert_eq!(app.world().get::<Transform>(spoke).unwrap().rotation, Quat::IDENTITY, "the component as on its object");
+    stop(&mut app);
+    assert_eq!(app.world().get::<Transform>(wheel).unwrap().rotation, Quat::IDENTITY, "as placed after Stop");
+}
+
+/// The Apartment's FloatUpDown bobs its component up and down by its height, starting where
+/// it's placed; with Moves Object, its object; beside a Spin on the same object, both
+/// move it (it turns as it bobs).
+#[test]
+fn float_up_down_bobs_up_and_down() {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut app = game_app(GamePlugin);
+    let (buoy, bob) = with_mover(&mut app, "Buoy", Vec3::new(0.0, 1.0, 0.0), "Bob", "FloatUpDown", &[("height", "0.5"), ("seconds", "2.0")]);
+    let mut ghost = LevelObjectData::new("Ghost", Transform::from_xyz(3.0, 1.0, 0.0), ObjectKind::Empty);
+    let mut hover = ObjectComponentData::of_class("FloatUpDown", "Hover");
+    hover.actor = Some(actor("FloatUpDown", &[("height", "0.5"), ("seconds", "2.0"), ("moves_object", "true")]));
+    let mut turn = ObjectComponentData::of_class("Spin", "Turn");
+    turn.actor = Some(actor("Spin", &[("speed", "90.0"), ("moves_object", "true")]));
+    ghost.components = vec![hover, turn];
+    let ghost = spawn_object(app.world_mut(), &ghost);
+    let hover = component_entities(app.world(), ghost)[0];
+    app.update();
+    let (mut highest, mut lowest) = (f32::MIN, f32::MAX);
+    for _ in 0..150 {
+        app.update();
+        let y = app.world().get::<Transform>(bob).unwrap().translation.y;
+        (highest, lowest) = (highest.max(y), lowest.min(y));
+        let ghost_at = app.world().get::<Transform>(ghost).unwrap().translation;
+        assert!((ghost_at.y - 1.0 - y).abs() < 1e-4, "the ghost bobs as the bob does, from 1 m up: {ghost_at}, {y}");
+    }
+    assert!((highest - 0.5).abs() < 0.01 && (lowest + 0.5).abs() < 0.01, "0.5 m above and below: {highest}, {lowest}");
+    assert_eq!(app.world().get::<Transform>(buoy).unwrap().translation, Vec3::new(0.0, 1.0, 0.0), "its object stays");
+    let ghost_at = app.world().get::<Transform>(ghost).unwrap();
+    assert!(ghost_at.rotation.angle_between(Quat::IDENTITY) > 1.0, "and the Spin turns it too: {ghost_at:?}");
+    assert_eq!(ghost_at.translation.xz(), Vec2::new(3.0, 0.0), "up and down only");
+    assert_eq!(app.world().get::<Transform>(hover).unwrap().translation, Vec3::ZERO);
+    stop(&mut app);
+    assert_eq!(app.world().get::<Transform>(bob).unwrap().translation, Vec3::ZERO, "as placed after Stop");
+    assert_eq!(*app.world().get::<Transform>(ghost).unwrap(), Transform::from_xyz(3.0, 1.0, 0.0));
+}
+
+/// Two Empties for MoveBetweenPoints to go to: "A" at (2, 1, 0) and "B" at (2, 1, 2).
+fn points() -> [LevelObjectData; 2] {
+    [
+        LevelObjectData::new("A", Transform::from_xyz(2.0, 1.0, 0.0), ObjectKind::Empty),
+        LevelObjectData::new("B", Transform::from_xyz(2.0, 1.0, 2.0), ObjectKind::Empty),
+    ]
+}
+
+/// The Apartment's MoveBetweenPoints takes its object from where it was through its
+/// points at its speed, waits at each, and from the last straight back to the start
+/// and round again; Stop puts it back.
+#[test]
+fn move_between_points_goes_round_its_points() {
+    let mut app = game_app(GamePlugin);
+    for point in points() {
+        spawn_object(app.world_mut(), &point);
+    }
+    let fields = [("points", r#"["A", "B"]"#), ("speed", "2.0"), ("wait", "0.5"), ("moves_object", "true")];
+    let (lift, _) = with_mover(&mut app, "Lift", Vec3::new(0.0, 1.0, 0.0), "Mover", "MoveBetweenPoints", &fields);
+    let at = |app: &mut App| app.world().get::<Transform>(lift).unwrap().translation;
+    run(&mut app, 0.5);
+    assert!(at(&mut app).abs_diff_eq(Vec3::new(1.0, 1.0, 0.0), 0.1), "halfway to A: {}", at(&mut app));
+    run(&mut app, 0.9);
+    assert!(at(&mut app).abs_diff_eq(Vec3::new(2.0, 1.0, 0.0), 1e-4), "waiting at A: {}", at(&mut app));
+    // Waits until 1.5 s, then on to B.
+    run(&mut app, 0.6);
+    assert!(at(&mut app).abs_diff_eq(Vec3::new(2.0, 1.0, 1.0), 0.1), "halfway to B, after waiting: {}", at(&mut app));
+    // From B (at 2.5 s, waits until 3 s) straight back to the start, 2.83 m: there at 4.4 s.
+    run(&mut app, 2.6);
+    assert!(at(&mut app).abs_diff_eq(Vec3::new(0.0, 1.0, 0.0), 1e-4), "back where it started: {}", at(&mut app));
+    run(&mut app, 0.8);
+    assert!(at(&mut app).x > 0.5 && at(&mut app).z.abs() < 1e-4, "round again, to A: {}", at(&mut app));
+    stop(&mut app);
+    assert_eq!(at(&mut app), Vec3::new(0.0, 1.0, 0.0), "as placed after Stop");
+}
+
+/// MoveBetweenPoints with Ping Pong comes back the way it came, and with Loop off stops
+/// where it started; a component of an object turned and moved goes to the points'
+/// places in the world, its object staying; with Start Moving off it waits for "start",
+/// and "stop" stops it where it is (told by a C++ class, as a game would).
+#[test]
+fn move_between_points_ping_pongs_and_waits_for_start() {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(event_sender_test_classes);
+    for point in points() {
+        spawn_object(app.world_mut(), &point);
+    }
+    let fields = [("points", r#"["A", "B"]"#), ("speed", "2.0"), ("ping_pong", "true"), ("loop", "false"), ("moves_object", "true")];
+    let (shuttle, _) = with_mover(&mut app, "Shuttle", Vec3::new(0.0, 1.0, 0.0), "Mover", "MoveBetweenPoints", &fields);
+    // Turned and 2 m up; its Car 1 m below it, in the world where the shuttle starts.
+    let place = Transform::from_xyz(0.0, 2.0, 0.0).with_rotation(Quat::from_rotation_y(1.0));
+    let sender = [("component", r#""Car""#), ("names", r#"["start", "stop", "start"]"#), ("every", "0.5")];
+    let mut turned = LevelObjectData::new("Turned", place, ObjectKind::Empty).with_actor(actor("EventSender", &sender));
+    let mut car = ObjectComponentData::of_class("MoveBetweenPoints", "Car");
+    car.transform = (&Transform::from_xyz(0.0, -1.0, 0.0)).into();
+    car.actor = Some(actor("MoveBetweenPoints", &[("points", r#"["A"]"#), ("speed", "1.0"), ("start_moving", "false"), ("loop", "false")]));
+    turned.components = vec![car];
+    let turned = spawn_object(app.world_mut(), &turned);
+    let car = component_entities(app.world(), turned)[0];
+    let world_at = |app: &mut App, e: Entity| app.world().get::<GlobalTransform>(e).unwrap().translation();
+    let gone = |app: &mut App| world_at(app, car).distance(Vec3::new(0.0, 1.0, 0.0));
+    run(&mut app, 0.75);
+    let stopped = gone(&mut app);
+    assert!((0.4..0.6).contains(&stopped), "half a second's way, then stopped: {stopped}");
+    run(&mut app, 0.2);
+    assert!((gone(&mut app) - stopped).abs() < 1e-4, "still stopped: {}", gone(&mut app));
+    run(&mut app, 0.45);
+    assert!(world_at(&mut app, shuttle).abs_diff_eq(Vec3::new(2.0, 1.0, 0.8), 0.1), "on to B: {}", world_at(&mut app, shuttle));
+    assert!(gone(&mut app) > stopped + 0.2, "started again");
+    run(&mut app, 2.0);
+    assert!(world_at(&mut app, shuttle).abs_diff_eq(Vec3::new(1.2, 1.0, 0.0), 0.1), "back past A: {}", world_at(&mut app, shuttle));
+    run(&mut app, 1.0);
+    assert!(world_at(&mut app, shuttle).abs_diff_eq(Vec3::new(0.0, 1.0, 0.0), 1e-4), "stopped where it started: {}", world_at(&mut app, shuttle));
+    assert!(world_at(&mut app, car).abs_diff_eq(Vec3::new(2.0, 1.0, 0.0), 1e-3), "at A in the world: {}", world_at(&mut app, car));
+    assert_eq!(*app.world().get::<Transform>(turned).unwrap(), place, "its object stays");
+    let tags = app.world().get::<nos_engine::level::Tags>(turned).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Sent"]);
+}
+
+/// The Apartment's OpenClose turns (and slides) its component open over its time and
+/// back on the events "open", "toggle" and "close" (told by a C++ class, as a game would),
+/// eased; one set to start open is open as play starts; Stop puts them back.
+#[test]
+fn open_close_opens_and_shuts_on_its_events() {
+    use nos_engine::level::{components::component_entities, ObjectComponentData};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(event_sender_test_classes);
+    let sender = [("component", r#""Door""#), ("names", r#"["open", "toggle", "close", "open"]"#), ("every", "1.0")];
+    let mut cupboard = LevelObjectData::new("Cupboard", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(actor("EventSender", &sender));
+    let mut door = ObjectComponentData::of_class("OpenClose", "Door");
+    door.transform = (&Transform::from_xyz(0.5, 0.0, 0.0)).into();
+    door.actor = Some(actor("OpenClose", &[("angle", "90.0"), ("slide_y", "0.2"), ("seconds", "0.5")]));
+    let mut drawer = ObjectComponentData::of_class("OpenClose", "Drawer");
+    drawer.actor = Some(actor("OpenClose", &[("angle", "0.0"), ("slide_z", "0.4"), ("start_open", "true")]));
+    cupboard.components = vec![door, drawer];
+    let cupboard = spawn_object(app.world_mut(), &cupboard);
+    let [door, drawer] = component_entities(app.world(), cupboard)[..] else { panic!("two") };
+    let door_at = |app: &mut App| *app.world().get::<Transform>(door).unwrap();
+    let open_by = |app: &mut App| door_at(app).rotation.angle_between(Quat::IDENTITY).to_degrees();
+    run(&mut app, 0.1);
+    assert_eq!(app.world().get::<Transform>(drawer).unwrap().translation, Vec3::new(0.0, 0.0, 0.4), "open as play starts");
+    run(&mut app, 0.6);
+    assert!((open_by(&mut app) - 90.0).abs() < 0.01, "open: {}", open_by(&mut app));
+    assert!(door_at(&mut app).translation.abs_diff_eq(Vec3::new(0.5, 0.2, 0.0), 1e-4), "slid up as it turned: {:?}", door_at(&mut app));
+    let (axis, _) = door_at(&mut app).rotation.to_axis_angle();
+    assert!(axis.y > 0.99, "round its up: {axis}");
+    run(&mut app, 1.0);
+    assert!(open_by(&mut app) < 0.01, "toggled shut: {}", open_by(&mut app));
+    run(&mut app, 1.0);
+    assert!(open_by(&mut app) < 0.01, "close leaves it shut");
+    run(&mut app, 0.55);
+    let halfway = open_by(&mut app);
+    // Told at 3 s (each of its sender's timers a frame or so late), half a second to open.
+    assert!((10.0..80.0).contains(&halfway), "opening again: {halfway}");
+    stop(&mut app);
+    assert_eq!(door_at(&mut app), Transform::from_xyz(0.5, 0.0, 0.0), "as placed after Stop");
+    assert_eq!(app.world().get::<Transform>(drawer).unwrap().translation, Vec3::ZERO);
 }
 
 #[test]
