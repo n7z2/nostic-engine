@@ -58,8 +58,11 @@ pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
-pub use attach::{attach_points_of, place_kept_attached, place_of_part, place_of_point, places_of_points, AttachRule, AttachRules, PointPlace};
-pub(crate) use attach::{attach_waiting, detach_from, level_place, parts_of_model, set_attached_place, set_level_attach, wait_to_attach, Attached};
+pub use attach::{
+    attach_points_of, component_place_kept, level_offset, mobility_warning, place_kept_attached, place_of_part, place_of_point, places_of_points, AttachRule, AttachRules,
+    PointPlace,
+};
+pub(crate) use attach::{attach_component, attach_waiting, component_parent, detach_component, promote_components_on, detach_from, level_place, parts_of_model, set_attached_place, set_level_attach, wait_to_attach, Attached};
 pub(crate) use looking::{cast, world_transform};
 pub use routines::{ConditionFunction, Routine, RoutineHandle};
 pub use timers::{TimerFunction, TimerHandle};

@@ -21,7 +21,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{light_from_kind, LevelObjectData, ObjectKind, TransformData};
+use super::{light_from_kind, LevelAttach, LevelObjectData, ObjectKind, TransformData};
 use crate::{
     actor::ActorData,
     anim::AnimatedModel,
@@ -54,6 +54,14 @@ pub struct ObjectComponentData {
     /// `UActorComponent` class, its properties).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<ActorData>,
+    /// What it's on, if not its object itself: another of its object's components by
+    /// name (`to`; "" for the object itself), at a point of that one's model (a bone,
+    /// an empty, a point added in the Model tab; "" for none). Its `transform` is then
+    /// from that one, or from that point. Not written when it's on its object (older
+    /// levels and prefabs read as before). Unreal: a scene component's `AttachParent`
+    /// and `AttachSocketName`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<LevelAttach>,
 }
 
 /// What + Add offers, in its order: each kind's name in Properties, and the component it
@@ -78,7 +86,7 @@ impl ObjectComponentData {
             "Collision Volume" => (ObjectKind::Empty, Some(CollisionVolume::default())),
             _ => return None,
         };
-        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None })
+        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None, attach: None })
     }
 
     /// A new component of the game's component class `class`, named `name`, at its
@@ -86,7 +94,7 @@ impl ObjectComponentData {
     /// `UActorComponent` class added with Add Component.
     pub fn of_class(class: &str, name: impl Into<String>) -> Self {
         let place = (&Transform::IDENTITY).into();
-        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor: Some(ActorData::new(class)) }
+        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor: Some(ActorData::new(class)), attach: None }
     }
 
     /// Whether a component can be of `kind`: a model, a light, a sound, particles, or
@@ -111,20 +119,28 @@ impl ObjectComponentData {
         }
     }
 
-    /// It as an object of its own, with its place from its object: what Properties edits
-    /// with the sections of an object's ([`Self::take_settings`] takes them back).
+    /// It as an object of its own, with its place from what it's on: what Properties
+    /// edits with the sections of an object's ([`Self::take_settings`] takes them back).
     pub fn as_object(&self) -> LevelObjectData {
         let object = LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone());
-        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), ..object }
+        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), attach: self.attach.clone(), ..object }
     }
 
-    /// Takes the name, place, kind, volume and class of `object` ([`Self::as_object`]).
+    /// Takes the name, place, kind, volume, class and what it's on of `object`
+    /// ([`Self::as_object`]).
     pub fn take_settings(&mut self, object: &LevelObjectData) {
         self.name = object.name.clone();
         self.transform = object.transform.clone();
         self.kind = object.kind.clone();
         self.volume = object.volume.clone();
         self.actor = object.actor.clone();
+        self.attach = object.attach.clone();
+    }
+
+    /// The name of the component it's on, if it's on one of its object's ("" for a point
+    /// of the object itself is the object).
+    pub fn on_component(&self) -> Option<&str> {
+        self.attach.as_ref().map(|attach| attach.to.as_str()).filter(|to| !to.is_empty())
     }
 
     /// Whether `other` is built the same way, so it can be changed in place: the same
@@ -210,10 +226,41 @@ pub fn kind_of<'a>(object: Option<&'a super::LevelObject>, component: Option<&'a
     component.map(|c| &c.kind).or(object.map(|o| &o.0))
 }
 
-/// The component children of `owner`, in the order they were made (the level's).
+/// The components of `owner`, those on others of them too, in the order of its list
+/// (the level's, Properties'), then those added while playing as they were made.
 pub fn component_entities(world: &World, owner: Entity) -> Vec<Entity> {
-    let Some(children) = world.get::<Children>(owner) else { return Vec::new() };
-    children.iter().filter(|child| world.get::<ObjectComponent>(*child).is_some()).collect()
+    let on = |of: Entity| -> Vec<Entity> {
+        let children = world.get::<Children>(of).into_iter().flatten().copied();
+        children.filter(|child| world.get::<ObjectComponent>(*child).is_some()).collect()
+    };
+    let mut found = on(owner);
+    let mut next = 0;
+    while let Some(&at) = found.get(next) {
+        found.extend(on(at));
+        next += 1;
+    }
+    if let Some(listed) = world.get::<ObjectComponents>(owner).filter(|_| found.len() > 1) {
+        let name = |e: Entity| world.get::<ObjectComponent>(e).map(|c| c.name.as_str());
+        let place = |e: &Entity| listed.0.iter().position(|c| Some(c.name.as_str()) == name(*e)).unwrap_or(usize::MAX);
+        found.sort_by_key(place);
+    }
+    found
+}
+
+/// The object `component` is a component of, past the components it's on; `None` for
+/// what isn't one. Unreal: `UActorComponent::GetOwner`.
+pub fn owner_of(world: &World, component: Entity) -> Option<Entity> {
+    world.get::<ObjectComponent>(component)?;
+    owner_by(component, |e| world.get::<ChildOf>(e).map(ChildOf::parent), |e| world.get::<ObjectComponent>(e).is_some())
+}
+
+/// [`owner_of`] by what `parent` and `is_component` say of each (for systems): the
+/// first of `at` and what it's on that isn't a component.
+pub fn owner_by(mut at: Entity, parent: impl Fn(Entity) -> Option<Entity>, is_component: impl Fn(Entity) -> bool) -> Option<Entity> {
+    while is_component(at) {
+        at = parent(at)?;
+    }
+    Some(at)
 }
 
 /// Gives `owner` the components `wanted`: those built the same way as it has are changed
@@ -245,6 +292,32 @@ pub(crate) fn set_components(world: &mut World, owner: Entity, wanted: &[ObjectC
         entity.remove::<ObjectComponents>();
     } else if entity.get::<ObjectComponents>().is_none_or(|c| c.0 != wanted) {
         entity.insert(ObjectComponents(wanted.to_vec()));
+    }
+    attach_components(world, owner, wanted);
+}
+
+/// Puts each of `owner`'s components of the level on what its data says
+/// ([`ObjectComponentData::attach`]): another of them, at a point of its model or not,
+/// or the object itself. One on a component it hasn't got, or on one that's on it (a
+/// loop), stays on the object, and the log says so.
+fn attach_components(world: &mut World, owner: Entity, wanted: &[ObjectComponentData]) {
+    let mut built = component_entities(world, owner);
+    built.retain(|e| !crate::actor::spawned_in_play(world, *e));
+    let named = |world: &World, name: &str| built.iter().copied().find(|e| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name));
+    for data in wanted {
+        let Some(child) = named(world, &data.name) else { continue };
+        let (to, point) = data.attach.as_ref().map_or(("", ""), |attach| (attach.to.as_str(), attach.point.as_str()));
+        let parent = if to.is_empty() { Some(owner) } else { named(world, to) };
+        let offset = Transform::from(&data.transform);
+        let result = match parent {
+            Some(parent) => crate::actor::attach_component(world, child, parent, point, offset, crate::actor::AttachRules::SNAP, false),
+            None => Err(Some(format!("it's on \"{to}\", which its object hasn't got"))),
+        };
+        if let Err(why) = result {
+            let object = world.get::<Name>(owner).map_or_else(String::new, |n| n.as_str().to_owned());
+            warn!("The component \"{}\" of \"{object}\" stays on its object: {}", data.name, why.unwrap_or_else(|| "it can't be put there".into()));
+            let _ = crate::actor::attach_component(world, child, owner, "", offset, crate::actor::AttachRules::SNAP, false);
+        }
     }
 }
 
@@ -449,6 +522,49 @@ mod tests {
         let prefab = Prefab::new(vec![fridge()]);
         let placed = prefab.objects_at(Transform::from_xyz(5.0, 0.0, 0.0));
         assert_eq!(placed[0].components, fridge().components, "a prefab's objects keep theirs, placed with them");
+    }
+
+    /// One on another moves with it, its place from that one; two on each other: the
+    /// second stays on the object. Written only for one that's on another.
+    #[test]
+    fn a_component_on_another_moves_with_it_and_a_loop_is_refused() {
+        let mut app = app();
+        let mut data = fridge();
+        data.components[0].attach = Some(LevelAttach::to("Inside"));
+        let mut d = ObjectComponentData::new("Sound", "D").unwrap();
+        d.attach = Some(LevelAttach::to("E"));
+        let mut e = ObjectComponentData::new("Sound", "E").unwrap();
+        e.attach = Some(LevelAttach::to("D"));
+        data.components.extend([d, e]);
+        let object = spawn_object(app.world_mut(), &data);
+        app.update();
+        let world = app.world();
+        let parts = component_entities(world, object);
+        let names: Vec<&str> = parts.iter().map(|e| world.get::<Name>(*e).unwrap().as_str()).collect();
+        assert_eq!(names, ["Hum", "Inside", "Near", "D", "E"], "in the list's order");
+        let on = |e: Entity| world.get::<ChildOf>(e).map(ChildOf::parent);
+        assert_eq!(parts.iter().map(|e| on(*e)).collect::<Vec<_>>(), [Some(parts[1]), Some(object), Some(object), Some(parts[4]), Some(object)]);
+        assert_eq!(owner_of(world, parts[0]), Some(object));
+        assert_eq!(owner_of(world, object), None, "an object is no component");
+        let at = world.get::<GlobalTransform>(parts[0]).unwrap().translation();
+        assert!(at.abs_diff_eq(Vec3::new(1.0, 1.9, 2.2), 1e-5), "the hum from the light: {at}");
+        assert_eq!(object_data(world.entity(object)).unwrap(), data, "saved as it was");
+
+        // The light moved: the hum with it, the same entities.
+        data.components[1].transform.translation = [0.0, 2.0, 0.0];
+        assert!(crate::level::apply_object(app.world_mut(), object, &data));
+        app.update();
+        assert_eq!(component_entities(app.world(), object), parts);
+        let at = app.world().get::<GlobalTransform>(parts[0]).unwrap().translation();
+        assert!(at.abs_diff_eq(Vec3::new(1.0, 2.9, 2.2), 1e-5), "{at}");
+        // Back on the object: there, and nothing written.
+        data.components[0].attach = None;
+        assert!(crate::level::apply_object(app.world_mut(), object, &data));
+        assert_eq!(app.world().get::<ChildOf>(parts[0]).map(ChildOf::parent), Some(object));
+        let text = ron::to_string(&data.components[0]).unwrap();
+        assert!(!text.contains("attach"), "{text}");
+        let older: ObjectComponentData = ron::from_str(&text).unwrap();
+        assert_eq!(older.attach, None);
     }
 
     #[test]

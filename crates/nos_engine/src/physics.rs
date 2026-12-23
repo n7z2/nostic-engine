@@ -1370,12 +1370,26 @@ fn build_props(
         (Entity, &PhysicsProp, &LevelObject, &Transform, &GlobalTransform, Option<&EarlyPushes>, Option<&NewBody>, Has<ObjectHeld>),
         (Without<PropState>, Without<ChildOf>),
     >,
-    parts: Query<(AnyOf<(&Mesh3d, &CollisionPart)>, &GlobalTransform, Has<ColliderBuilt>)>,
+    parts: Query<(Entity, AnyOf<(&Mesh3d, &CollisionPart)>, &GlobalTransform, Has<ColliderBuilt>)>,
     (children, objects): (Query<&Children>, Query<(), With<LevelObject>>),
     colliders: Query<(Entity, &WorldCollider)>,
     files: Option<Res<ModelImports>>,
     as_parts: Query<(), With<SolidAsParts>>,
+    (parents, components): (Query<&ChildOf>, Query<&ObjectComponent>),
 ) {
+    // The model component a part of `object` is in, if it's in one, and what its own file
+    // says it's solid as: that counts for it, as its own Solid As does where it doesn't move.
+    let in_component = |part: Entity, object: Entity| -> Option<(Entity, ModelCollision)> {
+        let mut at = part;
+        while at != object {
+            if let Ok(component) = components.get(at) {
+                let ObjectKind::Model { path, .. } = &component.kind else { return None };
+                return Some((at, files.as_deref().map_or_else(default, |files| files.of(path).collision)));
+            }
+            at = parents.get(at).ok()?.parent();
+        }
+        None
+    };
     // Nothing may fall before there is something to land on.
     if !ready.loaded {
         return;
@@ -1390,7 +1404,7 @@ fn build_props(
         let own = parts_of(source, |e| children.get(e).map(|c| c.to_vec()).unwrap_or_default(), |e| objects.contains(e));
         let parts: Vec<_> = own.iter().filter_map(|e| parts.get(*e).ok()).collect();
         // Still loading: try again next frame.
-        if parts.is_empty() || parts.iter().any(|(mesh, ..)| meshes.get(mesh_of(*mesh)).is_none()) {
+        if parts.is_empty() || parts.iter().any(|(_, mesh, ..)| meshes.get(mesh_of(*mesh)).is_none()) {
             continue;
         }
 
@@ -1414,14 +1428,19 @@ fn build_props(
             _ => None,
         };
         let collision = collision_of(object, files.as_deref());
-        // Of its collision parts only, if it has them, each as it's named.
-        let only_parts = as_parts.contains(source);
+        // Of its collision parts only, if it has them, each as it's named; a model
+        // component's parts as its own file says.
+        let shape_of = |mesh: Entity, part: Option<&CollisionPart>| match (part, in_component(mesh, source)) {
+            (Some(part), _) => Some(part.shape),
+            (None, Some((component, _))) if as_parts.contains(component) => None,
+            (None, Some((_, own))) => Some(own),
+            (None, None) => (!as_parts.contains(source)).then_some(collision),
+        };
         let collider = exact.or_else(|| {
             let hulls: Vec<_> = parts
                 .iter()
-                .filter(|((_, part), ..)| part.is_some() || !only_parts)
-                .filter_map(|((drawn, part), at, _)| {
-                    let shape = part.map_or(collision, |part| part.shape);
+                .filter_map(|(mesh, (drawn, part), at, _)| {
+                    let shape = shape_of(*mesh, *part)?;
                     body_part(meshes.get(mesh_of((*drawn, *part)))?, shape, to_body * at.compute_matrix())
                 })
                 .map(|(at, shape)| (Position(at), Rotation::default(), shape))
@@ -1823,6 +1842,41 @@ mod tests {
         let Some(PropState::Simulated(body)) = app.world().get(rolled) else { panic!("not simulated") };
         let volume = app.world().get::<Collider>(*body).unwrap().mass(1.0);
         assert!((volume - 4.0 / 3.0 * std::f32::consts::PI * 1.5f32.powi(3)).abs() < 0.1, "{volume}");
+    }
+
+    /// A physics object's model component is part of its body as its own file says it's
+    /// solid (a ball), not as its object's model is (triangles, so a hull).
+    #[test]
+    fn a_physics_objects_model_components_are_in_its_body_as_their_own_files_say() {
+        use crate::level::ObjectComponentData;
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &floor());
+        let ball = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+        let ball = app.world_mut().resource_mut::<Assets<Mesh>>().add(ball);
+        app.world_mut().get_resource_or_init::<ModelImports>().remember(&"Ball.glb".into(), &crate::import::ModelImport { collision: ModelCollision::Sphere, ..default() });
+        let cart = |path: &str| {
+            let mut wheel = ObjectComponentData::new("Model", "Wheel").unwrap();
+            wheel.kind = ObjectKind::Model { path: path.into(), animated: false, autoplay: None };
+            wheel.transform = (&Transform::from_xyz(0.0, 0.5, 0.0)).into();
+            move |object: &mut LevelObjectData| {
+                object.physics = Some(default());
+                object.components = vec![wheel];
+            }
+        };
+        let carts = [("Ball.glb", 0.0), ("Box.glb", 6.0)].map(|(path, x)| {
+            let cart = model(&mut app, x, ModelCollision::Triangles, Mesh::from(Cuboid::new(0.2, 0.2, 0.2)), cart(path));
+            let wheel = crate::level::components::component_entities(app.world(), cart)[0];
+            app.world_mut().entity_mut(wheel).with_child((Mesh3d(ball.clone()), Transform::default()));
+            cart
+        });
+        run(&mut app, 0.3);
+        let balls = carts.map(|cart| {
+            let Some(PropState::Simulated(body)) = app.world().get(cart) else { panic!("not simulated") };
+            let collider = app.world().get::<Collider>(*body).unwrap();
+            let parts = collider.shape().as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
+            parts.iter().filter(|(_, shape)| shape.as_ball().is_some()).count()
+        });
+        assert_eq!(balls, [1, 0], "a ball round the wheel of the file solid as a Sphere; the other's (Box.glb, unknown) a hull");
     }
 
     /// Of two hits between the same two objects close together (a floor of two meshes met

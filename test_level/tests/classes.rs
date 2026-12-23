@@ -630,35 +630,29 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
 }
 
-/// The neon sign's four lights are attached to it in the level: where they were
-/// before, in front of its letters, and moving with it.
+/// No Baked or Both light in the Apartment is attached to something Movable, where its
+/// baked light would stay behind if that moved, and nothing loading it warns of that.
 #[test]
-fn apartment_neon_sign_lights_are_attached_to_it() {
+fn apartment_baked_lights_are_on_nothing_movable() {
+    use nos_engine::render::LightMobility;
     let level = Level::load(&level_path("Apartment")).unwrap();
+    let object = |name: &str| level.objects.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("no {name}"));
+    for light in &level.objects {
+        let (ObjectKind::PointLight { mode, .. } | ObjectKind::SpotLight { mode, .. }) = light.kind else { continue };
+        let Some(on) = light.attach.as_ref().filter(|_| mode != LightMobility::Dynamic) else { continue };
+        assert!(object(&on.to).static_geometry, "{} is a {mode:?} light on {}, which is Movable", light.name, on.to);
+    }
     let mut app = app(&[]);
     app.init_asset::<bevy::gltf::Gltf>();
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
     run(&mut app, 0.1);
-    let sign = object_named(&mut app, "Neon Sign");
-    let drawn = |app: &mut App, name: &str| {
-        let light = object_named(app, name);
-        app.world().get::<GlobalTransform>(light).unwrap().compute_transform()
-    };
-    for (name, at) in [
-        ("Neon Sign Light V", Vec3::new(0.74, 1.79, 1.18)),
-        ("Neon Sign Light H", Vec3::new(0.74, 1.79, 1.6)),
-        ("Neon Sign Light S", Vec3::new(0.74, 1.79, 2.035)),
-        ("Neon Sign Light Underline", Vec3::new(0.74, 1.48, 1.6)),
-    ] {
-        let light = object_named(&mut app, name);
-        assert_eq!(app.world().get::<ChildOf>(light).map(ChildOf::parent), Some(sign), "{name}");
-        let now = drawn(&mut app, name);
-        assert!(now.translation.abs_diff_eq(at, 1e-4), "{name} at {}", now.translation);
+    let world = app.world_mut();
+    let mut attached = world.query_filtered::<(Entity, &ChildOf), With<nos_engine::level::LevelAttach>>();
+    let attached: Vec<(Entity, Entity)> = attached.iter(world).map(|(e, of)| (e, of.parent())).collect();
+    for (child, parent) in attached {
+        assert_eq!(nos_engine::actor::mobility_warning(app.world(), child, parent), None);
     }
-    // The letters' lights still face away from the wall, as before.
-    let before = Quat::from_xyzw(0.5, -0.5, -0.5, 0.5);
-    assert!(drawn(&mut app, "Neon Sign Light V").rotation.angle_between(before) < 1e-4);
 }
 
 #[test]
@@ -1428,6 +1422,42 @@ fn cpp_component_classes_are_added_and_removed_and_tell_which_volume() {
     stop(&mut app);
     assert_eq!(component_entities(app.world(), adder).len(), 1, "the level's Gate back, the added ones gone");
     assert_eq!(nos_engine::level::object_data(app.world().entity(adder)).unwrap(), placed);
+}
+
+/// C++ putting an object's components on one another (one on another in the level too),
+/// refused in a loop, onto another object and at a point that isn't there; one removed,
+/// what was on it goes on what it was on, where it is, its class going on; Stop puts
+/// them back as the level has them.
+#[test]
+fn cpp_puts_components_on_components() {
+    use nos_engine::level::{components::component_entities, LevelAttach, ObjectComponentData};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(component_probe_test_classes);
+    let mut mover = LevelObjectData::new("Mover", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty).with_actor(actor("ComponentMover", &[]));
+    let mut arm = ObjectComponentData::new("Point Light", "Arm").unwrap();
+    arm.transform = (&Transform::from_xyz(0.0, 2.0, 0.0)).into();
+    let mut clapper = ObjectComponentData::new("Sound", "Clapper").unwrap();
+    clapper.attach = Some(LevelAttach::to("Arm"));
+    clapper.actor = Some(actor("Beacon", &[]));
+    mover.components = vec![arm, ObjectComponentData::new("Sound", "Bell").unwrap(), clapper];
+    let placed = mover.clone();
+    let mover = spawn_object(app.world_mut(), &mover);
+    spawn_object(app.world_mut(), &LevelObjectData::new("Other", Transform::IDENTITY, ObjectKind::Empty));
+    run(&mut app, 0.3);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(mover).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    assert_eq!(tags, ["Back", "BeaconBegan", "BellOnObject", "ClapperOnArm", "ClapperOnObject", "ClapperStays", "NoLoop", "NoPoint", "NotOther", "OnArm"]);
+    let [_, bell, clapper] = component_entities(app.world(), mover)[..] else { panic!("three") };
+    let at = app.world().get::<GlobalTransform>(bell).unwrap().translation();
+    assert!(at.abs_diff_eq(Vec3::new(0.0, 3.5, 0.0), 1e-4), "let go of where it was on the arm: {at}");
+    let at = app.world().get::<GlobalTransform>(clapper).unwrap().translation();
+    assert!(at.abs_diff_eq(Vec3::new(0.0, 3.0, 0.0), 1e-4), "on the object where it was on the arm: {at}");
+    assert_eq!(app.world().get::<ChildOf>(clapper).map(ChildOf::parent), Some(mover));
+    stop(&mut app);
+    app.update();
+    let at = app.world().get::<GlobalTransform>(bell).unwrap().translation();
+    assert!(at.abs_diff_eq(Vec3::new(0.0, 1.0, 0.0), 1e-4), "on its object as the level has it: {at}");
+    assert_eq!(nos_engine::level::object_data(app.world().entity(mover)).unwrap(), placed);
 }
 
 /// The Apartment's Spin, a component's class: its component turns round its own up,
@@ -3051,12 +3081,12 @@ fn the_apartments_moonlight_shows_in_the_living_rooms_air() {
     assert!(object("Neon Sign").look.glow_brightness > 1.0);
 
     // The sign's light comes from its letters and the line under them: a light
-    // on each, right in front of it, attached to it (their places from it).
+    // on each, right in front of it.
+    let sign = place("Neon Sign");
     let lights: Vec<_> = level.objects.iter().filter(|o| o.name.starts_with("Neon Sign Light")).collect();
     assert_eq!(lights.len(), 4, "V, H, S and the underline");
     for light in lights {
-        assert_eq!(light.attach, Some(nos_engine::level::LevelAttach::to("Neon Sign")), "{}", light.name);
-        let at = Vec3::from(light.transform.translation);
+        let at = sign.compute_matrix().inverse().transform_point3(Transform::from(&light.transform).translation);
         assert!(at.x.abs() < 0.62 && at.y.abs() < 0.3 && at.z > 0.0 && at.z < 0.25, "{} at {at}", light.name);
     }
 }

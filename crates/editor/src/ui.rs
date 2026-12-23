@@ -808,7 +808,7 @@ pub fn ui_viewport(
         Local<Option<Option<Transform>>>,
         Option<Res<nos_engine::lightmap::UnbakedLighting>>,
         // Objects' components, for the one chosen in Properties.
-        Query<(Entity, &nos_engine::level::ObjectComponent, &ChildOf)>,
+        Query<(Entity, &nos_engine::level::ObjectComponent)>,
     ),
 ) {
     let editing = *mode.get() == EngineMode::Editing;

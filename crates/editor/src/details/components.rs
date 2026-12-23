@@ -96,28 +96,127 @@ pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut
         ui.set_width(ui.available_width());
         let (icon, colour) = crate::outliner::look_of(&object.kind, object.actor.is_some());
         let root = format!("{}  (root)", object.name);
-        if row(ui, (icon, colour), &root, kind_name(&object.kind), chosen.is_none(), 0.0).0.clicked() {
+        let (response, _) = row(ui, (icon, colour), &root, kind_name(&object.kind), chosen.is_none(), 0.0);
+        if response.clicked() {
             *chosen = None;
         }
+        let mut moved = enabled.then(|| take_drop(ui, &response, &object.components, None)).flatten();
         let mut gone = None;
-        for (i, component) in object.components.iter().enumerate() {
+        for (i, depth) in tree(&object.components) {
+            let component = &object.components[i];
             let selected = chosen.as_deref() == Some(component.name.as_str());
-            let (response, bin) = row(ui, look_of(component), &component.name, kind_label(component), selected, 16.0);
+            let (response, bin) = row(ui, look_of(component), &component.name, kind_label(component), selected, 16.0 * depth as f32);
             if response.clicked() {
                 *chosen = Some(component.name.clone());
             }
             if bin && enabled {
                 gone = Some(i);
             }
+            if enabled {
+                response.dnd_set_drag_payload(Dragged(component.name.clone()));
+                if response.dragged() {
+                    theme::drag_label(ui, look_of(component).0, &component.name);
+                }
+                moved = moved.or_else(|| take_drop(ui, &response, &object.components, Some(&component.name)));
+            }
+        }
+        if let Some((dragged, onto)) = moved {
+            put_on(&mut object.components, &dragged, onto.as_deref());
         }
         if let Some(i) = gone {
             let removed = object.components.remove(i);
             if chosen.as_deref() == Some(removed.name.as_str()) {
                 *chosen = None;
             }
+            // What was on it is on what it was on (Unreal's components tree keeps them).
+            for other in &mut object.components {
+                if other.on_component() == Some(removed.name.as_str()) {
+                    other.attach = removed.attach.clone().filter(|_| removed.on_component().is_some());
+                }
+            }
         }
     });
     ui.add_space(4.0);
+}
+
+/// A component's row being dragged in the list: its name.
+#[derive(Clone)]
+struct Dragged(String);
+
+/// A component dropped on the row `response` (`onto` a component by its name, or the
+/// root for none), as Unreal's components tree attaches one dragged onto another:
+/// what's dropped and onto what. Not onto itself nor one that's on it.
+fn take_drop(ui: &egui::Ui, response: &egui::Response, components: &[ObjectComponentData], onto: Option<&str>) -> Option<(String, Option<String>)> {
+    let dragged = response.dnd_hover_payload::<Dragged>()?.0.clone();
+    if let Some(onto) = onto {
+        if is_on(components, onto, &dragged) {
+            return None;
+        }
+    }
+    theme::drop_mark(ui, response.rect);
+    response.dnd_release_payload::<Dragged>()?;
+    Some((dragged, onto.map(str::to_owned)))
+}
+
+/// Whether the component `name` is `on`, or on what's on it, and so on (or is it).
+fn is_on(components: &[ObjectComponentData], name: &str, on: &str) -> bool {
+    let mut at = Some(name);
+    for _ in 0..=components.len() {
+        let Some(now) = at else { return false };
+        if now == on {
+            return true;
+        }
+        at = components.iter().find(|c| c.name == now).and_then(ObjectComponentData::on_component);
+    }
+    false
+}
+
+/// Puts the component `name` on the component `onto` (on its object for none), where
+/// it is: its transform is worked out from the level as it's set (`set_object`). A
+/// point of what it was on isn't one of the new one's.
+pub(crate) fn put_on(components: &mut [ObjectComponentData], name: &str, onto: Option<&str>) {
+    let Some(component) = components.iter_mut().find(|c| c.name == name) else { return };
+    if component.on_component() == onto && onto.is_some() {
+        return;
+    }
+    component.attach = onto.map(|onto| nos_engine::level::LevelAttach::to(onto));
+}
+
+/// The component `old` renamed `new`: those on it are on it by its new name.
+pub(crate) fn follow_rename(components: &mut [ObjectComponentData], old: &str, new: &str) {
+    for attach in components.iter_mut().filter_map(|c| c.attach.as_mut()) {
+        if attach.to == old {
+            attach.to = new.to_owned();
+        }
+    }
+}
+
+/// The components in the list's order, as a tree: each one under what it's on, with how
+/// far in it is (1 under the root). One on a component that isn't there, or in a loop,
+/// is under the root, as the engine puts it there.
+fn tree(components: &[ObjectComponentData]) -> Vec<(usize, usize)> {
+    let parent = |i: usize| components.iter().position(|c| Some(c.name.as_str()) == components[i].on_component()).filter(|p| *p != i);
+    // Under its parent only if going up from it comes to the root.
+    let reaches_root = |i: usize| {
+        let mut at = i;
+        for _ in 0..=components.len() {
+            match parent(at) {
+                None => return true,
+                Some(up) => at = up,
+            }
+        }
+        false
+    };
+    let under = |i: usize| parent(i).filter(|_| reaches_root(i));
+    fn walk(rows: &mut Vec<(usize, usize)>, of: Option<usize>, depth: usize, n: usize, under: &dyn Fn(usize) -> Option<usize>) {
+        for i in (0..n).filter(|i| under(*i) == of) {
+            rows.push((i, depth));
+            walk(rows, Some(i), depth + 1, n, under);
+        }
+    }
+    let mut rows = Vec::new();
+    walk(&mut rows, None, 1, components.len(), &under);
+    rows
 }
 
 /// What an object's kind is called in the list, beside its name.
@@ -139,7 +238,7 @@ fn kind_name(kind: &ObjectKind) -> &'static str {
 /// whether its bin was clicked.
 fn row(ui: &mut egui::Ui, (icon, colour): (&str, egui::Color32), name: &str, kind: &str, selected: bool, indent: f32) -> (egui::Response, bool) {
     let height = 22.0;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
     let mut bin = false;
     if ui.is_rect_visible(rect) {
@@ -227,6 +326,38 @@ pub(crate) fn sections(
         panel.collision_volume(component);
     }
     panel.component_class(component, entity, classes, commands);
+    attach(panel, component);
+}
+
+/// What a component is at on what it's on (Unreal: a component's Sockets > Parent
+/// Socket): a point of that one's model, keeping its Transform, from the point. Which
+/// one it's on is chosen by dragging it in the list. Only when that one has points.
+fn attach(panel: &mut Panel, component: &mut LevelObjectData) {
+    let at_point = component.attach.as_ref().is_some_and(|attach| !attach.point.is_empty());
+    if panel.files.attach_points.is_empty() && !at_point {
+        return;
+    }
+    panel.section("Attach", "attached to parent socket point bone empty follow", |ui, files| {
+        let mut point = component.attach.as_ref().map_or_else(String::new, |attach| attach.point.clone());
+        super::grid(ui, "component attach", |ui| {
+            let hint = "A bone, an empty or a point added in the Model tab of what it's on: it moves with that one, its \
+                Transform from there. Drag it onto another in Components to put it on that one";
+            super::field(ui, "Attach Point", hint, &mut point, &String::new(), |ui, point| {
+                let shown = if point.is_empty() { "None" } else { point.as_str() };
+                egui::ComboBox::from_id_salt("component_attach_point").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(point, String::new(), "None");
+                    for name in &files.attach_points {
+                        ui.selectable_value(point, name.clone(), name);
+                    }
+                });
+            });
+            let to = component.attach.as_ref().map_or_else(String::new, |attach| attach.to.clone());
+            component.attach = match (to.is_empty(), point.is_empty()) {
+                (true, true) => None,
+                _ => Some(nos_engine::level::LevelAttach { to, point }),
+            };
+        });
+    });
 }
 
 #[cfg(test)]
@@ -365,6 +496,182 @@ mod tests {
         let drawn = draw(world, &ctx, vec![]);
         assert!(has(&drawn, "GAME CLASS") && has(&drawn, "Speed"), "its class and settings: {drawn:?}");
         assert!(!has(&drawn, "TAGS"), "not the object's");
+    }
+
+    /// The list as a tree: each under what it's on, in the list's order; one on what
+    /// isn't there, or in a loop, under the root.
+    #[test]
+    fn the_list_is_a_tree_of_what_each_is_on() {
+        let on = |name: &str, to: Option<&str>| ObjectComponentData {
+            attach: to.map(nos_engine::level::LevelAttach::to),
+            ..ObjectComponentData::new("Sound", name).unwrap()
+        };
+        let list = [on("Lamp", Some("Arm")), on("Arm", None), on("Lost", Some("Nothing")), on("A", Some("B")), on("B", Some("A")), on("Bulb", Some("Lamp"))];
+        assert_eq!(tree(&list), [(1, 1), (0, 2), (5, 3), (2, 1), (3, 1), (4, 1)]);
+        assert!(is_on(&list, "Bulb", "Arm") && !is_on(&list, "Arm", "Bulb") && is_on(&list, "Arm", "Arm"));
+        let mut list = list.to_vec();
+        follow_rename(&mut list, "Arm", "Boom");
+        assert_eq!(list[0].on_component(), Some("Boom"), "followed as it's renamed");
+        assert_eq!(list[1].attach, None);
+    }
+
+    /// A component's row dragged onto another's puts it on that one, where it is (its
+    /// transform from that one now), as Unreal's components tree; onto the root, back on
+    /// the object; never onto one that's on it.
+    #[test]
+    fn a_row_dragged_onto_another_puts_it_on_that_one_where_it_is() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), TransformPlugin))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_resource::<EditorState>()
+            .init_resource::<ActorRegistry>();
+        let mut lamp = LevelObjectData::new("Lamp", Transform::from_xyz(2.0, 0.0, 0.0), ObjectKind::Empty);
+        lamp.add_component("Point Light");
+        lamp.add_component("Sound");
+        lamp.components[0].transform = (&Transform::from_xyz(0.0, 1.0, 0.0)).into();
+        lamp.components[1].transform = (&Transform::from_xyz(0.0, 1.5, 0.0)).into();
+        let world = app.world_mut();
+        let lamp = spawn_object(world, &lamp);
+        world.resource_mut::<EditorState>().selected.set([lamp]);
+        app.update();
+        let world = app.world_mut();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let components = |world: &World| object_data(world.entity(lamp)).unwrap().components;
+        let drag = |world: &mut World, from: &str, to: &str| {
+            draw(world, &ctx, vec![]);
+            let drawn = draw(world, &ctx, vec![]);
+            let at = |what: &str| drawn.iter().find(|(text, _)| text == what).unwrap_or_else(|| panic!("{what} in {drawn:?}")).1.center();
+            let (from, to) = (at(from), at(to));
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: default() };
+            draw(world, &ctx, vec![egui::Event::PointerMoved(from)]);
+            draw(world, &ctx, vec![button(from, true)]);
+            for step in [0.3, 0.7, 1.0] {
+                draw(world, &ctx, vec![egui::Event::PointerMoved(from.lerp(to, step))]);
+            }
+            draw(world, &ctx, vec![button(to, false)]);
+            draw(world, &ctx, vec![]);
+        };
+        drag(world, "Sound", "Point Light");
+        let now = components(world);
+        assert_eq!(now[1].attach, Some(nos_engine::level::LevelAttach::to("Point Light")));
+        assert_eq!(now[1].transform.translation, [0.0, 0.5, 0.0], "where it was, from the light");
+        drag(world, "Point Light", "Sound");
+        assert_eq!(components(world)[0].attach, None, "not onto one that's on it");
+        // As Properties shows the dragged one's own settings.
+        world.resource_mut::<EditorState>().component = Some((lamp, "Sound".into()));
+        drag(world, "Sound", "Lamp  (root)");
+        let now = components(world);
+        assert_eq!((now[1].attach.clone(), now[1].transform.translation), (None, [0.0, 1.5, 0.0]), "back on the object, where it was");
+    }
+
+    /// A component removed with what's on it: that one goes on what the removed one was
+    /// on, where it is, as Unreal's components tree; undo brings both back as they were.
+    #[test]
+    fn whats_on_a_removed_component_goes_on_what_it_was_on_and_undo_brings_both_back() {
+        use crate::history::{update_history, EditorHistory, HistoryRequest};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), TransformPlugin))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_resource::<EditorState>()
+            .init_resource::<ActorRegistry>()
+            .init_resource::<EditorHistory>()
+            .init_resource::<nos_engine::level::CurrentLevel>()
+            .init_resource::<nos_engine::prelude::ActiveSequence>()
+            .init_resource::<nos_engine::prelude::NosEnvironment>()
+            .init_resource::<nos_engine::bake::BakeCountdown>();
+        let mut lamp = LevelObjectData::new("Lamp", Transform::from_xyz(2.0, 0.0, 0.0), ObjectKind::Empty);
+        lamp.add_component("Point Light");
+        lamp.add_component("Sound");
+        lamp.add_component("Sound");
+        let (arm, bell, clapper) = ("Arm".to_owned(), "Bell".to_owned(), "Clapper".to_owned());
+        for (component, name) in lamp.components.iter_mut().zip([&arm, &bell, &clapper]) {
+            component.name = name.clone();
+        }
+        lamp.components[0].transform = (&Transform::from_xyz(0.0, 1.0, 0.0).with_rotation(Quat::from_rotation_z(0.5))).into();
+        lamp.components[1].transform = (&Transform::from_xyz(0.0, 0.5, 0.0)).into();
+        lamp.components[1].attach = Some(nos_engine::level::LevelAttach::to(&arm));
+        lamp.components[2].transform = (&Transform::from_xyz(0.2, 0.0, 0.0)).into();
+        lamp.components[2].attach = Some(nos_engine::level::LevelAttach::to(&bell));
+        let placed = lamp.clone();
+        let world = app.world_mut();
+        let lamp = spawn_object(world, &lamp);
+        world.resource_mut::<EditorState>().selected.set([lamp]);
+        app.update();
+        let world = app.world_mut();
+        update_history(world);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let named = |world: &World, name: &str| {
+            let built = nos_engine::level::components::component_entities(world, lamp);
+            built.into_iter().find(|e| world.get::<nos_engine::level::components::ObjectComponent>(*e).is_some_and(|c| c.name == name)).unwrap()
+        };
+        let at = |world: &World, name: &str| world.get::<GlobalTransform>(named(world, name)).unwrap().compute_transform();
+        let was = at(world, &clapper);
+
+        // The bell, on the arm and with the clapper on it, removed.
+        click(world, &ctx, &bell);
+        let bin = draw(world, &ctx, vec![]).iter().rev().find(|(text, _)| text == icons::TRASH).map(|(_, rect)| rect.center());
+        let bin = bin.expect("the chosen one's bin");
+        draw(world, &ctx, vec![egui::Event::PointerMoved(bin)]);
+        for pressed in [true, false] {
+            draw(world, &ctx, vec![egui::Event::PointerButton { pos: bin, button: egui::PointerButton::Primary, pressed, modifiers: default() }]);
+        }
+        let now = object_data(world.entity(lamp)).unwrap().components;
+        assert_eq!(now.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), [arm.as_str(), clapper.as_str()]);
+        assert_eq!(now[1].attach, Some(nos_engine::level::LevelAttach::to(&arm)), "on what the bell was on");
+        app.update();
+        let world = app.world_mut();
+        let place = at(world, &clapper);
+        assert!(place.translation.abs_diff_eq(was.translation, 1e-5) && place.rotation.abs_diff_eq(was.rotation, 1e-5), "where it was: {place:?}, {was:?}");
+        update_history(world);
+
+        world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo);
+        update_history(world);
+        assert_eq!(object_data(world.entity(lamp)).unwrap().components, placed.components, "both back as they were");
+        app.update();
+        let world = app.world_mut();
+        let place = at(world, &clapper);
+        assert!(place.translation.abs_diff_eq(was.translation, 1e-5), "on the bell again, where it was: {place:?}");
+        assert_eq!(world.get::<ChildOf>(named(world, &clapper)).map(ChildOf::parent), Some(named(world, &bell)));
+    }
+
+    /// Something Static attached to a Movable object says so under Attach; on a Static
+    /// one it doesn't.
+    #[test]
+    fn whats_static_on_something_movable_is_warned_of_under_attach() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), TransformPlugin))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_resource::<EditorState>()
+            .init_resource::<ActorRegistry>();
+        let world = app.world_mut();
+        let cart = spawn_object(world, &LevelObjectData::new("Cart", Transform::IDENTITY, ObjectKind::Empty));
+        let book = LevelObjectData { attach: Some(nos_engine::level::LevelAttach::to("Cart")), ..LevelObjectData::new("Book", Transform::IDENTITY, ObjectKind::Empty).with_static() };
+        let book = spawn_object(world, &book);
+        app.update();
+        let world = app.world_mut();
+        let mut state = world.resource_mut::<EditorState>();
+        state.selected.set([book]);
+        state.details_search = "attach".into();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let says = |world: &mut World| {
+            draw(world, &ctx, vec![]);
+            draw(world, &ctx, vec![]).iter().any(|(text, _)| text.starts_with("Static on a Movable object"))
+        };
+        assert!(says(world));
+        world.entity_mut(cart).insert(nos_engine::bake::StaticGeometry);
+        assert!(!says(world), "on a Static one");
     }
 
     #[test]

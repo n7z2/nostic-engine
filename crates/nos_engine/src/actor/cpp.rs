@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 65;
+pub const NOS_API_VERSION: u32 = 66;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1138,6 +1138,13 @@ pub struct NosApi {
     pub components_add: extern "C" fn(Ctx, u64, Text, Text, NosTransform) -> u64,
     /// Removes a component until play stops; false if it isn't one or is gone.
     pub components_remove: extern "C" fn(Ctx, u64) -> bool,
+    /// Puts a component on another of its object's (or the object itself) at a point
+    /// ("" for none), an offset from it as the rules say; false if it can't be.
+    pub components_attach_to: extern "C" fn(Ctx, u64, u64, Text, NosTransform, NosAttachRules) -> bool,
+    /// A component back on its object itself, where it is.
+    pub components_detach: extern "C" fn(Ctx, u64),
+    /// What a component is on: another of its object's, or the object; 0 for what isn't one.
+    pub components_attach_parent: extern "C" fn(Ctx, u64) -> u64,
     /// A flag of the game by name (text that isn't UTF-8 is no name: nothing).
     pub game_set_flag: extern "C" fn(Ctx, Text, bool),
     pub game_flag: extern "C" fn(Ctx, Text) -> bool,
@@ -2323,6 +2330,18 @@ extern "C" fn api_components_add(ctx: Ctx, of: u64, kind: Text, name: Text, at: 
 extern "C" fn api_components_remove(ctx: Ctx, component: u64) -> bool {
     with(ctx, |ctx| entity(component).is_some_and(|component| ctx.components().remove(component)))
 }
+extern "C" fn api_components_attach_to(ctx: Ctx, component: u64, parent: u64, point: Text, offset: NosTransform, rules: NosAttachRules) -> bool {
+    with(ctx, |ctx| match (entity(component), entity(parent)) {
+        (Some(component), Some(parent)) => ctx.components().attach_to(component, parent, text(point), offset.into(), rules.into()),
+        _ => false,
+    })
+}
+extern "C" fn api_components_detach(ctx: Ctx, component: u64) {
+    with(ctx, |ctx| entity(component).map(|component| ctx.components().detach(component)));
+}
+extern "C" fn api_components_attach_parent(ctx: Ctx, component: u64) -> u64 {
+    with(ctx, |ctx| bits(entity(component).and_then(|component| ctx.components().attach_parent(component))))
+}
 
 // game and saves
 extern "C" fn api_game_set_flag(ctx: Ctx, name: Text, on: bool) {
@@ -2640,6 +2659,9 @@ static API: NosApi = NosApi {
     components_name_of: api_components_name_of,
     components_add: api_components_add,
     components_remove: api_components_remove,
+    components_attach_to: api_components_attach_to,
+    components_detach: api_components_detach,
+    components_attach_parent: api_components_attach_parent,
     game_set_flag: api_game_set_flag,
     game_flag: api_game_flag,
     game_set_count: api_game_set_count,
@@ -4055,6 +4077,48 @@ mod tests {
         // What its kind's functions take.
         assert!((API.light_set_intensity)(ctx, bulb, 4.0));
         assert_eq!((API.light_intensity)(ctx, bulb), 4.0);
+    }
+
+    /// A component put on another of its object's and back, from C++.
+    #[test]
+    fn a_component_on_a_component_from_cpp() {
+        use crate::level::{LevelObjectData, ObjectComponentData, ObjectKind};
+        let mut app = test_app(60.0);
+        let mut lamp = LevelObjectData::new("Lamp", Transform::from_xyz(1.0, 0.0, 0.0), ObjectKind::Empty);
+        let mut arm = ObjectComponentData::new("Point Light", "Arm").unwrap();
+        arm.transform = (&Transform::from_xyz(0.0, 2.0, 0.0)).into();
+        lamp.components = vec![arm, ObjectComponentData::new("Sound", "Buzz").unwrap()];
+        let lamp = spawn_object(app.world_mut(), &lamp);
+        let bare = spawn_object(app.world_mut(), &LevelObjectData::new("Bare", Transform::IDENTITY, ObjectKind::Empty));
+        let mut fixed = LevelObjectData::new("Fixed", Transform::IDENTITY, ObjectKind::Empty).with_static();
+        fixed.add_component("Point Light");
+        fixed.add_component("Sound");
+        let fixed = spawn_object(app.world_mut(), &fixed);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: lamp };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let baked = (API.components_find)(ctx, fixed.to_bits(), c"Point Light".as_ptr());
+        let sound = (API.components_find)(ctx, fixed.to_bits(), c"Sound".as_ptr());
+        let none = NosTransform::from(Transform::IDENTITY);
+        assert!(!(API.components_attach_to)(ctx, baked, sound, c"".as_ptr(), none, NosAttachRules::default()), "a Baked light stays");
+        let arm = (API.components_find)(ctx, lamp.to_bits(), c"Arm".as_ptr());
+        let buzz = (API.components_find)(ctx, lamp.to_bits(), c"Buzz".as_ptr());
+        let snap = NosAttachRules::default();
+        let up = NosTransform::from(Transform::from_xyz(0.0, 0.5, 0.0));
+        assert_eq!((API.components_attach_parent)(ctx, buzz), lamp.to_bits(), "on its object");
+        assert!((API.components_attach_to)(ctx, buzz, arm, c"".as_ptr(), up, snap));
+        assert_eq!((API.components_attach_parent)(ctx, buzz), arm);
+        assert!(!(API.components_attach_to)(ctx, arm, buzz, c"".as_ptr(), up, snap), "a loop");
+        assert!(!(API.components_attach_to)(ctx, buzz, bare.to_bits(), c"".as_ptr(), up, snap), "another object");
+        assert!(!(API.components_attach_to)(ctx, buzz, arm, c"Tip".as_ptr(), up, snap), "no such point");
+        assert!(!(API.components_attach_to)(ctx, lamp.to_bits(), arm, c"".as_ptr(), up, snap), "an object is no component");
+        assert_eq!((API.components_owner_of)(ctx, buzz), lamp.to_bits(), "still its object's");
+        (API.components_detach)(ctx, buzz);
+        assert_eq!((API.components_attach_parent)(ctx, buzz), lamp.to_bits());
+        assert_eq!((API.components_attach_parent)(ctx, lamp.to_bits()), 0);
+        let buzz = Entity::from_bits(buzz);
+        let at = crate::actor::world_transform(app.world(), buzz).translation;
+        assert!(at.abs_diff_eq(Vec3::new(1.0, 2.5, 0.0), 1e-5), "where it was on the arm: {at}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
 };
 
-use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, SpawnedInPlay};
+use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, AttachRules, SpawnedInPlay};
 use crate::{
     character::{Character, Pawn},
     level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
@@ -1344,14 +1344,17 @@ impl<'a, 'w> ComponentsGroup<'a, 'w> {
     /// Removes a component of an object until play stops: its class ends
     /// (`on_end`, unless it's the one asking, whose `on_end` waits for Stop), and
     /// what was in its volume and is in none of its object's others leaves it
-    /// (`on_component_overlap_end`, `on_overlap_end`) next frame. False if
-    /// `component` isn't one, or is gone already. Unreal:
-    /// `UActorComponent::DestroyComponent`.
+    /// (`on_component_overlap_end`, `on_overlap_end`) next frame. The components on
+    /// it go on what it was on (at its point), where they are, as Properties'
+    /// Components list does: they and their classes go on, and Stop puts them back as
+    /// the level has them. False if `component` isn't one, or is gone already.
+    /// Unreal: `UActorComponent::DestroyComponent` with `bPromoteChildren`.
     pub fn remove(self, component: Entity) -> bool {
-        let world = &*self.ctx.ecs;
+        let world = &mut *self.ctx.ecs;
         if world.get::<ObjectComponent>(component).is_none() || world.get::<Disabled>(component).is_some() {
             return false;
         }
+        super::promote_components_on(world, component);
         self.ctx.world().despawn(component);
         true
     }
@@ -1359,9 +1362,50 @@ impl<'a, 'w> ComponentsGroup<'a, 'w> {
     /// The object a component is of; `None` if `component` isn't one (or is
     /// gone). Unreal: `UActorComponent::GetOwner`.
     pub fn owner_of(self, component: Entity) -> Option<Entity> {
-        let world = &*self.ctx.ecs;
-        world.get::<ObjectComponent>(component)?;
-        world.get::<ChildOf>(component).map(ChildOf::parent)
+        crate::level::components::owner_of(self.ctx.ecs, component)
+    }
+
+    /// Puts `component` on `parent`, another component of its object or the object
+    /// itself (its root), at `point` of that one's model (a bone, an empty, a point
+    /// added in the Model tab, as [`TransformGroup::attach_points`] lists them; "" for
+    /// none), `offset` from it as `rules` say ([`AttachRules`]). From then on it moves
+    /// with that one, the same frame its animation moves it, until
+    /// [`detach`](Self::detach), another `attach_to` or play stops, which puts it back on
+    /// what the level has it on. False, and it stays as it was, if either is gone, they
+    /// aren't of one object (an object itself is attached with `transform.attach_to`),
+    /// `parent` is on `component`, there's no such point or it's a Baked light (as on a
+    /// Static object; the log says why). Unreal: `USceneComponent::AttachToComponent`
+    /// with a `SocketName`.
+    pub fn attach_to(self, component: Entity, parent: Entity, point: &str, offset: Transform, rules: AttachRules) -> bool {
+        // A Baked light's light stays where it was baked: it can't be moved.
+        if self.ctx.ecs.get::<ObjectComponent>(component).is_none() || super::light::refuses_change(self.ctx.ecs, component, "components.attach_to") {
+            return false;
+        }
+        match super::attach_component(self.ctx.ecs, component, parent, point, offset, rules, true) {
+            Ok(()) => true,
+            Err(why) => {
+                if let Some(why) = why {
+                    self.ctx.log().write(LogLevel::Warning, &format!("components.attach_to: not attached, as {why}"));
+                }
+                false
+            }
+        }
+    }
+
+    /// Takes `component` off the component it's on (or the point), back onto its object
+    /// itself where it is now: it moves with the object from there, until play stops.
+    /// Nothing if it's on its object already, or isn't a component. Unreal:
+    /// `USceneComponent::DetachFromComponent` with `KeepWorldTransform`, though there a
+    /// component let go of stays still in the world; here it's on its object again.
+    pub fn detach(self, component: Entity) {
+        super::detach_component(self.ctx.ecs, component);
+    }
+
+    /// What `component` is on: another component of its object, or the object itself
+    /// (also at a point of either). `None` if it isn't a component. Unreal:
+    /// `USceneComponent::GetAttachParent` (the root component for one on it).
+    pub fn attach_parent(self, component: Entity) -> Option<Entity> {
+        super::component_parent(self.ctx.ecs, component)
     }
 
     /// A component's name; empty if it isn't one. Unreal: `UObject::GetName`.

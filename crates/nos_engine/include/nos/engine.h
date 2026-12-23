@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 65
+#define NOS_API_VERSION 66
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1046,11 +1046,25 @@ struct NosApi {
        `name` (NUL-ended UTF-8; empty: the kind's), made apart from its others.
        0 if `of` isn't an object, there's no such kind or class, or `at` has a
        number that isn't one. Removes one
-       until play stops: its class ends, and its object is told what was in its
-       volume next frame; false if it isn't a component or is gone. Unreal:
-       AActor::AddComponentByClass, UActorComponent::DestroyComponent. */
+       until play stops: its class ends, its object is told what was in its volume
+       next frame, and the components on it go on what it was on, where they are;
+       false if it isn't a component or is gone. Unreal:
+       AActor::AddComponentByClass, UActorComponent::DestroyComponent
+       (bPromoteChildren). */
     NosEntity (*components_add)(void*, NosEntity of, const char* kind, const char* name, NosTransform at);
     bool (*components_remove)(void*, NosEntity component);
+    /* Puts `component` on `parent`, another component of its object or the object
+       itself, at `point` of its model (NUL-ended UTF-8; "" for none), `offset` from
+       it or keeping its place, turn or size as `rules` say, until detached or play
+       stops; false if either is gone, they aren't of one object, `parent` is on
+       `component` or there's no such point. Takes one off what it's on, back onto
+       its object where it is. What one is on: another component, or the object; 0
+       for what isn't one. Unreal: USceneComponent::AttachToComponent,
+       DetachFromComponent, GetAttachParent. */
+    bool (*components_attach_to)(void*, NosEntity component, NosEntity parent, const char* point, NosTransform offset,
+                                 NosAttachRules rules);
+    void (*components_detach)(void*, NosEntity component);
+    NosEntity (*components_attach_parent)(void*, NosEntity component);
 
     /* The game's flags and counts by name, NUL-ended UTF-8 (other text is no
        name: nothing is set, and it's off or 0), kept across levels until play

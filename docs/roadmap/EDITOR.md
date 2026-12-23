@@ -2166,4 +2166,9 @@ a game needs them:
       attached outlined with its object when that's selected only if it's selected
       too (now its meshes are boxed with it); hiding an object in Scene hiding what's
       attached to it (now each by itself, as game code's attaching); a Static object
-      attached to a Movable one warned about, as Unreal's
+      attached to a Movable one warned about, as Unreal's (done in part 3d: in the log
+      and under Properties > Attach)
+- [ ] Components tree (item 40 part 3d): a right-click Attach To and Detach on a
+      component's row; dragging a row between two to change the list's order; dropping a
+      component on a bone row of a model component; a component dragged from one object
+      onto another in Scene; the tree's rows folded and opened (all shown open)

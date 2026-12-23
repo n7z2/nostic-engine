@@ -225,7 +225,7 @@ impl Point {
 
 /// The points added to `of`'s model, and its file's settings.
 fn added_to(world: &World, of: Entity) -> Option<ModelImport> {
-    let ObjectKind::Model { path, .. } = &world.get::<LevelObject>(of)?.0 else { return None };
+    let ObjectKind::Model { path, .. } = model_kind(world, of)? else { return None };
     Some(world.get_resource::<ModelImports>()?.of(path)).filter(|model| !model.points.is_empty())
 }
 
@@ -293,7 +293,10 @@ pub(crate) fn parts_of_model(world: &World, of: Entity) -> Vec<(Entity, &str)> {
     if !is_there(world, of) {
         return Vec::new();
     }
-    let parts = own_parts(world, of).into_iter().skip(1).filter(|part| world.get::<Mesh3d>(*part).is_none());
+    // Its model's own: not what's attached to it, nor its components and their models.
+    let children = |e| world.get::<Children>(e).map(|c| c.to_vec()).unwrap_or_default();
+    let own = crate::physics::parts_of(of, children, |e| not_part(world, e));
+    let parts = own.into_iter().skip(1).filter(|part| world.get::<Mesh3d>(*part).is_none());
     let named = parts.filter_map(|part| Some((part, world.get::<Name>(part)?.as_str())));
     // (The node its import settings put over the file's own has none.)
     named.filter(|(_, name)| !name.is_empty()).collect()
@@ -352,11 +355,23 @@ fn version(world: &World) -> u32 {
     world.get_resource::<ModelImports>().map_or(0, ModelImports::version)
 }
 
-/// Whether `object` is a model whose parts aren't there (yet).
+/// The kind of `of`: an object's, or a component's.
+fn model_kind(world: &World, of: Entity) -> Option<&ObjectKind> {
+    crate::level::components::kind_of(world.get::<LevelObject>(of), world.get::<crate::level::ObjectComponent>(of))
+}
+
+/// Whether `of` isn't one of the parts of a model: an object attached to it, or a
+/// component.
+fn not_part(world: &World, of: Entity) -> bool {
+    world.get::<LevelObject>(of).is_some() || world.get::<crate::level::ObjectComponent>(of).is_some()
+}
+
+/// Whether `object` (or a model component) is a model whose parts aren't there (yet).
 fn is_loading(world: &World, object: Entity) -> bool {
-    let model = world.get::<LevelObject>(object).is_some_and(|o| matches!(o.0, ObjectKind::Model { .. }));
-    let not_part = |e: Entity| world.get::<LevelObject>(e).is_some() || world.get::<crate::level::ObjectComponent>(e).is_some();
-    model && !has_parts(world.get::<Children>(object), not_part)
+    // (A model component without a file has none to wait for.)
+    let object_model = world.get::<LevelObject>(object).is_some();
+    let model = matches!(model_kind(world, object), Some(ObjectKind::Model { path, .. }) if object_model || !path.is_empty());
+    model && !has_parts(world.get::<Children>(object), |e| not_part(world, e))
 }
 
 fn name_of(world: &World, of: Entity) -> String {
@@ -385,7 +400,7 @@ fn place_now(world: &mut World, parent: Entity) -> Transform {
 /// error, with why if that's for the log. One attached in the level waits for a point
 /// its object's model hasn't got (it may be added in the Model tab), where game code is
 /// refused.
-fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut offset: Transform, rules: AttachRules, by_game: bool) -> Result<(), Option<String>> {
+fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, offset: Transform, rules: AttachRules, by_game: bool) -> Result<(), Option<String>> {
     if !is_there(world, child) || !is_there(world, parent) || !offset.is_finite() {
         return Err(None);
     }
@@ -399,25 +414,11 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
     if world.get::<Character>(child).is_some() {
         return Err(Some(format!("{} is a character, which its own movement moves", name_of(world, child))));
     }
-    offset.rotation = if offset.rotation.length_squared() > 1e-6 { offset.rotation.normalize() } else { Quat::IDENTITY };
-    let mut at_point = None;
-    if !point.is_empty() {
-        let part = find_point(world, parent, point);
-        if part.is_none() && !is_loading(world, parent) && by_game {
-            return Err(Some(why_no_point(world, parent, point)));
-        }
-        let pose = part.and_then(|part| part.pose(world, parent)).unwrap_or_default();
-        let waiting = part.is_none().then_some((rules, offset));
-        at_point = Some(AtPoint { name: point.to_owned(), part, version: version(world), pose, waiting, placed: default(), missed: false });
+    let (place, attached) = attached_at(world, child, parent, point, offset, rules, by_game)?;
+    if let Some(why) = mobility_warning(world, child, parent) {
+        warn!("{why}");
     }
-    let now = world_transform(world, child);
     take_along(world, child);
-    let target = place_now(world, parent).mul_transform(at_point.as_ref().map_or_else(default, |at| at.pose));
-    let mut attached = Attached { offset: rules.offset(offset, target, now), point: at_point, by_game };
-    let place = attached.place();
-    if let Some(point) = &mut attached.point {
-        point.placed = place;
-    }
     let mut child = world.entity_mut(child);
     if by_game {
         // Not as the level has it any more, until Stop.
@@ -429,6 +430,180 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, mut off
         child.insert(Visibility::Visible);
     }
     Ok(())
+}
+
+/// How `child` would be attached to `point` of `parent` ("" for none), `offset` from it
+/// as `rules` say: its `Transform` then, and its [`Attached`]. A point the model hasn't
+/// got is waited for, but refused to game code (`by_game`), with why.
+fn attached_at(world: &mut World, child: Entity, parent: Entity, point: &str, mut offset: Transform, rules: AttachRules, by_game: bool) -> Result<(Transform, Attached), Option<String>> {
+    // (One that is already, as saved, is kept to the bit.)
+    if !offset.rotation.is_normalized() {
+        offset.rotation = if offset.rotation.length_squared() > 1e-6 { offset.rotation.normalize() } else { Quat::IDENTITY };
+    }
+    let mut at_point = None;
+    if !point.is_empty() {
+        let part = find_point(world, parent, point);
+        if part.is_none() && !is_loading(world, parent) && by_game {
+            return Err(Some(why_no_point(world, parent, point)));
+        }
+        let pose = part.and_then(|part| part.pose(world, parent)).unwrap_or_default();
+        let waiting = part.is_none().then_some((rules, offset));
+        at_point = Some(AtPoint { name: point.to_owned(), part, version: version(world), pose, waiting, placed: default(), missed: false });
+    }
+    let now = world_transform(world, child);
+    let target = place_now(world, parent).mul_transform(at_point.as_ref().map_or_else(default, |at| at.pose));
+    let mut attached = Attached { offset: rules.offset(offset, target, now), point: at_point, by_game };
+    let place = attached.place();
+    if let Some(point) = &mut attached.point {
+        point.placed = place;
+    }
+    Ok((place, attached))
+}
+
+/// Why `child` attached to `parent` would light wrongly: it's Static, or a light that's
+/// Baked (or Both), and `parent` isn't Static, so what's baked stays where it was baked
+/// once that moves. Unreal refuses it ("Static can't be attached to Movable"); here it's
+/// said, in the log as it's attached and under Properties > Attach. `None` if it's fine.
+pub fn mobility_warning(world: &World, child: Entity, parent: Entity) -> Option<String> {
+    use crate::{bake::StaticGeometry, render::{LightMobility, NosPointLight}};
+    let owner = crate::level::components::owner_of(world, parent).unwrap_or(parent);
+    if world.get::<StaticGeometry>(owner).is_some() || world.get::<LevelObject>(owner).is_none() {
+        return None;
+    }
+    let (what, or) = if world.get::<StaticGeometry>(child).is_some() {
+        ("is Static", "this one Movable")
+    } else if world.get::<NosPointLight>(child).is_some_and(|light| light.mode != LightMobility::Dynamic) && world.get::<LevelObject>(child).is_some() {
+        ("is a Baked light", "this light Dynamic")
+    } else {
+        return None;
+    };
+    let (child, owner) = (name_of(world, child), name_of(world, owner));
+    Some(format!(
+        "{child} {what} but is attached to {owner}, which is Movable: what's baked of it stays where it was baked if that \
+         moves. Make {owner} Static, or {or}"
+    ))
+}
+
+/// Puts the component `child` on `parent`, its object or another of that one's
+/// components, at `point` of that one's model ("" for none), `offset` from it as `rules`
+/// say: as its object's data has it (`by_game` false: a point that isn't there is waited
+/// for) or as game code asks. An error, with why for the log if there's one, if either
+/// is gone, they aren't of one object, `parent` is on `child`, or (game code) there's no
+/// such point. Unreal: `USceneComponent::AttachToComponent`.
+pub(crate) fn attach_component(world: &mut World, child: Entity, parent: Entity, point: &str, offset: Transform, rules: AttachRules, by_game: bool) -> Result<(), Option<String>> {
+    use crate::level::components::owner_of;
+    if !is_there(world, child) || !is_there(world, parent) || !offset.is_finite() {
+        return Err(None);
+    }
+    let owner = owner_of(world, child).ok_or(None)?;
+    if owner_of(world, parent).unwrap_or(parent) != owner {
+        return Err(Some(format!("{} is no component of {}'s object (an object is attached with transform.attach_to)", name_of(world, parent), name_of(world, child))));
+    }
+    let mut up = Some(parent);
+    while let Some(at) = up.filter(|at| *at != owner) {
+        if at == child {
+            return Err(Some(format!("{} is on {}", name_of(world, parent), name_of(world, child))));
+        }
+        up = world.get::<ChildOf>(at).map(ChildOf::parent);
+    }
+    let on = world.get::<ChildOf>(child).map(ChildOf::parent) == Some(parent);
+    let now = world.get::<Attached>(child);
+    let at_point = now.and_then(|a| a.point.as_ref()).map_or("", |p| p.name.as_str());
+    // As the level has it already: only its offset may be new.
+    if !by_game && on && at_point == point && now.is_none_or(|a| !a.by_game) {
+        let Some(mut attached) = world.get_mut::<Attached>(child) else {
+            world.entity_mut(child).insert(offset);
+            return Ok(());
+        };
+        attached.offset = offset;
+        let place = attached.place();
+        if let Some(point) = &mut attached.point {
+            (point.placed, point.waiting) = (place, None);
+        }
+        world.entity_mut(child).insert(place);
+        return Ok(());
+    }
+    let (place, attached) = attached_at(world, child, parent, point, offset, rules, by_game)?;
+    let mut entity = world.entity_mut(child);
+    if !on {
+        entity.insert(ChildOf(parent));
+    }
+    // On its object as it is, nothing is kept of it.
+    if parent == owner && point.is_empty() && !by_game {
+        entity.remove::<Attached>();
+    } else {
+        entity.insert(attached);
+    }
+    entity.insert(place);
+    Ok(())
+}
+
+/// The component `child` back onto its object itself, where it is now; false if it's on
+/// that already (or isn't a component).
+pub(crate) fn detach_component(world: &mut World, child: Entity) -> bool {
+    let Some(owner) = crate::level::components::owner_of(world, child) else { return false };
+    let on_owner = world.get::<ChildOf>(child).map(ChildOf::parent) == Some(owner);
+    if on_owner && world.get::<Attached>(child).is_none_or(|a| a.point.is_none()) {
+        return false;
+    }
+    let _ = attach_component(world, child, owner, "", Transform::IDENTITY, AttachRules::KEEP_PLACE, true);
+    true
+}
+
+/// The components on the component `removed` (not those removed already) put on what
+/// that one is on, at its point, where they are now, by game code (Stop puts them back):
+/// as Properties' Components list does when one is removed. Unreal:
+/// `UActorComponent::DestroyComponent(bPromoteChildren = true)`.
+pub(crate) fn promote_components_on(world: &mut World, removed: Entity) {
+    use bevy::ecs::entity_disabling::Disabled;
+    let Some(parent) = component_parent(world, removed) else { return };
+    let point = world.get::<Attached>(removed).and_then(|a| a.point.as_ref()).map_or(String::new(), |p| p.name.clone());
+    let on: Vec<Entity> = world.get::<Children>(removed).map_or(Vec::new(), |children| {
+        let is_on = |e: &Entity| world.get::<crate::level::ObjectComponent>(*e).is_some() && world.get::<Disabled>(*e).is_none();
+        children.iter().filter(is_on).collect()
+    });
+    for child in on {
+        if attach_component(world, child, parent, &point, Transform::IDENTITY, AttachRules::KEEP_PLACE, true).is_err() {
+            // Its point isn't there now: on that one itself, where it is.
+            let _ = attach_component(world, child, parent, "", Transform::IDENTITY, AttachRules::KEEP_PLACE, true);
+        }
+    }
+}
+
+/// What the component `component` is on: another component of its object, or the
+/// object itself; `None` for what isn't one.
+pub(crate) fn component_parent(world: &World, component: Entity) -> Option<Entity> {
+    world.get::<crate::level::ObjectComponent>(component)?;
+    world.get::<ChildOf>(component).map(ChildOf::parent)
+}
+
+/// Where the component `component` is now, from `to` (its object, or another of its
+/// components) at `point` of its model ("" for none): its transform there, so it stays
+/// where it is (Unreal's `KeepWorldTransform`). Nothing if `to` is on it, or the point
+/// isn't there. What Properties' Components list puts one on another with.
+pub fn component_place_kept(world: &World, component: Entity, to: Entity, point: &str) -> Option<Transform> {
+    let mut up = Some(to);
+    while let Some(at) = up {
+        if at == component {
+            return None;
+        }
+        up = world.get::<ChildOf>(at).map(ChildOf::parent);
+    }
+    let mut target = world_transform(world, to);
+    if !point.is_empty() {
+        target = target.mul_transform(find_point(world, to, point)?.pose(world, to)?);
+    }
+    Some(from(target, world_transform(world, component)))
+}
+
+/// `local`, a `Transform` of `entity` (from what it's attached to), as its level data
+/// keeps it: from the point it's at, if it's at one. What the viewport's gizmo moves a
+/// component with.
+pub fn level_offset(entity: EntityRef, local: Transform) -> Transform {
+    match entity.get::<Attached>().and_then(|a| a.point.as_ref()) {
+        Some(point) => from(point.pose, local),
+        None => local,
+    }
 }
 
 /// Lets go of `child` where it is; false if it isn't attached. Physics moves it again
@@ -455,7 +630,8 @@ pub(crate) fn detach(world: &mut World, child: Entity) -> bool {
 pub(crate) fn attached_to(world: &World, to: Entity) -> Vec<Entity> {
     let of_part = |part| world.get::<Children>(part).map(|c| c.to_vec()).unwrap_or_default();
     let mut found: Vec<Entity> = own_parts(world, to).into_iter().flat_map(of_part).collect();
-    found.retain(|e| world.get::<Attached>(*e).is_some() && world.get::<Disabled>(*e).is_none());
+    let component = |e: Entity| world.get::<crate::level::ObjectComponent>(e).is_some();
+    found.retain(|e| world.get::<Attached>(*e).is_some() && world.get::<Disabled>(*e).is_none() && !component(*e));
     found
 }
 
@@ -490,7 +666,11 @@ pub(super) fn carried_by(world: &mut World, who: Entity) -> Vec<Entity> {
 /// attached to rather than from the object that point is of.
 pub(crate) fn level_place(entity: EntityRef) -> Option<Transform> {
     let transform = *entity.get::<Transform>()?;
-    match entity.get::<Attached>().and_then(|a| a.point.as_ref()) {
+    let Some(attached) = entity.get::<Attached>() else { return Some(transform) };
+    match &attached.point {
+        // Its own offset, as put, while nothing moved it from there: exact over any
+        // number of saves, where the way back through the point's pose isn't.
+        Some(point) if point.placed == transform => Some(attached.offset),
         Some(point) => Some(from(point.pose, transform)),
         None => Some(transform),
     }
@@ -846,10 +1026,12 @@ impl Attached {
 
 /// Before the level is put back as it was: what game code attached is let go of (what
 /// the level attaches stays, or is attached again as the level is put back).
-fn detach_all(mut commands: Commands, mut attached: Query<(Entity, Option<&Attached>, Option<&mut Visibility>), Or<(With<Attached>, With<AttachLag>)>>) {
-    for (entity, attached, visibility) in &mut attached {
+#[allow(clippy::type_complexity)]
+fn detach_all(mut commands: Commands, mut attached: Query<(Entity, Option<&Attached>, Option<&mut Visibility>, Has<crate::level::ObjectComponent>), Or<(With<Attached>, With<AttachLag>)>>) {
+    for (entity, attached, visibility, component) in &mut attached {
         commands.entity(entity).remove::<AttachLag>();
-        if attached.is_some_and(|a| !a.by_game) {
+        // A component is put back on what the level has it on as its object is.
+        if attached.is_some_and(|a| !a.by_game) || component {
             continue;
         }
         if let Some(mut shown) = visibility.filter(|v| **v == Visibility::Visible) {
@@ -1812,5 +1994,197 @@ mod tests {
         app.update();
         let loose = data_of(&app, lamp);
         assert_eq!((loose.attach, loose.transform.translation), (None, [-2.0, 1.5, 0.0]), "let go of where it was");
+    }
+
+    /// Attached at a point, its place is saved as it was put, exactly, however often the
+    /// level is saved and loaded again (the way back through the point's pose isn't).
+    #[test]
+    fn a_place_at_a_point_is_saved_exactly_over_many_saves() {
+        let mut app = robot_app();
+        editing(&mut app);
+        let robot = robot(&mut app, Transform::from_xyz(2.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.7)));
+        let arm = rig(&mut app, robot);
+        app.world_mut().get_mut::<Transform>(arm).unwrap().rotation = Quat::from_euler(EulerRot::XYZ, 0.3, 1.1, -0.4);
+        let offset = Transform::from_xyz(0.013, 0.1, -0.07).with_rotation(Quat::from_euler(EulerRot::XYZ, 0.2, -0.9, 0.05));
+        spawn_object(app.world_mut(), &on("Robot", "Grip", named("Torch", solid(Shape::Cuboid { size: [0.1; 3] }, offset))));
+        app.update();
+        let first = crate::level::collect_level(app.world_mut(), "Test");
+        app.init_resource::<crate::bake::BakeCountdown>().init_resource::<crate::level::CurrentLevel>();
+        let torch = |level: &crate::level::Level| level.objects.iter().find(|o| o.name == "Torch").unwrap().transform.clone();
+        assert!(Vec3::from(torch(&first).translation).abs_diff_eq(offset.translation, 1e-6));
+        let mut level = first.clone();
+        for _ in 0..6 {
+            let text = ron::to_string(&level).unwrap();
+            crate::level::replace_level(app.world_mut(), &ron::from_str(&text).unwrap());
+            let mut names = app.world_mut().query::<(Entity, &Name)>();
+            let robot = names.iter(app.world()).find(|(_, name)| name.as_str() == "Robot").unwrap().0;
+            let arm = rig(&mut app, robot);
+            app.world_mut().get_mut::<Transform>(arm).unwrap().rotation = Quat::from_euler(EulerRot::XYZ, 0.3, 1.1, -0.4);
+            app.update();
+            app.update();
+            level = crate::level::collect_level(app.world_mut(), "Test");
+            assert_eq!(torch(&level), torch(&first), "the same, to the last bit");
+        }
+    }
+
+    /// A component on another of its object's, also at a point of that one's model, moves
+    /// with it; game code puts one on another and back, refused across objects and in a
+    /// loop, and Stop puts them back as the level has them.
+    #[test]
+    fn components_go_on_components_in_the_level_and_from_game_code() {
+        use crate::level::{components::component_entities, ObjectComponentData};
+        let mut app = robot_app();
+        editing(&mut app);
+        let mut cart = named("Cart", cube(1.0, Vec3::new(1.0, 0.0, 0.0)));
+        let mut arm = ObjectComponentData::new("Model", "Arm").unwrap();
+        arm.kind = ObjectKind::Model { path: "Robot.glb".into(), animated: false, autoplay: None };
+        arm.transform = (&Transform::from_xyz(0.0, 1.0, 0.0)).into();
+        let mut lamp = ObjectComponentData::new("Point Light", "Lamp").unwrap();
+        lamp.transform = (&Transform::from_xyz(0.0, 0.1, 0.0)).into();
+        lamp.attach = Some(LevelAttach { to: "Arm".into(), point: "Grip".into() });
+        let mut buzz = ObjectComponentData::new("Sound", "Buzz").unwrap();
+        buzz.attach = Some(LevelAttach::to("Lamp"));
+        // Listed before what it's on, and one on what isn't there.
+        let mut lost = ObjectComponentData::new("Sound", "Lost").unwrap();
+        lost.attach = Some(LevelAttach::to("Nothing"));
+        cart.components = vec![buzz, arm, lamp, lost];
+        let placed = cart.clone();
+        let cart = spawn_object(app.world_mut(), &cart);
+        let other = spawn_object(app.world_mut(), &named("Other", cube(1.0, Vec3::new(5.0, 0.0, 0.0))));
+        app.update();
+        let [buzz, arm, lamp, lost] = component_entities(app.world(), cart)[..] else { panic!("four") };
+        let parent = |app: &App, e: Entity| app.world().get::<ChildOf>(e).map(ChildOf::parent);
+        assert_eq!([buzz, arm, lamp, lost].map(|e| parent(&app, e)), [Some(lamp), Some(cart), Some(arm), Some(cart)]);
+        assert_eq!(crate::level::components::owner_of(app.world(), buzz), Some(cart));
+        assert_eq!(data_of(&app, cart), placed, "saved as placed while the arm's model loads");
+
+        // The arm's model comes: the lamp is at its grip.
+        let rigged = rig(&mut app, arm);
+        app.update();
+        assert_eq!(attach_points_of(app.world(), arm), ["Armature", "Arm", "Hand", "Grip"]);
+        assert!(attach_points_of(app.world(), cart).is_empty(), "the cart's own model has none: its components' aren't its");
+        let grip = find_point(app.world(), arm, "Grip").unwrap().part;
+        assert!(near(drawn(&app, lamp).translation, drawn(&app, grip).translation + Vec3::Y * 0.1), "{:?}", drawn(&app, lamp));
+        app.world_mut().entity_mut(rigged).insert(Swinging);
+        for _ in 0..3 {
+            app.update();
+            let (grip, at) = (drawn(&app, grip), drawn(&app, buzz));
+            assert!(near(at.translation, grip.translation + grip.rotation * Vec3::Y * 0.1), "{at:?} {grip:?}");
+        }
+        app.world_mut().entity_mut(rigged).remove::<Swinging>();
+        assert_eq!(data_of(&app, cart), placed, "still");
+
+        // Game code.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        run(&mut app, 0.1);
+        let snap = AttachRules::SNAP;
+        let up = Transform::from_xyz(0.0, 0.5, 0.0);
+        assert_eq!(ctx(&mut app, cart).components().attach_parent(lamp), Some(arm));
+        assert_eq!(ctx(&mut app, cart).components().attach_parent(cart), None, "an object is no component");
+        assert!(ctx(&mut app, cart).components().attach_to(lost, arm, "Hand", up, snap));
+        assert_eq!(parent(&app, lost), Some(arm));
+        assert!(!ctx(&mut app, cart).components().attach_to(arm, buzz, "", up, snap), "a loop");
+        assert!(!ctx(&mut app, cart).components().attach_to(buzz, other, "", up, snap), "another object's");
+        assert!(!ctx(&mut app, cart).components().attach_to(buzz, arm, "Elbow", up, snap), "no such point");
+        assert!(ctx(&mut app, cart).components().attach_to(buzz, cart, "", up, snap), "on the object itself");
+        assert_eq!(parent(&app, buzz), Some(cart));
+        app.update();
+        assert!(near(drawn(&app, buzz).translation, drawn(&app, cart).translation + Vec3::Y * 0.5));
+        let was = drawn(&app, lamp).translation;
+        ctx(&mut app, cart).components().detach(lamp);
+        assert_eq!(ctx(&mut app, cart).components().attach_parent(lamp), Some(cart));
+        app.world_mut().entity_mut(rigged).insert(Swinging);
+        run(&mut app, 0.1);
+        assert!(near(drawn(&app, lamp).translation, was), "where it was, on the cart");
+        assert!(ctx(&mut app, cart).transform().attached_to(cart).is_empty(), "components aren't objects attached");
+        stop(&mut app);
+        app.world_mut().entity_mut(rigged).remove::<Swinging>();
+        app.update();
+        assert_eq!([buzz, arm, lamp, lost].map(|e| parent(&app, e)), [Some(lamp), Some(cart), Some(arm), Some(cart)], "as the level has them");
+        assert_eq!(data_of(&app, cart), placed);
+        assert!(near(drawn(&app, lamp).translation, drawn(&app, grip).translation + drawn(&app, grip).rotation * Vec3::Y * 0.1));
+    }
+
+    /// A component removed by game code: the ones on it go on what it was on, at its
+    /// point, where they are, and stay; Stop puts all back as the level has them.
+    #[test]
+    fn whats_on_a_component_removed_by_game_code_goes_on_what_it_was_on() {
+        use crate::level::{components::component_entities, ObjectComponentData};
+        use bevy::ecs::entity_disabling::Disabled;
+        let mut app = robot_app();
+        editing(&mut app);
+        let mut cart = named("Cart", cube(1.0, Vec3::new(1.0, 0.0, 0.0)));
+        let mut arm = ObjectComponentData::new("Model", "Arm").unwrap();
+        arm.kind = ObjectKind::Model { path: "Robot.glb".into(), animated: false, autoplay: None };
+        arm.transform = (&Transform::from_xyz(0.0, 1.0, 0.0)).into();
+        let mut lamp = ObjectComponentData::new("Point Light", "Lamp").unwrap();
+        lamp.transform = (&Transform::from_xyz(0.0, 0.1, 0.0).with_rotation(Quat::from_rotation_x(0.4))).into();
+        lamp.attach = Some(LevelAttach { to: "Arm".into(), point: "Grip".into() });
+        let mut buzz = ObjectComponentData::new("Sound", "Buzz").unwrap();
+        buzz.transform = (&Transform::from_xyz(0.3, 0.0, 0.0)).into();
+        buzz.attach = Some(LevelAttach::to("Lamp"));
+        let mut hum = ObjectComponentData::new("Sound", "Hum").unwrap();
+        hum.attach = Some(LevelAttach::to("Buzz"));
+        cart.components = vec![arm, lamp, buzz, hum];
+        let placed = cart.clone();
+        let cart = spawn_object(app.world_mut(), &cart);
+        app.update();
+        let [arm, lamp, buzz, hum] = component_entities(app.world(), cart)[..] else { panic!("four") };
+        let rigged = rig(&mut app, arm);
+        app.update();
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        run(&mut app, 0.1);
+        let parent = |app: &App, e: Entity| app.world().get::<ChildOf>(e).map(ChildOf::parent);
+        let was = drawn(&app, buzz);
+
+        assert!(ctx(&mut app, cart).components().remove(lamp));
+        assert_eq!(parent(&app, buzz), Some(arm), "on what the lamp was on");
+        assert_eq!(ctx(&mut app, cart).components().attach_parent(buzz), Some(arm));
+        assert_eq!(parent(&app, hum), Some(buzz), "what's on it stays on it");
+        app.update();
+        let now = drawn(&app, buzz);
+        assert!(near(now.translation, was.translation) && now.rotation.abs_diff_eq(was.rotation, 1e-4), "where it was: {now:?} {was:?}");
+        assert!(app.world().get::<Disabled>(lamp).is_some());
+        assert!([buzz, hum].iter().all(|e| app.world().get::<Disabled>(*e).is_none()), "they stay");
+        assert_eq!(ctx(&mut app, cart).components().list(cart), [arm, buzz, hum]);
+        // At the lamp's point of the arm: they swing with its grip.
+        let grip = find_point(app.world(), arm, "Grip").unwrap().part;
+        let from_grip = from(drawn(&app, grip), drawn(&app, buzz));
+        app.world_mut().entity_mut(rigged).insert(Swinging);
+        for _ in 0..3 {
+            app.update();
+            let (grip, at) = (drawn(&app, grip), drawn(&app, buzz));
+            assert!(near(at.translation, grip.mul_transform(from_grip).translation), "{at:?} {grip:?}");
+        }
+        stop(&mut app);
+        app.world_mut().entity_mut(rigged).remove::<Swinging>();
+        app.update();
+        assert_eq!([arm, lamp, buzz, hum].map(|e| parent(&app, e)), [Some(cart), Some(arm), Some(lamp), Some(buzz)], "as the level has them");
+        assert_eq!(data_of(&app, cart), placed);
+    }
+
+    /// Static, or a Baked light, attached to something Movable: said; on something Static,
+    /// or a Dynamic light, not.
+    #[test]
+    fn whats_baked_on_something_movable_is_warned_of() {
+        use crate::render::LightMobility;
+        let mut app = test_app(60.0);
+        editing(&mut app);
+        let cart = spawn_object(app.world_mut(), &named("Cart", cube(1.0, Vec3::ZERO)));
+        let shelf = spawn_object(app.world_mut(), &named("Shelf", cube(1.0, Vec3::X)).with_static());
+        let book = spawn_object(app.world_mut(), &named("Book", cube(0.1, Vec3::Y)).with_static());
+        let light = |mode| {
+            let mut kind = crate::level::ObjectComponentData::new("Point Light", "Bulb").unwrap().kind;
+            if let ObjectKind::PointLight { mode: set, .. } = &mut kind {
+                *set = mode;
+            }
+            LevelObjectData::new("Bulb", Transform::IDENTITY, kind)
+        };
+        let baked = spawn_object(app.world_mut(), &light(LightMobility::Baked));
+        let dynamic = spawn_object(app.world_mut(), &light(LightMobility::Dynamic));
+        let world = app.world();
+        assert!(mobility_warning(world, book, cart).is_some_and(|why| why.contains("is Static")));
+        assert!(mobility_warning(world, baked, cart).is_some_and(|why| why.contains("Baked light")));
+        assert_eq!([mobility_warning(world, book, shelf), mobility_warning(world, baked, shelf), mobility_warning(world, dynamic, cart)], [None, None, None]);
     }
 }

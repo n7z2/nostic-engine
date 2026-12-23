@@ -5,6 +5,82 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-23: Session 174, a component on a component (item 40 part 3d of 5; part 3 done)
+
+**Done**
+- Engine: **a component on a component** (`ObjectComponentData::attach`, a `LevelAttach`: `to` another component of
+  its object, "" for the object itself, and a `point` of that one's model; Unreal's scene component
+  `AttachParent` / `AttachSocketName`): its transform then from that one or the point, moving with it in the editor
+  and while playing (a point of a model component followed as its bones move, waited for while it loads); written
+  only when on another (older levels and prefabs read as before); one on a component its object hasn't got, or in a
+  loop, stays on the object (in the log); `component_entities` finds them all in the list's order,
+  `components::owner_of` past the ones they're on; a model's attach points are its own, not its components'
+- Game code (C API 66, pinned): `components.attach_to(component, parent, point, offset, rules)` (Unreal
+  `AttachToComponent`), `components.detach` (`DetachFromComponent`: back on its object where it is),
+  `components.attach_parent` (`GetAttachParent`); refused across objects, in a loop, at a point that isn't there and
+  for a Baked light; Stop puts them back as the level has them
+- Physics: a physics object's model components are in its body as their own file's Solid As says (not the object's)
+- From 3c's review: a Static object or a Baked light attached to something Movable is warned of in the log as it's
+  attached and under Properties > Attach (`actor::mobility_warning`); an attachment to a point saved by its own
+  offset, exact over any number of saves (the rotation kept to the bit as saved); the bake waits for a nested model
+  component of a Static object
+- Editor: Properties > Components as a **tree** (each under what it's on); a row **dragged onto another** puts it on
+  that one where it is, onto the root back on the object, never onto one on it (Unreal's components tree); a removed
+  one's go on what it was on; renames followed; a component's **Attach > Attach Point** (the points of what it's on);
+  the gizmo and its moves find a component's object past those it's on; Later line in EDITOR.md (right-click Attach
+  To / Detach, reordering, folding)
+- The Apartment: the neon sign and its four lights **put back as before 3c** (the sign Movable, its lights let go of
+  it at their old world places, the level file as it was before Session 173 for these five): the brief first had me
+  make the sign Static, but that is the same choice as the VHS board question parked for the user (make it Static,
+  tubes Both, or leave it), so it stays theirs; nothing warns on load. `mobility_warning` stays as it is
+- From the review: `components.remove` (Rust, C++, C API comments) now does as the editor: the components on the
+  removed one go on what it was on, at its point, where they are, and they and their classes go on until Stop
+  (Unreal's `bPromoteChildren`); before, they went with it
+- Tests: engine (one on another and a loop, at a model component's point while it swings, game code and Stop, the C
+  table, exact saves at a point, the warning, a physics object's model component as a ball), editor (the tree, a
+  drag onto another and back to the root, renames, the Attach note, a component removed with one on it: that one on
+  what it was on where it is, undo bringing both back), game code removing one with others on it (at a point of a
+  swinging model, Stop), the Apartment (C++ `ComponentMover`, also removing Arm with Clapper and its Beacon on it; no
+  Baked or Both light in the Apartment attached to something Movable)
+
+**Tests**: `cargo.exe build`: Finished, no warnings; the Apartment's C++ built (`Apartment.dll`); `cargo.exe test
+  --workspace --lib --bins --tests --no-fail-fast` on the final code (after the review's fixes): 1446 passed, 0
+  failed, 1 ignored (nos_engine lib 677 passed, 1 ignored; cpp_parity 3, C API 66 pinned; editor lib 502; Apartment
+  classes 129, game_library 11, editor_speed 2 in 34.5 s). Before: one engine test read a place before the frame
+  drew it, two new tests compared equal rotations with `angle_between` (NaN at a dot just over 1) and clicked a
+  kind label of the same name (all fixed), and cpp_parity asked for the new pin
+
+**Checked by eye** (`target/s128/i40p3d`, on copies of the project; `head` with the committed level)
+- `game_head.png` / `game_project.png`: the game from where play starts, the sign Movable then Static: the same (a mean
+  difference of 0.19 of 255 over the picture, at most 10 in the sign's box: the rain); the sign is now back as
+  before 3c, so the Apartment looks as it did before Session 173 there
+- `1_fridge_tree.png` (a copy with an "Inside Light" on the Fridge and Hum on it): Components lists Fridge (root),
+  Inside Light under it, Hum under that; Hum's Transform -0.3 m from the light
+- `2_crop.png`, `3_crop.png`: Inside Light's Attach > Attach Point (None, and its list: None, fridge, the root model's
+  node)
+- `4_crop.png`: Hum's row being dragged onto the root's (outlined, the drag label); `5_crop.png` after: Hum under the
+  root, Location 0.9 m (where it was), saved so (`dragged.level.ron`)
+- `6_crop_head.png`: Neon Sign Light V in the committed level: Attach's note ("A Baked light on a Movable object...
+  Make that one Static, or this light Dynamic"); `6_crop_project.png`: none with the sign Static; the log says it once
+  per light for the committed level, never for this one (taken before the sign was put back; now nothing is
+  attached there, so nothing warns)
+
+**Unverified**
+- By hand: dragging rows with the mouse (`--drag` and the tests do it); a component following a playing animation's
+  bone in the editor (tested with a moved bone); the neon sign's look while playing beyond the start picture
+- Game code detaching a component keeps it on its object (Unreal's leaves it still in the world): said in its comment
+
+**Decided myself**
+- Components are attached only within their object (another object is attached with `transform.attach_to`); the
+  same `LevelAttach` data as objects', `to` naming a component; on one, a component is its Bevy child, as objects are
+- Physics part kept in this part (small); a component promoted onto what the removed one was on keeps that one's
+  point (or goes on it itself if the point is gone)
+
+**Next**
+- Item 40 part 4: the Apartment built with components, ready-made example classes
+
+---
+
 ## 2026-12-23: Session 173, attaching objects in the level (item 40 part 3c of 4, now of five parts with 3d)
 
 **Done**

@@ -1445,13 +1445,10 @@
             name: "Neon Sign Light V",
             folder: "Living Room",
             transform: (
-                translation: (-0.42, 0.04, 0.19),
-                rotation: (0.0, 0.0, -0.7071068, 0.7071068),
+                translation: (0.74, 1.79, 1.18),
+                rotation: (0.5, -0.5, -0.5, 0.5),
                 scale: (1.0, 1.0, 1.0),
             ),
-            attach: Some((
-                to: "Neon Sign",
-            )),
             kind: PointLight(
                 color: (1.0, 0.2, 0.5),
                 intensity: 1.467,
@@ -1474,13 +1471,10 @@
             name: "Neon Sign Light H",
             folder: "Living Room",
             transform: (
-                translation: (0.0, 0.04, 0.19),
-                rotation: (0.0, 0.0, -0.7071068, 0.7071068),
+                translation: (0.74, 1.79, 1.6),
+                rotation: (0.5, -0.5, -0.5, 0.5),
                 scale: (1.0, 1.0, 1.0),
             ),
-            attach: Some((
-                to: "Neon Sign",
-            )),
             kind: PointLight(
                 color: (1.0, 0.2, 0.5),
                 intensity: 1.467,
@@ -1503,13 +1497,10 @@
             name: "Neon Sign Light S",
             folder: "Living Room",
             transform: (
-                translation: (0.435, 0.04, 0.19),
-                rotation: (0.0, 0.0, -0.7071068, 0.7071068),
+                translation: (0.74, 1.79, 2.035),
+                rotation: (0.5, -0.5, -0.5, 0.5),
                 scale: (1.0, 1.0, 1.0),
             ),
-            attach: Some((
-                to: "Neon Sign",
-            )),
             kind: PointLight(
                 color: (1.0, 0.2, 0.5),
                 intensity: 1.467,
@@ -1532,13 +1523,10 @@
             name: "Neon Sign Light Underline",
             folder: "Living Room",
             transform: (
-                translation: (0.0, -0.27, 0.19),
-                rotation: (0.0, 0.0, 0.0, 1.0),
+                translation: (0.74, 1.48, 1.6),
+                rotation: (0.0, -0.70711, 0.0, 0.70711),
                 scale: (1.0, 1.0, 1.0),
             ),
-            attach: Some((
-                to: "Neon Sign",
-            )),
             kind: PointLight(
                 color: (0.15, 0.85, 1.0),
                 intensity: 0.4,

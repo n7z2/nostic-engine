@@ -218,6 +218,8 @@ fn bake_countdown(
     models: Query<(&SceneRoot, Option<&Children>, Option<&ChildOf>, Has<ObjectComponent>), Or<(With<StaticGeometry>, With<ObjectComponent>)>>,
     statics: Query<(), With<StaticGeometry>>,
     not_parts: Query<(), NotParts>,
+    // What a component is on: its object, or another of its components.
+    on: Query<&ChildOf, With<ObjectComponent>>,
     materials: Query<&MeshMaterial3d<NosMaterial>, With<StaticGeometry>>,
     assets: Res<Assets<NosMaterial>>,
     server: Res<AssetServer>,
@@ -226,7 +228,11 @@ fn bake_countdown(
         server.get_load_state(&model.0).is_some_and(|s| s.is_failed())
     };
     let loading = |(model, children, owner, component): (&SceneRoot, Option<&Children>, Option<&ChildOf>, bool)| {
-        let of_static = !component || owner.is_some_and(|owner| statics.contains(owner.parent()));
+        let owner = owner.and_then(|owner| {
+            let up = |e: Entity| on.get(e).ok().map(ChildOf::parent);
+            crate::level::components::owner_by(owner.parent(), up, |e| on.contains(e))
+        });
+        let of_static = !component || owner.is_some_and(|owner| statics.contains(owner));
         of_static && !has_parts(children, |e| not_parts.contains(e)) && !failed(model)
     };
     if countdown.0.is_some() && models.iter().any(loading) {

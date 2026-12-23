@@ -90,8 +90,41 @@ private:
     bool removed = false;
 };
 
+// An object that puts its components on one another from code. It has "Arm" (a
+// Point Light) and "Bell" (a Sound) on itself, and "Clapper" (a Sound) on Arm in the
+// level; "Other" is another object.
+// - "BellOnObject" if Bell is on itself, "ClapperOnArm" if Clapper is on Arm;
+// - "OnArm" once it put Bell on Arm, half a metre up;
+// - "NoLoop" if Arm can't go on Bell, "NotOther" if Bell can't go on Other, "NoPoint" if
+//   not at a point Arm hasn't got;
+// - "Back" once Bell is let go of, on itself again;
+// - "ClapperOnObject" once it removed Arm and Clapper went on itself, "ClapperStays" if
+//   Clapper is still one of its components then (Clapper's Beacon goes on too).
+class ComponentMover : public nos::Actor {
+public:
+    static constexpr bool ticks = false;
+
+    void on_begin() override {
+        nos::Entity arm = components.find(self, "Arm");
+        nos::Entity bell = components.find(self, "Bell");
+        if (components.attach_parent(bell) == self) tags.add(self, "BellOnObject");
+        if (components.attach_parent(components.find(self, "Clapper")) == arm) tags.add(self, "ClapperOnArm");
+        nos::Transform up;
+        up.translation = nos::Vec3{0.0f, 0.5f, 0.0f};
+        if (components.attach_to(bell, arm, "", up) && components.attach_parent(bell) == arm) tags.add(self, "OnArm");
+        if (!components.attach_to(arm, bell)) tags.add(self, "NoLoop");
+        if (!components.attach_to(bell, world.find("Other"))) tags.add(self, "NotOther");
+        if (!components.attach_to(bell, arm, "Tip")) tags.add(self, "NoPoint");
+        components.detach(bell);
+        if (components.attach_parent(bell) == self) tags.add(self, "Back");
+        nos::Entity clapper = components.find(self, "Clapper");
+        if (components.remove(arm) && components.attach_parent(clapper) == self) tags.add(self, "ClapperOnObject");
+        if (components.find(self, "Clapper") == clapper && components.list(self).size() == 2) tags.add(self, "ClapperStays");
+    }
+};
+
 extern "C" const NosClass* const* component_probe_test_classes(uint32_t* count) {
-    static const NosClass* const list[] = {NOS_CLASS(ComponentProbe), NOS_CLASS(Beacon), NOS_CLASS(ComponentAdder)};
-    *count = 3;
+    static const NosClass* const list[] = {NOS_CLASS(ComponentProbe), NOS_CLASS(Beacon), NOS_CLASS(ComponentAdder), NOS_CLASS(ComponentMover)};
+    *count = 4;
     return list;
 }

@@ -334,7 +334,7 @@ fn follow_level(world: &World, history: &mut EditorHistory) {
     history.saves = current.saves;
 }
 
-fn update_history(world: &mut World) {
+pub(crate) fn update_history(world: &mut World) {
     world.resource_scope(|world, mut history: Mut<EditorHistory>| {
         let history = &mut *history;
         follow_level(world, history);

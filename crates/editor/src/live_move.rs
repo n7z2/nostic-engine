@@ -66,9 +66,11 @@ pub fn put(world: &mut World, object: Entity, to: Transform) {
 /// component chosen in Properties, as Unreal's moves a selected component. False if
 /// it isn't one of the level's components.
 pub fn move_component(world: &mut World, component: Entity, to: Transform) -> bool {
-    let (Some(name), Some(owner)) = (world.get::<ObjectComponent>(component).map(|c| c.name.clone()), world.get::<ChildOf>(component).map(ChildOf::parent)) else {
+    let (Some(name), Some(owner)) = (world.get::<ObjectComponent>(component).map(|c| c.name.clone()), nos_engine::level::components::owner_of(world, component)) else {
         return false;
     };
+    // From the point it's at, if it's at one, as its data keeps it.
+    let to = nos_engine::actor::level_offset(world.entity(component), to);
     let Some(mut data) = world.get_entity(owner).ok().and_then(object_data) else { return false };
     let Some(placed) = data.components.iter_mut().find(|c| c.name == name) else { return false };
     let to = TransformData::from(&to);

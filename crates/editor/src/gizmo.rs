@@ -91,11 +91,13 @@ pub fn moved_by_gizmo(
     chosen: Option<&(Entity, String)>,
     locked: &Query<(), With<Locked>>,
     parents: &Query<&ChildOf>,
-    components: &Query<(Entity, &ObjectComponent, &ChildOf)>,
+    components: &Query<(Entity, &ObjectComponent)>,
 ) -> Vec<Entity> {
     let alone = |owner: Entity| selection.all() == [owner] && !locked.contains(owner);
+    // Of that object, also on another of its components.
+    let owner_of = |e: Entity| nos_engine::level::components::owner_by(e, |e| parents.get(e).ok().map(ChildOf::parent), |e| components.contains(e));
     let component = chosen.filter(|(owner, _)| alone(*owner)).and_then(|(owner, name)| {
-        components.iter().find(|(_, c, of)| of.parent() == *owner && c.name == *name).map(|(e, _, _)| e)
+        components.iter().find(|(e, c)| c.name == *name && owner_of(*e) == Some(*owner)).map(|(e, _)| e)
     });
     match component {
         Some(component) => vec![component],

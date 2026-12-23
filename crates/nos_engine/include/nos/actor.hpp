@@ -2016,9 +2016,38 @@ public:
     /// Removes a component of an object until play stops: its class ends (on_end,
     /// unless it's the one asking, whose on_end waits for Stop), and what was in its
     /// volume and is in none of its object's others leaves it next frame
-    /// (on_component_overlap_end, on_overlap_end). False if `component` isn't one,
-    /// or is gone already. Unreal: UActorComponent::DestroyComponent.
+    /// (on_component_overlap_end, on_overlap_end). The components on it go on what
+    /// it was on (at its point), where they are, as Properties' Components list does:
+    /// they and their classes go on, and Stop puts them back as the level has them.
+    /// False if `component` isn't one, or is gone already. Unreal:
+    /// UActorComponent::DestroyComponent with bPromoteChildren.
     bool remove(Entity component) { return api().components_remove(ctx(), component.bits()); }
+    /// Puts `component` on `parent`, another component of its object or the object
+    /// itself (its root), at `point` of that one's model (a bone, an empty, a point
+    /// added in the Model tab, as transform.attach_points lists them; "" for none),
+    /// `offset` from it as `rules` say. From then on it moves with that one, the same
+    /// frame its animation moves it, until detach, another attach_to or play stops,
+    /// which puts it back on what the level has it on. False, and it stays as it was,
+    /// if either is gone, they aren't of one object (an object itself is attached with
+    /// transform.attach_to), `parent` is on `component`, there's no such point or it's
+    /// a Baked light (the log says why). Unreal: USceneComponent::AttachToComponent with
+    /// a SocketName.
+    bool attach_to(Entity component, Entity parent, const std::string& point = "", const nos::Transform& offset = {},
+                   AttachRules rules = AttachRules::snap()) {
+        NosAttachRules how{static_cast<uint32_t>(rules.location), static_cast<uint32_t>(rules.rotation),
+                           static_cast<uint32_t>(rules.scale)};
+        return api().components_attach_to(ctx(), component.bits(), parent.bits(), point.c_str(), detail::c(offset), how);
+    }
+    /// Takes `component` off the component it's on (or the point), back onto its
+    /// object itself where it is now: it moves with the object from there, until play
+    /// stops. Nothing if it's on its object already, or isn't a component. Unreal:
+    /// DetachFromComponent with KeepWorldTransform, though there a component let go of
+    /// stays still in the world; here it's on its object again.
+    void detach(Entity component) { api().components_detach(ctx(), component.bits()); }
+    /// What `component` is on: another component of its object, or the object itself
+    /// (also at a point of either); no entity if it isn't a component. Unreal:
+    /// USceneComponent::GetAttachParent (the root component for one on it).
+    Entity attach_parent(Entity component) const { return Entity(api().components_attach_parent(ctx(), component.bits())); }
     /// The object of the class on `of`, if that is T or built on T, to read its
     /// fields and call functions of its own: which item a thing is, whether a door
     /// is locked. nullptr if it isn't, or it's gone. Asked in on_begin, the other may

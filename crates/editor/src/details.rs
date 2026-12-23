@@ -12,9 +12,12 @@ pub(crate) mod components;
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{answered_by, attach_points_of, display_name, place_kept_attached, set_part_transform, EventCall, EventInfo, FieldKind, FieldList, StopSet},
+    actor::{
+        answered_by, attach_points_of, component_place_kept, display_name, mobility_warning, place_kept_attached, set_part_transform, EventCall, EventInfo,
+        FieldKind, FieldList, StopSet,
+    },
     anim::SkeletonBakeJob,
-    level::{apply_object, clean_tag, object_data, BlobShadowData, EnvironmentData, LevelAttach, TransformData},
+    level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     look::{SwayProblem, TextureLayersProblem},
     prelude::*,
@@ -84,8 +87,12 @@ pub(crate) struct Files<'w> {
     /// The objects the one shown can be attached to: not itself nor what's attached
     /// to it, for Attach > Attached To.
     attachable: Vec<Candidate>,
-    /// The points of the model of what it's attached to, for Attach > Attach Point.
+    /// The points of the model of what it's attached to (or the component chosen is
+    /// on), for Attach > Attach Point.
     attach_points: Vec<String>,
+    /// It's attached as its baked light can't follow ([`mobility_warning`]): Static, or a
+    /// Baked light, on something Movable.
+    attach_warning: bool,
     /// The events each object of the level answers, by its name, for the
     /// dropdowns of event calls (only while the object shown has one).
     events: BTreeMap<String, Vec<EventInfo>>,
@@ -281,7 +288,7 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     files.cameras = level_objects(world, |kind| matches!(kind, ObjectKind::Camera(_)));
     files.objects = class_objects(world);
     if let Some(main) = main {
-        (files.attachable, files.attach_points) = attach_choices(world, main);
+        (files.attachable, files.attach_points, files.attach_warning) = attach_choices(world, main);
     }
     if main.is_some_and(|e| has_event_calls(world, e)) {
         files.events = object_events(world);
@@ -306,6 +313,9 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     let playing = files.playing;
     // The component chosen in the Components list, if it's of the object shown.
     let mut chosen = world.resource::<EditorState>().component.clone().filter(|(of, _)| Some(*of) == main).map(|(_, name)| name);
+    if let (Some(main), Some(name)) = (main, chosen.as_deref()) {
+        files.attach_points = component_points(world, main, name);
+    }
 
     // As one closure, so `return` leaves only the drawing.
     let mut draw = |ui: &mut egui::Ui| {
@@ -354,6 +364,8 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
             settings(ui, "component", &mut find, &mut options, &files, &mut all);
             if component.name != object.components[i].name {
                 chosen = Some(component.name.clone());
+                let old = object.components[i].name.clone();
+                components::follow_rename(&mut object.components, &old, &component.name);
             }
             object.components[i].take_settings(&component);
             return;
@@ -443,14 +455,46 @@ pub(crate) fn set_object(world: &mut World, entity: Entity, data: &LevelObjectDa
 /// the object is now, its transform from the new one (Unreal's `KeepWorldTransform`).
 /// Nothing where the attachment stays (Attach Point keeps the transform, as Unreal's
 /// Parent Socket), its transform changed too, or it can't be attached there.
+/// The same for its components, each put on another (or back on the object) where it is.
 fn kept_in_place(world: &World, entity: Entity, data: &LevelObjectData) -> Option<LevelObjectData> {
     let current = world.get_entity(entity).ok().and_then(object_data)?;
+    let mut kept = data.clone();
     let to = |object: &LevelObjectData| object.attach.as_ref().map(|attach| attach.to.clone());
-    if to(&current) == to(data) || current.transform != data.transform {
-        return None;
+    let mut changed = false;
+    if to(&current) != to(data) && current.transform == data.transform {
+        if let Some(place) = place_kept_attached(world, entity, data.attach.as_ref()) {
+            kept.transform = (&place).into();
+            changed = true;
+        }
     }
-    let place = place_kept_attached(world, entity, data.attach.as_ref())?;
-    Some(LevelObjectData { transform: (&place).into(), ..data.clone() })
+    let built = component_entities(world, entity);
+    let named = |name: &str| built.iter().copied().find(|e| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name));
+    for component in &mut kept.components {
+        let Some(was) = current.components.iter().find(|c| c.name == component.name) else { continue };
+        // A point of the same one keeps its transform (Unreal's Parent Socket).
+        if was.on_component() == component.on_component() || was.transform != component.transform {
+            continue;
+        }
+        let to = match component.on_component() {
+            Some(name) => named(name),
+            None => Some(entity),
+        };
+        let point = component.attach.as_ref().map_or("", |attach| attach.point.as_str());
+        let place = named(&component.name).zip(to).and_then(|(me, to)| component_place_kept(world, me, to, point));
+        if let Some(place) = place {
+            component.transform = (&place).into();
+            changed = true;
+        }
+    }
+    changed.then_some(kept)
+}
+
+/// The points of the model of what the component `name` of `object` is on, for its
+/// Attach > Attach Point.
+fn component_points(world: &World, object: Entity, name: &str) -> Vec<String> {
+    let named = component_entities(world, object).into_iter().find(|e| world.get::<ObjectComponent>(*e).is_some_and(|c| c.name == name));
+    let on = named.and_then(|e| world.get::<ChildOf>(e)).map(ChildOf::parent);
+    on.map(|on| attach_points_of(world, on)).unwrap_or_default()
 }
 
 /// The object's name, or how many are selected. As Unreal's: a new name counts
@@ -982,8 +1026,9 @@ fn level_objects(world: &mut World, fits: impl Fn(&ObjectKind) -> bool) -> Vec<C
 }
 
 /// What `object` can be attached to (the level's objects but itself and what's attached
-/// to it), and the points of what it's attached to now.
-fn attach_choices(world: &mut World, object: Entity) -> (Vec<Candidate>, Vec<String>) {
+/// to it), the points of what it's attached to now, and whether its baked light can't
+/// follow that ([`mobility_warning`]).
+fn attach_choices(world: &mut World, object: Entity) -> (Vec<Candidate>, Vec<String>, bool) {
     let mut on_it = vec![object];
     let mut next = 0;
     while let Some(&at) = on_it.get(next) {
@@ -996,7 +1041,8 @@ fn attach_choices(world: &mut World, object: Entity) -> (Vec<Candidate>, Vec<Str
     let to = world.get::<LevelAttach>(object).map(|attach| attach.to.clone());
     let parent = world.get::<ChildOf>(object).map(ChildOf::parent).filter(|p| world.get::<Name>(*p).map(Name::as_str) == to.as_deref());
     let points = parent.map(|parent| attach_points_of(world, parent)).unwrap_or_default();
-    (all, points)
+    let warning = parent.is_some_and(|parent| mobility_warning(world, object, parent).is_some());
+    (all, points, warning)
 }
 
 /// Whether volumetric fog can be seen anywhere in the level: an Effect Volume
@@ -1257,6 +1303,16 @@ impl Panel<'_, '_> {
             });
             if object.attach.is_some() && object.physics.is_some() && details_view::shows_extras(ui) {
                 note(ui, "It simulates physics: it's let go of where it is as play starts.");
+            }
+            if object.attach.is_some() && files.attach_warning {
+                let light = matches!(object.kind, ObjectKind::PointLight { .. } | ObjectKind::SpotLight { .. });
+                note(ui, if light {
+                    "A Baked light on a Movable object: its light stays where it was baked when that moves. Make that one \
+                     Static, or this light Dynamic."
+                } else {
+                    "Static on a Movable object: its baked light and shadow stay where they were baked when that moves. \
+                     Make that one Static, or this one Movable."
+                });
             }
         });
     }
