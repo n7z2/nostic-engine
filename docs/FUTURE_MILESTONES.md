@@ -2,8 +2,8 @@
 
 Ideas for long-term engine and editor milestones, made on 2026-12-21, kept here until
 the user picks one for [ROADMAP.md](ROADMAP.md). On 2026-12-24 the user had all of them
-added: 1 is roadmap item 46, and 2 to 14 are items 50 to 62, in this order (10's console
-being item 45's). They are general tools any game made with
+added: 1 is roadmap item 46, and 2 to 13 are items 50 to 61, in this order (10's console
+being item 45's); 14, visual scripting, the user decided isn't needed. They are general tools any game made with
 the engine can use, not mechanics of one game (rule 13).
 
 ## Content tools (editor tabs)

@@ -106,7 +106,6 @@ Long-term milestones (from [FUTURE_MILESTONES.md](FUTURE_MILESTONES.md), added a
 59. [ ] Screenshot comparison tests: pictures of set views kept as references, a test failing when a change makes them look different, catching lighting and rendering mistakes without checking by eye (Unreal: Screenshot Comparison tool). Then the Apartment: a few of its views kept as references
 60. [ ] Editor plugins: a project adds its own panels, menu entries and tools (Unreal: editor modules and plugins). Then the Apartment: a small tool panel of its own
 61. [ ] The engine as a program: `NosEditor.exe` with a project browser and a portable folder, nothing to install and no commands to run (Unreal: the launcher's project browser)
-62. [ ] Visual scripting, very big, only if wanted (ask the user first): logic built from connected boxes in the editor, next to C++ (Unreal: Blueprints)
 
 After that, roughly in this order, each when a game needs it: prefabs that update
 their placed copies ([Editor](roadmap/EDITOR.md) 8); Outliner columns and attaching
