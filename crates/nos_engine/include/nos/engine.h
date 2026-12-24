@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 69
+#define NOS_API_VERSION 71
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -909,11 +909,21 @@ struct NosApi {
     /* Whether the level has Navigation Bounds whose mesh isn't built yet. Unreal:
        IsNavigationBeingBuilt. */
     bool (*nav_is_building)(void*);
+    /* Sets whether the navigation mesh is built round `of` (an object or a
+       component, and what's on it); while playing a change has it built again.
+       False if `of` is gone. Unreal: SetCanEverAffectNavigation. */
+    bool (*nav_set_affects_navigation)(void*, NosEntity of, bool on);
+    /* Whether its own setting has the mesh built round `of`; false if it's gone.
+       Unreal: CanEverAffectNavigation. */
+    bool (*nav_affects_navigation)(void*, NosEntity of);
     /* A character's walking speed, metres per second; 0 if `of` isn't one.
        Unreal: GetCharacterMovement()->MaxWalkSpeed. */
     float (*movement_max_walk_speed_of)(void*, NosEntity of);
     /* Returns false if `of` isn't a character. */
     bool (*movement_set_max_walk_speed_of)(void*, NosEntity of, float speed);
+    /* How fast and which way a character went in its last movement, m/s, as far
+       as it got; zero if `of` isn't one. Unreal: AActor::GetVelocity. */
+    NosVec3 (*movement_velocity_of)(void*, NosEntity of);
     /* Jumps in this frame's movement if it stands on something. Unreal: ACharacter::Jump. */
     void (*movement_jump)(void*);
     /* Takes back a jump not made yet. Unreal: ACharacter::StopJumping. */

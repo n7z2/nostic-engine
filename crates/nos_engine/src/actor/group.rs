@@ -17,7 +17,7 @@ use bevy::{
 use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, AttachRules, SpawnedInPlay};
 use crate::{
     anim::states,
-    character::{Character, Pawn},
+    character::{Character, CharacterMotion, Pawn},
     level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
     input_actions::{ActionState, InputActions, InputKey},
     player::{InputMode, PlayerController, PlayerInput, VIEW_PITCH_LIMIT},
@@ -1738,6 +1738,23 @@ impl NavGroup<'_, '_> {
     pub fn is_building(self) -> bool {
         nav::is_building(self.ctx.ecs)
     }
+
+    /// Sets whether the level's navigation mesh is built round `of` (an object or
+    /// a component, and all that's on it), as its level's Affects Navigation
+    /// setting does; off for what opens or moves out of the way, as a door. While
+    /// playing, a change has the mesh built again in the background (moves wait
+    /// for it, as when play starts). False if `of` is gone. Unreal:
+    /// `UPrimitiveComponent::SetCanEverAffectNavigation`.
+    pub fn set_affects_navigation(self, of: Entity, on: bool) -> bool {
+        nav::set_affects_navigation(self.ctx.ecs, of, on)
+    }
+
+    /// Whether its own setting has the mesh built round `of` (what it's on may
+    /// still leave it out); false if it's gone. Unreal:
+    /// `UActorComponent::CanEverAffectNavigation`.
+    pub fn affects_navigation(self, of: Entity) -> bool {
+        nav::affects_navigation(self.ctx.ecs, of)
+    }
 }
 
 impl MovementGroup<'_, '_> {
@@ -1766,6 +1783,25 @@ impl MovementGroup<'_, '_> {
         let Some(mut character) = self.ctx.get_mut::<Character>(of) else { return false };
         character.walk_speed = if speed.is_nan() { 0.0 } else { speed.max(0.0) };
         true
+    }
+
+    /// How fast and which way this character went in its last movement, metres per
+    /// second: as far as it got, so walking into a wall it's what it slid along it,
+    /// and standing still or before play moves it, zero. Its length is its speed, as
+    /// an animation's blend by speed wants. Before collision is ready, and with time
+    /// stopped (a time scale of 0), it isn't moved and keeps the last value; held
+    /// by a tool (the editor dragging it while playing) or teleported without
+    /// keeping its velocity, zero. Zero if it isn't a character. Unreal:
+    /// `AActor::GetVelocity` (a character's `UCharacterMovementComponent::Velocity`).
+    pub fn velocity(self) -> Vec3 {
+        let me = self.ctx.entity;
+        self.velocity_of(me)
+    }
+
+    /// Another character's; zero if it isn't one or is gone. Unreal:
+    /// `Other->GetVelocity()`.
+    pub fn velocity_of(self, of: Entity) -> Vec3 {
+        self.ctx.get::<CharacterMotion>(of).map_or(Vec3::ZERO, |motion| motion.moved)
     }
 
     /// Jumps in this frame's movement, as high as its `jump_height`, if it's

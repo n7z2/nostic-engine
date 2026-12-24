@@ -1085,6 +1085,76 @@ fn stalker_freezes_when_turned_to_and_goes_on_after() {
     assert!(z < frozen - 0.5, "comes on again: {frozen} -> {z}");
 }
 
+/// In Navigation Bounds the Stalker walks round a wall in its way to the player
+/// behind it (`nav.move_to_object` follows the mesh's path); without, it goes straight
+/// at them and the wall holds it.
+#[test]
+fn stalker_walks_round_what_is_in_its_way() {
+    // From x -3 to 3, between the player and the Stalker behind their back.
+    let wall = || solid(Shape::Cuboid { size: [6.0, 2.0, 0.4] }, Transform::from_xyz(0.0, 1.0, 4.0));
+    let mut round = app(&[floor(), wall(), navigation_bounds(), player(Vec3::ZERO), stalker_at(8.0, &[])]);
+    let mut widest = 0.0f32;
+    for _ in 0..60 {
+        run(&mut round, 0.1);
+        widest = widest.max(position(&mut round, "Stalker").x.abs());
+    }
+    let near = position(&mut round, "Stalker").distance(position(&mut round, "Player"));
+    assert!(widest > 3.0 && near < 1.3, "round the wall's end ({widest} m out) to the player ({near} m away)");
+
+    let mut straight = app(&[floor(), wall(), player(Vec3::ZERO), stalker_at(8.0, &[])]);
+    run(&mut straight, 6.0);
+    let at = position(&mut straight, "Stalker");
+    assert!(at.z > 4.4 && at.x.abs() < 0.5, "held by the wall: {at}");
+}
+
+/// The Apartment as saved: play starts with the navigation mesh kept beside it
+/// (`Apartment.navmesh`, written by the editor as the level is saved: if this fails
+/// after the level changed, open the level in the editor and save it), and its
+/// Stalker, woken as the player comes into the storage room, comes for them there
+/// and sends them back to where they started.
+#[test]
+fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player() {
+    let mut app = game_app((GamePlugin, nos_engine::level::LevelPlugin));
+    app.world_mut().spawn(player_camera());
+    app.init_asset::<bevy::gltf::Gltf>().init_resource::<nos_engine::bake::BakeCountdown>();
+    app.world_mut().send_event(nos_engine::level::LevelCommand::Load(level_path("Apartment")));
+    app.update();
+    let kept = app.world().resource::<nos_engine::nav::Navigation>().shown();
+    assert!(kept.is_some_and(|mesh| mesh.polygon_count() > 10), "ready as play starts, not built again");
+    run(&mut app, 0.5);
+    let start = position(&mut app, "Player");
+    let door = position(&mut app, "Storage Door");
+
+    // In the storage room by its door, looking at it: the Stalker is behind them,
+    // woken a moment later.
+    let player = object_named(&mut app, "Player");
+    app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(2.2, 0.0, -3.0);
+    turn(&mut app, std::f32::consts::FRAC_PI_2);
+    run(&mut app, 1.0);
+    tap(&mut app, KeyCode::KeyE);
+    run(&mut app, 1.0);
+    assert!(position(&mut app, "Storage Door").distance(door) > 0.3, "opened");
+    // Out of the room (the doors don't affect navigation, set so in the level:
+    // there's a way through them, shut or open), then into the living room behind
+    // the breakfast bar, looking away: the straight way there is through the bar.
+    walk(&mut app, 1.2);
+    let out = position(&mut app, "Player");
+    assert!(out.x < 0.8, "out of the storage room: {out}");
+    app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(-4.5, 0.0, -0.4);
+    turn(&mut app, std::f32::consts::PI);
+    let (mut followed, mut caught) = (false, false);
+    for _ in 0..150 {
+        run(&mut app, 0.1);
+        followed |= position(&mut app, "Stalker").x < 0.5;
+        if position(&mut app, "Player").distance(start) < 0.3 {
+            caught = true;
+            break;
+        }
+    }
+    assert!(followed, "it came out of the storage room after them: {}", position(&mut app, "Stalker"));
+    assert!(caught, "and round the breakfast bar to them, and sent them back");
+}
+
 fn stalker_at(z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
     LevelObjectData::new("Stalker", Transform::from_xyz(0.0, 0.0, z), ObjectKind::Mannequin)
         .with_actor(actor("Stalker", fields))
@@ -3123,7 +3193,13 @@ fn apartment_keypad_and_zones_name_objects_of_the_level() {
             calls.as_array().unwrap().iter().map(|call| (text(call, "object"), text(call, "event"))).collect::<Vec<_>>()
         }).collect();
     assert_eq!(calls.len(), 11, "{calls:?}");
-    let mut app = app(&level.objects.iter().filter(|o| calls.iter().any(|(name, _)| *name == o.name)).cloned().collect::<Vec<_>>());
+    // (The Stalker is an animated model.)
+    let mut app = app(&[]);
+    app.init_asset::<bevy::gltf::Gltf>();
+    for told in level.objects.iter().filter(|o| calls.iter().any(|(name, _)| *name == o.name)) {
+        spawn_object(app.world_mut(), told);
+    }
+    run(&mut app, 0.3);
     for (object, event) in &calls {
         assert!(level.objects.iter().any(|o| o.name == *object), "{object} is in the level");
         let found = object_named(&mut app, object);

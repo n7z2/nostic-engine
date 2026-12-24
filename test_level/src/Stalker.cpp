@@ -20,6 +20,7 @@ void Stalker::on_event(const std::string& name, nos::Entity from) {
 }
 
 void Stalker::on_tick(float) {
+    tell_animation_its_speed();
     nos::Entity player = world.player_pawn();
     auto target = transform.location_of(player);
     if (!target) {
@@ -52,6 +53,16 @@ void Stalker::on_tick(float) {
 void Stalker::on_move_done(nos::MoveEnd) {
     // Arrived, blocked or stopped: the next on_tick decides again.
     chasing = false;
+}
+
+void Stalker::tell_animation_its_speed() {
+    // Only to a model with Animation States (Properties > Animation): a stand-in has none.
+    if (animation.states(self).empty()) {
+        return;
+    }
+    nos::Vec3 going = movement.velocity();
+    going.y = 0.0f; // across the floor, not up a step or falling
+    animation.set_number(self, "speed", going.length());
 }
 
 bool Stalker::seen_by(nos::Entity player) {

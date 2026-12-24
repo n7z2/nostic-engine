@@ -5,6 +5,134 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 183, doors out of the navigation mesh (item 41 part 4b, item 41 done)
+
+**Done**
+- Engine: Affects Navigation on level objects and components (`LevelObjectData::affects_navigation`,
+  `ObjectComponentData::affects_navigation`, on by default, written only when off; the `nav::AffectsNoNavigation`
+  marker; Unreal's `bCanEverAffectNavigation`): the editor's mesh and play's leave out what's set off and all that's
+  on it, as they leave out characters; `notice_changes` builds the editor's mesh again when it's set or unset
+- Game code: `nav.set_affects_navigation(of, on)` / `nav.affects_navigation(of)` (Rust, C API, `actor.hpp`;
+  `NOS_API_VERSION` 71, pinned; Unreal `SetCanEverAffectNavigation`): while playing a change has the mesh built again
+  in the background, moves waiting for it as when play starts
+- Editor: Properties > Collision > Affects Navigation (objects), and a Collision section with it on model components
+- The Apartment: Bedroom Door and Storage Door (and the two door prefabs) set not to affect navigation in the level,
+  `Door.cpp` untouched; `Apartment.navmesh` written again by the editor on a copy (30 polygons, 4.6 KB; doorways
+  open in it)
+- `movement.velocity`'s comments (Rust, `actor.hpp`, DOCS_TODO) say it keeps its last value before collision is ready
+  and at a time scale of 0, and is zero while held by a tool or after a teleport that doesn't keep velocity
+- Tests: what doesn't affect navigation left out while editing (noticed when changed) and in play, game code setting
+  it building play's mesh again, written only when off (`nav`); from C, the wall left out and the path straight
+  (`cpp.rs`); a component's setting changed in place, kept and saved; Properties > Collision showing and pasting it, a
+  model component showing it; the Apartment test now opens the storage door with E, walks out, goes behind the
+  breakfast bar, and the Stalker follows out of the room and catches them (it fails with part 4's level and mesh: the
+  Stalker never leaves its spot)
+- ROADMAP item 41 ticked (part 4b); item 43's chase has a part for the Stalker opening doors itself (Unreal's Nav
+  Link Proxy / nav area); ENEMIES.md part 4b, and section 2's "open doors" pointing at item 43. DOCS_TODO: the
+  setting, the two functions, the Apartment line changed
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` (`-j 6`)
+with Windows awake (Kernel-Power 507 at 06:00:18, no 506 since; 09:24 to 09:43), `editor_speed` included: 1514
+passed, 0 failed, 1 ignored; editor_speed's 2 passed (36.3 s). A first full run (09:00 to 09:13) didn't compile its
+tests: Windows' paging file was too small to map `nos_engine` (os error 1455, E0786); after `cargo clean -p nos_engine
+-p editor` the run above passed
+
+**Checked by eye** (`target/s128/i41p4b`, on copies of the project)
+- `2_doorways_navigation_top.png`: Top view, ceilings hidden in the copy, Show > Navigation: the mesh's polygons
+  cross both doorways (storage and bedroom) into the rooms; Properties of both doors searched for "navigation":
+  Collision > Affects Navigation unticked, with its reset arrow. `1_flat_navigation_top.png`: the middle of the flat
+- `3_follow_60.png`, `3_follow_100.png`, `3_follow_140.png` (the game, a copy with the storage door standing open, the
+  Stalker awake and never seen): it comes round to the doorway, then through it into the kitchen at the player
+
+**Unverified**
+- By hand: being followed out of the storage room in play (test and stills only); the editor row ticked with the mouse
+  (tested through egui and a paste)
+- Game code changing the setting while playing in the Apartment (nothing there does; tested in the engine)
+
+**Decided myself**
+- The setting under Collision (as Unreal's Details > Collision > Can Ever Affect Navigation), its functions in `nav.`
+- The door prefabs unticked too, so a door placed from them is left out like the level's
+- Play builds its mesh again when game code changes the setting (Unreal's dynamic generation would), rather than
+  leaving it as it was
+
+**Next**: item 42, music and noise
+
+## 2026-12-24: Session 182, the Apartment's Stalker animated and finding its way (item 41 part 4)
+
+**Done**
+- `test_level/tools/make_stalker.py` (Blender 5.3, background, the same file each run): a thin, long-armed figure
+  (pale skin, dark cloth, two glowing eyes; 332 corners, 592 triangles, no texture, edges under 0.2 m) on a 16-bone
+  skeleton, each part moved by one bone and its first ring half by the one before; Idle (2 s), Walk (1.1 s, about
+  1.4 m/s) and Run (0.7 s, about 3.5 m/s), each one stride round and walking in place, the hips lowered so the lower
+  foot stays on the floor; facing +Y in Blender (-Z in the engine, the way characters walk) -> `assets/Characters/stalker.glb`
+- `assets/Characters/Stalker.states.ron`: one state, Locomotion, a blend by `speed` of Idle at 0, Walk at 1.4 and
+  Run at 3.5 (Unreal's usual locomotion blend space); Preview Model the Stalker
+- Engine: `movement.velocity()` / `velocity_of(of)` (Rust, C API `movement_velocity_of`, `actor.hpp`;
+  `NOS_API_VERSION` 70, pinned in `cpp_parity.rs`; Unreal `AActor::GetVelocity`): how fast a character went in its
+  last movement, as far as it got (`CharacterMotion::moved`, as Unreal's walking sets `Velocity` from where it ended
+  up), so walking into a wall it isn't its wished speed
+- `Stalker.cpp`: each frame sets its model's `speed` to `movement.velocity()` across the floor, when its model has
+  Animation States (a stand-in has none); its doc comment says so
+- The Apartment: the Stalker (and its prefab) the animated `stalker.glb` with Properties > Animation States
+  `Characters/Stalker.states.ron`; "Navigation Bounds: Flat" (10.6 x 2.4 x 10.6 m, from below the floor to under the
+  ceilings, so no polygons on their tops); `levels/Apartment.navmesh` (25 polygons, 3.8 KB) written by the editor as
+  a copy of the project with the same level opened, and copied beside the level
+- Tests: velocity as far as it went (free, into a wall, along it at 45 degrees, stopped; from C too); the Stalker
+  round a wall to the player with bounds and held by it without; the real model's three clips, its states file
+  without problems, `speed` 1.6 while it walks and 0 once seen; the Apartment as saved starting play with its
+  `.navmesh` (it fails with the file taken away), and the Stalker, woken by the storage room's zone, coming for the
+  player there and sending them back without leaving the room
+- DOCS_TODO: `movement.velocity`, the Apartment's Stalker, a Blender guide line (characters face +Y; the script as
+  the worked example of a character). ROADMAP item 41 and ENEMIES.md part 4 (and its sections 1 and 2's lines) ticked
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` with Windows
+awake (Kernel-Power 507 at 06:00:18, no 506 since; 08:03 to 08:06), `editor_speed` included: 1513 passed, 0 failed,
+1 ignored; editor_speed's 2 passed (33.7 s). The first full run (07:43 to 08:01) failed one older test,
+`apartment_keypad_and_zones_name_objects_of_the_level`, which places what the zones tell, the Stalker among them, now
+an animated model in an app without glTF files: it now makes room for them first
+
+**Measured** (`target/s128/i41p4`; the game hidden at its start in the storage room facing its door, 1600x900, vsync
+off through `--user-settings`, the user's project settings (Per-pixel at High), `--frame-times`, frames 120 to 595,
+the dev build; the Stalker woken by the zone after 3 s and coming for the player; before: a copy of HEAD's
+`test_level`, its C++ built for it)
+- Frame times: before (a mannequin going straight, no bounds) 21.8 / 23.7 ms; after (the animated model, its states,
+  paths on the mesh) 23.5 / 22.2 ms; Update 2.0 / 2.1 against 2.1 / 2.0 ms: no difference beyond the noise
+- The mesh: built from about 50,000 triangles into 25 polygons in 15 to 24 ms, in the background (while editing, or
+  when play can't use the kept file: the walk picture's copy, whose level was changed, built it in 20 ms); the game
+  reads the kept file instead ("Navigation mesh read from beside the level: 25 polygons"), nothing built
+- Following a path: a way across 25 polygons found again each 0.5 m the player moves; nothing to see in the frame
+  times (Update's median unchanged)
+
+**Checked by eye** (`target/s128/i41p4`, on copies of the project)
+- `2_show_navigation.png`: Show > Navigation on the flat as saved: polygons on its floors round the furniture, none on
+  the ceilings; `3_stalker_selected.png`: Properties of the Stalker, Model `stalker.glb`
+- `5_model_walk.png`, `6_model_run.png`, `7_model_idle.png`: the Model tab with its clips Idle 2.00 s, Run 0.70 s,
+  Walk 1.10 s and its bones; `8_clips_sheet.png` (rendered from the exported file in Blender, side and front, four
+  moments of each clip): the walk's and run's strides, knees bending back, feet on the floor, arms swinging against
+  the legs, the idle's stoop and tilted head
+- `10_states_tab.png`: the Animation States tab on `Stalker.states.ron`: Locomotion, a blend by speed of Idle 0, Walk
+  1.4, Run 3.5, the preview walking at `speed` 1.6
+- `9_game_storage.png`: the game in the storage room: the Stalker standing in its red light, Idle, eyes glowing, its
+  shadow on the wall; `11_walk_40.png`, `11_walk_70.png` (a copy with it awake and seen only straight ahead): walking
+  at the player mid-stride, facing the way it goes, then close up
+
+**Unverified**
+- By hand: being hunted in the storage room in play (tests and stills only); the blend moving, seen as stills; the
+  Stalker lit per vertex (the pictures are at the user's per-pixel settings)
+- The Blender guide's line that a Mixamo character (facing -Y in Blender) walks backwards: from the engine's facing,
+  not tried with a Mixamo file
+- "Lighting needs baking" shows on the copies, as it did on part 3b-2's (not from this change)
+
+**Decided myself**
+- `movement.velocity()` in the engine (rule 2, Unreal's `GetVelocity`) rather than the speed worked out in the
+  Stalker's C++ from where it was; as far as it went rather than its wished speed, as Unreal's
+- One blend state, no transitions; the Stalker keeps its 1.6 m/s (mostly Walk; Run if a level gives it more)
+- The doors are in the mesh as saved: the storage door shut, the Stalker stays in the storage room (opening doors on
+  the way is another item, ENEMIES.md section 2). The review found this a regression (the Stalker no longer followed
+  the player out of the room once they opened the door): fixed in part 4b, Session 183
+
+**Next**: part 4b (Session 183)
+
 ## 2026-12-24: Session 181, the navigation mesh kept beside the level (item 41 part 3b-2)
 
 **Done**

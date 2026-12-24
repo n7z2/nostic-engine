@@ -332,7 +332,8 @@ pub(super) fn bounds_of(world: &mut World) -> Vec<Affine3A> {
 }
 
 /// What the mesh is built from: the bounds, and what in them blocks characters
-/// (not volumes, not characters themselves), as it is now.
+/// (not volumes, not characters themselves, not what doesn't affect navigation:
+/// [`super::AffectsNoNavigation`]), as it is now.
 pub(crate) fn gather(world: &mut World) -> BuildInput {
     let bounds = bounds_of(world);
     let walker = world.get_resource::<ProjectSettings>().map(|p| p.navigation.clamped()).unwrap_or_default();
@@ -341,10 +342,16 @@ pub(crate) fn gather(world: &mut World) -> BuildInput {
     let mut colliders = world.query_filtered::<(Entity, &Collider, &GlobalTransform, Option<&CollisionLayers>, Option<&ColliderAabb>, Option<&ColliderOwner>), (Without<Sensor>, Without<ColliderDisabled>)>();
     let world = &*world;
     let mut is_character = |e: Entity| characters.get(world, e).is_ok();
+    let off = |e: Entity| world.entity(e).contains::<super::AffectsNoNavigation>();
     let mut triangles = Vec::new();
     for (e, collider, at, layers, aabb, owner) in colliders.iter(world) {
-        // A character's own capsule is no obstacle (Unreal's pawns don't affect navigation).
+        // A character's own capsule is no obstacle (Unreal's pawns don't affect
+        // navigation), nor what's set not to affect it.
         if is_character(e) || owner.is_some_and(|owner| is_character(owner.0)) {
+            continue;
+        }
+        let left_out = |e: Entity| super::left_out(e, off, |e| world.get::<ChildOf>(e).map(ChildOf::parent));
+        if left_out(e) || owner.is_some_and(|owner| left_out(owner.0)) {
             continue;
         }
         if let Some(layers) = layers {

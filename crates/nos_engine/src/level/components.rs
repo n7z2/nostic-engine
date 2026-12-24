@@ -26,6 +26,7 @@ use crate::{
     actor::ActorData,
     anim::{states::ModelStates, AnimatedModel},
     bake::StaticGeometry,
+    nav::AffectsNoNavigation,
     render::{LightMobility, NosPointLight},
     sound::SoundSource,
     volume::CollisionVolume,
@@ -66,6 +67,10 @@ pub struct ObjectComponentData {
     /// as an object's ([`LevelObjectData::animation_states`]).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub animation_states: String,
+    /// Whether the level's navigation mesh is built round it, as an object's
+    /// ([`LevelObjectData::affects_navigation`]); not written when on.
+    #[serde(default = "super::default_true", skip_serializing_if = "Clone::clone")]
+    pub affects_navigation: bool,
 }
 
 /// What + Add offers, in its order: each kind's name in Properties, and the component it
@@ -90,7 +95,8 @@ impl ObjectComponentData {
             "Collision Volume" => (ObjectKind::Empty, Some(CollisionVolume::default())),
             _ => return None,
         };
-        Some(Self { name: name.into(), transform: (&Transform::IDENTITY).into(), kind, volume, actor: None, attach: None, animation_states: String::new() })
+        let transform = (&Transform::IDENTITY).into();
+        Some(Self { name: name.into(), transform, kind, volume, actor: None, attach: None, animation_states: String::new(), affects_navigation: true })
     }
 
     /// A new component of the game's component class `class`, named `name`, at its
@@ -99,7 +105,8 @@ impl ObjectComponentData {
     pub fn of_class(class: &str, name: impl Into<String>) -> Self {
         let place = (&Transform::IDENTITY).into();
         let actor = Some(ActorData::new(class));
-        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor, attach: None, animation_states: String::new() }
+        let animation_states = String::new();
+        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor, attach: None, animation_states, affects_navigation: true }
     }
 
     /// Whether a component can be of `kind`: a model, a light, a sound, particles, or
@@ -128,12 +135,13 @@ impl ObjectComponentData {
     /// edits with the sections of an object's ([`Self::take_settings`] takes them back).
     pub fn as_object(&self) -> LevelObjectData {
         let object = LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone());
-        let animation_states = self.animation_states.clone();
-        LevelObjectData { volume: self.volume.clone(), actor: self.actor.clone(), attach: self.attach.clone(), animation_states, ..object }
+        let (animation_states, affects_navigation) = (self.animation_states.clone(), self.affects_navigation);
+        let (volume, actor, attach) = (self.volume.clone(), self.actor.clone(), self.attach.clone());
+        LevelObjectData { volume, actor, attach, animation_states, affects_navigation, ..object }
     }
 
-    /// Takes the name, place, kind, volume, class, what it's on and Animation States of `object`
-    /// ([`Self::as_object`]).
+    /// Takes the name, place, kind, volume, class, what it's on, Animation States and
+    /// whether it affects navigation of `object` ([`Self::as_object`]).
     pub fn take_settings(&mut self, object: &LevelObjectData) {
         self.name = object.name.clone();
         self.transform = object.transform.clone();
@@ -142,6 +150,7 @@ impl ObjectComponentData {
         self.actor = object.actor.clone();
         self.attach = object.attach.clone();
         self.animation_states.clone_from(&object.animation_states);
+        self.affects_navigation = object.affects_navigation;
     }
 
     /// The name of the component it's on, if it's on one of its object's ("" for a point
@@ -360,6 +369,9 @@ pub(crate) fn spawn_component(world: &mut World, owner: Entity, data: &ObjectCom
     if let Some(actor) = &data.actor {
         world.entity_mut(id).insert(actor.clone());
     }
+    if !data.affects_navigation {
+        world.entity_mut(id).insert(AffectsNoNavigation);
+    }
     id
 }
 
@@ -399,6 +411,11 @@ fn change_component(world: &mut World, id: Entity, data: &ObjectComponentData, o
         Some(states) if entity.get::<ModelStates>() != Some(&states) => drop(entity.insert(states)),
         Some(_) => {}
         None => drop(entity.remove::<ModelStates>()),
+    }
+    match (data.affects_navigation, entity.contains::<AffectsNoNavigation>()) {
+        (true, true) => drop(entity.remove::<AffectsNoNavigation>()),
+        (false, false) => drop(entity.insert(AffectsNoNavigation)),
+        _ => {}
     }
 }
 
@@ -503,6 +520,21 @@ mod tests {
         assert_eq!(world.get::<Transform>(before[0]).unwrap().translation.y, 1.5);
         assert!(world.get::<CollisionVolume>(before[2]).is_none());
         assert_eq!(object_data(world.entity(object)).unwrap(), data);
+
+        // Set not to affect navigation, and back: in place too, and kept.
+        data.components[0].affects_navigation = false;
+        assert!(crate::level::apply_object(app.world_mut(), object, &data));
+        assert!(app.world().get::<AffectsNoNavigation>(before[0]).is_some());
+        assert!(!object_data(app.world().entity(object)).unwrap().components[0].affects_navigation);
+        assert!(!data.components[0].as_object().affects_navigation, "Properties edits it as an object's");
+        let text = ron::to_string(&data.components[0]).unwrap();
+        assert!(text.contains("affects_navigation:false") && !ron::to_string(&data.components[1]).unwrap().contains("affects_navigation"));
+        let spawned = spawn_object(app.world_mut(), &data);
+        assert!(app.world().get::<AffectsNoNavigation>(component_entities(app.world(), spawned)[0]).is_some(), "built so");
+        app.world_mut().despawn(spawned);
+        data.components[0].affects_navigation = true;
+        assert!(crate::level::apply_object(app.world_mut(), object, &data));
+        assert!(app.world().get::<AffectsNoNavigation>(before[0]).is_none());
 
         // Renamed and one taken away: built anew, in the list's order.
         data.components.remove(0);

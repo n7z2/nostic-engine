@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 69;
+pub const NOS_API_VERSION: u32 = 71;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1058,10 +1058,15 @@ pub struct NosApi {
     /// Origin, radius, out; false if there's none.
     pub nav_random_point: extern "C" fn(Ctx, NosVec3, f32, *mut NosVec3) -> bool,
     pub nav_is_building: extern "C" fn(Ctx) -> bool,
+    /// Of, on; false if it's gone.
+    pub nav_set_affects_navigation: extern "C" fn(Ctx, u64, bool) -> bool,
+    pub nav_affects_navigation: extern "C" fn(Ctx, u64) -> bool,
     /// Of any character; 0 if it isn't one.
     pub movement_max_walk_speed_of: extern "C" fn(Ctx, u64) -> f32,
     /// False if it isn't a character.
     pub movement_set_max_walk_speed_of: extern "C" fn(Ctx, u64, f32) -> bool,
+    /// Of any character, m/s as far as it went; zero if it isn't one.
+    pub movement_velocity_of: extern "C" fn(Ctx, u64) -> NosVec3,
     pub movement_jump: extern "C" fn(Ctx),
     pub movement_stop_jumping: extern "C" fn(Ctx),
     pub movement_set_orient_to_movement: extern "C" fn(Ctx, bool),
@@ -2136,11 +2141,20 @@ extern "C" fn api_nav_random_point(ctx: Ctx, origin: NosVec3, radius: f32, out: 
 extern "C" fn api_nav_is_building(ctx: Ctx) -> bool {
     with(ctx, |ctx| ctx.nav().is_building())
 }
+extern "C" fn api_nav_set_affects_navigation(ctx: Ctx, of: u64, on: bool) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.nav().set_affects_navigation(of, on)))
+}
+extern "C" fn api_nav_affects_navigation(ctx: Ctx, of: u64) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.nav().affects_navigation(of)))
+}
 extern "C" fn api_movement_max_walk_speed_of(ctx: Ctx, of: u64) -> f32 {
     with(ctx, |ctx| entity(of).map_or(0.0, |of| ctx.movement().max_walk_speed_of(of)))
 }
 extern "C" fn api_movement_set_max_walk_speed_of(ctx: Ctx, of: u64, speed: f32) -> bool {
     with(ctx, |ctx| entity(of).is_some_and(|of| ctx.movement().set_max_walk_speed_of(of, speed)))
+}
+extern "C" fn api_movement_velocity_of(ctx: Ctx, of: u64) -> NosVec3 {
+    with(ctx, |ctx| entity(of).map_or(Vec3::ZERO, |of| ctx.movement().velocity_of(of))).into()
 }
 extern "C" fn api_movement_jump(ctx: Ctx) {
     with(ctx, |ctx| ctx.movement().jump())
@@ -2688,8 +2702,11 @@ static API: NosApi = NosApi {
     nav_project_point: api_nav_project_point,
     nav_random_point: api_nav_random_point,
     nav_is_building: api_nav_is_building,
+    nav_set_affects_navigation: api_nav_set_affects_navigation,
+    nav_affects_navigation: api_nav_affects_navigation,
     movement_max_walk_speed_of: api_movement_max_walk_speed_of,
     movement_set_max_walk_speed_of: api_movement_set_max_walk_speed_of,
+    movement_velocity_of: api_movement_velocity_of,
     movement_jump: api_movement_jump,
     movement_stop_jumping: api_movement_stop_jumping,
     movement_set_orient_to_movement: api_movement_set_orient_to_movement,
@@ -3753,7 +3770,14 @@ mod tests {
         spawn_object(app.world_mut(), &crate::testing::floor());
         let data = LevelObjectData::new("g", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("FakeGoer"));
         let g = spawn_object(app.world_mut(), &data);
-        run(&mut app, 2.0);
+        run(&mut app, 0.4);
+        // On its way: as fast as it walks, toward +X.
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: g };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let going = Vec3::from((API.movement_velocity_of)(ctx, g.to_bits()));
+        assert!(going.abs_diff_eq(Vec3::X * 2.0, 0.05), "{going}");
+        assert_eq!(Vec3::from((API.movement_velocity_of)(ctx, 0)), Vec3::ZERO, "no such character");
+        run(&mut app, 1.6);
         let at = app.world().get::<Transform>(g).unwrap().translation;
         assert!((at.x - 1.3).abs() < 0.05, "within 0.2 m of 1.5: {at}");
         assert_eq!(*MOVE_ENDS.lock().unwrap(), [MoveEnd::Arrived as u32]);
@@ -3785,9 +3809,10 @@ mod tests {
         let mut app = test_app(60.0);
         let bounds = ObjectKind::NavigationBounds(NavigationBounds { size: [10.0, 4.0, 10.0] });
         let wall = solid(Shape::Cuboid { size: [6.0, 2.0, 0.2] }, Transform::from_xyz(-1.0, 1.0, -1.5));
-        for object in [floor(), LevelObjectData::new("Bounds", Transform::from_xyz(0.0, 2.0, 0.0), bounds), wall] {
+        for object in [floor(), LevelObjectData::new("Bounds", Transform::from_xyz(0.0, 2.0, 0.0), bounds)] {
             spawn_object(app.world_mut(), &object);
         }
+        let wall = spawn_object(app.world_mut(), &wall);
         let thing = spawn_object(app.world_mut(), &LevelObjectData::new("Thing", Transform::IDENTITY, ObjectKind::Empty));
         let building = |app: &mut App| {
             let mut actx = ActorContext { ecs: app.world_mut(), entity: thing };
@@ -3821,6 +3846,22 @@ mod tests {
         assert!((API.nav_random_point)(ctx, from, 2.0, &mut on));
         assert!((on.x * on.x + on.z * on.z).sqrt() <= 2.001, "{on:?}");
         assert!(!(API.nav_random_point)(ctx, NosVec3 { x: 50.0, y: 0.0, z: 0.0 }, 2.0, std::ptr::null_mut()));
+
+        // The wall set not to affect navigation: the mesh is built again without it.
+        assert!((API.nav_affects_navigation)(ctx, wall.to_bits()));
+        assert!((API.nav_set_affects_navigation)(ctx, wall.to_bits(), false));
+        assert!(!(API.nav_affects_navigation)(ctx, wall.to_bits()));
+        assert!((API.nav_is_building)(ctx), "built again");
+        assert!(!(API.nav_set_affects_navigation)(ctx, 0, false) && !(API.nav_affects_navigation)(ctx, 0), "none");
+        for _ in 0..300 {
+            if !building(&mut app) {
+                break;
+            }
+            app.update();
+        }
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: thing };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert_eq!((API.nav_find_path)(ctx, from, to, std::ptr::null_mut(), 0), 2, "straight through where it is");
     }
 
     /// A C++ class's `static void answers(nos::EventList&)` as its library gives it:

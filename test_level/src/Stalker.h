@@ -1,9 +1,12 @@
 #pragma once
 #include <nos/actor.hpp>
 
-/// Follows the player, but only while they aren't looking. Sends them back to
-/// the start when it reaches them, even if they're looking at it then. Waits
-/// for the event "wake" if `asleep`.
+/// Follows the player, but only while they aren't looking, round what's in the
+/// way (the level's navigation mesh, if it has Navigation Bounds). Sends them back
+/// to the start when it reaches them, even if they're looking at it then. Waits
+/// for the event "wake" if `asleep`. Tells its model's Animation States how fast
+/// it goes, as their number "speed" (metres per second across the floor), for a
+/// blend of its clips by speed.
 class Stalker : public nos::Character {
 public:
     /// How fast it walks.
@@ -43,6 +46,8 @@ public:
     void on_move_done(nos::MoveEnd how) override;
 
 private:
+    /// Sets its Animation States' "speed" to how fast it went across the floor.
+    void tell_animation_its_speed();
     /// The player sees it: in their view, or on the screen they look at.
     bool seen_by(nos::Entity player);
     /// A point within view_angle of the middle of the player's view.

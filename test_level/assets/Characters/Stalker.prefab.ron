@@ -8,7 +8,11 @@
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
-            kind: Mannequin,
+            kind: Model(
+                path: "Characters/stalker.glb",
+                animated: true,
+                autoplay: None,
+            ),
             static_geometry: false,
             blob_shadow: Some((
                 radius: 0.6,
@@ -19,6 +23,7 @@
             flicker: false,
             physics: None,
             footsteps: "",
+            animation_states: "Characters/Stalker.states.ron",
             actor: Some((
                 class: "Stalker",
                 fields: {

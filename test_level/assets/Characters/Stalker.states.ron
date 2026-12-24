@@ -1,0 +1,11 @@
+(
+    start: "Locomotion",
+    preview_model: "Characters/stalker.glb",
+    values: [
+        (name: "speed", default: Number(0.0)),
+    ],
+    states: [
+        (name: "Locomotion", plays: Blend(by: "speed", clips: [(clip: "Idle", at: 0.0), (clip: "Walk", at: 1.4), (clip: "Run", at: 3.5)])),
+    ],
+    transitions: [],
+)

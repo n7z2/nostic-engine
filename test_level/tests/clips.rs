@@ -221,3 +221,40 @@ fn cpp_plays_animation_states_on_its_model() {
     assert_eq!(tags, ["File", "Hurt Flinch", "In Idle", "NoFile", "Off", "Set", "Then Moving", "Timed", "Unknown 0", "Values"]);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+const STALKER: &str = "Characters/stalker.glb";
+const STALKER_STATES: &str = "Characters/Stalker.states.ron";
+
+/// The Stalker's model (made by `tools/make_stalker.py`) has its three clips, its
+/// Animation States blend only those, and its class tells them how fast it goes:
+/// walking to the player behind it, its `speed` is its own; turned to, it stands and
+/// it's 0, its clips blending to Idle.
+#[test]
+fn the_stalker_blends_its_clips_by_how_fast_it_goes() {
+    use nos_engine::anim::states::{state_of, value_of, AnimationStates};
+    let mut app = model_app();
+    app.world_mut().spawn(player_camera());
+    spawn_object(app.world_mut(), &floor());
+    spawn_object(app.world_mut(), &player(Vec3::ZERO));
+    let mut data = model("Stalker", STALKER, true, Transform::from_xyz(0.0, 0.0, 9.0), "Stalker", &[("speed", "1.6")]);
+    data.animation_states = STALKER_STATES.into();
+    let stalker = spawn_object(app.world_mut(), &data);
+    let clips = until(&mut app, "the Stalker was never read", |app| {
+        let library = app.world().get::<AnimationLibrary>(stalker)?;
+        library.player.map(|_| library.clip_names())
+    });
+    assert_eq!(clips, ["Idle", "Run", "Walk"]);
+    let states = AnimationStates::from_text(&std::fs::read_to_string(asset_root().join(STALKER_STATES)).unwrap()).unwrap();
+    assert!(states.problems().is_empty(), "{:?}", states.problems());
+    assert_eq!(states.preview_model, STALKER);
+
+    run(&mut app, 1.5);
+    assert_eq!(state_of(app.world(), stalker), "Locomotion");
+    let walking = value_of(app.world_mut(), stalker, "speed");
+    assert!((walking - 1.6).abs() < 0.05, "as fast as it walks: {walking}");
+    assert!(position(&mut app, "Stalker").z < 8.0, "on its way");
+    // Seen: it stops.
+    turn(&mut app, std::f32::consts::PI);
+    run(&mut app, 0.3);
+    assert_eq!(value_of(app.world_mut(), stalker, "speed"), 0.0);
+}

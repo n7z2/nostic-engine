@@ -2,11 +2,12 @@
 //! navigation mesh up to date as it's changed (its Update Navigation
 //! Automatically setting, the navigation system's dirty areas): a moment after
 //! the level last changed in a way that may change the mesh (something solid
-//! moved, placed or removed, an object's or component's settings, its collision
-//! filter, its class, a class itself (game code built again), a model's import
-//! settings or a Navigation Bounds changed, another level opened, the project's
-//! walker changed), it's built again in the background, the one before shown
-//! meanwhile ([`Navigation::shown`]). Only if the editor asks for it
+//! moved, placed or removed, an object's or component's settings (whether it
+//! affects navigation among them), its collision filter, its class, a class
+//! itself (game code built again), a model's import settings or a Navigation
+//! Bounds changed, another level opened, the project's walker changed), it's
+//! built again in the background, the one before shown meanwhile
+//! ([`Navigation::shown`]). Only if the editor asks for it
 //! ([`UpdateNavigationWhileEditing`]); a game never edits.
 //!
 //! While editing there are no colliders: what's solid is the meshes physics will
@@ -21,7 +22,10 @@
 
 use bevy::{math::Affine3A, prelude::*, render::primitives::Aabb};
 
-use super::build::{bounds_of, box_round, BuildInput, NavState, Navigation, ProjectNavigation};
+use super::{
+    build::{bounds_of, box_round, BuildInput, NavState, Navigation, ProjectNavigation},
+    left_out, AffectsNoNavigation,
+};
 use crate::{
     actor::{ActorData, ActorRegistry},
     collision::ResolvedCollision,
@@ -53,6 +57,7 @@ pub(crate) fn notice_changes(
     (filters, mut removed_meshes, solid): (Query<(), Changed<ResolvedCollision>>, RemovedComponents<Mesh3d>, SolidMeshes),
     (classes, mut removed_classes, registry): (Query<(), Changed<ActorData>>, RemovedComponents<ActorData>, Option<Res<ActorRegistry>>),
     (files, mut files_seen): (Option<Res<ModelImports>>, Local<Option<u32>>),
+    (set_off, mut put_back): (Query<(), Changed<AffectsNoNavigation>>, RemovedComponents<AffectsNoNavigation>),
 ) {
     let bounds_changed = objects.iter().any(|object| matches!(object.0, ObjectKind::NavigationBounds(_)));
     let known = navigation.bounds.clone();
@@ -63,6 +68,7 @@ pub(crate) fn notice_changes(
     if !asked {
         removed_meshes.clear();
         removed_classes.clear();
+        put_back.clear();
     }
     match mode.get() {
         EngineMode::Playing => {
@@ -76,10 +82,12 @@ pub(crate) fn notice_changes(
             let solid_moved = meshes.iter().any(|mesh| solid.shape_for_characters(mesh) != ModelCollision::None);
             // (Read through: each is noticed once.)
             let gone = removed_meshes.read().count() + removed_classes.read().count() > 0;
+            // Set to affect navigation, or not to (play's own changes are game code's: `nav::set_affects_navigation`).
+            let navigation_setting = !set_off.is_empty() || put_back.read().count() > 0;
             // An object's settings (what it's solid as among them), its class or
             // a class (built on Pawn now, or no longer).
             let settings = !objects.is_empty() || !components.is_empty() || !classes.is_empty() || registry.is_some_and(|r| r.is_changed());
-            if bounds_changed || bounds_removed || solid_moved || gone || settings || !filters.is_empty() || files_changed {
+            if bounds_changed || bounds_removed || solid_moved || gone || settings || navigation_setting || !filters.is_empty() || files_changed {
                 navigation.edited_at = Some(time.elapsed_secs_f64());
             }
         }
@@ -145,7 +153,8 @@ pub(crate) fn start_play(world: &mut World) {
 
 /// What the mesh is built from while editing: the bounds, and the triangles of
 /// what physics will make block characters in or near them, where they are (not
-/// objects whose class makes them pawns as play starts: they're left out in play).
+/// objects whose class makes them pawns as play starts: they're left out in play;
+/// nor what doesn't affect navigation, [`AffectsNoNavigation`]).
 #[allow(clippy::type_complexity)]
 fn gather_meshes(
     world: &mut World,
@@ -157,10 +166,13 @@ fn gather_meshes(
         Option<Res<ProjectSettings>>,
         Query<&ActorData>,
         Option<Res<ActorRegistry>>,
+        Query<(), With<AffectsNoNavigation>>,
+        Query<&ChildOf>,
     )>,
 ) -> BuildInput {
     let bounds = bounds_of(world);
-    let (assets, meshes, parts, solid, project, actors, registry) = params.get(world);
+    let (assets, meshes, parts, solid, project, actors, registry, offs, parents) = params.get(world);
+    let off = |e: Entity| left_out(e, |e| offs.contains(e), |e| parents.get(e).ok().map(ChildOf::parent));
     // What will be a pawn once play starts isn't one yet: left out (as in play,
     // where a pawn's collision is a character's, which `gather` leaves out).
     let becomes_pawn = |object: Entity| {
@@ -179,7 +191,7 @@ fn gather_meshes(
     let drawn = meshes.iter().filter(|(_, _, at, aabb)| near(at, *aabb)).map(|(entity, mesh, at, _)| (entity, &mesh.0, at));
     for (entity, mesh, at) in drawn.chain(parts.iter().map(|(entity, part, at)| (entity, &part.mesh, at))) {
         let collision = solid.shape_for_characters(entity);
-        if collision == ModelCollision::None || becomes_pawn(solid.object(entity)) {
+        if collision == ModelCollision::None || becomes_pawn(solid.object(entity)) || off(entity) {
             continue;
         }
         let Some(mesh) = assets.get(mesh) else { continue };

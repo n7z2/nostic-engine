@@ -2326,7 +2326,7 @@ impl Panel<'_, '_> {
             return;
         }
         let words = "collision filter preset profile block overlap ignore kind object type channel response ray sight camera \
-                     hit events overlap events no collision solid custom walk through";
+                     hit events overlap events no collision solid custom walk through affects navigation nav mesh";
         let role = object.collision_role();
         self.section("Collision", words, |ui, files| {
             let project = &files.collision;
@@ -2366,6 +2366,7 @@ impl Panel<'_, '_> {
                 collision.overlap_events = (on != normal).then_some(on);
                 let hint = "Its class hears what it hits and what hits it (on_hit)";
                 field(ui, "Hit Events", hint, &mut collision.hit_events, &true, |ui, v| drop(ui.checkbox(v, "")));
+                affects_navigation_row(ui, &mut object.affects_navigation);
             });
         });
     }
@@ -2626,6 +2627,14 @@ fn footsteps(ui: &mut egui::Ui, object: &mut LevelObjectData, files: &Files, com
             files.sound_picker(ui, "footsteps", v, commands);
         });
     });
+}
+
+/// Whether the level's navigation mesh is built round it (Unreal's Can Ever Affect
+/// Navigation): an object's, in its Collision section, and a model component's.
+fn affects_navigation_row(ui: &mut egui::Ui, on: &mut bool) {
+    let hint = "The navigation mesh is built round it, as round all that's solid. Untick it for what opens or moves \
+                out of the way, as a door, so characters find their way through where it is";
+    field(ui, "Affects Navigation", hint, on, &true, |ui, v| drop(ui.checkbox(v, "")));
 }
 
 /// A Custom filter's Kind and a row per kind of object and ray, each with
@@ -4609,7 +4618,7 @@ mod tests {
             panel_frame_input(ctx, "", default(), &files, collision).2.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
         };
         let shown = texts(&ctx);
-        for row in ["Collision Filter", "Default", "Responses", "Blocks everything", "Overlap Events", "Hit Events"] {
+        for row in ["Collision Filter", "Default", "Responses", "Blocks everything", "Overlap Events", "Hit Events", "Affects Navigation"] {
             assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
         }
         assert!(!shown.iter().any(|t| t == "Kind"), "only Custom shows its kind");
@@ -4627,6 +4636,9 @@ mod tests {
         on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Collision Filter=\"No Collision\"\nHit Events=false", collision);
         let pasted = object.borrow().collision.clone();
         assert_eq!((pasted.filter.as_str(), pasted.hit_events), ("No Collision", false));
+        assert!(object.borrow().affects_navigation, "on by default");
+        on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Affects Navigation=false", collision);
+        assert!(!object.borrow().affects_navigation, "a door's, unticked");
     }
 
     #[test]

@@ -2486,6 +2486,15 @@ public:
     /// another level opens; moves asked for meanwhile wait for it. Unreal:
     /// IsNavigationBeingBuilt.
     bool is_building() { return api().nav_is_building(ctx()); }
+    /// Sets whether the level's navigation mesh is built round `of` (an object or
+    /// a component, and all that's on it), as its Affects Navigation setting in
+    /// the level does; off for what opens or moves out of the way, as a door.
+    /// While playing, a change has the mesh built again in the background (moves
+    /// wait for it). False if `of` is gone. Unreal: SetCanEverAffectNavigation.
+    bool set_affects_navigation(Entity of, bool on) { return api().nav_set_affects_navigation(ctx(), of.bits(), on); }
+    /// Whether its own setting has the mesh built round `of` (what it's on may
+    /// still leave it out); false if it's gone. Unreal: CanEverAffectNavigation.
+    bool affects_navigation(Entity of) { return api().nav_affects_navigation(ctx(), of.bits()); }
 };
 
 /// `movement` (on nos::Character): how it moves. Unreal: UCharacterMovementComponent.
@@ -2501,6 +2510,14 @@ public:
     bool set_max_walk_speed_of(Entity of, float speed) {
         return api().movement_set_max_walk_speed_of(ctx(), of.bits(), speed);
     }
+    /// How fast and which way it went in its last movement, m/s: as far as it got
+    /// (walking into a wall, only what it slid along it), zero standing still. Its
+    /// length is its speed, for an animation's blend by speed. Before collision is
+    /// ready and with time stopped (time scale 0) it keeps the last value; held by
+    /// a tool or teleported without keeping its velocity, zero. Unreal: GetVelocity.
+    Vec3 velocity() const { return velocity_of(self()); }
+    /// Another character's; zero if it isn't one. Unreal: Other->GetVelocity().
+    Vec3 velocity_of(Entity of) const { return detail::cpp(api().movement_velocity_of(ctx(), of.bits())); }
     /// Jumps in this frame's movement, as high as its jump height, if it stands
     /// on something; in the air, nothing. Unreal: ACharacter::Jump.
     void jump() { api().movement_jump(ctx()); }

@@ -4,8 +4,8 @@ Goal: something that hunts you believably.
 
 ## 1. Animated characters
 - [x] Mixamo models play their clips
-- [ ] Idle, walk, run blended by speed
-- [ ] Animation states, like Unreal's Animation Blueprint state machine but set up as
+- [x] Idle, walk, run blended by speed (item 41: the Apartment's Stalker)
+- [x] Animation states, like Unreal's Animation Blueprint state machine but set up as
       data and driven from game code: which clip plays in which state, blend times.
       The clips themselves are made in Blender
 - [ ] One-off animations from code and events: attack, open door
@@ -14,8 +14,8 @@ Goal: something that hunts you believably.
 - [ ] Lip sync: mouth shapes keyed in Blender, or made from a voice line's sound
 - [ ] Eyes and head that look at things
 ## 2. Finding the way
-- [ ] Navigation mesh made from the level, shown in the editor
-- [ ] Walk around obstacles, open doors
+- [x] Navigation mesh made from the level, shown in the editor (item 41)
+- [ ] Walk around obstacles (done, item 41; doors left out of the mesh, part 4b), open doors (roadmap item 43, the chase)
 Rule 13: the engine gives characters ways to move, see and hear; how a monster
 behaves is the game's own class (the Apartment's `Stalker`).
 
@@ -75,7 +75,7 @@ senses and behaviour (items 42 and 43).
         played before the class begins; the kind in pickers, C API 68; states files'
         Preview Model and levels' Animation States in Where It's Used and moves; read
         again within a second; Properties' clip Play off while states play)
-- [ ] **Part 3: the navigation mesh and paths** (Unreal: Recast NavMesh, NavMeshBoundsVolume,
+- [x] **Part 3: the navigation mesh and paths** (Unreal: Recast NavMesh, NavMeshBoundsVolume,
       `P` to show it, path following, `UNavigationSystemV1::FindPathToLocationSynchronously`,
       `ProjectPointToNavigation`, `GetRandomReachablePointInRadius`). A **Navigation Bounds**
       volume placed in the level; a navigation mesh built from what's solid inside it (by a
@@ -118,10 +118,20 @@ senses and behaviour (items 42 and 43).
           and the editor wasn't behind, as Unreal's Static, else build their own; Project
           Settings > Navigation > Play > Rebuild At Play always builds; copied and deleted
           with its level in Assets, and taken along by Standalone Game)
-- [ ] **Part 4: the Apartment.** The Stalker as an animated model (made by a tool script:
+- [x] **Part 4: the Apartment.** The Stalker as an animated model (made by a tool script:
       idle, walk and run), its Animation States with a blend by speed, set from its C++ by
       how fast it goes; Navigation Bounds round the flat, the Stalker walking round its
-      furniture to the player; tests, pictures, frame times
+      furniture to the player; tests, pictures, frame times (done 2026-12-24, Session 182:
+      `tools/make_stalker.py` with Blender 5.3, `Stalker.states.ron` blending by `speed`,
+      the engine's `movement.velocity()` for it (C API 70), "Navigation Bounds: Flat" and
+      `Apartment.navmesh` written by the editor; frame times as before, within the noise)
+- [x] **Part 4b: doors out of the mesh.** Affects Navigation on objects and components
+      (on by default, saved only when off, Properties > Collision; Unreal's Can Ever
+      Affect Navigation), left out of the editor's mesh and play's as characters are, and
+      `nav.set_affects_navigation` / `affects_navigation` for game code (C API 71); the
+      Apartment's doors and door prefabs unticked, so the woken Stalker follows the player
+      out of the storage room through its door, round the breakfast bar (done 2026-12-24,
+      Session 183). The Stalker opening doors itself is part of roadmap item 43's chase
 - Later: Export Game (roadmap item 48) builds every level's navigation mesh again and
   takes the `.navmesh` files along, as Unreal's Build All before packaging (until then a
   level's file is as the editor last wrote it: open each level after changing models'

@@ -930,6 +930,7 @@
                     "unlock_sound": "Sounds/Doors/door_unlock.wav",
                 },
             )),
+            affects_navigation: false,
             tags: ["Door"],
         ),
         (
@@ -964,6 +965,7 @@
                     "open_sound": "Sounds/Doors/Open",
                 },
             )),
+            affects_navigation: false,
             tags: ["Door"],
         ),
         (
@@ -1908,7 +1910,11 @@
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
-            kind: Mannequin,
+            kind: Model(
+                path: "Characters/stalker.glb",
+                animated: true,
+                autoplay: None,
+            ),
             static_geometry: false,
             blob_shadow: Some((
                 radius: 0.6,
@@ -1919,6 +1925,7 @@
             flicker: false,
             physics: None,
             footsteps: "",
+            animation_states: "Characters/Stalker.states.ron",
             actor: Some((
                 class: "Stalker",
                 fields: {
@@ -2572,6 +2579,15 @@
                 scale: (1.0, 1.0, 1.0),
             ),
             kind: BakeBounds((size: (10.6, 3.4, 10.6))),
+        ),
+        (
+            name: "Navigation Bounds: Flat",
+            transform: (
+                translation: (0.0, 1.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: NavigationBounds((size: (10.6, 2.4, 10.6))),
         ),
         (
             name: "Moonlight",

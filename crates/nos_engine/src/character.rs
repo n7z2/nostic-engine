@@ -139,6 +139,10 @@ impl Character {
 pub struct CharacterMotion {
     pub start: Transform,
     pub velocity: Vec3,
+    /// How fast and which way it went in its last movement, m/s: as far as it got
+    /// (along a wall it walks into, nothing into it), as Unreal's walking sets
+    /// `Velocity` from where it ended up. What `movement.velocity` gives.
+    pub moved: Vec3,
     pub grounded: bool,
     /// False until the starting spot was checked for overlaps.
     placed: bool,
@@ -156,6 +160,7 @@ impl CharacterMotion {
     pub(crate) fn was_put(&mut self, keep_velocity: bool) {
         if !keep_velocity {
             self.velocity = Vec3::ZERO;
+            self.moved = Vec3::ZERO;
         }
         (self.grounded, self.placed) = (false, false);
         self.touching.clear();
@@ -189,6 +194,7 @@ fn begin_motion(
         commands.entity(entity).insert(CharacterMotion {
             start: *transform,
             velocity: Vec3::ZERO,
+            moved: Vec3::ZERO,
             grounded: false,
             placed: false,
             body,
@@ -344,11 +350,15 @@ pub(crate) fn move_characters(
         }
         let walking = Vec3::new(motion.velocity.x, 0.0, motion.velocity.z);
         let mut touched = Vec::new();
+        let from = transform.translation;
         for _ in 0..steps as u32 {
             transform.translation = body.step(transform.translation, &mut motion, dt);
             let step_touched = body.touched.take();
             push_props(&mut props, &step_touched, walking, p.push_force, dt);
             touched.extend(step_touched);
+        }
+        if frame > 0.0 {
+            motion.moved = (transform.translation - from) / frame;
         }
         tell_hits(&mut motion, touched, &from_physics, time.elapsed_secs(), &mut hits);
 
@@ -658,6 +668,33 @@ mod tests {
         walk(&mut app, 1.0);
         let at = feet(&app, player);
         assert!((at.z + 4.0).abs() < 0.2 && at.y.abs() < 0.05, "{at}");
+    }
+
+    /// `movement.velocity`: how fast it went, as far as it got: along a wall it
+    /// walks into at an angle, nothing into it; zero standing still.
+    #[test]
+    fn its_velocity_is_how_far_it_went() {
+        let velocity = |app: &mut App, player| crate::actor::ActorContext { ecs: app.world_mut(), entity: player }.movement().velocity();
+        let wall = ([8.0, 3.0, 1.0], Transform::from_xyz(0.0, 1.5, -2.5));
+        let (mut app, player) = play(&[wall]);
+        assert!(velocity(&mut app, player).length() < 0.01, "standing");
+        app.world_mut().resource_mut::<Walking>().0 = Vec3::NEG_Z;
+        run(&mut app, 0.2);
+        let free = velocity(&mut app, player);
+        assert!(free.abs_diff_eq(Vec3::NEG_Z * 4.0, 0.05), "{free}");
+        run(&mut app, 1.0);
+        let blocked = velocity(&mut app, player);
+        assert!(blocked.length() < 0.05, "into the wall: {blocked}");
+        // At 45 degrees, it slides along it at the part of its speed along it.
+        app.world_mut().resource_mut::<Walking>().0 = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4) * Vec3::NEG_Z;
+        run(&mut app, 0.2);
+        let along = velocity(&mut app, player);
+        assert!((along.x + 4.0 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.1 && along.z.abs() < 0.05, "{along}");
+        app.world_mut().resource_mut::<Walking>().0 = Vec3::ZERO;
+        run(&mut app, 0.1);
+        assert!(velocity(&mut app, player).length() < 0.01, "stopped");
+        let not_one = app.world_mut().spawn_empty().id();
+        assert_eq!(crate::actor::ActorContext { ecs: app.world_mut(), entity: player }.movement().velocity_of(not_one), Vec3::ZERO);
     }
 
     #[test]

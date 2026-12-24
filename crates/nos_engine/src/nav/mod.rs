@@ -253,6 +253,56 @@ pub(crate) fn is_building(world: &mut World) -> bool {
     world.resource::<Navigation>().is_building()
 }
 
+/// On an object or a component set not to affect navigation (its level's
+/// [`crate::level::LevelObjectData::affects_navigation`], or game code's
+/// `nav.set_affects_navigation`): the level's navigation mesh is built as if it,
+/// and all that's on it, weren't there, as characters are left out. For what
+/// opens or moves out of the way, as a door. Unreal: a primitive component's
+/// `bCanEverAffectNavigation` off.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct AffectsNoNavigation;
+
+/// Whether what `e` stands for is left out of the mesh: it or anything it's on
+/// ([`AffectsNoNavigation`]), by `off` and `parent`.
+pub(crate) fn left_out(e: Entity, off: impl Fn(Entity) -> bool, parent: impl Fn(Entity) -> Option<Entity>) -> bool {
+    let mut at = Some(e);
+    while let Some(e) = at {
+        if off(e) {
+            return true;
+        }
+        at = parent(e);
+    }
+    false
+}
+
+/// Whether `of`'s own setting has it affect navigation; false if it's gone.
+pub(crate) fn affects_navigation(world: &World, of: Entity) -> bool {
+    world.get_entity(of).is_ok_and(|entity| !entity.contains::<AffectsNoNavigation>())
+}
+
+/// Sets whether `of` affects navigation; false if it's gone. While playing, a
+/// change has the mesh built again (moves wait for it, as when play starts).
+pub(crate) fn set_affects_navigation(world: &mut World, of: Entity, on: bool) -> bool {
+    let Ok(mut entity) = world.get_entity_mut(of) else { return false };
+    if entity.contains::<AffectsNoNavigation>() != on {
+        return true; // as it is
+    }
+    match on {
+        true => drop(entity.remove::<AffectsNoNavigation>()),
+        false => drop(entity.insert(AffectsNoNavigation)),
+    }
+    let playing = world.get_resource::<State<EngineMode>>().is_some_and(|mode| *mode.get() == EngineMode::Playing);
+    if playing {
+        let mut navigation = world.resource_mut::<Navigation>();
+        // Not the level the mesh beside it was built for any more.
+        navigation.at_start = None;
+        if matches!(navigation.state, build::NavState::Building(_) | build::NavState::Built(_)) {
+            navigation.state = build::NavState::Unknown;
+        }
+    }
+    true
+}
+
 fn mesh_now(world: &mut World) -> Option<std::sync::Arc<NavMesh>> {
     build::look_for_bounds(world);
     world.resource::<Navigation>().mesh()
@@ -926,6 +976,48 @@ mod tests {
             app.update();
         }
         assert_eq!(ended(&app), vec![MoveEnd::Arrived]);
+    }
+
+    #[test]
+    fn what_doesnt_affect_navigation_is_left_out_while_editing_and_in_play() {
+        let mut app = editing_app();
+        spawn_object(app.world_mut(), &bounds());
+        let door = LevelObjectData { affects_navigation: false, ..wall() };
+        let text = ron::to_string(&door).unwrap();
+        assert!(text.contains("affects_navigation:false") && !ron::to_string(&wall()).unwrap().contains("affects_navigation"), "{text}");
+        let read: LevelObjectData = ron::from_str(&text).unwrap();
+        let wall = spawn_object(app.world_mut(), &read);
+        assert!(app.world().get::<AffectsNoNavigation>(wall).is_some());
+        assert!(!crate::level::object_data(app.world().entity(wall)).unwrap().affects_navigation, "kept as it's saved");
+        let mesh = until_shown_anew(&mut app, None);
+        assert!(walkable(&mesh, -1.0, -1.5), "as if it weren't there");
+
+        // Set to affect it (as Properties > Collision sets it): noticed, built again round it.
+        app.world_mut().entity_mut(wall).remove::<AffectsNoNavigation>();
+        app.update();
+        assert!(app.world().resource::<Navigation>().edited_at.is_some(), "noticed");
+        let mesh = until_shown_anew(&mut app, Some(&mesh));
+        assert!(!walkable(&mesh, -1.0, -1.5));
+        app.world_mut().entity_mut(wall).insert(AffectsNoNavigation);
+        let mesh = until_shown_anew(&mut app, Some(&mesh));
+        assert!(walkable(&mesh, -1.0, -1.5));
+
+        // Play's own leaves it out too; game code setting it builds the mesh again.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        until_built(&mut app);
+        assert!(walkable(&app.world().resource::<Navigation>().mesh().unwrap(), -1.0, -1.5));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+        assert!(!ctx.nav().affects_navigation(wall));
+        assert!(ctx.nav().set_affects_navigation(wall, true) && ctx.nav().affects_navigation(wall));
+        assert!(ctx.nav().is_building(), "built again");
+        until_built(&mut app);
+        assert!(!walkable(&app.world().resource::<Navigation>().mesh().unwrap(), -1.0, -1.5));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+        assert!(ctx.nav().set_affects_navigation(wall, true) && !ctx.nav().is_building(), "as it was: not built again");
+        app.world_mut().despawn(wall);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: Entity::PLACEHOLDER };
+        assert!(!ctx.nav().set_affects_navigation(wall, false) && !ctx.nav().affects_navigation(wall), "gone");
     }
 
     /// A game's app that opens and saves level files, with a floor.

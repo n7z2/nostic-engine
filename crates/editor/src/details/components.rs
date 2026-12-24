@@ -313,6 +313,12 @@ pub(crate) fn sections(
         }
     });
     panel.model(component, commands);
+    if matches!(component.kind, ObjectKind::Model { .. }) {
+        let on = &mut component.affects_navigation;
+        panel.section("Collision", "affects navigation nav mesh solid", |ui, _| {
+            super::grid(ui, "component collision", |ui| super::affects_navigation_row(ui, on));
+        });
+    }
     if matches!(component.kind, ObjectKind::Model { animated: true, .. }) {
         let states = &mut component.animation_states;
         panel.section("Animation", "states state machine", |ui, files| super::animation_states_row(ui, states, files, commands));
@@ -447,7 +453,7 @@ mod tests {
     }
 
     /// An animated model component's Animation > Animation States, as saved with it; none
-    /// for a model that isn't animated.
+    /// for a model that isn't animated; any model component its Affects Navigation.
     #[test]
     fn an_animated_model_component_shows_its_animation_states() {
         let mut app = App::new();
@@ -479,6 +485,7 @@ mod tests {
         click(world, &ctx, "Hat");
         let drawn = draw(world, &ctx, vec![]);
         assert!(has(&drawn, "MODEL") && !has(&drawn, "Animation States"), "{drawn:?}");
+        assert!(has(&drawn, "COLLISION") && has(&drawn, "Affects Navigation"), "a model component's: {drawn:?}");
         let kept = object_data(world.entity(object)).unwrap().components;
         assert!(kept.iter().all(|model| model.animation_states == "Characters/Man.states.ron"), "drawing changes nothing");
     }

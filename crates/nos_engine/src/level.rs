@@ -31,6 +31,7 @@ use crate::{
     asset_root,
     bake::{clear_static, BakeCountdown, LightingBuild, StaticGeometry},
     look::{Look, MadeOf},
+    nav::AffectsNoNavigation,
     particles::Particles,
     render::{picture::PictureSettings, post_process_volume::PostProcessVolume, sky::{Clouds, Sky}, wind::Wind, world_light::{NosAmbientLight, NosDirectionalLight, NosHeightFog}},
     demo::{checker_image, DemoFlicker, DemoOrbit},
@@ -995,6 +996,13 @@ pub struct LevelObjectData {
     /// ([`LevelObjectData::collision_settings`]); never written.
     #[serde(default, skip_serializing)]
     pub no_collision: bool,
+    /// Whether the level's navigation mesh is built round it, as round all that's
+    /// solid; off for what opens or moves out of the way, as a door, so characters
+    /// find their way through where it is ([`crate::nav::AffectsNoNavigation`]
+    /// when off). Its components too. Not written when on. Unreal: a primitive
+    /// component's Can Ever Affect Navigation.
+    #[serde(default = "default_true", skip_serializing_if = "Clone::clone")]
+    pub affects_navigation: bool,
     /// Can't be selected in the viewport, moved or deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
@@ -1096,6 +1104,7 @@ impl LevelObjectData {
             look: Look::default(),
             collision: ObjectCollision::default(),
             no_collision: false,
+            affects_navigation: true,
             locked: false,
             casts_shadow: None,
             light_groups: default(),
@@ -1570,6 +1579,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
+    set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
@@ -1813,6 +1823,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         look: entity.get::<Look>().cloned().unwrap_or_default(),
         collision: entity.get::<ObjectCollision>().cloned().unwrap_or_default(),
         no_collision: false,
+        affects_navigation: !entity.contains::<AffectsNoNavigation>(),
         locked: entity.contains::<Locked>(),
         casts_shadow,
         light_groups: entity.get::<LightGroups>().copied().unwrap_or_default(),
@@ -1940,6 +1951,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
+    set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
