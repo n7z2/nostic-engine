@@ -14,7 +14,7 @@ void PlayerCharacter::on_fell_out_of_level() {
     transform.teleport(self, start_);
 }
 
-void PlayerCharacter::on_tick(float) {
+void PlayerCharacter::on_tick(float dt) {
     // The view turns first, so walking goes where it faces now.
     // Look's value is how far the mouse moved, y up; inverted, y down.
     nos::Vec3 turn = input.action_value("Look") * look_sensitivity;
@@ -44,6 +44,24 @@ void PlayerCharacter::on_tick(float) {
         third_person = !third_person;
         use_view();
     }
+    make_step_noise(dt);
+}
+
+void PlayerCharacter::make_step_noise(float dt) {
+    nos::Vec3 going = movement.velocity();
+    going.y = 0.0f; // across the floor: not falling or jumping
+    float speed = going.length();
+    if (speed < 0.5f) {
+        walked_ = 0.0f;
+        return;
+    }
+    walked_ += speed * dt;
+    if (walked_ < noise_stride) {
+        return;
+    }
+    walked_ = 0.0f;
+    float loudness = speed > walk_speed + 0.5f ? run_noise : step_noise;
+    if (loudness > 0.0f) hearing.emit(transform.location(), loudness, 0.0f, "steps");
 }
 
 void PlayerCharacter::use_view() {

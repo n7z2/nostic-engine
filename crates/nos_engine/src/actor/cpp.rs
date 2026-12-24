@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 71;
+pub const NOS_API_VERSION: u32 = 72;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -193,6 +193,18 @@ pub struct NosHit {
     pub point: NosVec3,
     pub normal: NosVec3,
     pub distance: f32,
+}
+
+/// A noise a class heard ([`super::Noise`]), for its `on_noise_heard`; the tag lives
+/// through the call.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NosNoise {
+    pub at: NosVec3,
+    pub loudness: f32,
+    /// Who made it; it may be gone.
+    pub maker: u64,
+    pub tag: *const c_char,
 }
 
 impl From<&super::Hit> for NosHit {
@@ -685,6 +697,8 @@ pub struct NosClass {
     pub on_hit: extern "C" fn(*mut c_void, *mut NosContext, u64, NosVec3, NosVec3, f32),
     /// Its object fell below the level's kill height; C++'s own removes it.
     pub on_fell_out_of_level: extern "C" fn(*mut c_void, *mut NosContext),
+    /// It listens (`hearing_set_range`) and heard a noise.
+    pub on_noise_heard: extern "C" fn(*mut c_void, *mut NosContext, *const NosNoise),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -1183,6 +1197,13 @@ pub struct NosApi {
     pub animation_number: extern "C" fn(Ctx, u64, Text) -> f32,
     pub animation_set_flag: extern "C" fn(Ctx, u64, Text, bool),
     pub animation_flag: extern "C" fn(Ctx, u64, Text) -> bool,
+    /// Maker (0: this actor), at, loudness, largest range (0: none), tag.
+    pub hearing_emit: extern "C" fn(Ctx, u64, NosVec3, f32, f32, Text),
+    /// Of an object or component; false if it's gone.
+    pub hearing_set_range: extern "C" fn(Ctx, u64, f32) -> bool,
+    pub hearing_range: extern "C" fn(Ctx, u64) -> f32,
+    pub hearing_set_through_walls: extern "C" fn(Ctx, u64, f32) -> bool,
+    pub hearing_through_walls: extern "C" fn(Ctx, u64) -> f32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -2174,6 +2195,24 @@ extern "C" fn api_sight_has_line_to(ctx: Ctx, target: u64) -> bool {
 extern "C" fn api_sight_has_line_from(ctx: Ctx, from: NosVec3, target: u64) -> bool {
     with(ctx, |ctx| entity(target).is_some_and(|t| ctx.sight().has_line_from(from.into(), t)))
 }
+extern "C" fn api_hearing_emit(ctx: Ctx, maker: u64, at: NosVec3, loudness: f32, max_range: f32, tag: Text) {
+    with(ctx, |ctx| {
+        let maker = entity(maker).unwrap_or(ctx.me());
+        ctx.hearing().emit_by(maker, at.into(), loudness, max_range, text(tag));
+    })
+}
+extern "C" fn api_hearing_set_range(ctx: Ctx, of: u64, range: f32) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.hearing().set_range(of, range)))
+}
+extern "C" fn api_hearing_range(ctx: Ctx, of: u64) -> f32 {
+    with(ctx, |ctx| entity(of).map_or(0.0, |of| ctx.hearing().range(of)))
+}
+extern "C" fn api_hearing_set_through_walls(ctx: Ctx, of: u64, amount: f32) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.hearing().set_through_walls(of, amount)))
+}
+extern "C" fn api_hearing_through_walls(ctx: Ctx, of: u64) -> f32 {
+    with(ctx, |ctx| entity(of).map_or(1.0, |of| ctx.hearing().through_walls(of)))
+}
 extern "C" fn api_rendering_was_drawn_of(ctx: Ctx, of: u64, within: f32) -> bool {
     with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().was_drawn_of(of, within)))
 }
@@ -2783,6 +2822,11 @@ static API: NosApi = NosApi {
     animation_number: api_animation_number,
     animation_set_flag: api_animation_set_flag,
     animation_flag: api_animation_flag,
+    hearing_emit: api_hearing_emit,
+    hearing_set_range: api_hearing_set_range,
+    hearing_range: api_hearing_range,
+    hearing_set_through_walls: api_hearing_set_through_walls,
+    hearing_through_walls: api_hearing_through_walls,
 };
 
 // --- C++ objects in the world ---
@@ -2914,6 +2958,11 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
             (class.on_hit)(ptr, ctx, other.to_bits(), point.into(), normal.into(), impulse)
         }
         Call::FellOutOfLevel => (class.on_fell_out_of_level)(ptr, ctx),
+        Call::NoiseHeard(noise) => {
+            let tag = CString::new(noise.tag.as_str()).unwrap_or_default();
+            let heard = NosNoise { at: noise.at.into(), loudness: noise.loudness, maker: noise.maker.to_bits(), tag: tag.as_ptr() };
+            (class.on_noise_heard)(ptr, ctx, &heard);
+        }
         Call::Clicked(button, _) => (class.on_clicked)(ptr, ctx, button.to_bits()),
         Call::RoutineStep(handle, index, _, done) => done.set((class.on_routine_step)(ptr, ctx, handle.0, index as u32)),
         Call::Changed(control, says, _) => {
@@ -3492,6 +3541,7 @@ mod tests {
     extern "C" fn on_other(_: *mut c_void, _: *mut NosContext, _: u64) {}
     extern "C" fn on_two(_: *mut c_void, _: *mut NosContext, _: u64, _: u64) {}
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
+    extern "C" fn on_noise_heard(_: *mut c_void, _: *mut NosContext, _: *const NosNoise) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
     extern "C" fn on_timer(_: *mut c_void, c: *mut NosContext, handle: u64) {
         let (api, ctx) = api(c);
@@ -3526,6 +3576,7 @@ mod tests {
         on_routine_step,
         on_hit,
         on_fell_out_of_level: on_fell,
+        on_noise_heard,
         events: std::ptr::null(),
         event_count: 0,
     };
@@ -3797,6 +3848,64 @@ mod tests {
         let moved = app.world().get::<Transform>(g).unwrap().translation;
         assert!(moved.x > at.x && moved.z < at.z, "for one frame: {moved}");
         assert_eq!(*MOVE_ENDS.lock().unwrap(), [MoveEnd::Arrived as u32; 2], "AtGoal reports arriving too");
+    }
+
+    /// What the listener heard: its tag, loudness, maker and place.
+    static HEARD: Mutex<Vec<(String, f32, u64, [f32; 3])>> = Mutex::new(Vec::new());
+    extern "C" fn listener_begin(_: *mut c_void, c: *mut NosContext) {
+        let (api, ctx) = api(c);
+        let me = (api.self_entity)(ctx);
+        assert!((api.hearing_set_range)(ctx, me, 10.0) && (api.hearing_set_through_walls)(ctx, me, 0.5));
+        assert!(!(api.hearing_set_range)(ctx, 0, 3.0) && !(api.hearing_set_through_walls)(ctx, 0, 0.0), "none");
+    }
+    extern "C" fn listener_heard(_: *mut c_void, _: *mut NosContext, noise: *const NosNoise) {
+        // SAFETY: the engine passes a noise that lives through the call.
+        let noise = unsafe { &*noise };
+        HEARD.lock().unwrap().push((text(noise.tag).to_owned(), noise.loudness, noise.maker, [noise.at.x, noise.at.y, noise.at.z]));
+    }
+    /// Listens from when it begins.
+    static LISTENER_CLASS: NosClass = NosClass {
+        name: c"FakeListener".as_ptr(),
+        base: std::ptr::null(),
+        ticks: false,
+        on_begin: listener_begin,
+        on_noise_heard: listener_heard,
+        ..CLASS
+    };
+    struct Listeners([*const NosClass; 1]);
+    unsafe impl Sync for Listeners {}
+    static LISTENERS: Listeners = Listeners([&LISTENER_CLASS]);
+    unsafe extern "C" fn listener_game(count: *mut u32) -> *const *const NosClass {
+        unsafe { *count = 1 };
+        LISTENERS.0.as_ptr()
+    }
+
+    #[test]
+    fn noises_are_made_and_heard_from_c() {
+        let mut app = test_app(60.0);
+        app.add_cpp_game(listener_game);
+        let data = LevelObjectData::new("Ears", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("FakeListener"));
+        let listener = spawn_object(app.world_mut(), &data);
+        let maker = spawn_object(app.world_mut(), &LevelObjectData::new("Maker", Transform::from_xyz(3.0, 0.0, 0.0), ObjectKind::Empty));
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: maker };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert_eq!(((API.hearing_range)(ctx, listener.to_bits()), (API.hearing_through_walls)(ctx, listener.to_bits())), (10.0, 0.5));
+        assert_eq!(((API.hearing_range)(ctx, 0), (API.hearing_through_walls)(ctx, 0)), (0.0, 1.0), "none");
+        let x = |x: f32| NosVec3 { x, y: 0.0, z: 0.0 };
+        (API.hearing_emit)(ctx, 0, x(3.0), 1.0, 0.0, c"steps".as_ptr());
+        (API.hearing_emit)(ctx, listener.to_bits(), x(1.0), 1.0, 0.0, c"its own".as_ptr());
+        (API.hearing_emit)(ctx, 0, x(20.0), 1.0, 0.0, c"far".as_ptr());
+        (API.hearing_emit)(ctx, 0, x(20.0), 2.5, 0.0, c"loud".as_ptr());
+        (API.hearing_emit)(ctx, 0, x(3.0), 1.0, 2.0, c"short".as_ptr());
+        (API.hearing_emit)(ctx, 0, x(3.0), 1.0, 0.0, std::ptr::null());
+        app.update();
+        let maker = maker.to_bits();
+        let heard = std::mem::take(&mut *HEARD.lock().unwrap());
+        assert_eq!(
+            heard,
+            [("steps".to_owned(), 1.0, maker, [3.0, 0.0, 0.0]), ("loud".to_owned(), 2.5, maker, [20.0, 0.0, 0.0]), (String::new(), 1.0, maker, [3.0, 0.0, 0.0])]
+        );
     }
 
     #[test]

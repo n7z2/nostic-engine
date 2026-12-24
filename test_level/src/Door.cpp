@@ -54,6 +54,7 @@ void Door::use(nos::Entity by) {
         if (!opens_with(components.get<Inventory>(world.first_with_tag("Inventory")))) {
             tried = true;
             sound.play(locked_sound);
+            make_noise();
             return;
         }
         locked = false;
@@ -65,6 +66,11 @@ void Door::use(nos::Entity by) {
         nos::Vec3 offset = closed.rotation.inverse() * (*user - closed.translation);
         backwards = offset.z > 0.0f;
     }
+}
+
+void Door::make_noise() {
+    // Not a sound (that's played too): what a monster or a guard can hear.
+    if (noise_loudness > 0.0f) hearing.emit(transform.location(), noise_loudness, 0.0f, "door");
 }
 
 void Door::on_event(const std::string& name, nos::Entity from) {
@@ -101,10 +107,12 @@ void Door::on_tick(float dt) {
     nos::Transform at = at_angle(next);
     if (current == 0.0f) {
         sound.play(open_sound);
+        make_noise();
     }
     current = next;
     if (current == 0.0f) {
         sound.play(close_sound);
+        make_noise();
     }
     transform.set(at);
 }

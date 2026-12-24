@@ -10,6 +10,18 @@ constexpr float degrees = 3.14159265f / 180.0f;
 
 void Stalker::on_begin() {
     movement.set_max_walk_speed(speed);
+    hearing.set_range(self, hearing_range);
+    hearing.set_through_walls(self, hears_through_walls);
+}
+
+void Stalker::on_noise_heard(const nos::Noise& noise) {
+    if (asleep) {
+        if (!woken_by_noise) return;
+        asleep = false;
+    }
+    heard_at = noise.at;
+    // A new place to go: the next on_tick goes there instead (a new move replaces the old).
+    if (moving_to == Going::ToNoise) moving_to = Going::Nowhere;
 }
 
 void Stalker::on_event(const std::string& name, nos::Entity from) {
@@ -38,21 +50,37 @@ void Stalker::on_tick(float) {
             transform.teleport(player, *at); // standing still there
         }
         nav.stop();
+        heard_at.reset();
         return;
     }
-    if (asleep || distance > notice_distance || seen_by(player)) {
-        nav.stop(); // on_move_done(Stopped) clears `chasing`
+    if (asleep || seen_by(player)) {
+        nav.stop(); // on_move_done(Stopped) clears `moving_to`; where it heard a noise is kept
         return;
     }
-    // Once on its way it follows the player by itself, until the move ends.
-    if (!chasing) {
-        chasing = nav.move_to_object(player, 0.5f) == nos::MoveResult::Done;
+    if (distance <= notice_distance) {
+        heard_at.reset(); // it has the player now
+        // Once on its way it follows the player by itself, until the move ends.
+        if (moving_to != Going::ToPlayer && nav.move_to_object(player, 0.5f) == nos::MoveResult::Done) {
+            moving_to = Going::ToPlayer;
+        }
+        return;
+    }
+    if (!heard_at) {
+        nav.stop();
+        return;
+    }
+    if (moving_to != Going::ToNoise) {
+        // Already there (AtGoal) still ends with on_move_done(Arrived); no way there, it gives up.
+        if (nav.move_to(*heard_at, 0.5f) == nos::MoveResult::Failed) heard_at.reset();
+        else moving_to = Going::ToNoise;
     }
 }
 
-void Stalker::on_move_done(nos::MoveEnd) {
-    // Arrived, blocked or stopped: the next on_tick decides again.
-    chasing = false;
+void Stalker::on_move_done(nos::MoveEnd how) {
+    // Got to where it heard the noise, or can't: nothing more to go to there.
+    if (moving_to == Going::ToNoise && how != nos::MoveEnd::Stopped) heard_at.reset();
+    // The next on_tick decides again.
+    moving_to = Going::Nowhere;
 }
 
 void Stalker::tell_animation_its_speed() {

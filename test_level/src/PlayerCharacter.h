@@ -21,6 +21,10 @@
 ///   (the left button): takes it back. (In the editor's Play, Esc is the
 ///   editor's Stop and Shift+F1 frees the mouse, as in Unreal.)
 ///
+/// Its steps make noise for those that listen (hearing.emit, tagged "steps"): one
+/// each `noise_stride` metres walked, as loud as `step_noise`, or `run_noise` while
+/// faster than it walks.
+///
 /// Falling below the level's kill height (Level Settings > World), it's put back
 /// where it began this play, standing still, instead of being removed.
 ///
@@ -28,7 +32,8 @@
 /// motion.add_pitch_input, camera.set_view_pitch_limits, motion.add_input,
 /// motion.control_rotation, movement.set_max_walk_speed, movement.jump,
 /// movement.set_orient_to_movement, camera.set_arm_length,
-/// input.set_mouse_captured, transform.teleport, on_fell_out_of_level): the
+/// input.set_mouse_captured, transform.teleport, on_fell_out_of_level,
+/// movement.velocity, hearing.emit): the
 /// engine reads none of these keys, nor the mouse, itself.
 class PlayerCharacter : public nos::Character {
 public:
@@ -48,6 +53,12 @@ public:
     float pitch_min = -1.45f;
     /// How far up the view turns.
     float pitch_max = 1.45f;
+    /// How loud a step is to those that listen, walking (1: as far as their hearing range).
+    float step_noise = 0.3f;
+    /// How loud a step is running.
+    float run_noise = 1.0f;
+    /// Metres walked between two steps' noises.
+    float noise_stride = 1.5f;
 
     static void fields(nos::Fields<PlayerCharacter>& f) {
         f.add("walk_speed", &PlayerCharacter::walk_speed).units(nos::Unit::MetresPerSecond).clamp_min(0);
@@ -58,6 +69,9 @@ public:
         f.add("invert_look", &PlayerCharacter::invert_look);
         f.add("pitch_min", &PlayerCharacter::pitch_min).units(nos::Unit::Radians);
         f.add("pitch_max", &PlayerCharacter::pitch_max).units(nos::Unit::Radians);
+        f.add("step_noise", &PlayerCharacter::step_noise).clamp_min(0);
+        f.add("run_noise", &PlayerCharacter::run_noise).clamp_min(0);
+        f.add("noise_stride", &PlayerCharacter::noise_stride).units(nos::Unit::Metres).clamp_min(0.1);
     }
 
     void on_begin() override;
@@ -67,6 +81,10 @@ public:
 private:
     /// Puts the view and the way the body turns as `third_person` says.
     void use_view();
+    /// A step's noise each noise_stride metres walked across the floor.
+    void make_step_noise(float dt);
+    /// Metres walked since the last step's noise.
+    float walked_ = 0.0f;
     /// Where it began this play.
     nos::Transform start_;
 };

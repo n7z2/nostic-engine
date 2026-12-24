@@ -330,6 +330,20 @@ struct Hit {
     float distance = 0;
 };
 
+/// A noise as a listener hears it, in on_noise_heard. Unreal: OnHearNoise's
+/// instigator, location and volume, an FAIStimulus's tag.
+struct Noise {
+    /// Where it was made.
+    Vec3 at;
+    /// How loud it was made: 1 is heard as far as a listener's range, 2 twice as far.
+    float loudness = 1;
+    /// Who made it: the actor that made it, or the object it was made for
+    /// (hearing.emit_by). It may be gone by now.
+    Entity maker;
+    /// What kind of noise, in the game's own words ("steps", "door"); may be empty.
+    std::string tag;
+};
+
 /// Where an object's location, rotation or size comes from as it's attached
 /// (AttachRules). Unreal: EAttachmentRule.
 enum class AttachRule : uint32_t {
@@ -2545,6 +2559,47 @@ public:
     }
 };
 
+/// `hearing`: noises made with a place and a loudness, and the objects that hear
+/// them (on_noise_heard). Not sounds: play one too for the player to hear it.
+/// Unreal: AActor::MakeNoise, a UPawnSensingComponent's hearing.
+class HearingGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Makes a noise at `at`, made by this actor, for the objects that listen
+    /// (set_range): heard within a listener's range times `loudness` (1 as far as
+    /// its range, 2 twice as far; 0 or less, by none) and, if `max_range` is more
+    /// than 0, no further than that from `at`. `tag` says what kind of noise it is
+    /// ("steps"); may be empty. Told after this frame's movement, waiting while
+    /// the game is paused. Unreal: AActor::MakeNoise.
+    void emit(Vec3 at, float loudness = 1.0f, float max_range = 0.0f, const std::string& tag = "") {
+        emit_by(self(), at, loudness, max_range, tag);
+    }
+    /// The same, made by another object (`maker`, who listeners are told made it,
+    /// and who doesn't hear it itself). Unreal: UAISense_Hearing::ReportNoiseEvent
+    /// with its Instigator.
+    void emit_by(Entity maker, Vec3 at, float loudness = 1.0f, float max_range = 0.0f, const std::string& tag = "") {
+        api().hearing_emit(ctx(), maker.bits(), detail::c(at), loudness, max_range, tag.c_str());
+    }
+    /// Has `of` (an object, or a component with a class) listen: it hears a noise
+    /// of loudness 1 within `range` metres with nothing solid between, and its class
+    /// is told (on_noise_heard); 0 or less and it hears nothing. Until play stops.
+    /// False if `of` is gone. Unreal: a UPawnSensingComponent's LOSHearingThreshold,
+    /// AI Perception's hearing range.
+    bool set_range(Entity of, float range) { return api().hearing_set_range(ctx(), of.bits(), range); }
+    /// How far `of` hears a noise of loudness 1, in metres; 0 if it doesn't listen
+    /// or is gone.
+    float range(Entity of) const { return api().hearing_range(ctx(), of.bits()); }
+    /// How much of its range `of` still hears with something solid between (a
+    /// wall, a closed door), 0 to 1: 0 nothing through walls, 1 (as it starts)
+    /// walls make no difference. Until play stops. False if it's gone. Unreal:
+    /// HearingThreshold against LOSHearingThreshold.
+    bool set_through_walls(Entity of, float amount) {
+        return api().hearing_set_through_walls(ctx(), of.bits(), amount);
+    }
+    /// That share, 0 to 1; 1 if it was never set or `of` is gone.
+    float through_walls(Entity of) const { return api().hearing_through_walls(ctx(), of.bits()); }
+};
+
 /// `rendering`: whether objects are shown, were drawn lately and cast shadows.
 /// Unreal: AActor's rendering functions, a primitive component's shadow settings.
 class RenderingGroup : public detail::Group {
@@ -2961,6 +3016,11 @@ public:
     /// removed, as by world.despawn, until play stops. Unreal: FellOutOfWorld,
     /// whose own also destroys it.
     virtual void on_fell_out_of_level() { world.despawn(self); }
+    /// This actor's object (or component) listens (hearing.set_range) and heard a
+    /// noise made with hearing.emit: where, how loud it was made, who made it, its
+    /// tag. Once per noise, never one it made itself; after the frame's movement.
+    /// Unreal: UPawnSensingComponent::OnHearNoise.
+    virtual void on_noise_heard(const Noise& /*noise*/) {}
 
 private:
     template <class>
@@ -2997,6 +3057,7 @@ protected:
     SavesGroup saves{link_};
     AnimationGroup animation{link_};
     NavGroup nav{link_};
+    HearingGroup hearing{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,
@@ -3533,6 +3594,11 @@ struct Class : Values<T> {
     static void on_fell_out_of_level(void* o, NosContext* c) {
         event(o, c, [](Actor& a) { a.on_fell_out_of_level(); });
     }
+    static void on_noise_heard(void* o, NosContext* c, const NosNoise* noise) {
+        if (!noise) return;
+        Noise heard{cpp(noise->at), noise->loudness, Entity(noise->maker), noise->tag ? noise->tag : ""};
+        event(o, c, [&](Actor& a) { a.on_noise_heard(heard); });
+    }
 
     static const NosClass* table(const char* name, FieldComments comments) {
         static_assert(std::is_base_of_v<Actor, T>, "an actor class derives from nos::Actor");
@@ -3556,7 +3622,7 @@ struct Class : Values<T> {
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
                 on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
                 on_clicked, on_changed, on_routine_step, on_hit,
-                on_fell_out_of_level,
+                on_fell_out_of_level, on_noise_heard,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },
@@ -3596,6 +3662,8 @@ struct Data : Values<T> {
             [](void*, NosContext*, NosEntity, uint32_t, float, const char*, uint32_t) {},
             [](void*, NosContext*, uint64_t, uint32_t) { return false; },
             [](void*, NosContext*, NosEntity, NosVec3, NosVec3, float) {},
+            nothing,
+            [](void*, NosContext*, const NosNoise*) {},
             nullptr,
             0,
         };

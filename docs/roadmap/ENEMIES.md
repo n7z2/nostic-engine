@@ -22,7 +22,8 @@ behaves is the game's own class (the Apartment's `Stalker`).
 ## 3. Senses (engine)
 - [x] Line of sight, being looked at
 - [ ] View cone, light and crouching make a difference
-- [ ] Hearing (with [SOUND.md](SOUND.md) step 5)
+- [ ] Hearing (with [SOUND.md](SOUND.md) step 5): noises and a listener's range done (item 42
+      part 1, `hearing.`), the Stalker woken and drawn by them; set per character with sight in item 43
 ## 4. Behaviour (game code, in the Apartment)
 - [ ] Patrol between points placed in the editor
 - [ ] Suspicious, search, chase, lose you

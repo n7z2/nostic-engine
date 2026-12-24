@@ -36,6 +36,7 @@ mod game_values;
 mod forces;
 pub mod game_classes;
 pub mod group;
+mod hearing;
 mod hits;
 mod light;
 mod looking;
@@ -56,6 +57,7 @@ pub use event_call::{answered_by, EventCall, EventInfo, EventList};
 pub(crate) use event_call::engine_answers;
 pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
+pub use hearing::{Hearing, Noise};
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
 pub use attach::{
@@ -91,6 +93,7 @@ impl Plugin for ActorPlugin {
         app.add_plugins(data::DataPlugin);
         game_values::build(app);
         game_classes::build(app);
+        hearing::build(app);
         hits::build(app);
         light::build(app);
         overlaps::build(app);
@@ -304,6 +307,11 @@ pub trait Actor:
         let me = ctx.me();
         ctx.world().despawn(me);
     }
+    /// This actor's object (or component) listens (`ctx.hearing().set_range`) and
+    /// heard a noise made with `ctx.hearing().emit`: where, how loud it was made,
+    /// who made it, its tag ([`Noise`]). Once per noise, never one it made itself;
+    /// after the frame's movement. Unreal: `UPawnSensingComponent::OnHearNoise`.
+    fn on_noise_heard(&mut self, ctx: &mut ActorContext, noise: &Noise) {}
 }
 
 /// The class attached to a level object, and the fields that differ from the
@@ -820,6 +828,8 @@ pub(crate) enum Call<'a> {
     Hit { other: Entity, point: Vec3, normal: Vec3, impulse: f32 },
     /// It fell below the level's kill height.
     FellOutOfLevel,
+    /// It listens and heard a noise.
+    NoiseHeard(&'a Noise),
     /// A timer of its own ran out, with the Rust function it calls (none for C++).
     Timer(TimerHandle, Option<&'a (dyn std::any::Any + Send + Sync)>),
     /// A button it gave a function with `widgets.on_clicked` was clicked, with
@@ -888,6 +898,7 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::ComponentOverlapEnd(component, other) => actor.on_component_overlap_end(ctx, component, other),
         Call::Hit { other, point, normal, impulse } => actor.on_hit(ctx, other, point, normal, impulse),
         Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
+        Call::NoiseHeard(noise) => actor.on_noise_heard(ctx, noise),
         Call::Timer(_, function) => {
             if let Some(function) = function.and_then(|f| f.downcast_ref::<TimerFunction<T>>()) {
                 function(actor, ctx);

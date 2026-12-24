@@ -57,8 +57,10 @@ placed sound, on a floor, or in a field of a class.
 - [ ] Heartbeat and breathing by stamina and fear
 
 ## 5. Gameplay
-- [ ] Noise: `make_noise(at, range)` and footsteps, doors and hits making it; a
-      class gets `on_noise(at, loudness)`. Game: the monster that listens (rule 13)
+- [x] Noise: `hearing.emit(at, loudness, max_range, tag)` and a listener's range, a
+      class gets `on_noise_heard(noise)` (item 42 part 1); the Apartment's doors and
+      steps making it, and the monster that listens (rule 13). Hits making it: a game's
+      `on_hit` calling `hearing.emit`, when one needs it
 - [ ] Phone, radio and tape player: a "small speaker" filter
 - [ ] Voice lines with subtitles
 
@@ -73,3 +75,36 @@ placed sound, on a floor, or in a field of a class.
 - [ ] Sound graphs: combine, delay and switch sounds without code
 - [ ] 3D for headphones (HRTF)
 - [ ] Microphone input (*Relive the Fear*)
+
+## Roadmap item 42 in parts (planned 2026-12-24)
+Section 4's music and stingers and section 5's noise, core first (rule 15), two parts,
+each built, tested, checked by eye and in the Apartment. What there was before: placed
+sounds and `sound.play` / `play_with` / `start` / `fade_out`, groups with volumes in
+Project Settings > Sound and Tools > Sound Volumes, fades on start and stop. Left to
+other items: sight, a perception component set per character in the editor, and senses
+remembered and forgotten (item 43, which hears item 42's noises); voice lines (item 44);
+section 4's long files from disk (done as Unpack While Playing) and heartbeat.
+- [x] **Part 1: noise and hearing** (Unreal: `AActor::MakeNoise`,
+      `UAISense_Hearing::ReportNoiseEvent`, a `UPawnSensingComponent`'s hearing
+      thresholds and `OnHearNoise`). Game code makes a noise with a place, a loudness
+      (scaling how far it's heard), a largest range and a tag, made by itself or by
+      another object: `hearing.emit`, `emit_by`. An object listens once it has a
+      hearing range (`hearing.set_range`, `range`) and hears what's within its range
+      times the loudness; with something solid between, only within its
+      `through_walls` share of that (`set_through_walls`, `through_walls`; Unreal's
+      line-of-sight threshold). Its class gets `on_noise_heard(noise)` (where, how
+      loud, who made it, the tag), once per noise, never its own; in play, after the
+      frame's movement, waiting while paused. Rust and C++ (C API 72). The Apartment:
+      its doors and the player's steps (louder running) make noise, and the Stalker
+      listens: a noise wakes it, and awake it goes to look where it heard one when it
+      hasn't noticed the player (done 2026-12-24, Session 184)
+- [ ] **Part 2: music and stingers** (Unreal: audio components faded and adjusted,
+      `UAudioComponent::AdjustVolume`, `FadeIn` / `FadeOut`, `Play(StartTime)`,
+      `SetSoundMixClassOverride`, a Sound Class's passive Sound Mix for ducking). A
+      voice's volume changed over a time from code (layers of one piece brought up
+      and down), where it is and whether it plays, a group's volume set from code
+      with a fade (section 1's open line), and a group that ducks others while it
+      plays (Project Settings > Sound), for a stinger with the rest going quiet.
+      Rust and C++. The Apartment: a music class of its own (game code) with calm,
+      tense and chase layers kept in step and switched by what the Stalker does, and a
+      stinger when it wakes; the music made by a tool script of ours

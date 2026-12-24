@@ -2194,3 +2194,6 @@ a game needs them:
 - [ ] Project Settings > Navigation with several walkers (Unreal's Supported Agents: a mesh
       for each size), and its cell size and region settings (Unreal's Generation); for now
       one walker, Recast's own cell sizes (left out of roadmap item 41 part 3b-1)
+- [ ] Noises drawn while playing (Unreal's Gameplay Debugger and its hearing sense: a sphere
+      where each noise was made, as far as it carries, and each listener's hearing range);
+      for now noises are only in what game code is told (left out of roadmap item 42 part 1)

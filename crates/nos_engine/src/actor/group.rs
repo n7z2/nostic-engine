@@ -107,6 +107,9 @@ groups! {
     movement -> MovementGroup;
     /// What a pawn can see from its eyes, like Unreal's `AController::LineOfSightTo`.
     sight -> SightGroup;
+    /// Noises made with a place and a loudness, and the objects that hear them,
+    /// like Unreal's `AActor::MakeNoise` and a `UPawnSensingComponent`'s hearing.
+    hearing -> HearingGroup;
     /// Whether objects were drawn lately and cast shadows, like Unreal's
     /// `AActor::WasRecentlyRendered` and `UPrimitiveComponent::SetCastShadow`.
     rendering -> RenderingGroup;

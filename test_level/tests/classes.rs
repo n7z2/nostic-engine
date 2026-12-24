@@ -1077,7 +1077,7 @@ fn stalker_freezes_when_turned_to_and_goes_on_after() {
     let frozen = position(&mut app, "Stalker").z;
     run(&mut app, 0.5);
     assert!((position(&mut app, "Stalker").z - frozen).abs() < 0.01, "stands still while seen");
-    // Look away again: its C++ on_move_done(Stopped) cleared `chasing`, so it
+    // Look away again: its C++ on_move_done(Stopped) cleared `moving_to`, so it
     // starts a new move (Stalker.cpp sets nothing else when it stops).
     turn(&mut app, 0.0);
     run(&mut app, 0.5);
@@ -1105,6 +1105,66 @@ fn stalker_walks_round_what_is_in_its_way() {
     run(&mut straight, 6.0);
     let at = position(&mut straight, "Stalker");
     assert!(at.z > 4.4 && at.x.abs() < 0.5, "held by the wall: {at}");
+}
+
+/// A door the player opens with E makes a noise (Door.cpp's `hearing.emit`, here as
+/// loud as a running step): the Stalker asleep 8 m away, hearing 10 m, hears it, wakes and goes to where it heard it (Stalker.cpp's
+/// `on_noise_heard`), though it hasn't noticed the player (`notice_distance` 1.5 m),
+/// until it comes into their view;
+/// with a wall between, it's beyond what it hears through walls (a quarter), and it
+/// sleeps on.
+#[test]
+fn stalker_wakes_to_a_door_and_goes_to_where_it_heard_it() {
+    let sleeper = || stalker_at_x(8.0, -2.0, &[("asleep", "true"), ("notice_distance", "1.5"), ("hearing_range", "10.0")]);
+    let loud = [("noise_loudness", "1.0")];
+    let open_door = |app: &mut App| {
+        tap(app, KeyCode::KeyE);
+        run(app, 0.5);
+        let door = object_named(app, "Door");
+        assert!(app.world().get::<nos_engine::level::Tags>(door).unwrap().0.iter().any(|t| t == "Open"), "opened");
+    };
+    let mut heard = app(&[floor(), hands(), door(&loud), player(Vec3::ZERO), sleeper()]);
+    run(&mut heard, 0.5);
+    assert!((position(&mut heard, "Stalker").x - 8.0).abs() < 0.05, "asleep");
+    open_door(&mut heard);
+    run(&mut heard, 3.0);
+    let at = position(&mut heard, "Stalker");
+    assert!(at.x < 3.0 && (at.z + 2.0).abs() < 0.5, "came toward the door, until the player could see it: {at}");
+
+    // A wall across, 4 m from it: a quarter of its 10 m reaches no further.
+    let wall = solid(Shape::Cuboid { size: [0.2, 3.0, 12.0] }, Transform::from_xyz(4.0, 1.5, -2.0));
+    let mut walled = app(&[floor(), wall, hands(), door(&loud), player(Vec3::ZERO), sleeper()]);
+    open_door(&mut walled);
+    run(&mut walled, 2.0);
+    assert!((position(&mut walled, "Stalker").x - 8.0).abs() < 0.05, "slept on");
+
+    // Nor without a door's noise.
+    let mut quiet = app(&[floor(), hands(), door(&[("noise_loudness", "0.0")]), player(Vec3::ZERO), sleeper()]);
+    open_door(&mut quiet);
+    run(&mut quiet, 2.0);
+    assert!((position(&mut quiet, "Stalker").x - 8.0).abs() < 0.05, "a silent door");
+}
+
+/// The player's steps make noise (PlayerCharacter.cpp's `hearing.emit`): walking
+/// away from the Stalker asleep behind them it sleeps on, running it wakes and comes.
+#[test]
+fn stalker_wakes_to_the_player_running_not_walking() {
+    let sleeper = stalker_at(8.0, &[("asleep", "true"), ("hearing_range", "20.0")]);
+    let mut steps = app(&[floor(), player(Vec3::ZERO), sleeper]);
+    walk(&mut steps, 1.0);
+    run(&mut steps, 0.5);
+    assert!((position(&mut steps, "Stalker").z - 8.0).abs() < 0.05, "a walking step is quiet: 0.3 of 20 m");
+    key(&mut steps, KeyCode::ShiftLeft, ButtonState::Pressed);
+    walk(&mut steps, 1.0);
+    key(&mut steps, KeyCode::ShiftLeft, ButtonState::Released);
+    run(&mut steps, 1.0);
+    let z = position(&mut steps, "Stalker").z;
+    assert!(z < 7.0, "woken by a running step, it comes: {z}");
+}
+
+fn stalker_at_x(x: f32, z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
+    LevelObjectData::new("Stalker", Transform::from_xyz(x, 0.0, z), ObjectKind::Mannequin)
+        .with_actor(actor("Stalker", fields))
 }
 
 /// The Apartment as saved: play starts with the navigation mesh kept beside it
@@ -2387,6 +2447,36 @@ fn apartment_plays() {
     }
 }
 
+/// The Apartment as saved, as `apartment_plays`, but the player runs into the storage
+/// room: their running steps wake the Stalker asleep there at once (its hearing, its
+/// class's defaults), before the room's zone would, while walking in (`apartment_plays`)
+/// it sleeps until the zone wakes it.
+#[test]
+fn apartment_stalker_wakes_to_the_player_running_in() {
+    let mut level = Level::load(&level_path("Apartment")).unwrap();
+    let mut app = app(&[]);
+    app.init_asset::<bevy::gltf::Gltf>();
+    for object in &mut level.objects {
+        if object.name == "Player" {
+            let facing = Quat::from_rotation_y(-90f32.to_radians());
+            object.transform = (&Transform::from_xyz(-0.2, 0.0, -3.0).with_rotation(facing)).into();
+        }
+    }
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    run(&mut app, 11.0);
+    let stalker = position(&mut app, "Stalker");
+    tap(&mut app, KeyCode::KeyE);
+    run(&mut app, 1.0);
+    assert!(position(&mut app, "Stalker").distance(stalker) < 0.1, "the door alone doesn't wake it");
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    walk(&mut app, 0.6);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    run(&mut app, 1.0);
+    let moved = position(&mut app, "Stalker").distance(stalker);
+    assert!(moved > 0.3, "woken by the running steps: {moved}");
+}
+
 /// The tape's model from its own data file, shown in a widget and changed with every
 /// function there is for one.
 #[test]
@@ -3500,7 +3590,7 @@ fn every_game_class_has_editable_fields() {
     let registry = app.world().resource::<ActorRegistry>();
     let door = &registry.0["Door"].defaults;
     let names: Vec<_> = door.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["angle", "close_sound", "hinge", "key", "locked", "locked_sound", "open_sound", "speed", "unlock_sound"]);
+    assert_eq!(names, ["angle", "close_sound", "hinge", "key", "locked", "locked_sound", "noise_loudness", "open_sound", "speed", "unlock_sound"]);
     assert!(registry.0.values().all(|class| !class.defaults.is_empty()));
 }
 

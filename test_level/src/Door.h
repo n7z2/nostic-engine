@@ -13,7 +13,9 @@ class Inventory;
 /// that can be pushed is in its way, instead of swinging through them: a
 /// collision volume it gives itself where it sweeps tells it (with the game's
 /// "Door Sweep" collision filter: characters and physics objects, not other
-/// moving parts). Attach it to a door-shaped object tagged "Door".
+/// moving parts). As it starts to open, shuts, or rattles locked it makes a noise
+/// for those that listen (hearing.emit, tagged "door"), as loud as
+/// `noise_loudness`. Attach it to a door-shaped object tagged "Door".
 class Door : public nos::Actor {
 public:
     /// Degrees it opens.
@@ -35,6 +37,9 @@ public:
     std::string locked_sound;
     /// Played when its key unlocks it: a sound file or folder.
     std::string unlock_sound;
+    /// How loud it is to those that listen as it opens, shuts or rattles locked
+    /// (1: as far as their hearing range, as a running step); 0 makes no noise.
+    float noise_loudness = 0.5f;
 
     static void fields(nos::Fields<Door>& f) {
         f.add("angle", &Door::angle).units(nos::Unit::Degrees).clamp_min(0).clamp_max(180);
@@ -47,6 +52,7 @@ public:
         f.add("close_sound", &Door::close_sound).asset(nos::AssetKind::Sound);
         f.add("locked_sound", &Door::locked_sound).asset(nos::AssetKind::Sound);
         f.add("unlock_sound", &Door::unlock_sound).asset(nos::AssetKind::Sound);
+        f.add("noise_loudness", &Door::noise_loudness).clamp_min(0);
     }
 
     /// What its on_event answers, offered where a zone or a keypad tells it something.
@@ -80,4 +86,6 @@ private:
     nos::Transform at_angle(float degrees) const;
 
     void use(nos::Entity by);
+    /// A noise where it is, for those that listen.
+    void make_noise();
 };

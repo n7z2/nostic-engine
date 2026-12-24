@@ -5,6 +5,70 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 184, noise and hearing (item 42 part 1)
+
+**Done**
+- Planned item 42 in two parts (SOUND.md, "Roadmap item 42 in parts", and the ROADMAP line): 1 noise and
+  hearing, 2 music and stingers (a voice's volume over time, a group's volume from code, ducking, the
+  Apartment's music)
+- Engine, `actor/hearing.rs` (a `hearing` group; Unreal `AActor::MakeNoise`, `UAISense_Hearing::ReportNoiseEvent`,
+  a `UPawnSensingComponent`'s hearing): `hearing.emit(at, loudness, max_range, tag)` and `emit_by(maker, ...)`
+  make a noise (not a sound); `set_range(of, range)` / `range(of)` and `set_through_walls(of, amount)` /
+  `through_walls(of)` have an object or component listen (the `Hearing` component, until play stops). Heard within
+  range x loudness and the noise's own largest range; with something solid between (what blocks Sight, not
+  bodies, not the last 0.25 m at the noise: what it was made on), only within the through-walls share. The class
+  gets `on_noise_heard(noise)` (`Noise`: at, loudness, maker, tag), once per noise, never its own (a component
+  hears and makes noise as its object, whose model doesn't stop it), after the frame's movement; noises wait while paused and are forgotten at Stop
+- C API 72 (pinned): `hearing_emit` (maker 0: this actor), `hearing_set_range`, `_range`, `_set_through_walls`,
+  `_through_walls`, `NosNoise` and `NosClass::on_noise_heard`; `actor.hpp`: `nos::Noise`, `HearingGroup hearing`
+  on `nos::Actor` (`emit` with loudness 1, no largest range and no tag when left out), `virtual on_noise_heard`
+- The Apartment (C++ only): `Door` makes a noise tagged "door" as it starts to open, shuts and rattles locked
+  (new field Noise Loudness, 0.5); `PlayerCharacter`'s steps one tagged "steps" each 1.5 m (Step Noise 0.3
+  walking, Run Noise 1 running, Noise Stride); the `Stalker` listens (Hearing Range 6 m, Hears Through Walls 0.25,
+  Woken By Noise): a noise wakes it, and awake, without the player within its notice distance, it goes to
+  where it heard the last one (stopping while seen, as before); the level unchanged (the defaults do it)
+- Tests: range x loudness, the noise's own range, order, maker and tag, emit_by, never its own; walls cut to
+  their share, bodies don't; a component listening from inside its solid object and one making noise inside
+  another, its object's noises its own (review fix); paused noises wait, a listener deafened in its own event, all gone at Stop; the
+  sum itself (`hearing`); from C (`cpp.rs`); the Stalker woken by a door the player opens with E and coming to
+  it, sleeping on behind a wall or with a silent door; woken by the player running, not walking; in the
+  Apartment as saved, woken at once by the player running into the storage room (its door alone doesn't), while
+  walking in still leaves it to the zone (`apartment_plays`, as before) (`classes.rs`)
+- DOCS_TODO: the functions, the event, the Apartment line; EDITOR.md Later: noises drawn while playing
+  (Unreal's Gameplay Debugger)
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` (`-j 6`)
+with Windows awake (Kernel-Power 507 at 06:00:18, no 506 since; 11:30 to 11:57, after the review's fixes),
+`editor_speed` included: 1523 passed, 0 failed, 1 ignored; editor_speed's 2 passed (38.0 s). (Before the review:
+11:07 to 11:15, 1522 passed.) A first full run (10:34 to 10:58) failed two
+Apartment tests: `every_game_class_has_editable_fields` (the Door's new field not in its list) and
+`apartment_plays` (opening the storage door woke the Stalker with the first, louder defaults); both fixed above
+
+**Checked by eye** (`target/s128/i42p1`, a copy of the project)
+- `1_stalker_game_class.png` (and `_crop`): Properties > Game Class of the Stalker: Hearing Range 6.0 m, Hears
+  Through Walls 0.25, Woken By Noise ticked, among its other fields
+- `2_door_game_class.png` (and `_crop`): the Storage Door's: Noise Loudness 0.5
+
+**Unverified**
+- By hand: being heard in play in the Apartment (running past the storage room, opening its door) and the
+  Stalker coming; tests and stills only, nothing seen moving
+- The player's new fields in Properties (their class is the level's player class; tested, not pictured)
+
+**Decided myself**
+- `hearing` on every actor (as Unreal's `MakeNoise` is on `AActor`), listening set from code with a range and a
+  share through walls (PawnSensing's two thresholds as one range and a share); a per-character perception
+  component set in Properties is item 43's
+- The Pawn Noise Emitter not a component of its own: `emit_by`'s maker is its instigator, and the game makes the
+  noises it wants (steps, doors) in its own classes, as Unreal's footstep notifies do
+- Characters' bodies don't stop a noise; the 0.25 m round it never does (a noise on a floor, a wall or a door)
+- The Stalker's defaults hear (6 m, a quarter through walls, woken by noise) and a door is half as loud as a
+  running step, so in the Apartment walking into the storage room, its door and the zone's slam still leave the
+  scare to the zone, while running in (or near it) wakes the Stalker at once; the level is unchanged (a field
+  changed there would change the fingerprint its `.navmesh` is kept by). First tried with 10 m, 0.4 and doors
+  at 1: opening the storage door woke it, and `apartment_plays` (the zone's scare) failed
+
+**Next**: item 42 part 2, music and stingers
+
 ## 2026-12-24: Session 183, doors out of the navigation mesh (item 41 part 4b, item 41 done)
 
 **Done**

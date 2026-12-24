@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 71
+#define NOS_API_VERSION 72
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -41,6 +41,16 @@ typedef struct NosHit {
     NosVec3 normal;
     float distance;
 } NosHit;
+
+/* A noise a class heard, for its on_noise_heard: where it was made, how loud (1
+   heard as far as the listener's range, 2 twice as far), who made it (it may be
+   gone), its tag (the game's own word; may be empty), alive through the call. */
+typedef struct NosNoise {
+    NosVec3 at;
+    float loudness;
+    NosEntity maker;
+    const char* tag;
+} NosNoise;
 
 /* A box lined up with the world's axes. */
 typedef struct NosBounds {
@@ -1133,6 +1143,26 @@ struct NosApi {
     float (*animation_number)(void*, NosEntity model, const char* name);
     void (*animation_set_flag)(void*, NosEntity model, const char* name, bool on);
     bool (*animation_flag)(void*, NosEntity model, const char* name);
+    /* Makes a noise at `at` for the objects that listen, made by `maker` (0: this
+       actor), who doesn't hear it: heard within a listener's range times
+       `loudness` (0 or less: by none) and, if `max_range` is more than 0, no
+       further than that; `tag` says what kind (may be empty). Told after this
+       frame's movement, waiting while paused. Unreal: AActor::MakeNoise,
+       UAISense_Hearing::ReportNoiseEvent. */
+    void (*hearing_emit)(void*, NosEntity maker, NosVec3 at, float loudness, float max_range, const char* tag);
+    /* Has `of` (an object or a component with a class) hear a noise of loudness
+       1 within `range` metres with nothing solid between, until play stops; 0 or
+       less hears nothing. False if it's gone. Unreal: a UPawnSensingComponent's
+       LOSHearingThreshold, AI Perception's hearing range. */
+    bool (*hearing_set_range)(void*, NosEntity of, float range);
+    /* Its range; 0 if it doesn't listen or is gone. */
+    float (*hearing_range)(void*, NosEntity of);
+    /* How much of its range it still hears with something solid between, 0 to 1
+       (1 as it starts: walls make no difference); false if it's gone. Unreal:
+       HearingThreshold against LOSHearingThreshold. */
+    bool (*hearing_set_through_walls)(void*, NosEntity of, float amount);
+    /* That share; 1 if never set or it's gone. */
+    float (*hearing_through_walls)(void*, NosEntity of);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL
@@ -1200,6 +1230,10 @@ typedef struct NosClass {
        once as it falls below, again only after it was above it. actor.hpp's
        own removes it (world_despawn). */
     void (*on_fell_out_of_level)(void* object, NosContext* ctx);
+    /* It listens (hearing_set_range) and heard a noise made with hearing_emit:
+       once per noise, never its own, after the frame's movement. Unreal:
+       UPawnSensingComponent::OnHearNoise. */
+    void (*on_noise_heard)(void* object, NosContext* ctx, const NosNoise* noise);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;
