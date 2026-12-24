@@ -103,7 +103,7 @@ fn with_speakers(app: &mut App) {
         backend_settings: (),
     });
     app.insert_non_send_resource(mixer.unwrap())
-        .add_systems(PostUpdate, mixer::mix::<Recorder>.after(update_voices));
+        .add_systems(PostUpdate, mixer::mix::<Recorder>.after(mix_groups));
 }
 
 #[test]
@@ -954,3 +954,172 @@ fn a_wave_is_shown_per_channel_at_any_zoom() {
         assert_eq!(wave.columns(1, 0.0, seconds, count)[nth][0], -0.7);
     }
 }
+
+// ---------------------------------------------------------------------------
+// From game code: a voice's volume over a time, a group's, ducking
+
+/// Game code's `ctx` (the sound group needs no actor of its own).
+fn code(app: &mut App) -> crate::actor::ActorContext<'_> {
+    crate::actor::ActorContext { ecs: app.world_mut(), entity: Entity::PLACEHOLDER }
+}
+
+fn gain(app: &App, voice: Entity) -> f32 {
+    app.world().get::<Voice>(voice).map_or(-1.0, |v| v.heard.gain)
+}
+
+/// Heard everywhere, round and round, in `group`.
+fn layer(group: &str) -> SoundSource {
+    SoundSource { fade: 0.0, attenuation: None, group: group.into(), ..SoundSource::ambient("tone.wav") }
+}
+
+/// Layers of one piece: one brought down over a time and another up, both going on in
+/// step, silent ones too; and the same asked of an object.
+#[test]
+fn a_voices_volume_goes_up_and_down_over_a_time_and_it_plays_on() {
+    let mut app = listening();
+    with_speakers(&mut app);
+    app.update(); // into Play, which stops what played before
+    let calm = code(&mut app).sound().play_with(layer(""), SoundPlace::Everywhere).unwrap();
+    let tense = code(&mut app).sound().play_with(layer(""), SoundPlace::Everywhere).unwrap();
+    code(&mut app).sound().set_volume(tense, 0.0, 0.0);
+    app.update();
+    assert_eq!((gain(&app, calm), gain(&app, tense)), (1.0, 0.0), "at once for 0 seconds");
+    let full = record(&mut app, 20).0;
+    assert!(full > 0.1, "{full}");
+
+    code(&mut app).sound().set_volume(calm, 0.0, 1.0);
+    code(&mut app).sound().set_volume(tense, 1.0, 1.0);
+    run(&mut app, 0.5);
+    let (a, b) = (gain(&app, calm), gain(&app, tense));
+    assert!((a - 0.5).abs() < 0.03 && (b - 0.5).abs() < 0.03, "half way: {a} {b}");
+    run(&mut app, 0.6);
+    assert_eq!((gain(&app, calm), gain(&app, tense)), (0.0, 1.0), "there, and no further");
+    let sound = |app: &mut App| (code(app).sound().is_playing(calm), code(app).sound().time(calm), code(app).sound().time(tense));
+    let (playing, calm_at, tense_at) = sound(&mut app);
+    assert!(playing && calm_at > 0.0 && (calm_at - tense_at).abs() < 1e-4, "silent, it goes on in step: {calm_at} {tense_at}");
+    record(&mut app, 10); // (the speakers a moment behind)
+    let heard = record(&mut app, 20).0;
+    assert!((heard / full - 1.0).abs() < 0.1, "the speakers have only the one: {heard} {full}");
+    code(&mut app).sound().set_volume(tense, 0.0, 0.0);
+    record(&mut app, 10);
+    assert!(record(&mut app, 20).0 < 1e-3, "nor that at 0");
+    code(&mut app).sound().set_volume(calm, 1.0, 0.0);
+    record(&mut app, 4);
+    assert!((record(&mut app, 20).0 / full - 1.0).abs() < 0.1, "back where it got to");
+
+    // A fade out goes from where it is.
+    code(&mut app).sound().set_volume(calm, 0.5, 0.0);
+    code(&mut app).sound().fade_out(calm, 0.5);
+    run(&mut app, 0.25);
+    assert!(gain(&app, calm) < 0.5 && gain(&app, calm) > 0.0, "{}", gain(&app, calm));
+    run(&mut app, 0.4);
+    assert_eq!(sound(&mut app), (false, 0.0, code(&mut app).sound().time(tense)), "gone: not playing, no time");
+
+    // Of an object: what it plays.
+    let source = place(&mut app, layer(""), Vec3::ZERO);
+    run(&mut app, 0.2);
+    code(&mut app).sound().set_volume(source, 0.25, 0.0);
+    app.update();
+    let voice = voices_of(app.world_mut(), source)[0];
+    assert_eq!(app.world().get::<Voice>(voice).unwrap().volume(), 0.25);
+    assert!(code(&mut app).sound().is_playing(source) && code(&mut app).sound().time(source) > 0.15);
+    code(&mut app).sound().set_volume(source, f32::NAN, 0.0);
+    app.update();
+    assert_eq!(app.world().get::<Voice>(voice).unwrap().volume(), 1.0, "nonsense is its own volume");
+    code(&mut app).sound().fade_out(source, 0.05);
+    run(&mut app, 0.2);
+    assert!(!code(&mut app).sound().is_playing(source) && code(&mut app).sound().time(source) == 0.0);
+
+    // Started further on.
+    let later = code(&mut app).sound().play_from(layer(""), SoundPlace::Everywhere, 0.3).unwrap();
+    app.update();
+    let at = code(&mut app).sound().time(later);
+    assert!((0.3..0.35).contains(&at), "{at}");
+    assert!(code(&mut app).sound().play_from(layer(""), SoundPlace::On(Entity::from_raw(9999)), 0.0).is_none(), "on nothing");
+}
+
+/// `sound.set_group_volume`: a group faded from code on top of Tools > Sound Volumes,
+/// left alone, and forgotten when play stops.
+#[test]
+fn a_groups_volume_set_from_code_fades_and_is_forgotten_at_stop() {
+    let mut app = listening();
+    with_speakers(&mut app);
+    with_groups(&mut app, 1.0);
+    app.update();
+    code(&mut app).sound().play_with(layer("Music"), SoundPlace::Everywhere).unwrap();
+    record(&mut app, 4);
+    let full = record(&mut app, 20).0;
+    code(&mut app).sound().set_group_volume(" Music ", 0.0, 1.0);
+    run(&mut app, 0.5);
+    let half = code(&mut app).sound().group_volume("Music");
+    assert!((half - 0.5).abs() < 0.03, "{half}");
+    run(&mut app, 0.6);
+    assert_eq!(code(&mut app).sound().group_volume("Music"), 0.0);
+    record(&mut app, 10);
+    assert!(record(&mut app, 20).0 < 1e-3, "silent");
+    assert_eq!(app.world().resource::<SoundVolumes>().group("Music"), 1.0, "Tools > Sound Volumes left as it was");
+    code(&mut app).sound().set_group_volume("Music", 3.0, 0.0);
+    app.update();
+    assert_eq!(code(&mut app).sound().group_volume("Music"), 1.0, "at most 1");
+    record(&mut app, 10);
+    let again = record(&mut app, 20).0;
+    assert!((again / full - 1.0).abs() < 0.1, "heard again: {again} {full}");
+
+    code(&mut app).sound().set_group_volume("", 0.5, 0.0);
+    app.update();
+    assert_eq!(code(&mut app).sound().group_volume("Effects"), 0.5, "empty: the Default Group");
+    assert_eq!(code(&mut app).sound().group_volume("Wind"), 1.0, "one never set");
+    stop(&mut app);
+    assert_eq!(code(&mut app).sound().group_volume("Effects"), 1.0, "forgotten at Stop");
+}
+
+/// A group that ducks others (Project Settings > Sound) has them go down while one of
+/// its sounds is heard, at its pace, and back after its last one.
+#[test]
+fn a_group_ducks_others_while_its_sounds_are_heard() {
+    use crate::project::{ProjectSettings, ProjectSound, ProjectSoundGroup, SoundDucking};
+    let mut app = listening();
+    with_speakers(&mut app);
+    let ducks = |names: &[&str], volume: f32| SoundDucking { groups: names.iter().map(|n| n.to_string()).collect(), volume, fade_in: 0.1, fade_out: 0.5 };
+    let group = |name: &str, ducking: SoundDucking| ProjectSoundGroup { name: name.into(), reverb: false, ducking, ..default() };
+    let groups = vec![
+        group("Music", default()),
+        group("Ambience", default()),
+        group("Stingers", ducks(&["Music", "Stingers", " "], 0.25)),
+        group("Voice", ducks(&["Music", "Ambience"], 0.5)),
+    ];
+    app.insert_resource(ProjectSettings { sound: ProjectSound { groups, ..default() }, ..default() });
+    let mix = |app: &App, name: &str| app.world().resource::<SoundGroupLevels>().ducked(name);
+    app.update();
+    code(&mut app).sound().play_with(layer("Music"), SoundPlace::Everywhere).unwrap();
+    record(&mut app, 4);
+    let full = record(&mut app, 20).0;
+
+    // A quiet stinger, so the speakers have mostly the music.
+    let stinger = SoundSource { volume: 0.01, ..SoundSource { looping: false, ..layer("Stingers") } };
+    code(&mut app).sound().play_with(stinger.clone(), SoundPlace::Everywhere).unwrap();
+    run(&mut app, 0.05);
+    let going = mix(&app, "Music");
+    assert!(going < 1.0 && going > 0.25, "on its way down: {going}");
+    run(&mut app, 0.1);
+    assert_eq!((mix(&app, "Music"), mix(&app, "Stingers"), mix(&app, "Ambience")), (0.25, 1.0, 1.0), "not itself, nor another");
+    record(&mut app, 6);
+    let ducked = record(&mut app, 12).0;
+    assert!((ducked / full - 0.25).abs() < 0.06, "the speakers' music a quarter: {ducked} {full}");
+    run(&mut app, 0.25); // the stinger's 0.5 s are over
+    let back = mix(&app, "Music");
+    assert!(back > 0.25 && back < 1.0, "coming back: {back}");
+    run(&mut app, 0.6);
+    assert_eq!(mix(&app, "Music"), 1.0, "back");
+    assert!(app.world().resource::<SoundGroupLevels>().ducked.is_empty(), "and forgotten");
+
+    // One not heard ducks nothing. Two that duck it: the lower wins.
+    let silent = code(&mut app).sound().play_with(SoundSource { volume: 0.0, ..layer("Voice") }, SoundPlace::Everywhere);
+    run(&mut app, 0.2);
+    assert!(silent.is_some() && mix(&app, "Ambience") == 1.0, "a silent one");
+    code(&mut app).sound().play_with(SoundSource { looping: false, ..layer("Voice") }, SoundPlace::Everywhere);
+    code(&mut app).sound().play_with(stinger, SoundPlace::Everywhere);
+    run(&mut app, 0.2);
+    assert_eq!((mix(&app, "Music"), mix(&app, "Ambience")), (0.25, 0.5));
+}
+

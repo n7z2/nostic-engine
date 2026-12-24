@@ -387,13 +387,22 @@ impl SoundGroup<'_, '_> {
     /// or [`SoundPlace::On`] an object that's gone (or removed until Stop).
     /// Unreal: `UGameplayStatics::SpawnSoundAtLocation` with its volume and attenuation.
     pub fn play_with(self, sound: SoundSource, place: SoundPlace) -> Option<Entity> {
+        self.play_from(sound, place, 0.0)
+    }
+
+    /// Plays a sound with your own settings as [`SoundGroup::play_with`], from
+    /// `seconds` into its file (past its end none of it is heard, unless it
+    /// loops: then from as far round). Unreal: `UAudioComponent::Play(StartTime)`,
+    /// `FadeIn`'s start time.
+    pub fn play_from(self, sound: SoundSource, place: SoundPlace, seconds: f32) -> Option<Entity> {
         if let SoundPlace::On(object) = place {
             let there = self.ctx.ecs.get_entity(object).is_ok_and(|e| !e.contains::<Disabled>());
             if !there {
                 return None;
             }
         }
-        sound::play(self.ctx.ecs, sound, place)
+        let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        sound::play_from(self.ctx.ecs, sound, place, seconds)
     }
 
     /// Starts a sound placed in the level: `ctx.world().find("Rain")`. Unreal:
@@ -409,6 +418,64 @@ impl SoundGroup<'_, '_> {
             voice.stop(seconds);
         } else {
             sound::stop_source(self.ctx.ecs, what, Some(seconds));
+        }
+    }
+
+    /// Brings a voice's volume, or that of everything playing from an object, to
+    /// `volume` (0 or more, times the sound's own) over `seconds`, from where it
+    /// is; at once for 0. At 0 it's silent but plays on, heard again from where it
+    /// has got to: layers of one piece started together stay in step, the one
+    /// wanted brought up and the others down. What an object plays after this
+    /// starts at its own volume. Unreal: `UAudioComponent::AdjustVolume`.
+    pub fn set_volume(self, what: Entity, volume: f32, seconds: f32) {
+        for voice in sound::voices_of(self.ctx.ecs, what) {
+            if let Some(mut voice) = self.ctx.get_mut::<Voice>(voice) {
+                voice.set_volume(volume, seconds);
+            }
+        }
+    }
+
+    /// Whether a voice still plays (also while it fades in or out, or waits for
+    /// its file or its next repeat), or anything does from an object. False once
+    /// it has ended, faded out or play stopped. Unreal: `UAudioComponent::IsPlaying`.
+    pub fn is_playing(self, what: Entity) -> bool {
+        !sound::voices_of(self.ctx.ecs, what).is_empty()
+    }
+
+    /// Where a voice is in its file, in seconds (round its loop as it's heard):
+    /// of an object, one of its voices not fading out. 0 if none plays. Unreal: the
+    /// playback time `UAudioComponent::OnAudioPlaybackPercent` tells.
+    pub fn time(self, what: Entity) -> f32 {
+        let voices = sound::voices_of(self.ctx.ecs, what);
+        let voice = |e: &Entity| self.ctx.ecs.get::<Voice>(*e);
+        let playing = voices.iter().filter_map(voice).find(|v| !v.is_stopping());
+        playing.or_else(|| voices.iter().find_map(voice)).map_or(0.0, Voice::time)
+    }
+
+    /// Brings the sound group `group` (by its name in Project Settings > Sound;
+    /// empty: the Default Group) to `volume`, 0 to 1, over `seconds`, from where
+    /// it is; at once for 0. On top of the group's own volume and Tools > Sound
+    /// Volumes, until play stops: a players' options menu's slider, the music
+    /// faded out for a cutscene. Unreal: `UGameplayStatics::SetSoundMixClassOverride`.
+    pub fn set_group_volume(self, group: &str, volume: f32, seconds: f32) {
+        let name = self.group_name(group);
+        if let Some(mut mix) = self.ctx.ecs.get_resource_mut::<sound::SoundGroupLevels>() {
+            mix.set_from_code(&name, volume, seconds);
+        }
+    }
+
+    /// The volume game code gave the sound group `group`, where it has got to; 1
+    /// if none. Ducking by other groups isn't in it.
+    pub fn group_volume(self, group: &str) -> f32 {
+        let name = self.group_name(group);
+        self.ctx.ecs.get_resource::<sound::SoundGroupLevels>().map_or(1.0, |mix| mix.from_code(&name))
+    }
+
+    /// The group a sound naming `group` plays in.
+    fn group_name(&self, group: &str) -> String {
+        match self.ctx.ecs.get_resource::<crate::project::ProjectSettings>() {
+            Some(project) => project.sound.group_name(group).to_owned(),
+            None => group.trim().to_owned(),
         }
     }
 }

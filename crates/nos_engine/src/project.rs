@@ -157,11 +157,54 @@ pub struct ProjectSoundGroup {
     /// it's off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub plays_while_paused: bool,
+    /// While one of its sounds is heard, the groups it names go quieter, and
+    /// come back after its last one ends: a stinger's group ducking the
+    /// music. Unreal: the Sound Class's Passive Sound Mix Modifiers, a Sound
+    /// Mix's class adjusters with its fade in and fade out times. Left out of
+    /// the file while it ducks nothing.
+    #[serde(skip_serializing_if = "SoundDucking::is_off")]
+    pub ducking: SoundDucking,
 }
 
 impl Default for ProjectSoundGroup {
     fn default() -> Self {
-        Self { name: String::new(), volume: 1.0, reverb: true, outdoors: false, plays_while_paused: false }
+        Self {
+            name: String::new(),
+            volume: 1.0,
+            reverb: true,
+            outdoors: false,
+            plays_while_paused: false,
+            ducking: SoundDucking::default(),
+        }
+    }
+}
+
+/// How a sound group ducks others while its sounds are heard
+/// ([`ProjectSoundGroup::ducking`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundDucking {
+    /// The groups it turns down, by name; none: it ducks nothing. Never itself.
+    pub groups: Vec<String>,
+    /// What they go down to, 0 to 1, times their volume. Where two groups
+    /// duck the same one, the lower wins.
+    pub volume: f32,
+    /// Seconds they take to go down as one of its sounds is heard.
+    pub fade_in: f32,
+    /// Seconds they take to come back after its last one ends.
+    pub fade_out: f32,
+}
+
+impl Default for SoundDucking {
+    fn default() -> Self {
+        Self { groups: Vec::new(), volume: 0.3, fade_in: 0.1, fade_out: 1.0 }
+    }
+}
+
+impl SoundDucking {
+    /// It names no group (a nameless one doesn't count).
+    pub fn is_off(&self) -> bool {
+        self.groups.iter().all(|g| g.trim().is_empty())
     }
 }
 
@@ -531,6 +574,11 @@ impl ProjectSettings {
         rendering.new_level_color_levels = clamp_color_levels(rendering.new_level_color_levels);
         for group in &mut settings.sound.groups {
             group.volume = clamp_group_volume(group.volume);
+            let ducking = &mut group.ducking;
+            ducking.volume = clamp_group_volume(ducking.volume);
+            for seconds in [&mut ducking.fade_in, &mut ducking.fade_out] {
+                *seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+            }
         }
         Ok(settings)
     }
@@ -737,7 +785,14 @@ mod tests {
             },
             sound: ProjectSound {
                 default_group: "Effects".into(),
-                groups: vec![ProjectSoundGroup { name: "Music".into(), volume: 0.5, reverb: false, outdoors: false, plays_while_paused: true }],
+                groups: vec![
+                    ProjectSoundGroup { name: "Music".into(), volume: 0.5, reverb: false, outdoors: false, plays_while_paused: true, ..default() },
+                    ProjectSoundGroup {
+                        name: "Stingers".into(),
+                        ducking: SoundDucking { groups: vec!["Music".into()], volume: 0.25, fade_in: 0.05, fade_out: 2.0 },
+                        ..default()
+                    },
+                ],
             },
             navigation: crate::nav::ProjectNavigation { walker_radius: 0.3, walker_height: 1.6, step_height: 0.25, max_slope_degrees: 40.0, rebuild_at_play: true },
         };
@@ -779,6 +834,11 @@ mod tests {
         assert!(!sound.groups.iter().any(|g| g.plays_while_paused), "off in a project from before it");
         let saved = ProjectSettings { sound: sound.clone(), ..default() }.to_ron();
         assert!(!saved.contains("plays_while_paused"), "and saving that adds no line to it: {saved}");
+        assert!(sound.groups.iter().all(|g| g.ducking.is_off()) && !saved.contains("ducking"), "nor ducking, off: {saved}");
+        let text = "(sound: (groups: [(name: \"Stingers\", ducking: (groups: [\"Music\"], volume: 2.0, fade_in: -1.0, fade_out: inf))]))";
+        let ducking = &ProjectSettings::from_ron(text).unwrap().sound.groups[0].ducking;
+        assert_eq!((ducking.volume, ducking.fade_in, ducking.fade_out), (1.0, 0.0, 0.0), "kept in range");
+        assert!(SoundDucking { groups: vec![" ".into()], ..default() }.is_off(), "a nameless group is none");
         assert_eq!(sound.group("").name, "Effects", "empty is the default group");
         assert_eq!(sound.find_group(""), sound.groups.first());
         assert_eq!(sound.find_group("Voices"), None);

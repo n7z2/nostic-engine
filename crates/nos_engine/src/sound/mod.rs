@@ -7,6 +7,7 @@
 //! * [`Footsteps`]: what walking on an object sounds like.
 //! * [`Voice`]: a sound that is playing. Works without a sound card too, so
 //!   game code can be tested.
+//! * [`SoundGroupLevels`]: the groups' volumes as game code and ducking set them while playing.
 //! * [`mixer`]: makes the loudest voices audible.
 //! * [`wave`]: what tools show of a sound file: its header, its wave.
 
@@ -56,6 +57,7 @@ impl Plugin for SoundPlugin {
         app.init_asset::<SoundFile>()
             .register_asset_loader(SoundLoader)
             .init_resource::<SoundVolumes>()
+            .init_resource::<SoundGroupLevels>()
             .init_resource::<SoundPicker>()
             .init_resource::<Acoustics>()
             .add_systems(
@@ -67,12 +69,12 @@ impl Plugin for SoundPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (update_acoustics, hear_changed_files, update_voices).chain().after(TransformSystem::TransformPropagate),
+                (update_acoustics, hear_changed_files, update_voices, mix_groups).chain().after(TransformSystem::TransformPropagate),
             )
-            .add_systems(OnEnter(EngineMode::Playing), (stop_everything, forget_folders))
+            .add_systems(OnEnter(EngineMode::Playing), (stop_everything, forget_folders, forget_mix))
             .add_systems(
                 OnExit(EngineMode::Playing),
-                (stop_everything, forget_started).in_set(StopSet::Cleanup),
+                (stop_everything, forget_started, forget_mix).in_set(StopSet::Cleanup),
             );
         if !self.silent && !crate::settings::is_unattended() {
             app.add_plugins(mixer::MixerPlugin);
@@ -367,6 +369,81 @@ impl SoundVolumes {
     }
 }
 
+/// A volume on its way to another, at its own pace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fade {
+    now: f32,
+    target: f32,
+    /// How fast it goes down, and up, a second.
+    down: f32,
+    up: f32,
+}
+
+impl Fade {
+    const FULL: Self = Self { now: 1.0, target: 1.0, down: 0.0, up: 0.0 };
+
+    /// To `target` over `seconds` from where it is now; at once for 0 or less.
+    fn to(&mut self, target: f32, seconds: f32) {
+        if !(seconds > 0.0) {
+            self.now = target;
+        }
+        let rate = if seconds > 0.0 { (target - self.now).abs() / seconds } else { 0.0 };
+        (self.target, self.down, self.up) = (target, rate, rate);
+    }
+
+    fn step(&mut self, seconds: f32) {
+        self.now = if self.target < self.now {
+            (self.now - self.down * seconds).max(self.target)
+        } else {
+            (self.now + self.up * seconds).min(self.target)
+        };
+    }
+
+    fn is_full(&self) -> bool {
+        self.now == 1.0 && self.target == 1.0
+    }
+}
+
+/// The groups' volumes as game code and ducking have them while playing, on
+/// top of each group's own and [`SoundVolumes`] (Tools > Sound Volumes, which
+/// they leave alone): what `sound.set_group_volume` set, going there over the
+/// time it was given, and how far down the groups that duck it have it
+/// ([`ProjectSoundGroup::ducking`](crate::project::ProjectSoundGroup::ducking))
+/// while their sounds are heard. Forgotten as play starts and stops. Unreal: what
+/// a Sound Mix's class adjusters do, pushed from code
+/// (`UGameplayStatics::SetSoundMixClassOverride`) or by a Sound Class's passive
+/// modifiers.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct SoundGroupLevels {
+    /// By group name.
+    set: HashMap<String, Fade>,
+    ducked: HashMap<String, Fade>,
+}
+
+impl SoundGroupLevels {
+    /// The group `name`'s volume from both now, 0 to 1: what game code set times its ducking.
+    pub fn of(&self, name: &str) -> f32 {
+        self.from_code(name) * self.ducked(name)
+    }
+
+    /// Where game code's volume for the group `name` has got to, 1 if it set none.
+    pub fn from_code(&self, name: &str) -> f32 {
+        self.set.get(name.trim()).map_or(1.0, |fade| fade.now)
+    }
+
+    /// How far down the groups that duck the group `name` have it now, 1 if none do.
+    pub fn ducked(&self, name: &str) -> f32 {
+        self.ducked.get(name.trim()).map_or(1.0, |fade| fade.now)
+    }
+
+    /// Brings game code's volume for the group `name` to `volume` (kept between 0
+    /// and 1) over `seconds`, from where it is now.
+    pub fn set_from_code(&mut self, name: &str, volume: f32, seconds: f32) {
+        let fade = self.set.entry(name.trim().to_owned()).or_insert(Fade::FULL);
+        fade.to(crate::project::clamp_group_volume(volume), seconds);
+    }
+}
+
 /// Where a sound is at full volume.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SoundShape {
@@ -621,6 +698,8 @@ pub struct Voice {
     fade: f32,
     /// Seconds to fade out in.
     stopping: Option<f32>,
+    /// What game code turned it to ([`Voice::set_volume`]), times its sound's own.
+    adjust: Fade,
     /// 0 to 1: a wall is in between. `None` until first checked.
     walls: Option<f32>,
     /// The game is paused, and this waits where it is, silent, until it goes on:
@@ -640,6 +719,22 @@ impl Voice {
         self.stopping.get_or_insert(seconds);
     }
 
+    /// Brings its volume to `volume` (0 or more, times its sound's own) over
+    /// `seconds`, from where it is now; at once for 0 seconds. At 0 it's silent but
+    /// goes on, heard again from where it has got to: one of a piece's layers, kept
+    /// in step with the others. A fade out still fades it from there. Unreal:
+    /// `UAudioComponent::AdjustVolume`.
+    pub fn set_volume(&mut self, volume: f32, seconds: f32) {
+        let volume = if volume.is_finite() { volume.max(0.0) } else { 1.0 };
+        self.adjust.to(volume, seconds);
+    }
+
+    /// The volume game code turned it to, where it has got to; 1 if never. For the
+    /// engine and tests, as [`Voice::source`].
+    pub fn volume(&self) -> f32 {
+        self.adjust.now
+    }
+
     /// The sound this plays (its file or folder).
     pub fn sound(&self) -> &str {
         &self.sound.sound
@@ -656,6 +751,11 @@ impl Voice {
         self.place
     }
 
+    /// It fades out, and then it's gone.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
     /// Where it is in its file now, in seconds: round its loop region the way it's heard.
     /// For tools (the editor's Sound tab) and tests, as [`Voice::source`]. Unreal: what
     /// `UAudioComponent::OnAudioPlaybackPercent` tells.
@@ -670,8 +770,8 @@ pub fn play(world: &mut World, sound: SoundSource, place: SoundPlace) -> Option<
 }
 
 /// Starts a sound `seconds` into its file (past its end: none of it is heard, unless it
-/// loops), as [`play`]. For tools (the editor's Sound tab plays a sound from where it's
-/// clicked); game code doesn't have it yet. Unreal: `UAudioComponent::Play(StartTime)`.
+/// loops), as [`play`]. The editor's Sound tab plays a sound from where it's clicked;
+/// game code has it as `sound.play_from`. Unreal: `UAudioComponent::Play(StartTime)`.
 pub fn play_from(world: &mut World, sound: SoundSource, place: SoundPlace, seconds: f32) -> Option<Entity> {
     let mut picker = world.resource_mut::<SoundPicker>();
     let path = picker.file(&sound.sound)?;
@@ -697,6 +797,7 @@ pub fn play_from(world: &mut World, sound: SoundSource, place: SoundPlace, secon
         vary_volume,
         vary_pitch,
         stopping: None,
+        adjust: Fade::FULL,
         walls: None,
         waits: false,
         heard: Heard { gain: 0.0, pan: 0.0, cutoff: ALL_TONES },
@@ -717,6 +818,15 @@ pub fn start_source(world: &mut World, source: Entity) {
     if !(playing && sound.looping) {
         play(world, sound, SoundPlace::On(source));
     }
+}
+
+/// `what` itself if it's a voice, else the voices that come from it.
+pub(crate) fn voices_of(world: &mut World, what: Entity) -> Vec<Entity> {
+    if world.get::<Voice>(what).is_some() {
+        return vec![what];
+    }
+    let mut voices = world.query::<(Entity, &Voice)>();
+    voices.iter(world).filter(|(_, v)| v.place == SoundPlace::On(what)).map(|(e, _)| e).collect()
 }
 
 /// Stops everything that comes from an object.
@@ -855,6 +965,7 @@ fn update_voices(
         let plays_paused = || project.as_ref().and_then(|p| p.sound.find_group(&voice.sound.group)).is_some_and(|g| g.plays_while_paused);
         voice.waits = clock.is_held() || clock.is_paused() && !plays_paused();
         let dt = if voice.waits { 0.0 } else { clock.seconds() };
+        voice.adjust.step(dt);
         if let Some(seconds) = voice.stopping {
             voice.fade = approach(voice.fade, 0.0, dt / seconds.max(1e-3));
             if voice.fade <= 0.0 {
@@ -904,7 +1015,7 @@ fn update_voices(
 
         // Place.
         let mut heard = Heard {
-            gain: voice.sound.volume * voice.vary_volume * voice.fade * voice.fade,
+            gain: voice.sound.volume * voice.vary_volume * voice.fade * voice.fade * voice.adjust.now,
             pan: 0.0,
             cutoff: ALL_TONES,
         };
@@ -943,6 +1054,57 @@ fn update_voices(
         };
         voice.heard = heard;
     }
+}
+
+/// Moves the groups' volumes game code set towards theirs, and ducks the groups
+/// that groups with heard sounds duck (Project Settings > Sound), each at its pace.
+fn mix_groups(clock: FrameClock, project: Option<Res<ProjectSettings>>, voices: Query<&Voice>, mut mix: ResMut<SoundGroupLevels>) {
+    let dt = clock.seconds();
+    let sound = project.as_ref().map(|p| &p.sound);
+    // The groups with a sound heard now.
+    let heard: Vec<&str> = match sound {
+        Some(sound) if sound.groups.iter().any(|g| !g.ducking.is_off()) => voices
+            .iter()
+            .filter(|v| v.heard.gain > mixer::INAUDIBLE && v.wait <= 0.0 && !v.waits)
+            .map(|v| sound.group_name(&v.sound.group))
+            .collect(),
+        _ => Vec::new(),
+    };
+    // What each ducked group goes down to, how fast, and how fast it comes back.
+    let mut wanted: HashMap<&str, (f32, f32, f32)> = HashMap::new();
+    for group in sound.into_iter().flat_map(|s| &s.groups) {
+        let name = group.name.trim();
+        if name.is_empty() || !heard.contains(&name) {
+            continue;
+        }
+        let ducking = &group.ducking;
+        let volume = crate::project::clamp_group_volume(ducking.volume);
+        let rate = |seconds: f32| (1.0 - volume) / seconds.max(1e-6);
+        for other in ducking.groups.iter().map(|g| g.trim()).filter(|g| !g.is_empty() && *g != name) {
+            let lowest = wanted.entry(other).or_insert((1.0, 0.0, 0.0));
+            if volume < lowest.0 || lowest.1 == 0.0 {
+                *lowest = (volume, rate(ducking.fade_in), rate(ducking.fade_out));
+            }
+        }
+    }
+    let mix = &mut *mix;
+    for (name, fade) in &mut mix.ducked {
+        if !wanted.contains_key(name.as_str()) {
+            fade.target = 1.0; // back, at the pace it was given
+        }
+    }
+    for (name, (volume, down, up)) in wanted {
+        let fade = mix.ducked.entry(name.to_owned()).or_insert(Fade::FULL);
+        (fade.target, fade.down, fade.up) = (volume, down, up);
+    }
+    for fade in mix.set.values_mut().chain(mix.ducked.values_mut()) {
+        fade.step(dt);
+    }
+    mix.ducked.retain(|_, fade| !fade.is_full());
+}
+
+fn forget_mix(mut mix: ResMut<SoundGroupLevels>) {
+    *mix = default();
 }
 
 // ---------------------------------------------------------------------------

@@ -42,7 +42,7 @@ fn the_apartment_is_a_library_of_its_own() {
     assert!(game.file.ends_with("Binaries/Apartment.dll"), "{}", game.file.display());
     let expected = [
         "Camcorder", "CctvOverlay", "Clock", "Door", "EventZone", "Flashlight", "FloatUpDown", "Hands", "Inventory", "Keypad",
-        "MoveBetweenPoints", "NightPassing", "Notice", "OpenClose", "Pickup", "PlayerCharacter", "RoomSwitch", "SaveSlot",
+        "MoveBetweenPoints", "Music", "NightPassing", "Notice", "OpenClose", "Pickup", "PlayerCharacter", "RoomSwitch", "SaveSlot",
         "ScreenOptions", "Spin", "Stalker",
     ];
     assert_eq!(game.classes, expected);

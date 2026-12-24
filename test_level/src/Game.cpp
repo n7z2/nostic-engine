@@ -12,6 +12,7 @@
 #include "Item.h"
 #include "Keypad.h"
 #include "MoveBetweenPoints.h"
+#include "Music.h"
 #include "NightPassing.h"
 #include "Notice.h"
 #include "OpenClose.h"
@@ -38,6 +39,7 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Inventory),
     NOS_CLASS(Keypad),
     NOS_CLASS(MoveBetweenPoints),
+    NOS_CLASS(Music),
     NOS_CLASS(NightPassing),
     NOS_CLASS(Notice),
     NOS_CLASS(OpenClose),

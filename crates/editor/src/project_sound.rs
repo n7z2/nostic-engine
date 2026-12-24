@@ -1,21 +1,23 @@
 //! Project Settings > Sound: the game's sound groups (`project.ron`'s `sound`,
 //! the engine's [`ProjectSound`]), each with its own volume, reverb, whether
-//! it's outdoors and whether it plays while the game is paused, and the group of
+//! it's outdoors, whether it plays while the game is paused and which other
+//! groups it ducks while its sounds are heard, and the group of
 //! a sound that names none. A sound's
 //! Group in Properties chooses one ([`group_list`]); Tools > Sound Volumes has a
 //! slider for each while working. As Unreal 5.8's Sound Classes (Volume,
-//! Reverb, Apply Ambient Volumes, Is UI Sound) and Project Settings > Audio's Default Sound
-//! Class, listed here rather than as assets.
+//! Reverb, Apply Ambient Volumes, Is UI Sound, Passive Sound Mix Modifiers with
+//! a Sound Mix's class adjusters and fade times) and Project Settings > Audio's
+//! Default Sound Class, listed here rather than as assets.
 //!
 //! Each change goes to the window's copy of the settings, which saves it
 //! (`project_settings`).
 
 use bevy_egui::egui;
-use nos_engine::project::{clamp_group_volume, ProjectSound, ProjectSoundGroup};
+use nos_engine::project::{clamp_group_volume, ProjectSound, ProjectSoundGroup, SoundDucking};
 
 use crate::{
     asset_picker::{dropdown_button, dropdown_menu, open_if_asked, MISSING},
-    number_field::slider,
+    number_field::{number, slider},
     project_input::unique_name,
     project_settings::{is_asked_row, rows, setting, text_box},
     theme::{self, icons},
@@ -56,14 +58,26 @@ pub fn add_group(sound: &mut ProjectSound) {
     sound.groups.push(ProjectSoundGroup { name, ..Default::default() });
 }
 
-/// Renames the `index`th group to `name`; the default group follows it.
+/// Renames the `index`th group to `name`; the default group and the groups
+/// that duck it follow it.
 pub fn rename_group(sound: &mut ProjectSound, index: usize, name: &str) {
     let name = name.trim().to_owned();
     let old = sound.groups[index].name.trim().to_owned();
     if !old.is_empty() && sound.default_group.trim() == old {
         sound.default_group = name.clone();
     }
+    if !old.is_empty() {
+        for ducked in sound.groups.iter_mut().flat_map(|g| &mut g.ducking.groups).filter(|d| d.trim() == old) {
+            *ducked = name.clone();
+        }
+    }
     sound.groups[index].name = name;
+}
+
+/// What the Ducks dropdown shows: the groups ducked, by name, or None.
+pub fn ducks_shown(ducking: &SoundDucking) -> String {
+    let names: Vec<&str> = ducking.groups.iter().map(|g| g.trim()).filter(|g| !g.is_empty()).collect();
+    if names.is_empty() { "None".to_owned() } else { names.join(", ") }
 }
 
 /// A volume row shown in per cent (1 is `100%`).
@@ -176,7 +190,8 @@ pub fn sound_page(ui: &mut egui::Ui, sound: &mut ProjectSound) {
                         ui.end_row();
                     }
                 });
-                group_rows(ui, i, &mut sound.groups[i]);
+                let others: Vec<String> = sound.group_names().into_iter().filter(|n| *n != name.trim()).collect();
+                group_rows(ui, i, &mut sound.groups[i], &others);
             });
         }
         if let Some(i) = remove {
@@ -191,8 +206,9 @@ pub fn sound_page(ui: &mut egui::Ui, sound: &mut ProjectSound) {
     });
 }
 
-/// A group's Volume, Reverb, Outdoors and Plays While Paused.
-fn group_rows(ui: &mut egui::Ui, index: usize, group: &mut ProjectSoundGroup) {
+/// A group's Volume, Reverb, Outdoors, Plays While Paused and Ducks (with how
+/// far and how fast, once it ducks some); `others` are the groups it can duck.
+fn group_rows(ui: &mut egui::Ui, index: usize, group: &mut ProjectSoundGroup, others: &[String]) {
     let default = ProjectSoundGroup::default();
     rows(ui, &format!("sound group rows {index}"), |ui| {
         volume_row(ui, "Volume", "How loud its sounds are, before Tools > Sound Volumes and the game's own options.", &mut group.volume);
@@ -209,6 +225,67 @@ fn group_rows(ui: &mut egui::Ui, index: usize, group: &mut ProjectSoundGroup) {
         setting(ui, "Plays While Paused", hint, &mut group.plays_while_paused, &default.plays_while_paused, |ui, on| {
             ui.checkbox(on, "");
         });
+        let hint = "While one of its sounds is heard, these groups go quieter, and come back after: a stinger's \
+                    group ducking the music.";
+        let name = group.name.trim().to_owned();
+        setting(ui, "Ducks", hint, &mut group.ducking.groups, &default.ducking.groups, |ui, ducked| {
+            ducks_list(ui, index, &name, ducked, others);
+        });
+        if !group.ducking.is_off() {
+            let ducking = &mut group.ducking;
+            let defaults = SoundDucking::default();
+            let mut shown = ducking.volume * 100.0;
+            let old = shown;
+            let hint = "How loud the groups it ducks are while its sounds are heard, of their volume.";
+            setting(ui, "Ducked Volume", hint, &mut shown, &(defaults.volume * 100.0), |ui, v| {
+                ui.add(slider(ui, v, 0.0..=100.0, "%").fixed_decimals(0));
+            });
+            if shown != old {
+                ducking.volume = clamp_group_volume(shown / 100.0);
+            }
+            let hint = "Seconds the groups it ducks take to go down as one of its sounds is heard.";
+            setting(ui, "Duck Fade In", hint, &mut ducking.fade_in, &defaults.fade_in, |ui, v| {
+                ui.add(number(ui, v, 0.01, 0.0..=60.0, " s"));
+            });
+            let hint = "Seconds they take to come back after its last sound ends.";
+            setting(ui, "Duck Fade Out", hint, &mut ducking.fade_out, &defaults.fade_out, |ui, v| {
+                ui.add(number(ui, v, 0.01, 0.0..=60.0, " s"));
+            });
+        }
+    });
+}
+
+/// Ducks of the group `name`: a dropdown of the other groups, a check box each
+/// (several can be on). A name no group has any more shows in the warning
+/// colour, with a check box to take it off. `--project-settings-row
+/// "Stingers/Ducks"` opens that group's.
+fn ducks_list(ui: &mut egui::Ui, index: usize, name: &str, ducked: &mut Vec<String>, others: &[String]) {
+    let popup = egui::Id::new(("sound group ducks", index));
+    if is_asked_row(ui, &format!("{name}/Ducks")) {
+        ui.scroll_to_cursor(Some(egui::Align::Center));
+        ui.memory_mut(|m| m.open_popup(popup));
+    }
+    let missing = ducked.iter().any(|d| !d.trim().is_empty() && !others.iter().any(|o| o == d.trim()));
+    let shown = ducks_shown(&SoundDucking { groups: ducked.clone(), ..Default::default() });
+    let button = dropdown_button(ui, popup, &shown, if missing { MISSING } else { theme::TEXT }, LIST_WIDTH);
+    if missing {
+        button.clone().on_hover_text("A group named here isn't in the list any more: it ducks nothing");
+    }
+    dropdown_menu(ui, popup, &button, |ui| {
+        ui.set_min_width(LIST_WIDTH);
+        let gone: Vec<String> = ducked.iter().map(|d| d.trim().to_owned()).filter(|d| !d.is_empty() && !others.contains(d)).collect();
+        for name in others.iter().chain(&gone) {
+            let mut on = ducked.iter().any(|d| d.trim() == name);
+            if ui.checkbox(&mut on, name.as_str()).changed() {
+                ducked.retain(|d| d.trim() != name);
+                if on {
+                    ducked.push(name.clone());
+                }
+            }
+        }
+        if others.is_empty() && gone.is_empty() {
+            ui.label(egui::RichText::new("No other groups to duck").small().color(theme::TEXT_DIM));
+        }
     });
 }
 
@@ -287,6 +364,13 @@ mod tests {
         assert_eq!((project.groups[0].name.as_str(), project.default_group.as_str()), ("Sounds", "Sounds"));
         rename_group(&mut project, 1, "Songs");
         assert_eq!(project.default_group, "Sounds", "only the default's own rename moves it");
+
+        // Those that duck it follow it.
+        project.groups[0].ducking.groups = vec!["Songs".into(), "Voices".into()];
+        rename_group(&mut project, 1, "Music");
+        assert_eq!(project.groups[0].ducking.groups, ["Music", "Voices"]);
+        assert_eq!(ducks_shown(&project.groups[0].ducking), "Music, Voices");
+        assert_eq!(ducks_shown(&SoundDucking::default()), "None");
     }
 
     /// The texts drawn by `add` once in a headless egui.
@@ -316,7 +400,17 @@ mod tests {
         project.groups[1].reverb = false;
         let before = project.clone();
         let shown = texts(|ui| sound_page(ui, &mut project));
-        for text in ["GROUPS", "Default Group", "SOUND GROUPS", "Add Group", "Effects", "Music", "default", "Name", "Volume", "Reverb", "Outdoors", "Plays While Paused"] {
+        for text in ["GROUPS", "Default Group", "SOUND GROUPS", "Add Group", "Effects", "Music", "default", "Name", "Volume", "Reverb", "Outdoors", "Plays While Paused", "Ducks", "None"] {
+            assert!(shown.iter().any(|t| t.contains(text)), "{text} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == "Ducked Volume"), "only once it ducks a group: {shown:?}");
+        assert_eq!(project, before, "drawing changes nothing");
+
+        // A group that ducks the music, and one named that's gone.
+        project.groups[0].ducking.groups = vec!["Music".into(), "Voices".into()];
+        let before = project.clone();
+        let shown = texts(|ui| sound_page(ui, &mut project));
+        for text in ["Music, Voices", "Ducked Volume", "30%", "Duck Fade In", "Duck Fade Out", "0.1 s", "1.0 s"] {
             assert!(shown.iter().any(|t| t.contains(text)), "{text} in {shown:?}");
         }
         assert_eq!(project, before, "drawing changes nothing");

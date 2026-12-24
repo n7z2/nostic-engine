@@ -1162,6 +1162,118 @@ fn stalker_wakes_to_the_player_running_not_walking() {
     assert!(z < 7.0, "woken by a running step, it comes: {z}");
 }
 
+/// What tags it has now.
+fn tags_of(app: &mut App, name: &str) -> Vec<String> {
+    let object = object_named(app, name);
+    app.world().get::<nos_engine::level::Tags>(object).map(|t| t.0.clone()).unwrap_or_default()
+}
+
+/// The Stalker's tags (Stalker.cpp), which the music goes by: none asleep, "Awake"
+/// once woken, and "Chasing" while it goes for the player, not while it's seen.
+#[test]
+fn stalker_tags_say_whether_it_is_awake_and_chasing() {
+    let sleeper = stalker_at(8.0, &[("asleep", "true"), ("hearing_range", "20.0")]);
+    let mut app = app(&[floor(), player(Vec3::ZERO), sleeper]);
+    run(&mut app, 0.5);
+    assert!(tags_of(&mut app, "Stalker").is_empty(), "asleep");
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    walk(&mut app, 1.0);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    run(&mut app, 0.3);
+    assert_eq!(tags_of(&mut app, "Stalker"), ["Awake", "Chasing"], "woken by a running step, it comes");
+    turn(&mut app, std::f32::consts::PI);
+    run(&mut app, 0.3);
+    assert_eq!(tags_of(&mut app, "Stalker"), ["Awake"], "seen, it stands");
+}
+
+const CALM: &str = "Sounds/Music/apartment_calm.wav";
+const TENSE: &str = "Sounds/Music/apartment_tense.wav";
+const CHASE: &str = "Sounds/Music/apartment_chase.wav";
+const STINGER: &str = "Sounds/Music/stinger_wake.wav";
+
+/// The Music class with the Apartment's layers and stinger, as the level has them.
+fn music(fields: &[(&str, &str)]) -> LevelObjectData {
+    let quoted = |file: &str| format!("\"{file}\"");
+    let files = [("calm_layer", quoted(CALM)), ("tense_layer", quoted(TENSE)), ("chase_layer", quoted(CHASE)), ("stinger", quoted(STINGER))];
+    let mut all: Vec<(&str, &str)> = files.iter().map(|(field, file)| (*field, file.as_str())).collect();
+    all.extend_from_slice(fields);
+    LevelObjectData::new("Music", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("Music", &all))
+}
+
+/// Each of the music's files that plays: the volume game code turned it to, and where
+/// it is in its file.
+fn playing(app: &mut App) -> std::collections::HashMap<String, (f32, f32)> {
+    let mut voices = app.world_mut().query::<&nos_engine::sound::Voice>();
+    voices.iter(app.world()).map(|v| (v.sound().to_owned(), (v.volume(), v.time()))).collect()
+}
+
+fn volumes(app: &mut App) -> [f32; 3] {
+    let now = playing(app);
+    [CALM, TENSE, CHASE].map(|layer| now.get(layer).map_or(-1.0, |v| v.0))
+}
+
+fn set_tag(app: &mut App, name: &str, tag: &str, on: bool) {
+    let object = object_named(app, name);
+    let mut tags = app.world_mut().get_mut::<nos_engine::level::Tags>(object).unwrap();
+    tags.0.retain(|t| t != tag);
+    if on {
+        tags.0.push(tag.to_owned());
+    }
+}
+
+/// The Apartment's music (Music.cpp) goes by tags: calm, then tense with a stinger
+/// that ducks it as something is tagged Awake, chase while something is tagged Chasing
+/// and a moment after, and calm again; each change on a beat of its layers, which go
+/// round in step all along.
+#[test]
+fn the_music_goes_tense_with_a_stinger_and_chases_by_tags() {
+    let thing = LevelObjectData { tags: vec!["Thing".into()], ..LevelObjectData::new("Thing", Transform::IDENTITY, ObjectKind::Empty) };
+    let mut app = app(&[thing, music(&[("chase_hold", "1.0")])]);
+    run(&mut app, 1.0);
+    assert_eq!(volumes(&mut app), [1.0, 0.0, 0.0], "calm, the others silent: {:?}", playing(&mut app));
+    let in_step = |app: &mut App| {
+        let now = playing(app);
+        let times: Vec<f32> = [CALM, TENSE, CHASE].iter().map(|layer| now[*layer].1).collect();
+        assert!(times.iter().all(|t| (t - times[0]).abs() < 0.05), "in step: {times:?}");
+        times[0]
+    };
+    assert!(in_step(&mut app) > 0.5);
+    assert!(!playing(&mut app).contains_key(STINGER), "no stinger yet");
+
+    // Awake: the stinger at once, the layers ducked under it; tense on the next beat.
+    set_tag(&mut app, "Thing", "Awake", true);
+    run(&mut app, 0.15);
+    assert!(playing(&mut app).contains_key(STINGER), "the stinger");
+    let mut switched_at = None;
+    for _ in 0..120 {
+        app.update();
+        let [calm, tense, _] = volumes(&mut app);
+        assert!(calm <= 0.3 + 1e-4 && tense <= 0.3 + 1e-4, "ducked while it plays: {calm} {tense}");
+        if tense > 0.0 && switched_at.is_none() {
+            switched_at = Some(in_step(&mut app));
+        }
+    }
+    let at = switched_at.expect("tense within two seconds");
+    assert!(at % 1.0 < 0.1, "on a beat: {at}");
+    run(&mut app, 3.5); // the stinger's over, the layers come back
+    assert!(!playing(&mut app).contains_key(STINGER));
+    assert_eq!(volumes(&mut app), [0.0, 1.0, 0.0], "tense");
+
+    // Chasing: chase, and still for its second after.
+    set_tag(&mut app, "Thing", "Chasing", true);
+    run(&mut app, 1.5);
+    assert_eq!(volumes(&mut app), [0.0, 0.0, 1.0], "chase");
+    set_tag(&mut app, "Thing", "Chasing", false);
+    run(&mut app, 0.8);
+    assert_eq!(volumes(&mut app), [0.0, 0.0, 1.0], "held a moment");
+    run(&mut app, 3.5);
+    assert_eq!(volumes(&mut app), [0.0, 1.0, 0.0], "tense again");
+    set_tag(&mut app, "Thing", "Awake", false);
+    run(&mut app, 3.5);
+    assert_eq!(volumes(&mut app), [1.0, 0.0, 0.0], "calm again");
+    in_step(&mut app);
+}
+
 fn stalker_at_x(x: f32, z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
     LevelObjectData::new("Stalker", Transform::from_xyz(x, 0.0, z), ObjectKind::Mannequin)
         .with_actor(actor("Stalker", fields))
@@ -1184,6 +1296,7 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
     run(&mut app, 0.5);
     let start = position(&mut app, "Player");
     let door = position(&mut app, "Storage Door");
+    assert_eq!(volumes(&mut app), [1.0, 0.0, 0.0], "its music, calm");
 
     // In the storage room by its door, looking at it: the Stalker is behind them,
     // woken a moment later.
@@ -1202,9 +1315,12 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
     assert!(out.x < 0.8, "out of the storage room: {out}");
     app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(-4.5, 0.0, -0.4);
     turn(&mut app, std::f32::consts::PI);
-    let (mut followed, mut caught) = (false, false);
+    // (Woken as they came in, it may be playing already.)
+    let (mut followed, mut caught, mut stung, mut chased) = (false, false, playing(&mut app).contains_key(STINGER), false);
     for _ in 0..150 {
         run(&mut app, 0.1);
+        stung |= playing(&mut app).contains_key(STINGER);
+        chased |= volumes(&mut app)[2] > 0.0;
         followed |= position(&mut app, "Stalker").x < 0.5;
         if position(&mut app, "Player").distance(start) < 0.3 {
             caught = true;
@@ -1213,6 +1329,7 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
     }
     assert!(followed, "it came out of the storage room after them: {}", position(&mut app, "Stalker"));
     assert!(caught, "and round the breakfast bar to them, and sent them back");
+    assert!(stung && chased, "the music's stinger as it woke, and the chase");
 }
 
 fn stalker_at(z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
@@ -1418,6 +1535,8 @@ extern "C" {
     fn component_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/EventSender.cpp.
     fn event_sender_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/SoundProbe.cpp.
+    fn sound_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -2512,6 +2631,24 @@ fn cpp_widgets_show_the_tapes_model() {
     assert!(app.world_mut().query::<&ModelView>().iter(app.world()).next().is_none());
 }
 
+/// SoundProbe.cpp: a voice started from a time, faded and asked about, and a group's
+/// volume set, from C++.
+#[test]
+fn cpp_plays_sounds_from_a_time_and_fades_voices_and_groups() {
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(sound_probe_test_classes);
+    let data = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("SoundProbe", &[]));
+    let probe = spawn_object(app.world_mut(), &data);
+    run(&mut app, 0.2);
+    let mut voices = app.world_mut().query::<&nos_engine::sound::Voice>();
+    let volume = voices.iter(app.world()).map(|v| v.volume()).next();
+    assert!(volume.is_some_and(|v| v < 0.9), "on its way down: {volume:?}");
+    assert_eq!(app.world().resource::<nos_engine::sound::SoundGroupLevels>().of("Music"), 0.5);
+    run(&mut app, 1.0);
+    let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Played", "GroupSet", "Playing", "FromTwo", "Ended"]);
+}
+
 #[test]
 fn cpp_classes_pause_the_game_and_tick_while_it_is() {
     let mut app = test_app_with(60.0, GamePlugin);
@@ -3591,6 +3728,8 @@ fn every_game_class_has_editable_fields() {
     let door = &registry.0["Door"].defaults;
     let names: Vec<_> = door.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["angle", "close_sound", "hinge", "key", "locked", "locked_sound", "noise_loudness", "open_sound", "speed", "unlock_sound"]);
+    let music = registry.0["Music"].defaults.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+    assert!(music.contains(&"calm_layer") && music.contains(&"stinger_ducks_to"), "{music:?}");
     assert!(registry.0.values().all(|class| !class.defaults.is_empty()));
 }
 

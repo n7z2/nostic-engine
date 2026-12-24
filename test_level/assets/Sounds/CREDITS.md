@@ -16,6 +16,7 @@ out in loudness.
 | Electric/tv_static (part) | Gena Sealov | https://opengameart.org/content/frequency-static-sound-effects |
 | Electric/fridge_hum | see page | https://opengameart.org/content/fridge-loop-1 |
 | Clock/tick, tock | made for this project (`tools/make_clock.py`) | |
+| Music/apartment_calm, apartment_tense, apartment_chase, stinger_wake | made for this project (`tools/make_music.py`) | |
 | Electric/neon_buzz | bonder | https://opengameart.org/content/electric-buzz |
 
 Add a line here for every sound you download.

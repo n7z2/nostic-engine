@@ -33,6 +33,7 @@ void Stalker::on_event(const std::string& name, nos::Entity from) {
 
 void Stalker::on_tick(float) {
     tell_animation_its_speed();
+    tag_its_state();
     nos::Entity player = world.player_pawn();
     auto target = transform.location_of(player);
     if (!target) {
@@ -81,6 +82,20 @@ void Stalker::on_move_done(nos::MoveEnd how) {
     if (moving_to == Going::ToNoise && how != nos::MoveEnd::Stopped) heard_at.reset();
     // The next on_tick decides again.
     moving_to = Going::Nowhere;
+}
+
+void Stalker::tag_its_state() {
+    bool chasing = !asleep && moving_to == Going::ToPlayer;
+    if (!asleep != tagged_awake) {
+        if (asleep) tags.remove(self, "Awake");
+        else tags.add(self, "Awake");
+        tagged_awake = !asleep;
+    }
+    if (chasing != tagged_chasing) {
+        if (chasing) tags.add(self, "Chasing");
+        else tags.remove(self, "Chasing");
+        tagged_chasing = chasing;
+    }
 }
 
 void Stalker::tell_animation_its_speed() {

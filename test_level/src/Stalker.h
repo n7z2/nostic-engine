@@ -9,7 +9,8 @@
 /// goes to where it heard the last one, until it gets there, notices the player or
 /// hears another. Tells its model's Animation States how fast
 /// it goes, as their number "speed" (metres per second across the floor), for a
-/// blend of its clips by speed.
+/// blend of its clips by speed. Tags itself "Awake" while it isn't asleep and
+/// "Chasing" while it goes for the player, for others to go by (the Music).
 class Stalker : public nos::Character {
 public:
     /// How fast it walks.
@@ -62,6 +63,8 @@ public:
 private:
     /// Sets its Animation States' "speed" to how fast it went across the floor.
     void tell_animation_its_speed();
+    /// Has its tags say whether it's awake and chasing.
+    void tag_its_state();
     /// The player sees it: in their view, or on the screen they look at.
     bool seen_by(nos::Entity player);
     /// A point within view_angle of the middle of the player's view.
@@ -73,6 +76,9 @@ private:
     /// Where the move under way goes.
     enum class Going { Nowhere, ToPlayer, ToNoise };
     Going moving_to = Going::Nowhere;
+    /// What its tags said last.
+    bool tagged_awake = false;
+    bool tagged_chasing = false;
     /// Where it last heard a noise it hasn't been to yet.
     std::optional<nos::Vec3> heard_at;
 };

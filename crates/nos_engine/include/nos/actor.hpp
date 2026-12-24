@@ -1122,6 +1122,47 @@ public:
     /// Unreal: SpawnSoundAtLocation (SpawnSound2D, SpawnSoundAttached) with
     /// its volume, pitch and attenuation.
     Entity play_with(const SoundSource& sound, SoundPlace place) {
+        NosSoundSource s = to_c(sound);
+        return Entity(api().sound_play_with(ctx(), &s, place.c()));
+    }
+    /// As play_with, from `seconds` into its file (past its end none of it is
+    /// heard, unless it loops: then from as far round).
+    /// Unreal: UAudioComponent::Play(StartTime), FadeIn's start time.
+    Entity play_from(const SoundSource& sound, SoundPlace place, float seconds) {
+        NosSoundSource s = to_c(sound);
+        return Entity(api().sound_play_from(ctx(), &s, place.c(), seconds));
+    }
+    /// Brings a voice's volume, or that of everything playing from an object, to
+    /// `volume` (0 or more, times the sound's own) over `seconds`, from where it
+    /// is; at once for 0. At 0 it's silent but plays on, heard again from where it
+    /// has got to: layers of one piece started together stay in step. What an
+    /// object plays after this starts at its own volume.
+    /// Unreal: UAudioComponent::AdjustVolume.
+    void set_volume(Entity what, float volume, float seconds = 0.0f) {
+        api().sound_set_volume(ctx(), what.bits(), volume, seconds);
+    }
+    /// Whether a voice still plays (also while it fades in or out, or waits for
+    /// its file or next repeat), or anything does from an object; false once it
+    /// has ended. Unreal: UAudioComponent::IsPlaying.
+    bool is_playing(Entity what) { return api().sound_is_playing(ctx(), what.bits()); }
+    /// Where a voice is in its file, in seconds (round its loop as it's heard); of
+    /// an object, one of its voices not fading out. 0 if none plays. Unreal: the
+    /// playback time UAudioComponent::OnAudioPlaybackPercent tells.
+    float time(Entity what) { return api().sound_time(ctx(), what.bits()); }
+    /// Brings a sound group (by its name in Project Settings > Sound; empty: the
+    /// Default Group) to `volume`, 0 to 1, over `seconds`, on top of its own and
+    /// Tools > Sound Volumes, until play stops: an options menu's slider, music
+    /// faded out for a scene. Unreal: UGameplayStatics::SetSoundMixClassOverride.
+    void set_group_volume(const std::string& group, float volume, float seconds = 0.0f) {
+        api().sound_set_group_volume(ctx(), group.c_str(), volume, seconds);
+    }
+    /// The volume game code gave a sound group, where it has got to; 1 if none.
+    /// Ducking by other groups isn't in it.
+    float group_volume(const std::string& group) { return api().sound_group_volume(ctx(), group.c_str()); }
+
+private:
+    /// What the C interface takes; its texts are `sound`'s own, so it lives no longer.
+    static NosSoundSource to_c(const SoundSource& sound) {
         NosSoundSource s{};
         s.sound = sound.sound.c_str();
         s.volume = sound.volume;
@@ -1138,7 +1179,7 @@ public:
             s.attenuation = {static_cast<uint32_t>(a->shape), a->radius, detail::c(a->size), a->falloff,
                              static_cast<uint32_t>(a->curve), a->through_walls};
         }
-        return Entity(api().sound_play_with(ctx(), &s, place.c()));
+        return s;
     }
 };
 

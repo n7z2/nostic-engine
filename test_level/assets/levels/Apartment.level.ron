@@ -2851,6 +2851,31 @@
             )),
         ),
         (
+            name: "Music",
+            folder: "Sounds",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "Music",
+                fields: {
+                    "calm_layer": "Sounds/Music/apartment_calm.wav",
+                    "tense_layer": "Sounds/Music/apartment_tense.wav",
+                    "chase_layer": "Sounds/Music/apartment_chase.wav",
+                    "stinger": "Sounds/Music/stinger_wake.wav",
+                },
+            )),
+        ),
+        (
             name: "Zone: cold spot 1",
             folder: "Events",
             transform: (

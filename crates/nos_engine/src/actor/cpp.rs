@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 72;
+pub const NOS_API_VERSION: u32 = 73;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1204,6 +1204,15 @@ pub struct NosApi {
     pub hearing_range: extern "C" fn(Ctx, u64) -> f32,
     pub hearing_set_through_walls: extern "C" fn(Ctx, u64, f32) -> bool,
     pub hearing_through_walls: extern "C" fn(Ctx, u64) -> f32,
+    /// Sound, place, seconds into its file: the voice, 0 if it doesn't play (as `sound_play_with`).
+    pub sound_play_from: extern "C" fn(Ctx, *const NosSoundSource, NosSoundPlace, f32) -> u64,
+    /// A voice or an object, volume, seconds.
+    pub sound_set_volume: extern "C" fn(Ctx, u64, f32, f32),
+    pub sound_is_playing: extern "C" fn(Ctx, u64) -> bool,
+    pub sound_time: extern "C" fn(Ctx, u64) -> f32,
+    /// Group, volume, seconds.
+    pub sound_set_group_volume: extern "C" fn(Ctx, Text, f32, f32),
+    pub sound_group_volume: extern "C" fn(Ctx, Text) -> f32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1452,13 +1461,34 @@ extern "C" fn api_sound_fade_out(ctx: Ctx, what: u64, seconds: f32) {
     with(ctx, |ctx| entity(what).map(|w| ctx.sound().fade_out(w, seconds)));
 }
 extern "C" fn api_sound_play_with(ctx: Ctx, sound: *const NosSoundSource, place: NosSoundPlace) -> u64 {
+    play_from(ctx, sound, place, 0.0, "play_with")
+}
+extern "C" fn api_sound_play_from(ctx: Ctx, sound: *const NosSoundSource, place: NosSoundPlace, seconds: f32) -> u64 {
+    play_from(ctx, sound, place, seconds, "play_from")
+}
+fn play_from(ctx: Ctx, sound: *const NosSoundSource, place: NosSoundPlace, seconds: f32, called: &str) -> u64 {
     // SAFETY: C++ passes a pointer to its own NosSoundSource, or null.
     let Some(sound) = (unsafe { sound.as_ref() }) else { return 0 };
     let (Some(source), Some(place)) = (sound.source(), place.place()) else {
-        with(ctx, |ctx| ctx.log().warning("sound.play_with: a shape, curve or place it doesn't know, or no object"));
+        with(ctx, |ctx| ctx.log().warning(&format!("sound.{called}: a shape, curve or place it doesn't know, or no object")));
         return 0;
     };
-    with(ctx, |ctx| bits(ctx.sound().play_with(source, place)))
+    with(ctx, |ctx| bits(ctx.sound().play_from(source, place, seconds)))
+}
+extern "C" fn api_sound_set_volume(ctx: Ctx, what: u64, volume: f32, seconds: f32) {
+    with(ctx, |ctx| entity(what).map(|w| ctx.sound().set_volume(w, volume, seconds)));
+}
+extern "C" fn api_sound_is_playing(ctx: Ctx, what: u64) -> bool {
+    with(ctx, |ctx| entity(what).is_some_and(|w| ctx.sound().is_playing(w)))
+}
+extern "C" fn api_sound_time(ctx: Ctx, what: u64) -> f32 {
+    with(ctx, |ctx| entity(what).map_or(0.0, |w| ctx.sound().time(w)))
+}
+extern "C" fn api_sound_set_group_volume(ctx: Ctx, group: Text, volume: f32, seconds: f32) {
+    with(ctx, |ctx| ctx.sound().set_group_volume(text(group), volume, seconds));
+}
+extern "C" fn api_sound_group_volume(ctx: Ctx, group: Text) -> f32 {
+    with(ctx, |ctx| ctx.sound().group_volume(text(group)))
 }
 
 // widgets
@@ -2827,6 +2857,12 @@ static API: NosApi = NosApi {
     hearing_range: api_hearing_range,
     hearing_set_through_walls: api_hearing_set_through_walls,
     hearing_through_walls: api_hearing_through_walls,
+    sound_play_from: api_sound_play_from,
+    sound_set_volume: api_sound_set_volume,
+    sound_is_playing: api_sound_is_playing,
+    sound_time: api_sound_time,
+    sound_set_group_volume: api_sound_set_group_volume,
+    sound_group_volume: api_sound_group_volume,
 };
 
 // --- C++ objects in the world ---
@@ -3906,6 +3942,60 @@ mod tests {
             heard,
             [("steps".to_owned(), 1.0, maker, [3.0, 0.0, 0.0]), ("loud".to_owned(), 2.5, maker, [20.0, 0.0, 0.0]), (String::new(), 1.0, maker, [3.0, 0.0, 0.0])]
         );
+    }
+
+    #[test]
+    fn sounds_are_faded_and_asked_from_c() {
+        use crate::sound::{SoundData, SoundFile, SoundGroupLevels, Voice};
+        use kira::{sound::static_sound::{StaticSoundData, StaticSoundSettings}, Frame};
+        let mut app = test_app(60.0);
+        let frames = (0..22_050).map(|i| Frame::from_mono((i as f32 * 0.06).sin() * 0.5)).collect();
+        let data = StaticSoundData { sample_rate: 22_050, frames, settings: StaticSoundSettings::default(), slice: None };
+        let file: Handle<SoundFile> = app.world().resource::<AssetServer>().load("layer.wav");
+        app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&file, SoundFile::from(SoundData::Decoded(data)));
+        let me = spawn_object(app.world_mut(), &LevelObjectData::new("Music", Transform::IDENTITY, ObjectKind::Empty));
+        app.update(); // into Play
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let source = NosSoundSource {
+            sound: c"layer.wav".as_ptr(),
+            volume: 1.0,
+            pitch: 1.0,
+            vary_volume: 0.0,
+            vary_pitch: 0.0,
+            looping: true,
+            pause_min: 0.0,
+            pause_max: 0.0,
+            fade: 0.0,
+            group: c"Music".as_ptr(),
+            has_attenuation: false,
+            attenuation: NosAttenuation { shape: 0, radius: 1.0, size: NosVec3 { x: 1.0, y: 1.0, z: 1.0 }, falloff: 1.0, curve: 0, through_walls: 0.0 },
+        };
+        let everywhere = NosSoundPlace { kind: NOS_SOUND_EVERYWHERE, at: NosVec3 { x: 0.0, y: 0.0, z: 0.0 }, on: 0 };
+        let voice = (API.sound_play_from)(ctx, &source, everywhere, 0.4);
+        assert_ne!(voice, 0);
+        assert_eq!((API.sound_play_from)(ctx, std::ptr::null(), everywhere, 0.0), 0, "no sound");
+        (API.sound_set_volume)(ctx, voice, 0.0, 0.5);
+        (API.sound_set_group_volume)(ctx, c"Music".as_ptr(), 0.5, 0.0);
+        app.update();
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.sound_is_playing)(ctx, voice) && !(API.sound_is_playing)(ctx, 0));
+        let at = (API.sound_time)(ctx, voice);
+        assert!((0.4..0.45).contains(&at), "from where it was started: {at}");
+        assert_eq!(((API.sound_time)(ctx, 0), (API.sound_group_volume)(ctx, c"Music".as_ptr())), (0.0, 0.5));
+        assert_eq!((API.sound_group_volume)(ctx, std::ptr::null()), 1.0, "none set for the default group");
+        run(&mut app, 0.6);
+        let voice = Entity::from_bits(voice);
+        assert_eq!(app.world().get::<Voice>(voice).unwrap().volume(), 0.0, "brought down over half a second");
+        assert_eq!(app.world().resource::<SoundGroupLevels>().of("Music"), 0.5);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        (API.sound_fade_out)(ctx, voice.to_bits(), 0.0);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: me };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!(!(API.sound_is_playing)(ctx, voice.to_bits()), "gone");
     }
 
     #[test]

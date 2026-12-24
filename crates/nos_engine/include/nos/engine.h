@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 72
+#define NOS_API_VERSION 73
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1163,6 +1163,25 @@ struct NosApi {
     bool (*hearing_set_through_walls)(void*, NosEntity of, float amount);
     /* That share; 1 if never set or it's gone. */
     float (*hearing_through_walls)(void*, NosEntity of);
+
+    /* As sound_play_with, from `seconds` into its file (looping: as far round).
+       Unreal: UAudioComponent::Play(StartTime). */
+    NosEntity (*sound_play_from)(void*, const NosSoundSource* sound, NosSoundPlace place, float seconds);
+    /* Brings a voice's volume, or everything's an object plays, to `volume` (0 or
+       more, times the sound's own) over `seconds`; at 0 it's silent but plays on.
+       Unreal: UAudioComponent::AdjustVolume. */
+    void (*sound_set_volume)(void*, NosEntity what, float volume, float seconds);
+    /* A voice still plays (fading, waiting for its file or a repeat too), or
+       anything from an object. Unreal: UAudioComponent::IsPlaying. */
+    bool (*sound_is_playing)(void*, NosEntity what);
+    /* Seconds into its file (round its loop); 0 if none plays. */
+    float (*sound_time)(void*, NosEntity what);
+    /* Brings a sound group (by name; "" or NULL the Default Group) to `volume`, 0
+       to 1, over `seconds`, until play stops. Unreal:
+       UGameplayStatics::SetSoundMixClassOverride. */
+    void (*sound_set_group_volume)(void*, const char* group, float volume, float seconds);
+    /* What game code set it to, where it has got to; 1 if nothing. */
+    float (*sound_group_volume)(void*, const char* group);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

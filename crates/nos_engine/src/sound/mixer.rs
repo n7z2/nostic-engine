@@ -17,12 +17,13 @@ use kira::{
     AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Tween,
 };
 
-use super::{streamed, zone::Acoustics, update_voices, SoundData, SoundFile, SoundVolumes, Voice};
+use super::{mix_groups, streamed, zone::Acoustics, SoundData, SoundFile, SoundGroupLevels, SoundVolumes, Voice};
 use crate::project::{ProjectSettings, ProjectSound};
 
 /// More than this at once can't be told apart.
 const MAX_AUDIBLE: usize = 32;
-const INAUDIBLE: f32 = 0.001;
+/// Quieter than this isn't played.
+pub(super) const INAUDIBLE: f32 = 0.001;
 
 pub struct MixerPlugin;
 
@@ -31,7 +32,7 @@ impl Plugin for MixerPlugin {
         match Mixer::<DefaultBackend>::new(default()) {
             Ok(mixer) => {
                 app.insert_non_send_resource(mixer)
-                    .add_systems(PostUpdate, mix::<DefaultBackend>.after(update_voices));
+                    .add_systems(PostUpdate, mix::<DefaultBackend>.after(mix_groups));
             }
             Err(e) => warn!("No sound: {e}"),
         }
@@ -44,7 +45,7 @@ pub(super) struct Mixer<B: Backend> {
     groups: HashMap<String, TrackHandle>,
     playing: HashMap<Entity, Playing>,
     /// What the volumes were last set from.
-    volumes: Option<(SoundVolumes, ProjectSound)>,
+    volumes: Option<(SoundVolumes, ProjectSound, SoundGroupLevels)>,
     /// Only the echo of what's sent to it.
     echo: SendTrackHandle,
     room: ReverbHandle,
@@ -125,9 +126,10 @@ fn decibels(gain: f32) -> Decibels {
     }
 }
 
-/// A group's volume: its own in the project, times what's set while playing.
-fn group_volume(project: &ProjectSound, volumes: &SoundVolumes, name: &str) -> f32 {
-    project.group(name).volume * volumes.group(name)
+/// A group's volume: its own in the project, times what's set while working and
+/// what game code and ducking set while playing.
+fn group_volume(project: &ProjectSound, volumes: &SoundVolumes, mix: &SoundGroupLevels, name: &str) -> f32 {
+    project.group(name).volume * volumes.group(name) * mix.of(name)
 }
 
 /// Long enough to hide the steps between frames.
@@ -138,6 +140,7 @@ fn smooth() -> Tween {
 pub(super) fn mix<B: Backend>(
     mut mixer: NonSendMut<Mixer<B>>,
     volumes: Res<SoundVolumes>,
+    mix: Res<SoundGroupLevels>,
     voices: Query<(Entity, &Voice)>,
     files: Res<Assets<SoundFile>>,
     acoustics: Res<Acoustics>,
@@ -145,13 +148,13 @@ pub(super) fn mix<B: Backend>(
 ) {
     let mixer = &mut *mixer;
     let project = project.map(|p| p.sound.clone()).unwrap_or_default();
-    let volumes = &*volumes;
-    if mixer.volumes.as_ref().is_none_or(|(v, p)| v != volumes || *p != project) {
+    let (volumes, mix) = (&*volumes, &*mix);
+    if mixer.volumes.as_ref().is_none_or(|(v, p, m)| v != volumes || *p != project || m != mix) {
         mixer.manager.main_track().set_volume(decibels(volumes.master), smooth());
         for (name, track) in &mut mixer.groups {
-            track.set_volume(decibels(group_volume(&project, volumes, name)), smooth());
+            track.set_volume(decibels(group_volume(&project, volumes, mix, name)), smooth());
         }
-        mixer.volumes = Some((volumes.clone(), project.clone()));
+        mixer.volumes = Some((volumes.clone(), project.clone(), mix.clone()));
     }
 
     if mixer.acoustics != *acoustics {
@@ -216,7 +219,7 @@ pub(super) fn mix<B: Backend>(
         let group_track = match mixer.groups.entry(group.name.clone()) {
             std::collections::hash_map::Entry::Occupied(track) => track.into_mut(),
             std::collections::hash_map::Entry::Vacant(new) => {
-                let volume = decibels(group_volume(&project, volumes, &group.name));
+                let volume = decibels(group_volume(&project, volumes, mix, &group.name));
                 let Ok(track) = mixer.manager.add_sub_track(TrackBuilder::new().volume(volume)) else {
                     continue;
                 };

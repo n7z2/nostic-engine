@@ -5,6 +5,82 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 185, music and stingers (item 42 part 2, item 42 done)
+
+**Done**
+- Engine, a voice's volume over a time (Unreal `UAudioComponent::AdjustVolume`, `IsPlaying`, `Play(StartTime)`):
+  `sound.set_volume(what, volume, seconds)` (a voice, or what an object plays; at 0 it plays on silently and is
+  heard again from where it got to, so layers started together stay in step), `sound.is_playing(what)`,
+  `sound.time(what)`, `sound.play_from(sound, place, seconds)`
+- Engine, groups (Unreal `SetSoundMixClassOverride`, a Sound Class's passive mix): `sound.set_group_volume(group,
+  volume, seconds)` / `group_volume(group)`, on top of the group's volume and Tools > Sound Volumes (left alone),
+  forgotten at Stop (the `SoundGroupLevels` resource); a group that ducks others while one of its sounds is heard
+  (`ProjectSoundGroup::ducking`: groups, volume, fade in, fade out; left out of `project.ron` while off). SOUND.md
+  section 1's open line (a group's volume from code) closed
+- C API 73 (pinned): `sound_play_from`, `_set_volume`, `_is_playing`, `_time`, `_set_group_volume`,
+  `_group_volume`; `actor.hpp` the same on `SoundGroup` (`seconds` 0 when left out)
+- Editor: Project Settings > Sound > each group's Ducks (a dropdown with a check box for each other group), and
+  once it ducks some, Ducked Volume, Duck Fade In, Duck Fade Out; a group's rename follows into others' Ducks;
+  `--project-settings-row "Stingers/Ducks"` opens one group's
+- The Apartment (C++): `Music` (new class) starts its calm, tense and chase layers together, heard everywhere, and
+  brings one up and the others down on the layers' next beat, by tags: something tagged "Awake" tense, "Chasing"
+  chase (held 4 s after); the stinger as something is tagged "Awake" after nothing was, the layers ducked under it
+  by the class itself (`stinger_ducks_to`) until `is_playing` says it's over. `Stalker` tags itself "Awake" while it
+  isn't asleep and "Chasing" while it goes for the player. "Music" placed in the level (folder Sounds) with the
+  four files; `Apartment.navmesh` written again by the editor on a copy with the same level file (`cmp`: the level
+  identical; the mesh 30 polygons, only its 8 fingerprint bytes changed)
+- `tools/make_music.py` (numpy, fixed seeds, no downloads, the same bytes each run): three 16 s loops on one 60 a
+  minute beat (calm drone and far bells; a rubbing cluster with a heartbeat; kicks, a running bass, metal and a
+  rising screech) and a 3.5 s stinger, 22050 Hz mono WAV in `assets/Sounds/Music`; CREDITS.md line
+- Tests: a voice brought down and another up, silent ones going on in step, the speakers following, a fade out
+  from where it is, an object's voices, `play_from`; a group faded from code, Tools > Sound Volumes left alone,
+  the Default Group for "", forgotten at Stop; a group ducking another (not itself, the lower of two, a silent
+  sound ducking nothing, back after its last sound), the speakers' music a quarter (`sound`); ducking read,
+  clamped and not written while off (`project`); from C (`cpp.rs`); the Ducks rows and a rename (`editor`); from
+  C++ (`SoundProbe.cpp`); the Music by tags (stinger, ducked, tense on a beat, chase held, calm again, in step), the
+  Stalker's tags, and the Apartment as saved playing calm, then the stinger and the chase as the Stalker comes
+  (`classes.rs`); Music in the library's class list
+- DOCS_TODO: the functions, ducking, the Apartment line; EDITOR.md Later: a ducked volume per group, group levels
+  shown while playing; `play_from`'s Later line ticked
+
+**Tests** (full run on the final code, Windows `cargo.exe`, 13:06 to 13:32 UTC, no standby since 06:00): `cargo build`
+Finished; `nos_build_tool -- test_level` built Apartment.dll with no warnings; nos_engine lib 734 passed, 1 ignored;
+editor lib 511 passed; apartment classes 147 passed, editor_speed 2 passed, game_library 11 passed; every other
+target ok, 0 failed
+
+**Checked by eye** (`target/s128/i42p2`, a copy of the project)
+- `1_music_files_and_layers.png` (a plot made from the files and from the Music test's layer volumes, frame by
+  frame): calm with a bell each bar, tense with its heartbeat on every beat, chase with kicks on each half beat, the
+  stinger's crack dying over 3 s; below, calm ducked under the stinger while tense comes in under it, tense up after
+  it, chase in 0.4 s, held, then tense and calm crossfading back
+- `2_music_properties.png`: Scene > Sounds > Music selected, Properties > Game Class: Beat 1.0 s, Calm Layer and
+  Chase Layer with their waves, Chase Crossfade, Chase Hold
+- `3_project_sound_ducks.png` (the copy's `project.ron` given a "Stingers" group): Project Settings > Sound, its Ducks
+  open with check boxes for the other groups (Ambience and Music ticked, not itself), the button "Music,
+  Ambience", Ducked Volume 25 %, Duck Fade In 0.05, Duck Fade Out 1.5, with reset arrows
+
+**Unverified**
+- Heard: nothing was played aloud (rule: no sound); the music's sound, the layers' switch and the stinger's duck
+  checked by numbers, the mixer's output in tests (layers within about 1 ms of each other) and the plot only
+- By hand: Ducks ticked with the mouse (tested through egui drawing only); playing the Apartment and hearing the
+  Stalker wake
+
+**Decided myself**
+- The Apartment's `project.ron` is the user's: not touched. So its stinger ducks the layers from the Music class
+  (`stinger_ducks_to` 0.3, `duck_fade_out` 1.5 s) rather than with a ducking group; with a "Stingers" group ducking
+  Music in Project Settings > Sound, set the class's Stinger Group to it and Stinger Ducks To 1
+- All three layers play from the start, the unwanted at volume 0 (not on the sound card then), instead of starting
+  a layer later from the others' time: started in one frame they keep in step even when their files load in
+  different frames
+- The Music goes by tags any object can carry, so it names no one in particular; changes wait for the next beat
+  of the layers (`sound.time`), the stinger doesn't
+- A ducking group counts while one of its sounds is heard at all (no volume threshold); one Ducked Volume and one
+  pair of fade times for all it ducks (EDITOR.md Later)
+- Group levels and fades run on the voices' clock: they wait while the editor holds the game, go on in the
+  game's own pause (a menu's slider)
+
+**Next**: item 43, AI perception
+
 ## 2026-12-24: Session 184, noise and hearing (item 42 part 1)
 
 **Done**

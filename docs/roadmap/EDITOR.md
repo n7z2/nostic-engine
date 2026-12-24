@@ -2096,9 +2096,9 @@ a game needs them:
 - [ ] The Sound tab's preview isn't dry: it plays in the project's Default Group, at that
       group's volume, with the echo of the zone the editor's camera is in (Unreal's preview is
       dry): a voice the groups and zones leave alone (found in the review of item 36 part 3b-2)
-- [ ] Game code: a sound started a time into its file (`sound::play_from`, Unreal's
+- [x] Game code: a sound started a time into its file (`sound::play_from`, Unreal's
       `UAudioComponent::Play(StartTime)`), in Rust and C++, once a game needs it (for now the
-      Sound tab's, for tools; left out of item 36 part 3b-2)
+      Sound tab's, for tools; left out of item 36 part 3b-2): `sound.play_from` (item 42 part 2)
 - [ ] Event calls in Properties (item 37 part 1): an event typed by hand that the object
       doesn't list (a class that doesn't say its events), a right-click menu of the Event row
       itself (the element's row copies and pastes the whole call), a value passed with the
@@ -2197,3 +2197,15 @@ a game needs them:
 - [ ] Noises drawn while playing (Unreal's Gameplay Debugger and its hearing sense: a sphere
       where each noise was made, as far as it carries, and each listener's hearing range);
       for now noises are only in what game code is told (left out of roadmap item 42 part 1)
+- [ ] Project Settings > Sound > Ducks: each ducked group at a volume and fade of its own (an
+      Unreal Sound Mix's adjuster per class, with pitch and children too); for now one Ducked
+      Volume and one pair of fade times for all it ducks, and a sound counts while it's heard
+      at all (Unreal's passive mix's volume thresholds; left out of roadmap item 42 part 2)
+- [ ] Sound groups' volumes, ducking and game code's changes shown while playing (a level
+      meter per group in Tools > Sound Volumes, Unreal's `au.Debug.SoundMixes`); left out of
+      roadmap item 42 part 2
+- [ ] Group volumes from code and ducking kept until Stop's 0.1 s fade-out has finished: now
+      they are forgotten as Stop is pressed, so a group faded to 0 or being ducked is heard for a
+      moment; also a sound in a muted group still ducks others, and layers started together keep
+      in step only as far as game time and the audio clock agree (Unreal's Quartz for sample-
+      accurate music); found in review of roadmap item 42 part 2

@@ -27,10 +27,11 @@ placed sound, on a floor, or in a field of a class.
 - [x] Folders as random sounds that never repeat twice in a row
 - [x] Groups with their own volume
 - [x] The groups are the game's, in Project Settings > Sound (editor item 10)
-- [ ] From game code: a group's volume while playing (a players' options
+- [x] From game code: a group's volume while playing (a players' options
       menu's sliders), in Rust and C++ together (Unreal
       `SetSoundMixClassOverride`); not part of roadmap item 23, which only
-      brought existing functions to C++
+      brought existing functions to C++: `sound.set_group_volume` with a fade,
+      `group_volume` (item 42 part 2)
 - [x] From code: `play_sound`, `play_sound_with`, `start_sound`, `stop_sound`
 - [x] Events `play` and `stop`, so an EventZone can start a sound
 - [x] Door: open, close and locked sounds
@@ -51,8 +52,12 @@ placed sound, on a floor, or in a field of a class.
 - [ ] Quieter behind you, and duller far away
 
 ## 4. Music and tension
-- [ ] Music that crossfades, with layers for calm, tense and chase
-- [ ] Stingers: a hit for a scare, with everything else going quiet for a moment
+- [x] Music that crossfades, with layers for calm, tense and chase: `sound.set_volume`
+      over a time, `time`, `is_playing`, `play_from` (item 42 part 2); the layers and
+      switching are the game's (the Apartment's `Music`)
+- [x] Stingers: a hit for a scare, with everything else going quiet for a moment: a
+      group that ducks others while its sounds are heard (Project Settings > Sound >
+      Ducks, item 42 part 2)
 - [ ] Long files play from disk instead of memory
 - [ ] Heartbeat and breathing by stamina and fear
 
@@ -98,7 +103,7 @@ section 4's long files from disk (done as Unpack While Playing) and heartbeat.
       its doors and the player's steps (louder running) make noise, and the Stalker
       listens: a noise wakes it, and awake it goes to look where it heard one when it
       hasn't noticed the player (done 2026-12-24, Session 184)
-- [ ] **Part 2: music and stingers** (Unreal: audio components faded and adjusted,
+- [x] **Part 2: music and stingers** (Unreal: audio components faded and adjusted,
       `UAudioComponent::AdjustVolume`, `FadeIn` / `FadeOut`, `Play(StartTime)`,
       `SetSoundMixClassOverride`, a Sound Class's passive Sound Mix for ducking). A
       voice's volume changed over a time from code (layers of one piece brought up
@@ -107,4 +112,9 @@ section 4's long files from disk (done as Unpack While Playing) and heartbeat.
       plays (Project Settings > Sound), for a stinger with the rest going quiet.
       Rust and C++. The Apartment: a music class of its own (game code) with calm,
       tense and chase layers kept in step and switched by what the Stalker does, and a
-      stinger when it wakes; the music made by a tool script of ours
+      stinger when it wakes; the music made by a tool script of ours (done 2026-12-24,
+      Session 185: `sound.set_volume`, `is_playing`, `time`, `play_from`,
+      `set_group_volume`, `group_volume`, C API 73; a group's Ducks, Ducked Volume, Duck
+      Fade In and Out; `Music.cpp` going by the tags "Awake" and "Chasing" the Stalker
+      gives itself, switching on the beat, its stinger ducking the layers itself, as the
+      Apartment's `project.ron` has no ducking group; `tools/make_music.py`)
