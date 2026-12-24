@@ -937,6 +937,75 @@ mod tests {
         assert!(!app.world().resource::<Navigation>().is_building() && !app.world().resource::<Navigation>().is_unbounded(), "not even looked at");
     }
 
+    /// Marks every mesh changed each frame, as Bevy does for a mesh whose material
+    /// changed (lit per vertex, a light that flickers changes every material each
+    /// frame), and where it is, as what shows a mesh's baked light anew does.
+    fn drawing_changes_each_frame(mut meshes: Query<(&mut Mesh3d, &mut GlobalTransform)>) {
+        for (mut mesh, mut at) in &mut meshes {
+            mesh.set_changed();
+            at.set_changed();
+        }
+    }
+
+    /// The editor's mesh is built while what's drawn changes each frame and, lit per
+    /// vertex, light is baked in the background and lands on the wall; built again
+    /// when the wall's mesh is another shape.
+    fn built_while_only_drawing_changes(method: crate::render::lighting::LightingMethod) {
+        use crate::{
+            bake::{BakeLightingRequest, BakePlugin, BakeSettings, LightBaked},
+            render::lighting::{ActiveLightingMethod, LightingMethod},
+        };
+        let mut app = crate::testing::test_app_with(60.0, BakePlugin);
+        spawn_object(app.world_mut(), &floor());
+        stop(&mut app);
+        app.init_resource::<UpdateNavigationWhileEditing>()
+            .init_resource::<ProjectSettings>()
+            .insert_resource(BakeSettings { in_background: true, bake_on_startup: false, ..default() })
+            .insert_resource(ActiveLightingMethod(method))
+            .add_systems(PostUpdate, drawing_changes_each_frame);
+        spawn_object(app.world_mut(), &bounds());
+        let wall = spawn_object(app.world_mut(), &wall().with_static());
+        app.world_mut().send_event(BakeLightingRequest);
+        let per_vertex = method == LightingMethod::PerVertex;
+        let mesh = until_shown_anew(&mut app, None);
+        assert!(!walkable(&mesh, -1.0, -1.5), "the wall is in it");
+        crate::testing::until_baked(&mut app);
+        assert_eq!(app.world().get::<LightBaked>(wall).is_some(), per_vertex, "baked lit per vertex only");
+        let shown_before = app.world().get::<Mesh3d>(wall).unwrap().0.clone();
+        if !per_vertex {
+            // Showing a lightmap's copy of its mesh instead.
+            let copy = app.world().resource::<Assets<Mesh>>().get(&shown_before).unwrap().clone();
+            let copy = app.world_mut().resource_mut::<Assets<Mesh>>().add(copy);
+            let lightmapped = crate::lightmap::Lightmapped::for_test(shown_before.clone(), copy.id());
+            app.world_mut().entity_mut(wall).insert((Mesh3d(copy), lightmapped));
+        }
+        for _ in 0..30 {
+            app.update();
+            let navigation = app.world().resource::<Navigation>();
+            assert!(navigation.edited_at.is_none() && !navigation.is_building(), "nothing that changes the mesh");
+            assert!(std::sync::Arc::ptr_eq(&navigation.shown().unwrap(), &mesh));
+        }
+
+        // Its mesh another shape (as a shape's size edited makes it): 2 m wide, from x -2 to 0.
+        let shorter = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::new(2.0, 2.0, 0.2));
+        let mut entity = app.world_mut().entity_mut(wall);
+        entity.remove::<(crate::render::texture_layers::OwnMesh, crate::lightmap::Lightmapped)>().insert(Mesh3d(shorter));
+        app.update();
+        assert!(app.world().resource::<Navigation>().edited_at.is_some(), "noticed");
+        let shorter = until_shown_anew(&mut app, Some(&mesh));
+        assert!(walkable(&shorter, -3.5, -1.5) && !walkable(&shorter, -1.0, -1.5), "the wall as it is now");
+    }
+
+    #[test]
+    fn while_editing_the_mesh_is_built_though_whats_drawn_changes_each_frame_lit_per_vertex() {
+        built_while_only_drawing_changes(crate::render::lighting::LightingMethod::PerVertex);
+    }
+
+    #[test]
+    fn while_editing_the_mesh_is_built_though_whats_drawn_changes_each_frame_lit_per_pixel() {
+        built_while_only_drawing_changes(crate::render::lighting::LightingMethod::PerPixel);
+    }
+
     #[test]
     fn play_builds_its_own_mesh() {
         let mut app = editing_app();

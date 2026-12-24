@@ -8,7 +8,13 @@
 //! Bounds changed, another level opened, the project's walker changed), it's
 //! built again in the background, the one before shown meanwhile
 //! ([`Navigation::shown`]). Only if the editor asks for it
-//! ([`UpdateNavigationWhileEditing`]); a game never edits.
+//! ([`UpdateNavigationWhileEditing`]); a game never edits. What changes only how
+//! something is drawn isn't a change for it, as Unreal's navigation follows a
+//! component's collision, not its look: a copy of a mesh shown in its place (with
+//! baked light, a lightmap's, painted colours moved), a material changed (which
+//! Bevy tells as the mesh changed: lit per vertex, a light that moves or flickers
+//! changes every material each frame), nor a place told changed that's where it
+//! was (as a mesh's baked light is shown anew).
 //!
 //! While editing there are no colliders: what's solid is the meshes physics will
 //! make colliders of, asked as character placement asks them
@@ -20,7 +26,7 @@
 //! While playing, Navigation Bounds placed, changed or removed (by game code) have
 //! the mesh built again for them.
 
-use bevy::{math::Affine3A, prelude::*, render::primitives::Aabb};
+use bevy::{math::Affine3A, platform::collections::HashMap, prelude::*, render::primitives::Aabb};
 
 use super::{
     build::{bounds_of, box_round, BuildInput, NavState, Navigation, ProjectNavigation},
@@ -31,8 +37,10 @@ use crate::{
     collision::ResolvedCollision,
     import::{ModelCollision, ModelImports},
     level::{CurrentLevel, LevelObject, ObjectComponent, ObjectKind},
+    lightmap::Lightmapped,
     physics::{simple_triangles, triangles_of, CollisionPart, SolidMeshes},
     project::ProjectSettings,
+    render::texture_layers::OwnMesh,
     EngineMode,
 };
 
@@ -53,11 +61,11 @@ pub const QUIET_SECONDS: f64 = 0.3;
 pub(crate) fn notice_changes(
     (mode, time, asked, mut navigation): (Res<State<EngineMode>>, Res<Time<Real>>, Option<Res<UpdateNavigationWhileEditing>>, ResMut<Navigation>),
     (objects, mut removed_objects, components): (Query<&LevelObject, Changed<LevelObject>>, RemovedComponents<LevelObject>, Query<(), Changed<ObjectComponent>>),
-    meshes: Query<Entity, (Or<(Changed<GlobalTransform>, Changed<Mesh3d>, Changed<CollisionPart>)>, Or<(With<Mesh3d>, With<CollisionPart>)>)>,
+    meshes: Query<ChangedMesh, (Or<(Changed<GlobalTransform>, Changed<Mesh3d>, Changed<CollisionPart>)>, Or<(With<Mesh3d>, With<CollisionPart>)>)>,
     (filters, mut removed_meshes, solid): (Query<(), Changed<ResolvedCollision>>, RemovedComponents<Mesh3d>, SolidMeshes),
     (classes, mut removed_classes, registry): (Query<(), Changed<ActorData>>, RemovedComponents<ActorData>, Option<Res<ActorRegistry>>),
-    (files, mut files_seen): (Option<Res<ModelImports>>, Local<Option<u32>>),
-    (set_off, mut put_back): (Query<(), Changed<AffectsNoNavigation>>, RemovedComponents<AffectsNoNavigation>),
+    (files, mut files_seen, mut seen): (Option<Res<ModelImports>>, Local<Option<u32>>, Local<HashMap<Entity, MeshSeen>>),
+    (set_off, mut put_back, mut removed_parts): (Query<(), Changed<AffectsNoNavigation>>, RemovedComponents<AffectsNoNavigation>, RemovedComponents<CollisionPart>),
 ) {
     let bounds_changed = objects.iter().any(|object| matches!(object.0, ObjectKind::NavigationBounds(_)));
     let known = navigation.bounds.clone();
@@ -69,6 +77,8 @@ pub(crate) fn notice_changes(
         removed_meshes.clear();
         removed_classes.clear();
         put_back.clear();
+        removed_parts.clear();
+        seen.clear();
     }
     match mode.get() {
         EngineMode::Playing => {
@@ -79,9 +89,21 @@ pub(crate) fn notice_changes(
             }
         }
         EngineMode::Editing if asked => {
-            let solid_moved = meshes.iter().any(|mesh| solid.shape_for_characters(mesh) != ModelCollision::None);
+            // Told changed, it counts only if it's somewhere else or made from another
+            // mesh now (a collision part changed always does). (Each one looked at:
+            // where it is and what it's made from are noted.)
+            let mut solid_moved = false;
+            for mesh in &meshes {
+                let now = mesh.seen();
+                let moved = seen.insert(mesh.entity, now) != Some(now) || mesh.part.is_some_and(|part| part.is_changed());
+                solid_moved |= moved && solid.shape_for_characters(mesh.entity) != ModelCollision::None;
+            }
             // (Read through: each is noticed once.)
-            let gone = removed_meshes.read().count() + removed_classes.read().count() > 0;
+            let removed: Vec<Entity> = removed_meshes.read().collect();
+            for e in removed.iter().copied().chain(removed_parts.read()) {
+                seen.remove(&e);
+            }
+            let gone = removed.len() + removed_classes.read().count() > 0;
             // Set to affect navigation, or not to (play's own changes are game code's: `nav::set_affects_navigation`).
             let navigation_setting = !set_off.is_empty() || put_back.read().count() > 0;
             // An object's settings (what it's solid as among them), its class or
@@ -92,6 +114,37 @@ pub(crate) fn notice_changes(
             }
         }
         EngineMode::Editing => {}
+    }
+}
+
+/// Something drawn or solid told moved, or that its mesh or collision part changed
+/// (`notice_changes`).
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct ChangedMesh {
+    entity: Entity,
+    at: Option<&'static GlobalTransform>,
+    part: Option<Ref<'static, CollisionPart>>,
+    mesh: Option<&'static Mesh3d>,
+    own: Option<&'static OwnMesh>,
+    lightmapped: Option<&'static Lightmapped>,
+}
+
+/// Where a mesh was and what its shape was made from, as `notice_changes` last
+/// saw it.
+pub(crate) type MeshSeen = (Option<GlobalTransform>, Option<AssetId<Mesh>>);
+
+impl ChangedMeshItem<'_> {
+    /// Where it is, and the mesh its shape is made from: the one it came with while
+    /// it shows a copy of it (light baked over it, its painted colours moved, other
+    /// normals), else the one it had before showing its lightmap's, else the one it
+    /// shows. The same for a copy shown in its place; no mesh for a collision part
+    /// (whose own changes are told).
+    fn seen(&self) -> MeshSeen {
+        let source = self.mesh.map(|mesh| {
+            let shown = &mesh.0;
+            self.own.map_or_else(|| self.lightmapped.map_or_else(|| shown.id(), |l| l.original_of(shown).id()), |own| own.0.id())
+        });
+        (self.at.copied(), source)
     }
 }
 

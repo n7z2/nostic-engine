@@ -5,6 +5,57 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 189, the navigation mesh while editing lit per vertex (item 43a)
+
+**Done**
+- Found by a hidden editor run on a copy with the committed `project.ron` (Per-vertex), instrumented (removed
+  since): not the bake's mesh swap (that lands once), but ~90 solid meshes told `Mesh3d` changed every frame, by no
+  insert. The Apartment's two Dynamic lights that flicker (Ceiling Tube Light, TV Light) change, lit per vertex, every
+  material's uniform each frame (`sync_material_uniforms`), and Bevy 0.16 marks the mesh of every changed material
+  changed (`mark_meshes_as_changed_if_their_materials_changed`): `notice_changes` restarted its 0.3 s wait each frame
+- Engine, `nav/editing.rs` (Unreal: navigation follows a component's collision and place, not its look):
+  `notice_changes` keeps where each mesh is and what its shape is made from (the mesh it came with, `OwnMesh`, else
+  its lightmap's original, else the one shown); a mesh told changed counts only if one of them is another, so a
+  material changed, light baked over it, a lightmap's copy or a place told changed where it was don't (with the
+  first form, comparing meshes only, it was still built once more after the bake landed, likely the baked light shown
+  on copies and moving things anew, which marks where they are changed; gone with places compared); moved, placed, removed, another mesh, a collision part, the
+  filters and settings as before. No API change, no DOCS_TODO line
+- `Apartment.navmesh` left as it is: the editor built the same bytes (`cmp`) from the committed level
+- Tests (`nav::tests`): the editor's mesh is built while every mesh and place is told changed each frame, lit per
+  vertex with a bake in the background landing on the wall, and lit per pixel showing a lightmap's copy; nothing
+  noticed after; the wall's mesh made another shape is built again (both fail without the fix: "no new mesh")
+
+**Tests**: `cargo.exe build` without warnings and the Apartment's C++ fine; workspace tests (20:22 to 20:47, Windows
+awake: last Kernel-Power 507 at 19:05, no 506 since) 1560 passed, 0 failed, 1 ignored (nos_engine lib 755, editor lib
+512, apartment classes 155, editor_speed 2 in 34.2 s, cpp_parity 3)
+
+**Checked by eye** (`target/s128/i43a`, a copy of the project with the committed `project.ron`, its `last_level`
+its own, its `.navmesh` deleted before each run)
+- `1_show_navigation_per_vertex.png`: Show > Navigation (`P`), lit per vertex: green polygons on the flat's floors,
+  "Lighting baked" toast; the log: built once (30 polygons), written beside the level, the same bytes as the committed
+  one. `3_show_navigation_per_pixel.png` (`--lighting per-pixel`): the same polygons
+- Save (`Ctrl+S`, `2_show_navigation_saved.png`, Show toggled off by the second `P`: it's kept in the copy's
+  `.editor`): built once, written before the save, "Saved Apartment", the `.navmesh` unchanged; reopened
+  (`4_reopened.png` run) built once, nothing written, no build after the bake
+- `5_final_per_vertex.png`, the final build, the committed level put back in the copy: the mesh shown, built once,
+  written, the same bytes as the committed `Apartment.navmesh`, no build after the bake landed
+
+**Unverified**
+- By hand: dragging solid things with the mouse while lit per vertex (tested through Transform in the engine tests)
+- Found, not caused here: the first Save of the committed `Apartment.level.ron` rewrites it in the editor's own form
+  (line ends, every field written, `bus:` as `group:`, sorted fields), and the objects read back from that file have
+  another fingerprint, so the next open writes the `.navmesh` again (only its 8 fingerprint bytes); stable after
+- Found, not changed: lit per vertex, a flickering Dynamic light rewrites every material each frame, and Bevy then
+  treats every mesh as changed (sends it again to the GPU); a cost while it flickers, not looked into
+
+**Decided myself**
+- Compare what the shape is made from and where it is, not Bevy's change flags, rather than making the lights or
+  the bake not touch them: any other drawing-only change (a material edited, a look) is covered too
+- A mesh swapped for another shape while it keeps its `OwnMesh` wouldn't be noticed; nothing does that (shapes
+  edited, `rebuild_shapes`, take `OwnMesh` off)
+
+**Next**: item 44, cutscenes and voice lines
+
 ## 2026-12-24: Session 188, doors on the way (item 43 part 3, item 43 done)
 
 **Done**
