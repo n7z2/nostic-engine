@@ -15,7 +15,8 @@
 //! - Told while playing, after the frame's movement, so in the frame it was made;
 //!   while the game is paused, noises wait. Ranges set from code last until play stops.
 //! - None of it knows about a mechanic: a monster that listens is game code built
-//!   from it (rule 13). Item 43's perception will hear the same noises.
+//!   from it (rule 13). Perception's hearing (Properties > Perception) is this: its
+//!   range goes into [`Hearing`], and what's heard is told to it too.
 //!
 //! Guide: `docs/manual/ActorContext.md`, "hearing" (for now `docs/DOCS_TODO.md`).
 
@@ -112,7 +113,7 @@ fn ears_of(world: &World, of: Entity) -> Vec3 {
 }
 
 /// Tells each listener the noises it hears, in the order they were made.
-fn tell_noises(world: &mut World) {
+pub(super) fn tell_noises(world: &mut World) {
     let made = std::mem::take(&mut world.resource_mut::<Noises>().0);
     if made.is_empty() {
         return;
@@ -158,6 +159,7 @@ fn tell_noises(world: &mut World) {
             };
             if hearing.hears(ears, &noise, max_range, clear) {
                 call_actor(world, listener, Call::NoiseHeard(&noise));
+                super::perception::heard(world, listener, &noise);
             }
         }
     }

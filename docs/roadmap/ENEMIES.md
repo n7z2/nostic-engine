@@ -21,9 +21,11 @@ behaves is the game's own class (the Apartment's `Stalker`).
 
 ## 3. Senses (engine)
 - [x] Line of sight, being looked at
-- [ ] View cone, light and crouching make a difference
-- [ ] Hearing (with [SOUND.md](SOUND.md) step 5): noises and a listener's range done (item 42
-      part 1, `hearing.`), the Stalker woken and drawn by them; set per character with sight in item 43
+- [ ] View cone, light and crouching make a difference (view cone and light done, item 43 part 1:
+      Properties > Perception > Sight; crouching is the game's, a smaller or darker target)
+- [x] Hearing (with [SOUND.md](SOUND.md) step 5): noises and a listener's range done (item 42
+      part 1, `hearing.`), the Stalker woken and drawn by them; set per character with sight in
+      Properties > Perception (item 43 part 1)
 ## 4. Behaviour (game code, in the Apartment)
 - [ ] Patrol between points placed in the editor
 - [ ] Suspicious, search, chase, lose you
@@ -138,3 +140,52 @@ senses and behaviour (items 42 and 43).
   level's file is as the editor last wrote it: open each level after changing models'
   collision, or turn on Rebuild At Play)
 - Later (known gap): a collision filter change made in the same frame as pressing Play, or a reimport that finishes just after it, can give one Play session the mesh from before the change. The rebuild after Stop rewrites the file, so the next Play is right.
+
+## Roadmap item 43 in parts (planned 2026-12-24)
+Section 3 (senses, set per character) and section 4's search, chase and getting caught,
+with section 2's doors on the way. What there was before: `sight.has_line_to` /
+`has_line_from` (a clear line, not which way it faces), `rendering.was_drawn`, hearing
+(item 42: `hearing.emit`, a listener's range and share through walls set from code,
+`on_noise_heard`), `nav.move_to` round obstacles with the doors left out of the mesh. Three
+parts, each built, tested and checked by eye:
+- [x] **Part 1: perception, in the engine** (Unreal: `UAIPerceptionComponent` with
+      `UAISenseConfig_Sight` and `UAISenseConfig_Hearing`, `OnTargetPerceptionUpdated` and its
+      `FAIStimulus`, `GetCurrentlyPerceivedActors`, `GetActorsPerception`, `SetSenseEnabled`,
+      `ConfigureSense`, `ForgetAll`). Properties > **Perception** on objects whose class is a
+      pawn: **Sight** (Sight Distance, Loses Sight At, View Angle either way from straight
+      ahead, Needs Line Of Sight, Needs Light and Dark Distance: how lit the target must be to
+      be seen as far as Sight Distance, and how far it's seen in the dark) and **Hearing**
+      (Hearing Range and Hears Through Walls, put into item 42's `Hearing` as play starts, and
+      Remembers For), saved with the level. Sight sees pawns from the eyes the way the object
+      faces; the class is told `on_perception_changed(stimulus)` as one is sensed and lost
+      (sight: into view and out of it; hearing: each noise, lost when it has heard nothing
+      more of it for Remembers For); `perception.perceived`, `stimulus_of`,
+      `set_sense_enabled`, `is_sense_enabled`, `set_sight`, `sight`, `set_hearing`, `hearing`,
+      `forget_all` for its own senses; and `light.brightness_at(place)` (how much light
+      reaches a place, which sight's Needs Light goes by; Unreal has none, Unity
+      `LightProbes.GetInterpolatedProbe`), in Rust and C++ (C API 74). Tests, and the section
+      seen in Properties; the Apartment's Stalker uses it in part 2 (done 2026-12-24, Session
+      186: the section on pawns' objects; a sense turned off forgets untold; a lamp counts from
+      the frame after it's spawned, once what's shown is worked out. Left for later: other
+      things than pawns seen (Unreal's stimuli sources) and a filter by team or tag, sight's own
+      Max Age and Auto Success Range (what's lost is kept until Stop or `forget_all`), more senses
+      (damage, touch), a Dominant Sense, `light.brightness_at` by Light groups, and its cost with
+      many perceivers needing light (every light each frame each: spread over frames or cached))
+- [ ] **Part 2: the Stalker searches, chases and catches, in the Apartment's C++** from
+      perception: its Perception set in Properties (sight in its view cone, the dark hiding the
+      player, hearing); asleep until woken; searching where it last heard or saw something
+      (`nav.random_point` round it, a while, then back to where it began); chasing while it
+      sees the player and to where it lost them; catching: the player's view held on it, the
+      screen fading out, back to where they began (a checkpoint: the save slot if there is
+      one), the Stalker back to its place. Its "only moves unseen" behaviour kept as a field.
+      Its tags for the Music as now. Tests in `classes.rs`, `Apartment.navmesh` written again
+      if the level changes, pictures
+- [ ] **Part 3: doors on the way** (Unreal: a Nav Link Proxy's smart link and
+      `OnSmartLinkReached`, a nav area on the door's modifier, the path following paused while
+      the AI opens it). The engine: a path says what it goes through, as a general way: objects
+      and components set in Properties > Collision as on the way (their Affects Navigation
+      off and a **Navigation Link** tick, or a nav area by name), `nav.find_path` giving what
+      each part of the way crosses, and a mover told `on_move_reached(object)` as it comes to
+      one, waiting there until `nav.resume_move()` (or timing out); C API. The Apartment: the
+      Stalker sends a closed door on its way its "open" event (`Door`'s, as E does) and goes on
+      once it's open; a locked door stops it (it searches instead). Tests, pictures

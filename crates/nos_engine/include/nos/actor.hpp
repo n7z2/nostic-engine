@@ -344,6 +344,63 @@ struct Noise {
     std::string tag;
 };
 
+/// One of the senses of perception (Properties > Perception). Unreal: UAISense_Sight,
+/// UAISense_Hearing.
+enum class Sense : uint32_t {
+    Sight = NOS_SENSE_SIGHT,
+    Hearing = NOS_SENSE_HEARING,
+};
+
+/// Something sensed or lost by one sense, in on_perception_changed and
+/// perception.stimulus_of. Unreal: FAIStimulus.
+struct Stimulus {
+    /// What: the pawn seen, or the object that made the noise (it may be gone by now).
+    Entity what;
+    Sense sense = Sense::Sight;
+    /// Sensed now; false once lost (Unreal: WasSuccessfullySensed).
+    bool sensed = false;
+    /// The middle of the pawn seen (lost: where it was last seen), or where the
+    /// noise was made.
+    Vec3 at;
+    /// 1 for sight, the noise's loudness for hearing.
+    float strength = 0;
+    /// Seconds since it was last sensed (0 as it's told).
+    float age = 0;
+    /// The noise's tag; empty for sight.
+    std::string tag;
+};
+
+/// How an object sees (perception.set_sight). Unreal: UAISenseConfig_Sight.
+struct SightSense {
+    /// Metres within which it sees a pawn (Unreal: Sight Radius).
+    float distance = 15.0f;
+    /// Metres within which it keeps seeing one it sees (Lose Sight Radius); never
+    /// less than distance.
+    float lose_distance = 18.0f;
+    /// Degrees either way from straight ahead (Peripheral Vision Half Angle); 180 all round.
+    float angle = 60.0f;
+    /// Only with nothing solid between its eyes and the pawn.
+    bool line_of_sight = true;
+    /// How lit a pawn must be (light.brightness_at its middle) to be seen as far as
+    /// distance; less light, less far, down to dark_distance in the dark. 0: light
+    /// makes no difference.
+    float needs_light = 0.0f;
+    /// Metres within which it sees a pawn in the dark, when it needs light.
+    float dark_distance = 2.0f;
+};
+
+/// How an object hears for perception (perception.set_hearing): its hearing's
+/// range and share through walls (hearing.set_range, set_through_walls), and how
+/// long it remembers a noise. Unreal: UAISenseConfig_Hearing.
+struct HearingSense {
+    /// Metres within which it hears a noise of loudness 1 with nothing solid between.
+    float range = 10.0f;
+    /// How much of that is left with something solid between, 0 to 1.
+    float through_walls = 1.0f;
+    /// Seconds after the last noise heard from something that it's lost (Max Age).
+    float remember_for = 3.0f;
+};
+
 /// Where an object's location, rotation or size comes from as it's attached
 /// (AttachRules). Unreal: EAttachmentRule.
 enum class AttachRule : uint32_t {
@@ -2319,6 +2376,14 @@ public:
     /// day moves it. Dynamic for a spot light game code added, the Ambient Light,
     /// and what isn't a light. Unreal: USceneComponent::Mobility.
     LightMobility mobility(Entity of) const { return static_cast<LightMobility>(api().light_mobility(ctx(), of.bits())); }
+    /// How much light reaches `at` now, 0 in the dark: the level's lamps and spot
+    /// lights that are on (each with Cast Shadows stopped by what blocks Sight on the
+    /// way, characters left out), its Directional Light (the same if it casts
+    /// shadows) and Ambient Light, as their brightness (a white lamp of Intensity 1
+    /// right at it gives about 1). Light bounced off walls isn't in it. For a game's
+    /// own measure of being seen, as perception's needs_light, or a light gem.
+    /// Unreal has none; Unity: LightProbes.GetInterpolatedProbe.
+    float brightness_at(Vec3 at) const { return api().light_brightness_at(ctx(), detail::c(at)); }
 };
 
 /// `sky`: the level's time of day and the wind, until play stops:
@@ -2639,6 +2704,71 @@ public:
     }
     /// That share, 0 to 1; 1 if it was never set or `of` is gone.
     float through_walls(Entity of) const { return api().hearing_through_walls(ctx(), of.bits()); }
+};
+
+/// `perception`: what this actor's object sees and hears (Properties > Perception, or
+/// set here until play stops), told in on_perception_changed. Sight sees pawns from
+/// its eyes the way it faces; hearing is the `hearing` group's, with each noise heard
+/// sensed and its maker lost after a while without one. Unreal: UAIPerceptionComponent.
+class PerceptionGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// What it senses now by `sense`, in the order it first sensed them. Unreal:
+    /// GetCurrentlyPerceivedActors.
+    std::vector<Entity> perceived(Sense sense) const {
+        return detail::entities([&](NosEntity* out, uint32_t max) {
+            return api().perception_perceived(ctx(), static_cast<uint32_t>(sense), out, max);
+        });
+    }
+    /// What it last knew of `what` by `sense`: sensed now or lost, where, how long
+    /// ago; none if it never sensed it (or forgot). Unreal: GetActorsPerception.
+    std::optional<Stimulus> stimulus_of(Entity what, Sense sense) const {
+        NosStimulus known{};
+        std::string tag(32, '\0');
+        uint32_t size = static_cast<uint32_t>(tag.size());
+        uint32_t told = api().perception_stimulus_of(ctx(), what.bits(), static_cast<uint32_t>(sense), &known, tag.data(), size);
+        if (told == 0) return std::nullopt;
+        if (told > size) {
+            tag.assign(told, '\0');
+            api().perception_stimulus_of(ctx(), what.bits(), static_cast<uint32_t>(sense), &known, tag.data(), told);
+        }
+        tag.resize(told - 1);
+        return Stimulus{Entity(known.what), static_cast<Sense>(known.sense), known.sensed, detail::cpp(known.at),
+                        known.strength, known.age, tag};
+    }
+    /// Turns one of its senses on or off, until play stops. Off, it forgets what it
+    /// sensed by it without being told; hearing turned on listens with the range it
+    /// had (set_hearing). False if it's gone. Unreal: SetSenseEnabled.
+    bool set_sense_enabled(Sense sense, bool on) {
+        return api().perception_set_sense_enabled(ctx(), static_cast<uint32_t>(sense), on);
+    }
+    /// Whether one of its senses is on. Unreal: IsSenseEnabled.
+    bool is_sense_enabled(Sense sense) const { return api().perception_is_sense_enabled(ctx(), static_cast<uint32_t>(sense)); }
+    /// Sets how it sees (out of range brought in), until play stops. False if it's
+    /// gone. Unreal: ConfigureSense with a UAISenseConfig_Sight.
+    bool set_sight(const SightSense& sight) {
+        NosSightSense c{sight.distance, sight.lose_distance, sight.angle, sight.line_of_sight, sight.needs_light, sight.dark_distance};
+        return api().perception_set_sight(ctx(), c);
+    }
+    /// How it sees (Properties > Perception > Sight, or the defaults).
+    SightSense sight() const {
+        NosSightSense c = api().perception_sight(ctx());
+        return SightSense{c.distance, c.lose_distance, c.angle, c.line_of_sight, c.needs_light, c.dark_distance};
+    }
+    /// Sets how it hears, until play stops: range and share through walls go into its
+    /// hearing while the sense is on. False if it's gone. Unreal: ConfigureSense with
+    /// a UAISenseConfig_Hearing.
+    bool set_hearing(const HearingSense& hearing) {
+        return api().perception_set_hearing(ctx(), NosHearingSense{hearing.range, hearing.through_walls, hearing.remember_for});
+    }
+    /// How it hears (hearing.range says the same range while the sense is on).
+    HearingSense hearing() const {
+        NosHearingSense c = api().perception_hearing(ctx());
+        return HearingSense{c.range, c.through_walls, c.remember_for};
+    }
+    /// Forgets all it sensed, without being told: what it still sees is seen (and
+    /// told) again next time it looks. Unreal: ForgetAll.
+    void forget_all() { api().perception_forget_all(ctx()); }
 };
 
 /// `rendering`: whether objects are shown, were drawn lately and cast shadows.
@@ -3062,6 +3192,13 @@ public:
     /// tag. Once per noise, never one it made itself; after the frame's movement.
     /// Unreal: UPawnSensingComponent::OnHearNoise.
     virtual void on_noise_heard(const Noise& /*noise*/) {}
+    /// Something this actor's object perceives (Properties > Perception, or
+    /// perception.) was sensed or lost by one of its senses: what, which, sensed or
+    /// lost, where, how strongly. Sight tells as a pawn comes into view and as it
+    /// leaves it; hearing each noise heard, and its maker lost once nothing more is
+    /// heard of it for a while. After the frame's movement. Unreal:
+    /// UAIPerceptionComponent::OnTargetPerceptionUpdated.
+    virtual void on_perception_changed(const Stimulus& /*stimulus*/) {}
 
 private:
     template <class>
@@ -3099,6 +3236,7 @@ protected:
     AnimationGroup animation{link_};
     NavGroup nav{link_};
     HearingGroup hearing{link_};
+    PerceptionGroup perception{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,
@@ -3640,6 +3778,11 @@ struct Class : Values<T> {
         Noise heard{cpp(noise->at), noise->loudness, Entity(noise->maker), noise->tag ? noise->tag : ""};
         event(o, c, [&](Actor& a) { a.on_noise_heard(heard); });
     }
+    static void on_perception_changed(void* o, NosContext* c, const NosStimulus* s) {
+        if (!s) return;
+        Stimulus told{Entity(s->what), static_cast<Sense>(s->sense), s->sensed, cpp(s->at), s->strength, s->age, s->tag ? s->tag : ""};
+        event(o, c, [&](Actor& a) { a.on_perception_changed(told); });
+    }
 
     static const NosClass* table(const char* name, FieldComments comments) {
         static_assert(std::is_base_of_v<Actor, T>, "an actor class derives from nos::Actor");
@@ -3663,7 +3806,7 @@ struct Class : Values<T> {
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
                 on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
                 on_clicked, on_changed, on_routine_step, on_hit,
-                on_fell_out_of_level, on_noise_heard,
+                on_fell_out_of_level, on_noise_heard, on_perception_changed,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },
@@ -3705,6 +3848,7 @@ struct Data : Values<T> {
             [](void*, NosContext*, NosEntity, NosVec3, NosVec3, float) {},
             nothing,
             [](void*, NosContext*, const NosNoise*) {},
+            [](void*, NosContext*, const NosStimulus*) {},
             nullptr,
             0,
         };

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 73
+#define NOS_API_VERSION 74
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -51,6 +51,50 @@ typedef struct NosNoise {
     NosEntity maker;
     const char* tag;
 } NosNoise;
+
+/* A sense of perception (Properties > Perception). Unreal: UAISense_Sight,
+   UAISense_Hearing. */
+enum { NOS_SENSE_SIGHT = 0, NOS_SENSE_HEARING = 1 };
+
+/* Something sensed or lost by one sense, for on_perception_changed and
+   perception_stimulus_of: what (the pawn seen, or who made the noise; it may be
+   gone), the sense (NOS_SENSE_*), whether it's sensed now (false once lost),
+   where (the pawn's middle, where it was last seen once lost, or where the noise
+   was made), how strongly (1 for sight, the noise's loudness), seconds since it
+   was last sensed, and the noise's tag (empty for sight; alive through the call,
+   NULL from perception_stimulus_of). Unreal: FAIStimulus. */
+typedef struct NosStimulus {
+    NosEntity what;
+    uint32_t sense;
+    bool sensed;
+    NosVec3 at;
+    float strength;
+    float age;
+    const char* tag;
+} NosStimulus;
+
+/* How an object sees: within `distance` metres (once seen, `lose_distance`),
+   `angle` degrees either way from straight ahead (180 all round), with a clear
+   line to it if `line_of_sight`, and with `needs_light` above 0 only as far as
+   it's lit for (light_brightness_at at its middle; at that or brighter all the
+   way), down to `dark_distance` in the dark. Unreal: UAISenseConfig_Sight. */
+typedef struct NosSightSense {
+    float distance;
+    float lose_distance;
+    float angle;
+    bool line_of_sight;
+    float needs_light;
+    float dark_distance;
+} NosSightSense;
+
+/* How an object hears for perception: hearing_set_range's range and
+   hearing_set_through_walls' share, and seconds after the last noise heard from
+   something that it's lost. Unreal: UAISenseConfig_Hearing. */
+typedef struct NosHearingSense {
+    float range;
+    float through_walls;
+    float remember_for;
+} NosHearingSense;
 
 /* A box lined up with the world's axes. */
 typedef struct NosBounds {
@@ -1182,6 +1226,32 @@ struct NosApi {
     void (*sound_set_group_volume)(void*, const char* group, float volume, float seconds);
     /* What game code set it to, where it has got to; 1 if nothing. */
     float (*sound_group_volume)(void*, const char* group);
+
+    /* What this actor senses now by `sense` (NOS_SENSE_*), up to `max` in `out`;
+       gives how many in all. Unreal: UAIPerceptionComponent::GetCurrentlyPerceivedActors. */
+    uint32_t (*perception_perceived)(void*, uint32_t sense, NosEntity* out, uint32_t max);
+    /* What it last knew of `what` by `sense`, into `out` (its tag NULL), the tag
+       into `tag` of `size` bytes: 0 if it never sensed it (or forgot), else the
+       tag's whole length + 1. Unreal: UAIPerceptionComponent::GetActorsPerception. */
+    uint32_t (*perception_stimulus_of)(void*, NosEntity what, uint32_t sense, NosStimulus* out, char* tag, uint32_t size);
+    /* Turns one of its senses on or off until play stops; off forgets what it
+       sensed by it, untold. False if it's gone. Unreal: SetSenseEnabled. */
+    bool (*perception_set_sense_enabled)(void*, uint32_t sense, bool on);
+    bool (*perception_is_sense_enabled)(void*, uint32_t sense);
+    /* How it sees, until play stops (out of range brought in); false if it's
+       gone. Unreal: UAIPerceptionComponent::ConfigureSense. */
+    bool (*perception_set_sight)(void*, NosSightSense sight);
+    NosSightSense (*perception_sight)(void*);
+    /* How it hears, until play stops: range and share go into its hearing while
+       the sense is on. False if it's gone. */
+    bool (*perception_set_hearing)(void*, NosHearingSense hearing);
+    NosHearingSense (*perception_hearing)(void*);
+    /* Forgets all it sensed, untold. Unreal: UAIPerceptionComponent::ForgetAll. */
+    void (*perception_forget_all)(void*);
+    /* How much light reaches `at` now, 0 in the dark (lamps, spot lights, the
+       Directional Light and Ambient Light, stopped by what blocks Sight but
+       characters). Unreal: none; Unity: LightProbes.GetInterpolatedProbe. */
+    float (*light_brightness_at)(void*, NosVec3 at);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL
@@ -1253,6 +1323,11 @@ typedef struct NosClass {
        once per noise, never its own, after the frame's movement. Unreal:
        UPawnSensingComponent::OnHearNoise. */
     void (*on_noise_heard)(void* object, NosContext* ctx, const NosNoise* noise);
+    /* Something it perceives (Properties > Perception, perception_*) was sensed
+       or lost: sight as a pawn comes into view and leaves it, hearing each noise
+       and its maker lost after a while without one. After the frame's movement.
+       Unreal: UAIPerceptionComponent::OnTargetPerceptionUpdated. */
+    void (*on_perception_changed)(void* object, NosContext* ctx, const NosStimulus* stimulus);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;

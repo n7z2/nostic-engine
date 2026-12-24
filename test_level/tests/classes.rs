@@ -1493,6 +1493,8 @@ extern "C" {
     fn jumper_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/LightProbe.cpp.
     fn light_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/PerceptionProbe.cpp.
+    fn perception_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/EffectProbe.cpp.
     fn effect_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ArrayProbe.cpp.
@@ -3059,6 +3061,38 @@ fn the_flashlight_switches_with_f_and_follows_the_view() {
     tap(&mut app, KeyCode::KeyF);
     stop(&mut app);
     assert!(beam(&mut app).is_none(), "no light after Stop");
+}
+
+/// Perception from C++ (PerceptionProbe.cpp): its sight as placed in Properties >
+/// Perception, set and read back, hearing turned on from code, light.brightness_at,
+/// and on_perception_changed as the player comes into view, leaves it, and a noise
+/// made for them is heard.
+#[test]
+fn cpp_perception_sees_hears_and_is_set_and_read_back() {
+    use nos_engine::actor::{Perception, SightSense};
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(perception_probe_test_classes);
+    spawn_object(app.world_mut(), &floor());
+    spawn_object(app.world_mut(), &lamp("Bulb"));
+    let pawn = spawn_object(app.world_mut(), &player(Vec3::new(0.0, 0.0, 5.0)));
+    // (The lamp shown once the frame has worked out what's shown.)
+    run(&mut app, 0.1);
+    let mut probe = LevelObjectData::new("Probe", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty)
+        .with_actor(actor("PerceptionProbe", &[("lamp", "\"Bulb\"")]));
+    probe.perception = Perception { sight: Some(SightSense { angle: 45.0, ..Default::default() }), hearing: None };
+    let probe = spawn_object(app.world_mut(), &probe);
+    run(&mut app, 0.1);
+    let tags = |app: &App| app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags(&app), ["Begun", "Lit"], "the player behind it");
+    let put = |app: &mut App, at: Vec3| {
+        app.world_mut().get_mut::<Transform>(pawn).unwrap().translation = at;
+        run(app, 0.1);
+    };
+    put(&mut app, Vec3::new(0.0, 0.0, -5.0));
+    assert_eq!(tags(&app), ["Begun", "Lit", "Saw"]);
+    put(&mut app, Vec3::new(0.0, 0.0, 5.0));
+    // As it lost the player it made a noise for them there, and heard it.
+    assert_eq!(tags(&app), ["Begun", "Lit", "Saw", "Lost", "Heard"]);
 }
 
 #[test]

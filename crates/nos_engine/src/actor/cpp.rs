@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 73;
+pub const NOS_API_VERSION: u32 = 74;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -205,6 +205,80 @@ pub struct NosNoise {
     /// Who made it; it may be gone.
     pub maker: u64,
     pub tag: *const c_char,
+}
+
+/// Something sensed or lost ([`super::Stimulus`]), for `on_perception_changed` and
+/// `perception_stimulus_of`; `sense` a [`super::Sense`] as a number; the tag lives
+/// through the call (null from `perception_stimulus_of`, which writes it apart).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NosStimulus {
+    pub what: u64,
+    pub sense: u32,
+    pub sensed: bool,
+    pub at: NosVec3,
+    pub strength: f32,
+    pub age: f32,
+    pub tag: *const c_char,
+}
+
+impl NosStimulus {
+    fn of(stimulus: &super::Stimulus, tag: *const c_char) -> Self {
+        Self {
+            what: stimulus.what.to_bits(),
+            sense: stimulus.sense as u32,
+            sensed: stimulus.sensed,
+            at: stimulus.at.into(),
+            strength: stimulus.strength,
+            age: stimulus.age,
+            tag,
+        }
+    }
+}
+
+/// How an object sees ([`super::SightSense`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NosSightSense {
+    pub distance: f32,
+    pub lose_distance: f32,
+    pub angle: f32,
+    pub line_of_sight: bool,
+    pub needs_light: f32,
+    pub dark_distance: f32,
+}
+
+impl From<super::SightSense> for NosSightSense {
+    fn from(s: super::SightSense) -> Self {
+        Self { distance: s.distance, lose_distance: s.lose_distance, angle: s.angle, line_of_sight: s.line_of_sight, needs_light: s.needs_light, dark_distance: s.dark_distance }
+    }
+}
+
+impl From<NosSightSense> for super::SightSense {
+    fn from(s: NosSightSense) -> Self {
+        Self { distance: s.distance, lose_distance: s.lose_distance, angle: s.angle, line_of_sight: s.line_of_sight, needs_light: s.needs_light, dark_distance: s.dark_distance }
+    }
+}
+
+/// How an object hears, for perception ([`super::HearingSense`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NosHearingSense {
+    pub range: f32,
+    pub through_walls: f32,
+    pub remember_for: f32,
+}
+
+impl From<super::HearingSense> for NosHearingSense {
+    fn from(h: super::HearingSense) -> Self {
+        Self { range: h.range, through_walls: h.through_walls, remember_for: h.remember_for }
+    }
+}
+
+impl From<NosHearingSense> for super::HearingSense {
+    fn from(h: NosHearingSense) -> Self {
+        Self { range: h.range, through_walls: h.through_walls, remember_for: h.remember_for }
+    }
 }
 
 impl From<&super::Hit> for NosHit {
@@ -699,6 +773,8 @@ pub struct NosClass {
     pub on_fell_out_of_level: extern "C" fn(*mut c_void, *mut NosContext),
     /// It listens (`hearing_set_range`) and heard a noise.
     pub on_noise_heard: extern "C" fn(*mut c_void, *mut NosContext, *const NosNoise),
+    /// Something it perceives was sensed or lost.
+    pub on_perception_changed: extern "C" fn(*mut c_void, *mut NosContext, *const NosStimulus),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -1213,6 +1289,19 @@ pub struct NosApi {
     /// Group, volume, seconds.
     pub sound_set_group_volume: extern "C" fn(Ctx, Text, f32, f32),
     pub sound_group_volume: extern "C" fn(Ctx, Text) -> f32,
+    /// This actor's: a sense (`NOS_SENSE_*`), up to `max` in `out`; gives how many in all.
+    pub perception_perceived: extern "C" fn(Ctx, u32, *mut u64, u32) -> u32,
+    /// What, sense, the stimulus out, the tag out and its room: 0 if not known, else the
+    /// tag's whole length + 1.
+    pub perception_stimulus_of: extern "C" fn(Ctx, u64, u32, *mut NosStimulus, *mut c_char, u32) -> u32,
+    pub perception_set_sense_enabled: extern "C" fn(Ctx, u32, bool) -> bool,
+    pub perception_is_sense_enabled: extern "C" fn(Ctx, u32) -> bool,
+    pub perception_set_sight: extern "C" fn(Ctx, NosSightSense) -> bool,
+    pub perception_sight: extern "C" fn(Ctx) -> NosSightSense,
+    pub perception_set_hearing: extern "C" fn(Ctx, NosHearingSense) -> bool,
+    pub perception_hearing: extern "C" fn(Ctx) -> NosHearingSense,
+    pub perception_forget_all: extern "C" fn(Ctx),
+    pub light_brightness_at: extern "C" fn(Ctx, NosVec3) -> f32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1489,6 +1578,48 @@ extern "C" fn api_sound_set_group_volume(ctx: Ctx, group: Text, volume: f32, sec
 }
 extern "C" fn api_sound_group_volume(ctx: Ctx, group: Text) -> f32 {
     with(ctx, |ctx| ctx.sound().group_volume(text(group)))
+}
+
+// perception
+extern "C" fn api_perception_perceived(ctx: Ctx, sense: u32, out: *mut u64, max: u32) -> u32 {
+    let found = with(ctx, |ctx| super::Sense::from_number(sense).map(|sense| ctx.perception().perceived(sense)).unwrap_or_default());
+    put_entities(&found, out, max)
+}
+extern "C" fn api_perception_stimulus_of(ctx: Ctx, what: u64, sense: u32, out: *mut NosStimulus, tag: *mut c_char, size: u32) -> u32 {
+    let known = with(ctx, |ctx| match (entity(what), super::Sense::from_number(sense)) {
+        (Some(what), Some(sense)) => ctx.perception().stimulus_of(what, sense),
+        _ => None,
+    });
+    let Some(known) = known else { return 0 };
+    if !out.is_null() {
+        // SAFETY: C++ gives a `NosStimulus` to write into, or null.
+        unsafe { *out = NosStimulus::of(&known, std::ptr::null()) };
+    }
+    put_text(&known.tag, tag, size) + 1
+}
+extern "C" fn api_perception_set_sense_enabled(ctx: Ctx, sense: u32, on: bool) -> bool {
+    with(ctx, |ctx| super::Sense::from_number(sense).is_some_and(|sense| ctx.perception().set_sense_enabled(sense, on)))
+}
+extern "C" fn api_perception_is_sense_enabled(ctx: Ctx, sense: u32) -> bool {
+    with(ctx, |ctx| super::Sense::from_number(sense).is_some_and(|sense| ctx.perception().is_sense_enabled(sense)))
+}
+extern "C" fn api_perception_set_sight(ctx: Ctx, sight: NosSightSense) -> bool {
+    with(ctx, |ctx| ctx.perception().set_sight(sight.into()))
+}
+extern "C" fn api_perception_sight(ctx: Ctx) -> NosSightSense {
+    with(ctx, |ctx| ctx.perception().sight().into())
+}
+extern "C" fn api_perception_set_hearing(ctx: Ctx, hearing: NosHearingSense) -> bool {
+    with(ctx, |ctx| ctx.perception().set_hearing(hearing.into()))
+}
+extern "C" fn api_perception_hearing(ctx: Ctx) -> NosHearingSense {
+    with(ctx, |ctx| ctx.perception().hearing().into())
+}
+extern "C" fn api_perception_forget_all(ctx: Ctx) {
+    with(ctx, |ctx| ctx.perception().forget_all())
+}
+extern "C" fn api_light_brightness_at(ctx: Ctx, at: NosVec3) -> f32 {
+    with(ctx, |ctx| ctx.light().brightness_at(at.into()))
 }
 
 // widgets
@@ -2863,6 +2994,16 @@ static API: NosApi = NosApi {
     sound_time: api_sound_time,
     sound_set_group_volume: api_sound_set_group_volume,
     sound_group_volume: api_sound_group_volume,
+    perception_perceived: api_perception_perceived,
+    perception_stimulus_of: api_perception_stimulus_of,
+    perception_set_sense_enabled: api_perception_set_sense_enabled,
+    perception_is_sense_enabled: api_perception_is_sense_enabled,
+    perception_set_sight: api_perception_set_sight,
+    perception_sight: api_perception_sight,
+    perception_set_hearing: api_perception_set_hearing,
+    perception_hearing: api_perception_hearing,
+    perception_forget_all: api_perception_forget_all,
+    light_brightness_at: api_light_brightness_at,
 };
 
 // --- C++ objects in the world ---
@@ -2998,6 +3139,10 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
             let tag = CString::new(noise.tag.as_str()).unwrap_or_default();
             let heard = NosNoise { at: noise.at.into(), loudness: noise.loudness, maker: noise.maker.to_bits(), tag: tag.as_ptr() };
             (class.on_noise_heard)(ptr, ctx, &heard);
+        }
+        Call::PerceptionChanged(stimulus) => {
+            let tag = CString::new(stimulus.tag.as_str()).unwrap_or_default();
+            (class.on_perception_changed)(ptr, ctx, &NosStimulus::of(stimulus, tag.as_ptr()));
         }
         Call::Clicked(button, _) => (class.on_clicked)(ptr, ctx, button.to_bits()),
         Call::RoutineStep(handle, index, _, done) => done.set((class.on_routine_step)(ptr, ctx, handle.0, index as u32)),
@@ -3578,6 +3723,7 @@ mod tests {
     extern "C" fn on_two(_: *mut c_void, _: *mut NosContext, _: u64, _: u64) {}
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
     extern "C" fn on_noise_heard(_: *mut c_void, _: *mut NosContext, _: *const NosNoise) {}
+    extern "C" fn on_perception_changed(_: *mut c_void, _: *mut NosContext, _: *const NosStimulus) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
     extern "C" fn on_timer(_: *mut c_void, c: *mut NosContext, handle: u64) {
         let (api, ctx) = api(c);
@@ -3613,6 +3759,7 @@ mod tests {
         on_hit,
         on_fell_out_of_level: on_fell,
         on_noise_heard,
+        on_perception_changed,
         events: std::ptr::null(),
         event_count: 0,
     };
@@ -3848,6 +3995,57 @@ mod tests {
     unsafe extern "C" fn goer_game(count: *mut u32) -> *const *const NosClass {
         unsafe { *count = 1 };
         GOERS.0.as_ptr()
+    }
+
+    /// Perception through the C table: what it sees, what it knows with its tag
+    /// written apart (the whole length + 1, 0 if not known), its senses set and read
+    /// back, brightness.
+    #[test]
+    fn perception_from_c() {
+        use crate::actor::{Perception, SightSense};
+        let mut app = test_app(60.0);
+        spawn_object(app.world_mut(), &crate::testing::floor());
+        let mut placed = LevelObjectData::new("Eyes", Transform::from_xyz(0.0, 1.0, 0.0), ObjectKind::Empty);
+        placed.perception = Perception { sight: Some(SightSense::default()), hearing: None };
+        let eyes = spawn_object(app.world_mut(), &placed);
+        let pawn = spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::from_xyz(0.0, 0.0, -5.0), ObjectKind::Player));
+        run(&mut app, 0.1);
+        let none = || NosStimulus { what: 0, sense: 9, sensed: false, at: NosVec3::default(), strength: 0.0, age: 0.0, tag: c"x".as_ptr() };
+        let (mut known, mut tag) = (none(), [1 as c_char; 4]);
+        {
+            let mut actx = ActorContext { ecs: app.world_mut(), entity: eyes };
+            let ctx = &mut actx as *mut ActorContext as Ctx;
+            let mut seen = [0u64; 2];
+            assert_eq!((API.perception_perceived)(ctx, 0, seen.as_mut_ptr(), 2), 1);
+            assert_eq!(seen[0], pawn.to_bits());
+            assert_eq!((API.perception_perceived)(ctx, 1, std::ptr::null_mut(), 0), 0, "it doesn't hear");
+            assert_eq!((API.perception_perceived)(ctx, 7, std::ptr::null_mut(), 0), 0, "no such sense");
+            assert_eq!((API.perception_stimulus_of)(ctx, pawn.to_bits(), 0, &mut known, tag.as_mut_ptr(), 4), 1, "no tag: 0 + 1");
+            assert!(known.sensed && known.what == pawn.to_bits() && known.sense == 0 && known.tag.is_null() && tag[0] == 0);
+            assert_eq!((API.perception_stimulus_of)(ctx, 0, 0, &mut known, tag.as_mut_ptr(), 4), 0, "nothing");
+            assert_eq!((API.perception_stimulus_of)(ctx, pawn.to_bits(), 5, std::ptr::null_mut(), std::ptr::null_mut(), 0), 0);
+            // Its senses.
+            assert!((API.perception_is_sense_enabled)(ctx, 0) && !(API.perception_is_sense_enabled)(ctx, 1));
+            assert!(!(API.perception_set_sense_enabled)(ctx, 3, true), "no such sense");
+            let wide = NosSightSense { angle: 300.0, ..NosSightSense::from(SightSense::default()) };
+            assert!((API.perception_set_sight)(ctx, wide));
+            assert_eq!((API.perception_sight)(ctx), NosSightSense { angle: 180.0, ..wide });
+            let ears = NosHearingSense { range: 7.0, through_walls: 0.25, remember_for: 1.5 };
+            assert!((API.perception_set_hearing)(ctx, ears) && (API.perception_set_sense_enabled)(ctx, 1, true));
+            assert_eq!((API.perception_hearing)(ctx), ears);
+            assert_eq!((API.hearing_range)(ctx, eyes.to_bits()), 7.0);
+            (API.hearing_emit)(ctx, pawn.to_bits(), NosVec3 { x: 0.0, y: 1.0, z: -5.0 }, 1.0, 0.0, c"a long tag".as_ptr());
+            assert_eq!((API.light_brightness_at)(ctx, NosVec3 { x: f32::NAN, y: 0.0, z: 0.0 }), 0.0);
+            assert!((API.light_brightness_at)(ctx, NosVec3 { x: 0.0, y: 1.0, z: 0.0 }) > 0.0, "the test level's sun and sky");
+        }
+        app.update();
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: eyes };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert_eq!((API.perception_stimulus_of)(ctx, pawn.to_bits(), 1, &mut known, tag.as_mut_ptr(), 4), 11, "its whole length + 1");
+        assert_eq!(text(tag.as_ptr()), "a l", "cut short");
+        assert!(known.sensed && known.sense == 1 && known.strength == 1.0);
+        (API.perception_forget_all)(ctx);
+        assert_eq!((API.perception_perceived)(ctx, 0, std::ptr::null_mut(), 0), 0, "forgotten");
     }
 
     #[test]

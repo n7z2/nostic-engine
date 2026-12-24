@@ -42,6 +42,7 @@ mod light;
 mod looking;
 mod object_ref;
 mod overlaps;
+mod perception;
 mod routines;
 mod senses;
 pub(crate) mod sky;
@@ -58,6 +59,7 @@ pub(crate) use event_call::engine_answers;
 pub use field_info::{display_name, AssetKind, FieldInfo, Fields, Unit};
 pub use field_list::FieldList;
 pub use hearing::{Hearing, Noise};
+pub use perception::{HearingSense, Perception, Sense, SightSense, Stimulus};
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
 pub use attach::{
@@ -97,6 +99,7 @@ impl Plugin for ActorPlugin {
         hits::build(app);
         light::build(app);
         overlaps::build(app);
+        perception::build(app);
         routines::build(app);
         senses::build(app);
         sky::build(app);
@@ -312,6 +315,13 @@ pub trait Actor:
     /// who made it, its tag ([`Noise`]). Once per noise, never one it made itself;
     /// after the frame's movement. Unreal: `UPawnSensingComponent::OnHearNoise`.
     fn on_noise_heard(&mut self, ctx: &mut ActorContext, noise: &Noise) {}
+    /// Something this actor's object perceives (Properties > Perception, or
+    /// `ctx.perception()`) was sensed or lost by one of its senses: what, which
+    /// sense, sensed or lost, where, how strongly ([`Stimulus`]). Sight tells as a
+    /// pawn comes into view and as it leaves it; hearing each noise heard, and its
+    /// maker lost once nothing more is heard of it for a while. After the frame's
+    /// movement. Unreal: `UAIPerceptionComponent::OnTargetPerceptionUpdated`.
+    fn on_perception_changed(&mut self, ctx: &mut ActorContext, stimulus: &Stimulus) {}
 }
 
 /// The class attached to a level object, and the fields that differ from the
@@ -830,6 +840,8 @@ pub(crate) enum Call<'a> {
     FellOutOfLevel,
     /// It listens and heard a noise.
     NoiseHeard(&'a Noise),
+    /// Something it perceives was sensed or lost.
+    PerceptionChanged(&'a Stimulus),
     /// A timer of its own ran out, with the Rust function it calls (none for C++).
     Timer(TimerHandle, Option<&'a (dyn std::any::Any + Send + Sync)>),
     /// A button it gave a function with `widgets.on_clicked` was clicked, with
@@ -899,6 +911,7 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::Hit { other, point, normal, impulse } => actor.on_hit(ctx, other, point, normal, impulse),
         Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
         Call::NoiseHeard(noise) => actor.on_noise_heard(ctx, noise),
+        Call::PerceptionChanged(stimulus) => actor.on_perception_changed(ctx, stimulus),
         Call::Timer(_, function) => {
             if let Some(function) = function.and_then(|f| f.downcast_ref::<TimerFunction<T>>()) {
                 function(actor, ctx);

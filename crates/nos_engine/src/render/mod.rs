@@ -449,6 +449,23 @@ impl Lamp {
         }
     }
 
+    /// A spot light game code added, as the shaders light with it.
+    pub fn of_spot(spot: &NosSpotLight, transform: &GlobalTransform) -> Self {
+        let (_, rotation, position) = transform.to_scale_rotation_translation();
+        Self {
+            position,
+            axis: Vec3::ZERO,
+            forward: rotation * Vec3::NEG_Z,
+            color: linear_rgb(spot.shining_colour()) * spot.intensity,
+            range: spot.range,
+            edge: spot.angle.to_radians().cos(),
+            shadows: spot.shadows,
+            curve: clamp_fade_curve(spot.fade_curve),
+            bounce: 0.0,
+            groups: spot.groups,
+        }
+    }
+
     /// Light that reaches a point `offset` away from the lamp, if nothing is in
     /// the way. Same as in `nos_vertex_lit.wgsl`.
     pub fn reaching(&self, offset: Vec3) -> Vec3 {

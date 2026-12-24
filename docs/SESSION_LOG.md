@@ -5,6 +5,83 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 186, perception (item 43 part 1)
+
+**Done**
+- Planned item 43 in three parts (ENEMIES.md, "Roadmap item 43 in parts", and the ROADMAP line): 1 perception in
+  the engine; 2 the Stalker's search, chase and catching in its C++ from it; 3 doors on the way (a path saying what
+  it goes through, the mover told and waiting, the Stalker opening doors with the Door's "open")
+- Engine, `actor/perception.rs` (Unreal `UAIPerceptionComponent` with `UAISenseConfig_Sight` / `_Hearing`):
+  `Perception { sight, hearing }` saved on level objects (not written while it has no sense), `SightSense`
+  (distance 15 m, losing distance 18 m, view angle 60 degrees either way, line of sight, needs light, dark
+  distance 2 m) and `HearingSense` (range and share through walls put into item 42's `Hearing` as play starts
+  unless the class set them first, remembers for 3 s). Sight looks from the eyes the way the object faces at every
+  pawn but its own, each frame after the movement; with Needs Light, only as far as the pawn's middle is lit for,
+  down to Dark Distance in the dark. The class is told `on_perception_changed(stimulus)` (`Stimulus`: what, sense,
+  sensed, at, strength, age, tag): sight as a pawn comes into view and leaves it (or is gone), hearing each noise
+  and its maker lost after Remembers For without another. `perception.perceived`, `stimulus_of`,
+  `set_sense_enabled`, `is_sense_enabled`, `set_sight`, `sight`, `set_hearing`, `hearing`, `forget_all` on its own
+  senses until play stops
+- Engine, `light.brightness_at(at)` (Unreal none, Unity `LightProbes.GetInterpolatedProbe`): the light reaching a
+  place from lamps and spot lights that are on, the Directional Light and the Ambient Light, stopped by what blocks
+  Sight (characters left out) for lights that cast shadows; `Lamp::of_spot`
+- C API 74 (pinned): `NosStimulus`, `NosSightSense`, `NosHearingSense`, `NOS_SENSE_*`, `perception_*` (the
+  stimulus' tag written apart, the whole length + 1), `light_brightness_at`, `NosClass::on_perception_changed`;
+  `actor.hpp`: `nos::Sense`, `Stimulus`, `SightSense`, `HearingSense`, `PerceptionGroup perception`,
+  `light.brightness_at`, `virtual on_perception_changed`
+- Editor: Properties > Perception (new `details/perception.rs`) on objects whose class is a pawn, and any with a
+  sense: Sight and Hearing ticks, their rows once on (Sight Distance, Loses Sight At, View Angle, Needs Line Of
+  Sight, Needs Light, Dark Distance once Needs Light is above 0; Hearing Range, Hears Through Walls, Remembers For)
+- Tests: seen in view and distance, kept to the losing distance, lost behind and when gone; a wall hides unless it
+  needs no line of sight; in the dark only close by, a lamp shows it and switched off hides it; brightness (fade,
+  range, a body not in the way, a wall, a lamp without shadows through it, ambient, the sun, a spot's cone);
+  hearing as item 42's with each noise sensed and lost after a while, a class's own range kept; senses on, off and
+  set from code, brought into range, forget_all, gone, nothing after Stop; saved only with a sense (`perception`);
+  through the C table (`cpp.rs`); the section's rows and pastes (`editor`); from C++ (`PerceptionProbe.cpp`:
+  placed sight, set and read back, Lit, Saw, Lost, Heard) (`classes.rs`)
+- After review: a pawn an earlier perceiver's class removed that frame is skipped (lost where last seen, not seen
+  at the middle of the level); perception after item 42's noises each frame; the line of sight from the eyes as
+  worked out in the world (attached perceivers); a class that set only `hearing.set_through_walls` first keeps
+  Properties' range; `Sense::from_number` crate-only; tests for the first and third
+- DOCS_TODO: the section, the event, the functions, `brightness_at` (Light groups not looked at, every spot
+  light counted); EDITOR.md Later: Perception on non-pawns from
+  Properties and perception drawn while playing; ENEMIES.md: what's left for later (other things seen than pawns,
+  a team or tag filter, sight's Max Age, more senses, brightness by Light groups and its cost with many perceivers)
+
+**Tests**: `cargo.exe build` and the Apartment's C++ fine; workspace tests 1543 passed, 0 failed,
+1 ignored (nos_engine lib 745, editor lib 512, apartment classes 148, editor_speed 2, cpp_parity 3), Windows awake
+through the final run (an earlier run spanned a standby, all passed there too)
+
+**Checked by eye** (`target/s128/i43p1`, a copy of the project)
+- `0_stalker_perception_none.png`: the Stalker selected, Properties searched for "perception": the PERCEPTION
+  section with Sight and Hearing unticked (as the Apartment's level is)
+- `1_stalker_perception.png` (the copy's level given the Stalker sight and hearing): Sight ticked, Sight Distance
+  12.0 m, Loses Sight At 18.0 m, View Angle 50.0 degrees, Needs Line Of Sight ticked, Needs Light 0.3, Dark Distance
+  2.0 m; Hearing ticked, Hearing Range 6.0 m, Hears Through Walls 0.25 (slider), Remembers For 3.0 s; reset arrows
+  on the changed ones
+
+**Unverified**
+- By hand: ticking the boxes and typing the values with the mouse (tested through egui drawing and pastes only);
+  seeing and hearing in play in the Apartment: nothing there perceives yet (the Stalker uses it in part 2, with
+  its level changed then and its `.navmesh` written again), so it's in tests only
+- The copy's viewport says "Lighting needs baking: 85 static parts and 12 lights" on the Apartment as it is in
+  `test_level` too (opened from the copy by mistake first); nothing here touches lights or baking: not looked into
+
+**Decided myself**
+- Perception goes on the object (as Unreal's PawnSensing on a pawn; we have no AI controllers), shown in Properties
+  for pawns' objects; a non-pawn (a security camera) turns it on from code (EDITOR.md Later)
+- Sight sees pawns only (Unreal registers all pawns as sources by default); a filter by team or tag and other
+  things seen are for later; a game filters in its class by tags meanwhile
+- How lit: a new general `light.brightness_at`, with sight's Needs Light scaling its distance down to Dark
+  Distance in the dark, rather than a yes / no light threshold; lights with Cast Shadows are stopped by walls in it
+  in both lighting methods (per vertex, dynamic lights shine through walls on screen)
+- Hearing lost after Remembers For (Unreal's Max Age expiring); a sense turned off and `forget_all` forget without
+  telling (the class asked); hearing's range while on is its `Hearing` (one place, as item 42 left it), kept while
+  off
+- A lamp counts from the frame after it's spawned, once what's shown is worked out (Bevy's visibility)
+
+**Next**: item 43 part 2, the Stalker's search, chase and catching
+
 ## 2026-12-24: Session 185, music and stingers (item 42 part 2, item 42 done)
 
 **Done**

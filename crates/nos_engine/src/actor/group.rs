@@ -110,6 +110,9 @@ groups! {
     /// Noises made with a place and a loudness, and the objects that hear them,
     /// like Unreal's `AActor::MakeNoise` and a `UPawnSensingComponent`'s hearing.
     hearing -> HearingGroup;
+    /// What this actor's object sees and hears and has been told of (Properties >
+    /// Perception), like Unreal's `UAIPerceptionComponent`.
+    perception -> PerceptionGroup;
     /// Whether objects were drawn lately and cast shadows, like Unreal's
     /// `AActor::WasRecentlyRendered` and `UPrimitiveComponent::SetCastShadow`.
     rendering -> RenderingGroup;

@@ -2209,3 +2209,8 @@ a game needs them:
       moment; also a sound in a muted group still ducks others, and layers started together keep
       in step only as far as game time and the audio clock agree (Unreal's Quartz for sample-
       accurate music); found in review of roadmap item 42 part 2
+- [ ] Properties > Perception on objects whose class isn't a pawn (a security camera's), and
+      what perception sees and hears drawn while playing (Unreal's Gameplay Debugger: the view
+      cone, sight and losing distances, what's sensed); for now a non-pawn's senses are turned
+      on from code (`perception.set_sense_enabled`), and nothing is drawn (left out of roadmap
+      item 43 part 1)

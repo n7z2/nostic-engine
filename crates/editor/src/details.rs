@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 pub(crate) mod components;
+mod perception;
 
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
@@ -1209,6 +1210,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.attach(object, commands);
     panel.tags(object, entity);
     panel.class(object, entity, classes, commands);
+    panel.perception(object, classes);
     panel.animation(object, world, entity, commands);
     in_proportion
 }
@@ -4639,6 +4641,56 @@ mod tests {
         assert!(object.borrow().affects_navigation, "on by default");
         on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Affects Navigation=false", collision);
         assert!(!object.borrow().affects_navigation, "a door's, unticked");
+    }
+
+    /// A pawn class, for Properties > Perception.
+    #[derive(Component, Default, serde::Deserialize, Serialize, ClassFields)]
+    #[require(nos_engine::character::Character)]
+    struct Walker;
+    impl Actor for Walker {}
+
+    /// Properties > Perception: on objects whose class is a pawn, Sight and Hearing
+    /// ticked to show their rows, Dark Distance once it needs light.
+    #[test]
+    fn the_perception_section_shows_a_pawns_senses() {
+        use nos_engine::actor::{HearingSense, SightSense};
+        use std::cell::RefCell;
+        let mut app = App::new();
+        app.add_actor::<Walker>();
+        let classes = app.world().resource::<ActorRegistry>();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let object = RefCell::new(cube());
+        let perception = |panel: &mut Panel, _: &mut Commands| panel.perception(&mut object.borrow_mut(), classes);
+        let files = Files::default();
+        let texts = |ctx: &egui::Context| {
+            panel_frame_input(ctx, "", default(), &files, perception);
+            panel_frame_input(ctx, "", default(), &files, perception).2.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        assert!(texts(&ctx).is_empty(), "not for an object without a pawn's class");
+        object.borrow_mut().actor = Some(ActorData::new("Walker"));
+        let shown = texts(&ctx);
+        for row in ["PERCEPTION", "Sight", "Hearing"] {
+            assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == "Sight Distance" || t == "Hearing Range"), "senses off: {shown:?}");
+        on_section(&ctx, "Perception", property_menu::Action::PasteAll, "Sight=true\nHearing=true", perception);
+        assert_eq!(object.borrow().perception.sight, Some(SightSense::default()));
+        assert_eq!(object.borrow().perception.hearing, Some(HearingSense::default()));
+        let shown = texts(&ctx);
+        for row in ["Sight Distance", "Loses Sight At", "View Angle", "Needs Line Of Sight", "Needs Light", "Hearing Range", "Hears Through Walls", "Remembers For"] {
+            assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == "Dark Distance"), "only once it needs light");
+        on_section(&ctx, "Perception", property_menu::Action::PasteAll, "Needs Light=0.4\nView Angle=45.0", perception);
+        let sight = object.borrow().perception.sight.unwrap();
+        assert_eq!((sight.needs_light, sight.angle), (0.4, 45.0));
+        assert!(texts(&ctx).iter().any(|t| t == "Dark Distance"));
+        // Unticked: gone from the object, and so from its level file.
+        on_section(&ctx, "Perception", property_menu::Action::PasteAll, "Sight=false\nHearing=false", perception);
+        assert!(object.borrow().perception.is_none());
+        object.borrow_mut().actor = None;
+        assert!(texts(&ctx).is_empty());
     }
 
     #[test]

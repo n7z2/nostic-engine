@@ -22,7 +22,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, Attached},
+    actor::{game_classes::GameClasses, sky::BeforeGame, ActorData, ActorRegistry, Attached, Perception},
     cctv::{CameraFeed, SecurityCamera},
     character::Character,
     collision::{CollisionFilter, ObjectCollision, ObjectRole},
@@ -976,6 +976,11 @@ pub struct LevelObjectData {
     /// Game code attached to it.
     #[serde(default)]
     pub actor: Option<ActorData>,
+    /// What it sees and hears while playing, its class told as something is sensed
+    /// and lost (Properties > Perception; [`crate::actor::Perception`]). Not written
+    /// while it has no sense. Unreal: an AI Perception component's senses.
+    #[serde(default, skip_serializing_if = "Perception::is_none")]
+    pub perception: Perception,
     /// Not shown in the editor. The game does show it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden_in_editor: bool,
@@ -1099,6 +1104,7 @@ impl LevelObjectData {
             footsteps: String::new(),
             animation_states: String::new(),
             actor: None,
+            perception: Perception::default(),
             hidden_in_editor: false,
             hidden_in_game: false,
             look: Look::default(),
@@ -1393,6 +1399,15 @@ fn set_distances(entity: &mut EntityWorldMut, data: &LevelObjectData) {
     }
 }
 
+/// An object's senses as placed: none, or [`Perception`] with them.
+fn set_perception(entity: &mut EntityWorldMut, perception: &Perception) {
+    if perception.is_none() {
+        entity.remove::<Perception>();
+    } else if entity.get::<Perception>() != Some(perception) {
+        entity.insert(perception.clone());
+    }
+}
+
 /// Adds or removes a component that's only there or not.
 pub fn set_marker<T: Component>(entity: &mut EntityWorldMut, marker: T, on: bool) {
     if on != entity.contains::<T>() {
@@ -1580,6 +1595,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
     set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
+    set_perception(&mut entity, &data.perception);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);
@@ -1818,6 +1834,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         footsteps: entity.get::<Footsteps>().map(|f| f.0.clone()).unwrap_or_default(),
         animation_states: entity.get::<ModelStates>().map(|f| f.0.clone()).unwrap_or_default(),
         actor: entity.get::<ActorData>().cloned(),
+        perception: entity.get::<Perception>().cloned().unwrap_or_default(),
         hidden_in_editor: entity.contains::<HiddenInEditor>(),
         hidden_in_game: entity.contains::<HiddenInGame>(),
         look: entity.get::<Look>().cloned().unwrap_or_default(),
@@ -1952,6 +1969,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
     set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
+    set_perception(&mut entity, &data.perception);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
     set_light_groups(&mut entity, data.light_groups);

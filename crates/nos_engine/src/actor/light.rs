@@ -15,8 +15,10 @@ use bevy::prelude::*;
 
 use super::{group::LightGroup, StopSet};
 use crate::{
+    collision::SIGHT_LAYER,
     demo::DemoFlicker,
     render::{
+        linear_rgb, Lamp, NosEnvironment,
         LightMobility, clamp_bounce, clamp_bulb_size, clamp_fade_curve, clamp_fog_glow, clamp_shadow_offset, clamp_shadow_offset_on_slopes, clamp_shine, clamp_warmth, LightGroups, LightHidden,
         NosPointLight, NosSpotLight, MOST_TUBE_LENGTH, SHADOW_OFFSET, SHADOW_OFFSET_ON_SLOPES, SPOT_SHADOW_OFFSET, SPOT_SHADOW_OFFSET_ON_SLOPES,
     },
@@ -784,7 +786,81 @@ impl LightGroup<'_, '_> {
         }
         self.ctx.ecs.get::<NosPointLight>(of).map_or(LightMobility::Dynamic, |light| light.mode)
     }
+
+    /// How much light reaches `at` now, 0 in the dark: the level's lamps and spot
+    /// lights that are on (each with Cast Shadows stopped by what blocks Sight on
+    /// the way, characters left out), its Directional Light (stopped the same way
+    /// if it casts shadows) and its Ambient Light, added up as their brightness
+    /// (a white lamp of Intensity 1 right at it gives about 1; Baked lights count,
+    /// as do Light groups and a flicker as it is now). Light bounced off walls
+    /// isn't in it. Lit per vertex and per pixel alike. For a game's own measure
+    /// of being seen, as perception's Needs Light, or a stealth game's light gem.
+    /// Unreal has none (a light gem is game code there); Unity:
+    /// `LightProbes.GetInterpolatedProbe`.
+    pub fn brightness_at(self, at: Vec3) -> f32 {
+        brightness_at(self.ctx.ecs, at)
+    }
 }
+
+/// Metres before a lamp that don't stop its light: its own shade or fitting.
+const NEAR_THE_LAMP: f32 = 0.15;
+
+/// [`LightGroup::brightness_at`].
+pub(super) fn brightness_at(world: &mut World, at: Vec3) -> f32 {
+    if !at.is_finite() {
+        return 0.0;
+    }
+    let mut characters = world.query_filtered::<Entity, With<crate::character::Character>>();
+    let characters: Vec<Entity> = characters.iter(world).collect();
+    let mut lamps = world.query_filtered::<(Entity, AnyOf<(&NosPointLight, &NosSpotLight)>, Option<&InheritedVisibility>), Without<LightHidden>>();
+    let lamps: Vec<(Entity, Lamp)> = lamps
+        .iter(world)
+        .filter(|(.., shown)| shown.is_none_or(|shown| shown.get()))
+        .map(|(e, (point, spot), _)| {
+            let place = GlobalTransform::from(super::world_transform(world, e));
+            let lamp = match (point, spot) {
+                (Some(point), _) => Lamp::new(point, &place),
+                (None, Some(spot)) => Lamp::of_spot(spot, &place),
+                (None, None) => unreachable!("AnyOf has one"),
+            };
+            (e, lamp)
+        })
+        .collect();
+    let environment = match world.get_resource::<DayNow>().and_then(|day| day.0.as_ref()) {
+        Some(day) => day.environment.clone(),
+        None => world.get_resource::<NosEnvironment>().cloned().unwrap_or_default(),
+    };
+    let blocked = |from: Vec3, to: Vec3, also: Option<Entity>| {
+        let way = to - from;
+        let reach = way.length() - NEAR_THE_LAMP;
+        let mut left_out = characters.clone();
+        left_out.extend(also);
+        reach > 0.0 && super::cast(world, from, way, reach, &left_out, SIGHT_LAYER).is_some()
+    };
+    let mut light = linear_rgb(environment.ambient_color) * environment.ambient_intensity.max(0.0);
+    if environment.sun_intensity > 0.0 {
+        let to_sun = (-environment.sun_direction).try_normalize().unwrap_or(Vec3::Y);
+        if !(environment.sun_shadows && blocked(at, at + to_sun * SUN_FAR, None)) {
+            light += linear_rgb(environment.sun_color) * environment.sun_intensity;
+        }
+    }
+    for (entity, lamp) in lamps {
+        let own = super::looking::root_of(world, entity);
+        // A few places along a tube, as moving objects are lit by one.
+        let along: &[f32] = if lamp.axis == Vec3::ZERO { &[0.0] } else { &[-0.8, -0.4, 0.0, 0.4, 0.8] };
+        for part in along {
+            let from = lamp.position + lamp.axis * *part;
+            let reaching = lamp.reaching(at - from) / along.len() as f32;
+            if reaching != Vec3::ZERO && !(lamp.shadows && blocked(at, from, Some(own))) {
+                light += reaching;
+            }
+        }
+    }
+    light.max(Vec3::ZERO).dot(Vec3::new(0.3, 0.6, 0.1))
+}
+
+/// How far towards the sun something may stop its light.
+const SUN_FAR: f32 = 500.0;
 
 #[cfg(test)]
 mod tests {
