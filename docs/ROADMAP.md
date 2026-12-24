@@ -92,6 +92,22 @@ itself written in `test_level/` from them. The mechanic never goes in the engine
 48. [ ] A finished game 1 to 3: engine pause (done in item 34 part 1), level loading, saving values, the build (Export > Export Game, an Export button on the top bar; Unreal: Platforms > Package Project); the Apartment's main menu (start, continue, options, quit), pause menu, loading screen and what it saves written in the game from widgets
 49. [ ] Write the docs (rules 8 and 10): every line of [DOCS_TODO.md](DOCS_TODO.md) as a manual page with syntax, an example and the Unreal / Unity equivalent, its example in `tests/manual.rs`; the Blender guide, README (features and pictures) and `docs/CODING.md` brought up to date; DOCS_TODO.md emptied
 
+Long-term milestones (from [FUTURE_MILESTONES.md](FUTURE_MILESTONES.md), added at the user's request; each planned in parts in its roadmap file when it comes up, with the Apartment using it):
+
+50. [ ] Effects editor: a tab for particle systems with a live preview, several emitters per effect, values that change over a particle's life (size, colour, speed), effects that start other effects, later many particles drawn by the graphics card (Unreal: Niagara). Then the Apartment: one of its effects made in the tab
+51. [ ] Data tables and curves: spreadsheet-like tables (item lists, enemy stats, dialogue lines) imported from CSV and edited in the editor, and curve assets drawn by hand, both read by name from game code in Rust and C++ (Unreal: DataTable, Curve assets). Then the Apartment: a table and a curve used by its classes
+52. [ ] Physical materials: surface types (wood, metal, carpet) with friction and bounce, reported on hits and footsteps so sounds and effects can follow the surface ([Objects](roadmap/OBJECTS.md) 1) (Unreal: Physical Materials, Surface Types). Then the Apartment: footsteps that sound of the floor they're on
+53. [ ] Rooms and portals for interiors: only the rooms seen through doorways drawn, with mesh detail levels (LODs) (Unreal: precomputed visibility, HLOD and LODs). Then the Apartment: its rooms and doorways set up, with frame times before and after
+54. [ ] Reflections for per-pixel mode: reflection probes placed in rooms for shiny floors, puddles and glass (Unreal: Reflection Capture). Then the Apartment: a probe in the kitchen or bathroom
+55. [ ] Face shapes (morph targets): blend shapes from Blender for faces and lip-sync, driven from animation or code (Unreal: Morph Targets, `SetMorphTarget`); the Blender guide updated. Then the Apartment: a face shape used with item 44's voice line
+56. [ ] Cooking and packing: textures compressed for the graphics card, assets packed into a few files, big textures loaded as they're needed, for smaller and faster builds (Unreal: cooking, .pak files, texture streaming); after item 48's Export Game. Then the Apartment: exported packed, with size and load times before and after
+57. [ ] Translations: text tables for every on-screen line and subtitle, chosen by language, with font fallback (Unreal: Localization Dashboard, String Tables). Then the Apartment: its text and subtitles in a second language
+58. [ ] Debug drawing: lines, boxes, spheres and text drawn in the world from game code for a frame or a few seconds, in Rust and C++, shown while playing (Unreal: DrawDebugLine / Box / Sphere / String); the console itself is item 45's. Then the Apartment: the Stalker's perception and path drawn while a debug setting is on
+59. [ ] Screenshot comparison tests: pictures of set views kept as references, a test failing when a change makes them look different, catching lighting and rendering mistakes without checking by eye (Unreal: Screenshot Comparison tool). Then the Apartment: a few of its views kept as references
+60. [ ] Editor plugins: a project adds its own panels, menu entries and tools (Unreal: editor modules and plugins). Then the Apartment: a small tool panel of its own
+61. [ ] The engine as a program: `NosEditor.exe` with a project browser and a portable folder, nothing to install and no commands to run (Unreal: the launcher's project browser)
+62. [ ] Visual scripting, very big, only if wanted (ask the user first): logic built from connected boxes in the editor, next to C++ (Unreal: Blueprints)
+
 After that, roughly in this order, each when a game needs it: prefabs that update
 their placed copies ([Editor](roadmap/EDITOR.md) 8); Outliner columns and attaching
 by drag (3); the Place Actors panel ([World building](roadmap/WORLD.md) 8); level
