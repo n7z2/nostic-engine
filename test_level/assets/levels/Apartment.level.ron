@@ -931,6 +931,7 @@
                 },
             )),
             affects_navigation: false,
+            navigation_link: true,
             tags: ["Door"],
         ),
         (
@@ -966,6 +967,7 @@
                 },
             )),
             affects_navigation: false,
+            navigation_link: true,
             tags: ["Door"],
         ),
         (

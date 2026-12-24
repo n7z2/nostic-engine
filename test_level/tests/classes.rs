@@ -684,6 +684,11 @@ fn apartment_doors_and_things_have_tags() {
         level.objects.iter().filter(has).map(|o| o.name.clone()).collect()
     };
     assert_eq!(tagged("Door"), ["Bedroom Door", "Storage Door"]);
+    // Characters find their way through them, and are told as they come to them
+    // (the Stalker opens them on its way).
+    for door in level.objects.iter().filter(|o| o.actor.as_ref().is_some_and(|a| a.class == "Door")) {
+        assert!(!door.affects_navigation && door.navigation_link, "{}: not in the mesh, a Navigation Link", door.name);
+    }
     assert_eq!(tagged("Keypad"), ["Bedroom Keypad"]);
     assert_eq!(tagged("Pickup"), ["Tape", "Bedroom Key"]);
     assert_eq!(tagged("Item"), ["Tape", "Bedroom Key"]);
@@ -1502,6 +1507,107 @@ fn stalker_searches_where_it_lost_the_player_then_goes_back() {
     run(&mut app, 6.0);
     let home = position(&mut app, "Stalker").with_y(0.0);
     assert!(home.distance(Vec3::new(0.0, 0.0, 6.0)) < 0.6, "back where it began: {home}");
+}
+
+/// A wall across z -2 with a Door in a doorway 1.4 m wide in its middle (with
+/// `fields`), left out of the navigation mesh and set as a Navigation Link, as the
+/// Apartment's (wide enough for the mesh kept 0.4 m from walls).
+fn wall_with_door(fields: &[(&str, &str)]) -> Vec<LevelObjectData> {
+    let mut all = vec![("hinge", "0.7")];
+    all.extend_from_slice(fields);
+    let mut door = door(&all);
+    door.kind = solid(Shape::Cuboid { size: [1.4, 2.2, 0.1] }, Transform::IDENTITY).kind;
+    door.affects_navigation = false;
+    door.navigation_link = true;
+    let side = |x: f32| solid(Shape::Cuboid { size: [9.3, 3.0, 0.2] }, Transform::from_xyz(x, 1.5, -2.0));
+    vec![side(-5.35), side(5.35), door]
+}
+
+/// Chasing the player through a shut door (Stalker.cpp's on_move_reached_link):
+/// it stops at it, sends it "open", waits, goes through once it's open (away from
+/// it) and catches them.
+#[test]
+fn stalker_opens_a_shut_door_on_its_way() {
+    let mut objects = vec![floor(), navigation_bounds(), player(Vec3::new(0.0, 0.0, 2.0)), stalker_at(-6.0, &[("moves_only_unseen", "false")])];
+    objects.extend(wall_with_door(&[]));
+    let mut app = app(&objects);
+    let shut = position(&mut app, "Door");
+    let (mut waited, mut opened, mut through, mut caught) = (false, false, false, false);
+    for _ in 0..100 {
+        run(&mut app, 0.1);
+        let door = position(&mut app, "Door");
+        let stalker = position(&mut app, "Stalker");
+        // At the door, still shut or swinging: it stands this side.
+        waited |= !opened && stalker.z > -3.2 && stalker.z < -2.3;
+        if !opened && door.distance(shut) > 0.3 {
+            opened = true;
+            assert!(door.z > shut.z, "swung away from it, toward the player: {door}");
+        }
+        assert!(opened || stalker.z < -2.2, "not through before it's open: {stalker}");
+        through |= stalker.z > -1.5;
+        caught |= object_named_has(&mut app, "CaughtFade");
+        if caught {
+            break;
+        }
+    }
+    assert!(waited && opened && through && caught, "waited {waited}, opened {opened}, through {through}, caught {caught}");
+}
+
+/// A locked door on its way it doesn't open: it searches its own side of it.
+#[test]
+fn stalker_doesnt_open_a_locked_door_and_searches_instead() {
+    let fields = [("moves_only_unseen", "false"), ("search_radius", "2.0")];
+    let mut objects = vec![floor(), navigation_bounds(), player(Vec3::new(0.0, 0.0, 2.0)), stalker_at(-6.0, &fields)];
+    objects.extend(wall_with_door(&[("locked", "true")]));
+    let mut app = app(&objects);
+    let shut = position(&mut app, "Door");
+    let mut came = false;
+    for _ in 0..80 {
+        run(&mut app, 0.1);
+        let stalker = position(&mut app, "Stalker");
+        came |= stalker.z > -3.5;
+        assert!(stalker.z < -2.2, "this side: {stalker}");
+    }
+    assert!(came, "it came to the door");
+    assert!(position(&mut app, "Door").distance(shut) < 0.01, "still shut");
+    assert!(!object_named_has(&mut app, "CaughtFade"));
+    assert_eq!(tags_of(&mut app, "Stalker"), ["Awake"], "searching, not chasing");
+}
+
+/// The Apartment as saved, its Stalker awake and seeing the player through walls:
+/// from the storage room it opens the shut storage door on its way to them.
+#[test]
+fn apartment_stalker_opens_the_storage_door_on_its_way() {
+    use nos_engine::actor::{Perception, SightSense};
+    let mut level = Level::load(&level_path("Apartment")).unwrap();
+    for object in &mut level.objects {
+        if object.name == "Player" {
+            object.transform = (&Transform::from_xyz(-4.5, 0.0, -0.4)).into();
+        }
+        if object.name == "Stalker" {
+            let actor = object.actor.as_mut().unwrap();
+            actor.set("asleep", "false").unwrap();
+            actor.set("moves_only_unseen", "false").unwrap();
+            let sight = SightSense { distance: 20.0, lose_distance: 20.0, angle: 180.0, line_of_sight: false, needs_light: 0.0, ..Default::default() };
+            object.perception = Perception { sight: Some(sight), ..object.perception.clone() };
+        }
+    }
+    let mut app = app(&[]);
+    app.init_asset::<bevy::gltf::Gltf>();
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    let shut = position(&mut app, "Storage Door");
+    let (mut opened, mut out, mut caught) = (false, false, false);
+    for _ in 0..200 {
+        run(&mut app, 0.1);
+        opened |= position(&mut app, "Storage Door").distance(shut) > 0.3;
+        out |= position(&mut app, "Stalker").x < 0.5;
+        caught |= object_named_has(&mut app, "CaughtFade");
+        if caught {
+            break;
+        }
+    }
+    assert!(opened && out && caught, "opened {opened}, came out {out}, caught {caught}: {}", position(&mut app, "Stalker"));
 }
 
 /// Caught: the player's view turned to it and held, the screen faded out, both put

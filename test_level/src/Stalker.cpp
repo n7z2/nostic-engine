@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include "Door.h"
+
 namespace {
 /// Heights above its feet that count when the player looks: feet, middle, head.
 constexpr float body_heights[] = {0.2f, 0.9f, 1.6f};
@@ -49,6 +51,8 @@ void Stalker::on_perception_changed(const nos::Stimulus& stimulus) {
     if (mode == Mode::Catching) return;
     if (stimulus.sense == nos::Sense::Hearing) {
         if (!stimulus.sensed) return;
+        // The door it opens itself: not something to go and see.
+        if (door_opening && stimulus.what == door_opening) return;
         if (asleep) {
             if (!woken_by_noise) return;
             asleep = false;
@@ -114,6 +118,10 @@ void Stalker::on_tick(float dt) {
         if (moving) nav.stop(); // on_move_done(Stopped): the move starts again once unseen
         return;
     }
+    if (door_opening) {
+        wait_for_door(dt);
+        return;
+    }
     if (mode == Mode::Searching) {
         searching_left -= dt;
         if (searching_left <= 0.0f) {
@@ -126,6 +134,7 @@ void Stalker::on_tick(float dt) {
 
 void Stalker::move_on() {
     if (moving) return;
+    door_opening = nos::Entity(); // a new move: no door waited for
     nos::MoveResult result = nos::MoveResult::Failed;
     switch (mode) {
     case Mode::Standing:
@@ -155,11 +164,47 @@ void Stalker::move_on() {
 
 void Stalker::on_move_done(nos::MoveEnd how) {
     moving = false;
+    door_opening = nos::Entity();
     // Stopped: seen, or replaced by a new move: the next on_tick decides again.
     if (how == nos::MoveEnd::Stopped) return;
     if (mode == Mode::GoingTo) search(goal);
     else if (mode == Mode::GoingBack) mode = Mode::Standing;
     // Chasing or searching: the next on_tick starts the next move.
+}
+
+void Stalker::on_move_reached_link(nos::Entity link) {
+    const Door* door = components.get<Door>(link);
+    // Not a door, or one open already: it goes on.
+    if (!door || door->is_fully_open()) return;
+    if (door->locked) {
+        nav.stop();
+        give_up_this_way();
+        return;
+    }
+    // It stops at the door, opens it away from itself and waits.
+    nav.pause();
+    events.send(link, "open");
+    door_opening = link;
+    door_waited = 0.0f;
+}
+
+void Stalker::wait_for_door(float dt) {
+    door_waited += dt;
+    const Door* door = components.get<Door>(door_opening);
+    if (!door || door->is_fully_open()) {
+        door_opening = nos::Entity();
+        nav.resume();
+    } else if (door_waited >= door_wait) {
+        door_opening = nos::Entity();
+        nav.stop();
+        give_up_this_way();
+    }
+}
+
+void Stalker::give_up_this_way() {
+    // Searching, it picks another place round there next (this side, maybe).
+    if (mode == Mode::Chasing || mode == Mode::GoingTo) search(transform.location());
+    else if (mode == Mode::GoingBack) mode = Mode::Standing;
 }
 
 void Stalker::catch_player(nos::Entity player) {

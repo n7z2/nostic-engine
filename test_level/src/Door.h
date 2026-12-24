@@ -6,8 +6,9 @@
 class Inventory;
 
 /// Swings open and shut on the event "use" (sent by Hands when the player
-/// presses E on it), away from whoever sent it; also on "open", "close", "lock"
-/// and "unlock". Tagged "Open" while open, and "Locked" once someone found it locked,
+/// presses E on it), away from whoever sent it; also on "open" (away from
+/// whoever sent it too, locked or not: a character opening it on its way), "close",
+/// "lock" and "unlock". Tagged "Open" while open, and "Locked" once someone found it locked,
 /// until it's unlocked. With its `key` in the player's Inventory, "use" unlocks and
 /// opens it, and it stays unlocked. Waits while someone or something
 /// that can be pushed is in its way, instead of swinging through them: a
@@ -57,7 +58,7 @@ public:
 
     /// What its on_event answers, offered where a zone or a keypad tells it something.
     static void answers(nos::EventList& e) {
-        e.add("open", "Swings open, locked or not");
+        e.add("open", "Swings open away from whoever sent it, locked or not");
         e.add("close", "Swings shut");
         e.add("lock", "Doesn't open for the player any more (but for its key)");
         e.add("unlock", "Opens for the player again");
@@ -70,6 +71,8 @@ public:
 
     /// The player has its key with them, by `inventory` (none: no).
     bool opens_with(const Inventory* inventory) const;
+    /// It's open as far as it opens: a character waiting for it can go through.
+    bool is_fully_open() const;
 
 private:
     // Not in `fields`: only used while playing; the editor doesn't show them.
@@ -86,6 +89,8 @@ private:
     nos::Transform at_angle(float degrees) const;
 
     void use(nos::Entity by);
+    /// Opens away from `by` (as it stands now), unless it's open already.
+    void open_away_from(nos::Entity by);
     /// A noise where it is, for those that listen.
     void make_noise();
 };

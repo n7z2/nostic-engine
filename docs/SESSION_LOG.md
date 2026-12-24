@@ -5,6 +5,72 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 188, doors on the way (item 43 part 3, item 43 done)
+
+**Done**
+- Engine, `nav/links.rs` (Unreal: a Nav Link Proxy's smart link, `OnSmartLinkReached`, `ResumePathFollowing`;
+  a door's nav area): Properties > Collision > **Navigation Link** on objects (`LevelObjectData::navigation_link`,
+  the `NavigationLink` marker, not written when off). A move whose way ahead comes to one (the boxes its meshes
+  fill as they are now, touched by a body of the mover's radius halfway up, 0.3 m and a frame's step before)
+  tells the class `on_move_reached_link(link)` once per link each move; the move goes on unless the class pauses
+  it: `nav.pause()` / `nav.resume()` (Unreal `PauseMove` / `ResumeMove`; a paused move stands, isn't blocked, ends
+  Stopped if the object it follows goes), `nav.move_status()` (`Idle`, `Waiting`, `Paused`, `Moving`),
+  `nav.set_navigation_link` / `is_navigation_link`, `nav.links_on_path(from, to)`
+- C API 75 (pinned): `nav_pause`, `nav_resume`, `nav_move_status` with `NOS_MOVE_IDLE`..`_MOVING`,
+  `nav_set_navigation_link`, `nav_is_navigation_link`, `nav_links_on_path`, `NosClass::on_move_reached_link`;
+  `actor.hpp`: `nos::MoveStatus`, the `nav.` methods, `virtual on_move_reached_link` on `nos::Character`
+- The Apartment (C++): `Stalker::on_move_reached_link` sends a shut `Door` "open", pauses, resumes once
+  `Door::is_fully_open()`, after `door_wait` (new field, 3 s) gives up and searches this side, as at a locked
+  door (going back: it stands); the noise of the door it opens isn't something to go to. `Door`'s "open" now
+  swings away from whoever sent it, as "use" does. Both doors ticked as Navigation Links in the level;
+  `Apartment.navmesh` written again by the hidden editor on a copy with the level file the same (`cmp`); only its
+  8 fingerprint bytes changed (4620 bytes)
+- Tests: told and paused short of a link, standing without being blocked, resumed and arrived, told once; a
+  class that doesn't pause goes on; stop and a removed goal end a pause; a link turned out of the way or unset
+  isn't told; saved and read back; with bounds, a door left out of the mesh is on the way (`links_on_path`) and
+  waited at until opened; the box maths (`nav::links`); through the C table (`cpp.rs`); the Collision section's
+  row and paste (`editor`); the Stalker opening a shut door (it waits this side, the door swings away from it,
+  it goes through and catches), not opening a locked one and searching; the Apartment's Stalker opening the
+  storage door on its way out; the Apartment's doors are Navigation Links (`classes.rs`)
+- DOCS_TODO: seven lines; ENEMIES.md and ROADMAP ticked; EDITOR.md Later: links drawn by Show > Navigation and
+  the tick on components
+
+**Tests**: `cargo.exe build` without warnings and the Apartment's C++ fine; workspace tests 1558 passed, 0 failed,
+1 ignored (nos_engine lib 753, editor lib 512, apartment classes 155, editor_speed 2, cpp_parity 3); the run
+(18:50 to 19:13) spanned a standby (Kernel-Power 506 at 19:02:41, 507 at 19:05:09), all passed there too;
+`editor_speed` run again alone awake after it: 2 passed (33.7 s)
+
+**Checked by eye** (`target/s128/i43p3`, copies of the project pointed at their own level)
+- `1_storage_door_collision.png`: the Storage Door selected, Properties searched for "navigation": Collision with
+  Affects Navigation unticked and Navigation Link ticked, each with its reset arrow
+- The game, hidden, on a copy whose Stalker is awake, sees through walls and doesn't freeze when seen
+  (`nos_game --start-at -1.0,0,-3.0,-90 --screenshot --frames N`: in the hall facing the shut storage door):
+  `2_door_shut_stalker_behind.png` (110) shut; `3_door_swinging_away_from_it.png` (125) swinging open toward the
+  hall, away from the Stalker inside; `4_open_stalker_in_doorway.png` (150) open, the Stalker in the doorway;
+  `5_stalker_coming_through.png` (240) coming through at the player
+
+**Unverified**
+- By hand: the player shutting the storage door in the Stalker's face during a chase in the real flat (tested
+  with the door shut at the start; the same code path); the locked Bedroom Door met in play (tested on a small
+  level only)
+- Found, not caused here: a hidden editor run with the committed `project.ron` (Per-vertex lighting) never built
+  the navigation mesh in 900 or 2400 frames, the committed level too; with Per-pixel lighting (the user's
+  uncommitted `project.ron`, copied into the copy only) it was built and written at once. Not looked into
+- Show > Navigation doesn't draw links (EDITOR.md Later)
+
+**Decided myself**
+- The move goes on unless the class pauses it (Unreal's `PauseMove`, and a smart link only waits when made
+  relevant), so movers that don't care about links aren't stuck at doors; no timeout in the engine: the Stalker
+  has its own `door_wait`
+- The event goes to the mover, not to the link (Unreal tells the Nav Link Proxy); the door's class still does
+  the opening, by the event the mover sends
+- `nav.find_path` left as it was; what a way goes through is its own `nav.links_on_path`
+- Links on objects only for now, not on components or collision volumes; no nav areas with costs
+- `Door`'s "open" swings away from the sender (it swung toward its own side before, which could swing into the
+  Stalker and wait for it forever)
+
+**Next**: item 44, cutscenes and voice lines
+
 ## 2026-12-24: Session 187, the Stalker hunts (item 43 part 2)
 
 **Done**

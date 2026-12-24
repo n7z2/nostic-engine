@@ -15,7 +15,7 @@ Goal: something that hunts you believably.
 - [ ] Eyes and head that look at things
 ## 2. Finding the way
 - [x] Navigation mesh made from the level, shown in the editor (item 41)
-- [ ] Walk around obstacles (done, item 41; doors left out of the mesh, part 4b), open doors (roadmap item 43, the chase)
+- [x] Walk around obstacles (done, item 41; doors left out of the mesh, part 4b), open doors (roadmap item 43 part 3: Navigation Links, the Stalker opening them)
 Rule 13: the engine gives characters ways to move, see and hear; how a monster
 behaves is the game's own class (the Apartment's `Stalker`).
 
@@ -172,7 +172,9 @@ parts, each built, tested and checked by eye:
       things than pawns seen (Unreal's stimuli sources) and a filter by team or tag, sight's own
       Max Age and Auto Success Range (what's lost is kept until Stop or `forget_all`), more senses
       (damage, touch), a Dominant Sense, `light.brightness_at` by Light groups, and its cost with
-      many perceivers needing light (every light each frame each: spread over frames or cached))
+      many perceivers needing light (every light each frame each: spread over frames or cached);
+      Navigation Links' cost: every moving character goes through every link's parts each frame
+      with no early-out by distance (fine for a few doors), found in review of part 3)
 - [x] **Part 2: the Stalker searches, chases and catches, in the Apartment's C++** from
       perception: its Perception set in Properties (sight in its view cone, the dark hiding the
       player, hearing); asleep until woken; searching where it last heard or saw something
@@ -185,12 +187,17 @@ parts, each built, tested and checked by eye:
       `PlayerCharacter`'s "hold" / "release" events and a black widget faded over the screen; back
       to where play began, as the save slot keeps no places yet; Perception in the level and the
       Stalker prefab)
-- [ ] **Part 3: doors on the way** (Unreal: a Nav Link Proxy's smart link and
+- [x] **Part 3: doors on the way** (Unreal: a Nav Link Proxy's smart link and
       `OnSmartLinkReached`, a nav area on the door's modifier, the path following paused while
       the AI opens it). The engine: a path says what it goes through, as a general way: objects
-      and components set in Properties > Collision as on the way (their Affects Navigation
-      off and a **Navigation Link** tick, or a nav area by name), `nav.find_path` giving what
-      each part of the way crosses, and a mover told `on_move_reached(object)` as it comes to
-      one, waiting there until `nav.resume_move()` (or timing out); C API. The Apartment: the
+      set in Properties > Collision as on the way (their Affects Navigation
+      off and a **Navigation Link** tick), `nav.links_on_path` giving what the way goes
+      through, and a mover told `on_move_reached_link(link)` as it comes to
+      one, pausing there with `nav.pause()` until `nav.resume()`; C API. The Apartment: the
       Stalker sends a closed door on its way its "open" event (`Door`'s, as E does) and goes on
-      once it's open; a locked door stops it (it searches instead). Tests, pictures
+      once it's open; a locked door stops it (it searches instead). Tests, pictures (done
+      2026-12-24, Session 188: the move goes on unless the class pauses it (Unreal's
+      `PauseMove` / `ResumeMove`), `nav.move_status()`; the Stalker gives up after `door_wait`,
+      no timeout in the engine; "open" swings a Door away from whoever sent it. Left for later:
+      links on components and collision volumes as link areas, nav areas with a cost (a way
+      round a door preferred), Show > Navigation drawing links (EDITOR.md Later))

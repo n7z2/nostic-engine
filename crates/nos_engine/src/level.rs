@@ -31,7 +31,7 @@ use crate::{
     asset_root,
     bake::{clear_static, BakeCountdown, LightingBuild, StaticGeometry},
     look::{Look, MadeOf},
-    nav::AffectsNoNavigation,
+    nav::{AffectsNoNavigation, NavigationLink},
     particles::Particles,
     render::{picture::PictureSettings, post_process_volume::PostProcessVolume, sky::{Clouds, Sky}, wind::Wind, world_light::{NosAmbientLight, NosDirectionalLight, NosHeightFog}},
     demo::{checker_image, DemoFlicker, DemoOrbit},
@@ -1008,6 +1008,12 @@ pub struct LevelObjectData {
     /// component's Can Ever Affect Navigation.
     #[serde(default = "default_true", skip_serializing_if = "Clone::clone")]
     pub affects_navigation: bool,
+    /// Moves of characters that come to it tell their class
+    /// (`on_move_reached_link`), as for a door to open on the way
+    /// ([`crate::nav::NavigationLink`] when on). Not written when off. Unreal: a Nav
+    /// Link Proxy's smart link, or a nav area on a door.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub navigation_link: bool,
     /// Can't be selected in the viewport, moved or deleted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
@@ -1111,6 +1117,7 @@ impl LevelObjectData {
             collision: ObjectCollision::default(),
             no_collision: false,
             affects_navigation: true,
+            navigation_link: false,
             locked: false,
             casts_shadow: None,
             light_groups: default(),
@@ -1595,6 +1602,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
     set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
+    set_marker(&mut entity, NavigationLink, data.navigation_link);
     set_perception(&mut entity, &data.perception);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());
@@ -1841,6 +1849,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         collision: entity.get::<ObjectCollision>().cloned().unwrap_or_default(),
         no_collision: false,
         affects_navigation: !entity.contains::<AffectsNoNavigation>(),
+        navigation_link: entity.contains::<NavigationLink>(),
         locked: entity.contains::<Locked>(),
         casts_shadow,
         light_groups: entity.get::<LightGroups>().copied().unwrap_or_default(),
@@ -1969,6 +1978,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
     set_marker(&mut entity, AffectsNoNavigation, !data.affects_navigation);
+    set_marker(&mut entity, NavigationLink, data.navigation_link);
     set_perception(&mut entity, &data.perception);
     set_marker(&mut entity, Locked, data.locked);
     set_marker(&mut entity, CastsNoShadow, !data.casts_shadow());

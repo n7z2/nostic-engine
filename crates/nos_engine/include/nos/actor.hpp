@@ -757,6 +757,18 @@ enum class MoveEnd : uint32_t {
     Stopped = NOS_MOVE_STOPPED,
 };
 
+/// Whether a move is under way, from nav.move_status. Unreal: EPathFollowingStatus.
+enum class MoveStatus : uint32_t {
+    /// No move under way.
+    Idle = NOS_MOVE_IDLE,
+    /// On its way, waiting for the level's navigation mesh to be built.
+    Waiting = NOS_MOVE_WAITING,
+    /// Paused by nav.pause until nav.resume.
+    Paused = NOS_MOVE_PAUSED,
+    /// On its way.
+    Moving = NOS_MOVE_MOVING,
+};
+
 /// Who gets the player's mouse and keys: input.set_mode. Unreal: the input
 /// modes given to SetInputMode.
 enum class InputMode : uint32_t {
@@ -2615,6 +2627,43 @@ public:
     /// Whether its own setting has the mesh built round `of` (what it's on may
     /// still leave it out); false if it's gone. Unreal: CanEverAffectNavigation.
     bool affects_navigation(Entity of) { return api().nav_affects_navigation(ctx(), of.bits()); }
+    /// Pauses this character's move under way: it stands where it is (not counted
+    /// as blocked) until resume(), or until stop() or a new move ends it. For a door
+    /// to open on its way (on_move_reached_link), or anything else to wait for.
+    /// False if there's no move under way. Unreal: AAIController::PauseMove.
+    bool pause() { return api().nav_pause(ctx()); }
+    /// Goes on with the move pause() paused, along the way it had; false if there's
+    /// no move under way. Unreal: AAIController::ResumeMove.
+    bool resume() { return api().nav_resume(ctx()); }
+    /// Whether this character's move is under way: Idle (none), Waiting (for the
+    /// level's mesh to be built), Paused or Moving. Unreal: AAIController::GetMoveStatus.
+    MoveStatus move_status() { return static_cast<MoveStatus>(api().nav_move_status(ctx())); }
+    /// Sets whether `of` is a Navigation Link, as its setting in Properties >
+    /// Collision does: moves that come to it tell their class
+    /// (on_move_reached_link), as for a door to open. Where it is: the boxes its
+    /// meshes fill, as they are at the time. False if `of` is gone. Unreal: a Nav
+    /// Link Proxy's smart link, or a nav area on a door.
+    bool set_navigation_link(Entity of, bool on) { return api().nav_set_navigation_link(ctx(), of.bits(), on); }
+    /// Whether `of` is a Navigation Link; false if it's gone. Unreal:
+    /// ANavLinkProxy::IsSmartLinkEnabled.
+    bool is_navigation_link(Entity of) { return api().nav_is_navigation_link(ctx(), of.bits()); }
+    /// The Navigation Links the way from `from` to `to` goes through for the
+    /// project's walker, in the order it comes to them: along find_path's way, or
+    /// straight on a level without Navigation Bounds; empty if there's no way, or
+    /// the mesh is still being built. Unreal: a path's custom links
+    /// (FNavPathPoint::CustomNavLinkId).
+    std::vector<Entity> links_on_path(Vec3 from, Vec3 to) {
+        std::vector<NosEntity> found(8);
+        uint32_t count = 0;
+        // With more links than room, none are given: ask again with room for all.
+        while ((count = api().nav_links_on_path(ctx(), detail::c(from), detail::c(to), found.data(),
+                                                static_cast<uint32_t>(found.size()))) > found.size()) {
+            found.resize(count);
+        }
+        std::vector<Entity> links;
+        for (uint32_t i = 0; i < count; ++i) links.push_back(Entity(found[i]));
+        return links;
+    }
 };
 
 /// `movement` (on nos::Character): how it moves. Unreal: UCharacterMovementComponent.
@@ -3275,6 +3324,13 @@ public:
     /// A move from nav.move_to ended: arrived, blocked or stopped. Unreal:
     /// AAIController::OnMoveCompleted.
     virtual void on_move_done(MoveEnd /*how*/) {}
+    /// A move from nav.move_to came to an object set as a Navigation Link
+    /// (Properties > Collision, or nav.set_navigation_link): `link`, as a door
+    /// across the way. Told once per link each move, a little before it would touch
+    /// it. The move goes on unless this pauses it (nav.pause(), then nav.resume()
+    /// once the door is open, or nav.stop()). Unreal: ANavLinkProxy::OnSmartLinkReached
+    /// (told to the link there), INavLinkCustomInterface::OnLinkMoveStarted.
+    virtual void on_move_reached_link(Entity /*link*/) {}
 
 protected:
     MovementGroup movement{link_};
@@ -3735,6 +3791,11 @@ struct Class : Values<T> {
             event(o, c, [how](Actor& a) { static_cast<Character&>(a).on_move_done(static_cast<MoveEnd>(how)); });
         }
     }
+    static void on_move_reached_link(void* o, NosContext* c, NosEntity link) {
+        if constexpr (std::is_base_of_v<Character, T>) {
+            event(o, c, [link](Actor& a) { static_cast<Character&>(a).on_move_reached_link(Entity(link)); });
+        }
+    }
     static void on_timer(void* o, NosContext* c, uint64_t timer) {
         event(o, c, [timer](Actor& a) { a.timers.call(timer); });
     }
@@ -3806,7 +3867,7 @@ struct Class : Values<T> {
                 on_begin, on_tick, on_event, on_end, on_move_done, on_timer,
                 on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
                 on_clicked, on_changed, on_routine_step, on_hit,
-                on_fell_out_of_level, on_noise_heard, on_perception_changed,
+                on_fell_out_of_level, on_noise_heard, on_perception_changed, on_move_reached_link,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },
@@ -3849,6 +3910,7 @@ struct Data : Values<T> {
             nothing,
             [](void*, NosContext*, const NosNoise*) {},
             [](void*, NosContext*, const NosStimulus*) {},
+            with_entity,
             nullptr,
             0,
         };

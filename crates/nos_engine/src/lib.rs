@@ -235,7 +235,7 @@ pub mod prelude {
     };
     pub use crate::actor::cpp::{CppActor, CppAppExt};
     pub use crate::character::{Character, Pawn};
-    pub use crate::nav::{MoveEnd, MoveResult};
+    pub use crate::nav::{MoveEnd, MoveResult, MoveStatus};
     pub use crate::anim::{
         sequence::{ActiveSequence, Interp, Sequence, TransformKey, TransformTrack},
         AnimatedModel, AnimationLibrary, PlayAnimation, SkeletonBakeJob,

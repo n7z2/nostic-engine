@@ -18,6 +18,10 @@
 /// - Close enough to catch the player: holds their view on it (the event "hold"
 ///   to the player's class), fades the screen out, puts them back where they
 ///   began this play and itself back in its place, and fades in again.
+/// - Coming to a shut door on its way (a Door set as a Navigation Link in
+///   Properties > Collision), it stops, sends it "open" and goes on once it's open
+///   (or, after `door_wait` seconds, searches this side); a locked one it doesn't
+///   open: it searches this side of it instead.
 /// - With `moves_only_unseen`, it stands still while the player sees it (in their
 ///   view, or on the screen they look at), as it always did; it still catches.
 ///
@@ -27,7 +31,8 @@
 /// (the Music).
 ///
 /// Written from general engine functions (perception, on_perception_changed,
-/// nav.move_to / move_to_object / random_point, rendering.was_drawn,
+/// nav.move_to / move_to_object / random_point, on_move_reached_link, nav.pause /
+/// resume, rendering.was_drawn,
 /// camera.view_point, widgets, events.send, transform.teleport): the engine knows
 /// nothing of hunting.
 class Stalker : public nos::Character {
@@ -52,6 +57,9 @@ public:
     float caught_hold = 1.0f;
     /// Seconds the screen takes to fade out, and in again.
     float caught_fade = 0.75f;
+    /// Seconds it waits for a door it opens on its way (someone in its way holds
+    /// it), before it searches this side.
+    float door_wait = 3.0f;
     /// A screen showing a security camera: seen on it only while the player looks at it.
     nos::Entity watched_on;
     /// That security camera: it has to have a clear line to the Stalker too.
@@ -68,6 +76,7 @@ public:
         f.add("search_radius", &Stalker::search_radius).units(nos::Unit::Metres).clamp_min(0);
         f.add("caught_hold", &Stalker::caught_hold).units(nos::Unit::Seconds).clamp_min(0);
         f.add("caught_fade", &Stalker::caught_fade).units(nos::Unit::Seconds).clamp_min(0);
+        f.add("door_wait", &Stalker::door_wait).units(nos::Unit::Seconds).clamp_min(0);
         f.add("watched_on", &Stalker::watched_on);
         f.add("watched_by", &Stalker::watched_by);
     }
@@ -82,6 +91,7 @@ public:
     void on_event(const std::string& name, nos::Entity from) override;
     void on_tick(float dt) override;
     void on_move_done(nos::MoveEnd how) override;
+    void on_move_reached_link(nos::Entity link) override;
     void on_perception_changed(const nos::Stimulus& stimulus) override;
     void on_end() override;
 
@@ -101,6 +111,11 @@ private:
     void search(nos::Vec3 place);
     /// Starts the move its mode asks for, if none is under way.
     void move_on();
+    /// Goes on once the door it waits for is open, or gives up after door_wait.
+    void wait_for_door(float dt);
+    /// Can't go on this way (a locked door): searches here, or stands if it was
+    /// going back.
+    void give_up_this_way();
     /// Caught: holds the player's view and starts the fade.
     void catch_player(nos::Entity player);
     /// The fade out, both put back, and the fade in, `dt` on.
@@ -125,6 +140,9 @@ private:
     nos::Vec3 goal;
     /// Seconds of searching left.
     float searching_left = 0.0f;
+    /// The door it opened and waits for on its way (none: none), and for how long.
+    nos::Entity door_opening;
+    float door_waited = 0.0f;
     /// Where the player and it began.
     std::optional<nos::Vec3> player_start;
     std::optional<nos::Transform> home;

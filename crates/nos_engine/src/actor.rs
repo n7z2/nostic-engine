@@ -272,6 +272,14 @@ pub trait Actor:
     /// A move from `ctx.nav().move_to` ended: arrived, blocked or stopped. For
     /// classes built on [`Character`](crate::character::Character). Unreal: `AAIController::OnMoveCompleted`.
     fn on_move_done(&mut self, ctx: &mut ActorContext, how: MoveEnd) {}
+    /// A move from `ctx.nav().move_to` came to an object set as a Navigation Link
+    /// (Properties > Collision, or `ctx.nav().set_navigation_link`): `link`, a door
+    /// across the way. Told once per link each move, a little before it would touch
+    /// it. The move goes on unless this pauses it (`ctx.nav().pause()`, then
+    /// `resume()` once the door is open, or `stop()`). For classes built on
+    /// [`Character`](crate::character::Character). Unreal: `ANavLinkProxy::OnSmartLinkReached`
+    /// (told to the link there), `INavLinkCustomInterface::OnLinkMoveStarted`.
+    fn on_move_reached_link(&mut self, ctx: &mut ActorContext, link: Entity) {}
     /// Something came into the collision volume on this actor's object
     /// ([`CollisionVolume`](crate::volume::CollisionVolume)): `other` is that
     /// object. Unreal: `AActor::NotifyActorBeginOverlap`.
@@ -824,6 +832,8 @@ pub(crate) enum Call<'a> {
     Tick(f32),
     End,
     MoveDone(MoveEnd),
+    /// Its move came to a Navigation Link: that object.
+    MoveReachedLink(Entity),
     /// Something came into its collision volume.
     OverlapBegin(Entity),
     /// Something left its collision volume.
@@ -904,6 +914,7 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::Tick(dt) => actor.on_tick(ctx, dt),
         Call::End => actor.on_end(ctx),
         Call::MoveDone(how) => actor.on_move_done(ctx, how),
+        Call::MoveReachedLink(link) => actor.on_move_reached_link(ctx, link),
         Call::OverlapBegin(other) => actor.on_overlap_begin(ctx, other),
         Call::OverlapEnd(other) => actor.on_overlap_end(ctx, other),
         Call::ComponentOverlapBegin(component, other) => actor.on_component_overlap_begin(ctx, component, other),

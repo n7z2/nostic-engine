@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 74;
+pub const NOS_API_VERSION: u32 = 75;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -775,6 +775,8 @@ pub struct NosClass {
     pub on_noise_heard: extern "C" fn(*mut c_void, *mut NosContext, *const NosNoise),
     /// Something it perceives was sensed or lost.
     pub on_perception_changed: extern "C" fn(*mut c_void, *mut NosContext, *const NosStimulus),
+    /// Its move came to a Navigation Link: that object.
+    pub on_move_reached_link: extern "C" fn(*mut c_void, *mut NosContext, u64),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -1151,6 +1153,18 @@ pub struct NosApi {
     /// Of, on; false if it's gone.
     pub nav_set_affects_navigation: extern "C" fn(Ctx, u64, bool) -> bool,
     pub nav_affects_navigation: extern "C" fn(Ctx, u64) -> bool,
+    /// False if there's no move under way.
+    pub nav_pause: extern "C" fn(Ctx) -> bool,
+    /// False if there's no move under way.
+    pub nav_resume: extern "C" fn(Ctx) -> bool,
+    /// [`MoveStatus`](crate::nav::MoveStatus) as a number.
+    pub nav_move_status: extern "C" fn(Ctx) -> u32,
+    /// Of, on; false if it's gone.
+    pub nav_set_navigation_link: extern "C" fn(Ctx, u64, bool) -> bool,
+    pub nav_is_navigation_link: extern "C" fn(Ctx, u64) -> bool,
+    /// From, to, out, max: the links put in `out` if they fit in `max` (else none
+    /// are); gives how many there are.
+    pub nav_links_on_path: extern "C" fn(Ctx, NosVec3, NosVec3, *mut u64, u32) -> u32,
     /// Of any character; 0 if it isn't one.
     pub movement_max_walk_speed_of: extern "C" fn(Ctx, u64) -> f32,
     /// False if it isn't a character.
@@ -2329,6 +2343,31 @@ extern "C" fn api_nav_set_affects_navigation(ctx: Ctx, of: u64, on: bool) -> boo
 extern "C" fn api_nav_affects_navigation(ctx: Ctx, of: u64) -> bool {
     with(ctx, |ctx| entity(of).is_some_and(|of| ctx.nav().affects_navigation(of)))
 }
+extern "C" fn api_nav_pause(ctx: Ctx) -> bool {
+    with(ctx, |ctx| ctx.nav().pause())
+}
+extern "C" fn api_nav_resume(ctx: Ctx) -> bool {
+    with(ctx, |ctx| ctx.nav().resume())
+}
+extern "C" fn api_nav_move_status(ctx: Ctx) -> u32 {
+    with(ctx, |ctx| ctx.nav().move_status() as u32)
+}
+extern "C" fn api_nav_set_navigation_link(ctx: Ctx, of: u64, on: bool) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.nav().set_navigation_link(of, on)))
+}
+extern "C" fn api_nav_is_navigation_link(ctx: Ctx, of: u64) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.nav().is_navigation_link(of)))
+}
+extern "C" fn api_nav_links_on_path(ctx: Ctx, from: NosVec3, to: NosVec3, out: *mut u64, max: u32) -> u32 {
+    let links = with(ctx, |ctx| ctx.nav().links_on_path(from.into(), to.into()));
+    if !out.is_null() && links.len() <= max as usize {
+        for (i, link) in links.iter().enumerate() {
+            // SAFETY: C++ gives room for `max` entities at `out`.
+            unsafe { *out.add(i) = link.to_bits() };
+        }
+    }
+    links.len() as u32
+}
 extern "C" fn api_movement_max_walk_speed_of(ctx: Ctx, of: u64) -> f32 {
     with(ctx, |ctx| entity(of).map_or(0.0, |of| ctx.movement().max_walk_speed_of(of)))
 }
@@ -2904,6 +2943,12 @@ static API: NosApi = NosApi {
     nav_is_building: api_nav_is_building,
     nav_set_affects_navigation: api_nav_set_affects_navigation,
     nav_affects_navigation: api_nav_affects_navigation,
+    nav_pause: api_nav_pause,
+    nav_resume: api_nav_resume,
+    nav_move_status: api_nav_move_status,
+    nav_set_navigation_link: api_nav_set_navigation_link,
+    nav_is_navigation_link: api_nav_is_navigation_link,
+    nav_links_on_path: api_nav_links_on_path,
     movement_max_walk_speed_of: api_movement_max_walk_speed_of,
     movement_set_max_walk_speed_of: api_movement_set_max_walk_speed_of,
     movement_velocity_of: api_movement_velocity_of,
@@ -3126,6 +3171,7 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
         Call::Tick(dt) => (class.on_tick)(ptr, ctx, dt),
         Call::End => (class.on_end)(ptr, ctx),
         Call::MoveDone(how) => (class.on_move_done)(ptr, ctx, how as u32),
+        Call::MoveReachedLink(link) => (class.on_move_reached_link)(ptr, ctx, link.to_bits()),
         Call::Timer(handle, _) => (class.on_timer)(ptr, ctx, handle.0),
         Call::OverlapBegin(other) => (class.on_overlap_begin)(ptr, ctx, other.to_bits()),
         Call::OverlapEnd(other) => (class.on_overlap_end)(ptr, ctx, other.to_bits()),
@@ -3760,6 +3806,7 @@ mod tests {
         on_fell_out_of_level: on_fell,
         on_noise_heard,
         on_perception_changed,
+        on_move_reached_link: on_other,
         events: std::ptr::null(),
         event_count: 0,
     };
@@ -4082,6 +4129,73 @@ mod tests {
         let moved = app.world().get::<Transform>(g).unwrap().translation;
         assert!(moved.x > at.x && moved.z < at.z, "for one frame: {moved}");
         assert_eq!(*MOVE_ENDS.lock().unwrap(), [MoveEnd::Arrived as u32; 2], "AtGoal reports arriving too");
+    }
+
+    /// The links the link goer below came to.
+    static LINKS_REACHED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    extern "C" fn link_goer_begin(_: *mut c_void, c: *mut NosContext) {
+        let (api, ctx) = api(c);
+        assert_eq!((api.nav_move_status)(ctx), crate::nav::MoveStatus::Idle as u32);
+        assert!(!(api.nav_pause)(ctx) && !(api.nav_resume)(ctx), "no move under way");
+        assert_eq!((api.nav_move_to)(ctx, NosVec3 { x: 0.0, y: 0.0, z: -5.0 }, 0.2), MoveResult::Done as u32);
+        assert_eq!((api.nav_move_status)(ctx), crate::nav::MoveStatus::Moving as u32);
+    }
+    extern "C" fn link_goer_reached(_: *mut c_void, c: *mut NosContext, link: u64) {
+        let (api, ctx) = api(c);
+        LINKS_REACHED.lock().unwrap().push(link);
+        assert!((api.nav_pause)(ctx));
+        assert_eq!((api.nav_move_status)(ctx), crate::nav::MoveStatus::Paused as u32);
+    }
+    /// Goes to z -5 when it begins, and pauses at the links it comes to.
+    static LINK_GOER_CLASS: NosClass = NosClass {
+        name: c"FakeLinkGoer".as_ptr(),
+        ticks: false,
+        on_begin: link_goer_begin,
+        on_move_reached_link: link_goer_reached,
+        ..CLASS
+    };
+    static LINK_GOERS: Goers = Goers([&LINK_GOER_CLASS]);
+    unsafe extern "C" fn link_goer_game(count: *mut u32) -> *const *const NosClass {
+        unsafe { *count = 1 };
+        LINK_GOERS.0.as_ptr()
+    }
+
+    /// Navigation Links through the C table: set and read back, on the way, told to
+    /// the class, which pauses there; resumed.
+    #[test]
+    fn navigation_links_from_cpp() {
+        let mut app = test_app(60.0);
+        app.add_cpp_game(link_goer_game);
+        spawn_object(app.world_mut(), &crate::testing::floor());
+        let mut curtain = crate::testing::solid(crate::level::Shape::Cuboid { size: [1.6, 2.0, 0.1] }, Transform::from_xyz(0.0, 1.0, -2.0));
+        curtain.collision.filter = "No Collision".into();
+        let link = spawn_object(app.world_mut(), &curtain);
+        let data = LevelObjectData::new("g", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("FakeLinkGoer"));
+        let g = spawn_object(app.world_mut(), &data);
+        {
+            let mut actx = ActorContext { ecs: app.world_mut(), entity: g };
+            let ctx = &mut actx as *mut ActorContext as Ctx;
+            assert!(!(API.nav_is_navigation_link)(ctx, link.to_bits()));
+            assert!((API.nav_set_navigation_link)(ctx, link.to_bits(), true) && (API.nav_is_navigation_link)(ctx, link.to_bits()));
+            assert!(!(API.nav_set_navigation_link)(ctx, 0, true) && !(API.nav_is_navigation_link)(ctx, 0), "none");
+        }
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: g };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let (from, to) = (NosVec3 { x: 0.0, y: 0.0, z: 0.0 }, NosVec3 { x: 0.0, y: 0.0, z: -5.0 });
+        assert_eq!((API.nav_links_on_path)(ctx, from, to, std::ptr::null_mut(), 0), 1, "how many, with no room");
+        let mut out = [0u64; 2];
+        assert_eq!((API.nav_links_on_path)(ctx, from, to, out.as_mut_ptr(), 2), 1);
+        assert_eq!(out[0], link.to_bits());
+        run(&mut app, 2.0);
+        assert_eq!(*LINKS_REACHED.lock().unwrap(), [link.to_bits()]);
+        let z = app.world().get::<Transform>(g).unwrap().translation.z;
+        assert!(z > -1.6 && z < -0.5, "paused before it: {z}");
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: g };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.nav_resume)(ctx));
+        run(&mut app, 2.0);
+        assert!(app.world().get::<Transform>(g).unwrap().translation.z < -4.5, "went on");
     }
 
     /// What the listener heard: its tag, loudness, maker and place.

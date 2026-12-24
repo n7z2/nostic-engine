@@ -2214,3 +2214,7 @@ a game needs them:
       cone, sight and losing distances, what's sensed); for now a non-pawn's senses are turned
       on from code (`perception.set_sense_enabled`), and nothing is drawn (left out of roadmap
       item 43 part 1)
+- [ ] Show > Navigation drawing the Navigation Links (Unreal draws a smart link's arrow), and a
+      Navigation Link tick on components (Properties' component Collision); for now a link is
+      only its tick in the object's Collision section, nothing drawn (left out of roadmap item 43
+      part 3)

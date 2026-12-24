@@ -60,12 +60,21 @@ void Door::use(nos::Entity by) {
         locked = false;
         sound.play(unlock_sound);
     }
-    open = !open;
-    // Open away from whoever uses it.
-    if (auto user = transform.location_of(by); open && user) {
+    if (open) open = false;
+    else open_away_from(by);
+}
+
+void Door::open_away_from(nos::Entity by) {
+    if (open) return;
+    open = true;
+    if (auto user = transform.location_of(by)) {
         nos::Vec3 offset = closed.rotation.inverse() * (*user - closed.translation);
         backwards = offset.z > 0.0f;
     }
+}
+
+bool Door::is_fully_open() const {
+    return open && current == (backwards ? -angle : angle);
 }
 
 void Door::make_noise() {
@@ -75,7 +84,7 @@ void Door::make_noise() {
 
 void Door::on_event(const std::string& name, nos::Entity from) {
     if (name == "use") use(from);
-    else if (name == "open") open = true;
+    else if (name == "open") open_away_from(from);
     else if (name == "close") open = false;
     else if (name == "lock") locked = true;
     else if (name == "unlock") locked = false;

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 74
+#define NOS_API_VERSION 75
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -214,6 +214,9 @@ enum { NOS_MOVE_FAILED = 0, NOS_MOVE_AT_GOAL = 1, NOS_MOVE_DONE = 2 };
 
 /* How a move ended, for on_move_done (Unreal: EPathFollowingResult). */
 enum { NOS_MOVE_ARRIVED = 0, NOS_MOVE_BLOCKED = 1, NOS_MOVE_STOPPED = 2 };
+
+/* Whether a move is under way, from nav_move_status (Unreal: EPathFollowingStatus). */
+enum { NOS_MOVE_IDLE = 0, NOS_MOVE_WAITING = 1, NOS_MOVE_PAUSED = 2, NOS_MOVE_MOVING = 3 };
 
 /* How the game's window covers the screen, for settings_set_window_mode
    (Unreal: EWindowMode Windowed, WindowedFullscreen, Fullscreen). */
@@ -970,6 +973,26 @@ struct NosApi {
     /* Whether its own setting has the mesh built round `of`; false if it's gone.
        Unreal: CanEverAffectNavigation. */
     bool (*nav_affects_navigation)(void*, NosEntity of);
+    /* Pauses this character's move under way: it stands (not counted as blocked)
+       until nav_resume, nav_stop or a new move. False if there's none. Unreal:
+       PauseMove. */
+    bool (*nav_pause)(void*);
+    /* Goes on with the move nav_pause paused; false if there's none. Unreal: ResumeMove. */
+    bool (*nav_resume)(void*);
+    /* NOS_MOVE_IDLE (no move), _WAITING (for the mesh to be built), _PAUSED or
+       _MOVING. Unreal: GetMoveStatus. */
+    uint32_t (*nav_move_status)(void*);
+    /* Sets whether `of` is a Navigation Link: moves that come to it tell their
+       class (on_move_reached_link). False if `of` is gone. Unreal: a Nav Link
+       Proxy's smart link, a door's nav area. */
+    bool (*nav_set_navigation_link)(void*, NosEntity of, bool on);
+    /* Whether `of` is a Navigation Link; false if it's gone. */
+    bool (*nav_is_navigation_link)(void*, NosEntity of);
+    /* The Navigation Links the way from `from` to `to` goes through, in order, put
+       in `out` if they fit in `max` (else none are); returns how many there are.
+       Along nav_find_path's way, straight without Navigation Bounds. Unreal: a
+       path's custom links (FNavPathPoint::CustomNavLinkId). */
+    uint32_t (*nav_links_on_path)(void*, NosVec3 from, NosVec3 to, NosEntity* out, uint32_t max);
     /* A character's walking speed, metres per second; 0 if `of` isn't one.
        Unreal: GetCharacterMovement()->MaxWalkSpeed. */
     float (*movement_max_walk_speed_of)(void*, NosEntity of);
@@ -1328,6 +1351,11 @@ typedef struct NosClass {
        and its maker lost after a while without one. After the frame's movement.
        Unreal: UAIPerceptionComponent::OnTargetPerceptionUpdated. */
     void (*on_perception_changed)(void* object, NosContext* ctx, const NosStimulus* stimulus);
+    /* Its move (nav_move_to) came to an object set as a Navigation Link, as a door
+       across the way: once per link each move, a little before touching it. The
+       move goes on unless this pauses it (nav_pause). Unreal:
+       ANavLinkProxy::OnSmartLinkReached. */
+    void (*on_move_reached_link)(void* object, NosContext* ctx, NosEntity link);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;

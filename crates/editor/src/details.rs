@@ -2328,7 +2328,8 @@ impl Panel<'_, '_> {
             return;
         }
         let words = "collision filter preset profile block overlap ignore kind object type channel response ray sight camera \
-                     hit events overlap events no collision solid custom walk through affects navigation nav mesh";
+                     hit events overlap events no collision solid custom walk through affects navigation nav mesh \
+                     navigation link door open on the way";
         let role = object.collision_role();
         self.section("Collision", words, |ui, files| {
             let project = &files.collision;
@@ -2369,6 +2370,9 @@ impl Panel<'_, '_> {
                 let hint = "Its class hears what it hits and what hits it (on_hit)";
                 field(ui, "Hit Events", hint, &mut collision.hit_events, &true, |ui, v| drop(ui.checkbox(v, "")));
                 affects_navigation_row(ui, &mut object.affects_navigation);
+                let hint = "Characters moving through it tell their class as they come to it (on_move_reached_link), \
+                            which may stop there while it opens it: a door";
+                field(ui, "Navigation Link", hint, &mut object.navigation_link, &false, |ui, v| drop(ui.checkbox(v, "")));
             });
         });
     }
@@ -4620,7 +4624,7 @@ mod tests {
             panel_frame_input(ctx, "", default(), &files, collision).2.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
         };
         let shown = texts(&ctx);
-        for row in ["Collision Filter", "Default", "Responses", "Blocks everything", "Overlap Events", "Hit Events", "Affects Navigation"] {
+        for row in ["Collision Filter", "Default", "Responses", "Blocks everything", "Overlap Events", "Hit Events", "Affects Navigation", "Navigation Link"] {
             assert!(shown.iter().any(|t| t == row), "{row} in {shown:?}");
         }
         assert!(!shown.iter().any(|t| t == "Kind"), "only Custom shows its kind");
@@ -4641,6 +4645,9 @@ mod tests {
         assert!(object.borrow().affects_navigation, "on by default");
         on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Affects Navigation=false", collision);
         assert!(!object.borrow().affects_navigation, "a door's, unticked");
+        assert!(!object.borrow().navigation_link, "off by default");
+        on_section(&ctx, "Collision", property_menu::Action::PasteAll, "Navigation Link=true", collision);
+        assert!(object.borrow().navigation_link, "a door's, ticked");
     }
 
     /// A pawn class, for Properties > Perception.

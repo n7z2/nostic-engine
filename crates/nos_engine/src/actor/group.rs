@@ -26,7 +26,7 @@ use crate::{
         picture::{self, EffectQuality, PictureSetting},
         screen_effect,
     },
-    nav::{self, MoveResult},
+    nav::{self, MoveResult, MoveStatus},
     settings::{self, UserSettings, WindowMode},
     sound::{self, SoundPlace, SoundSource, Voice},
     widget::{
@@ -1827,6 +1827,56 @@ impl NavGroup<'_, '_> {
     /// `UActorComponent::CanEverAffectNavigation`.
     pub fn affects_navigation(self, of: Entity) -> bool {
         nav::affects_navigation(self.ctx.ecs, of)
+    }
+
+    /// Pauses this character's move under way: it stands where it is (not counted
+    /// as blocked) until [`Self::resume`], or until [`Self::stop`] or a new move ends
+    /// it. For a door to open on its way (`on_move_reached_link`), or anything else
+    /// to wait for. False if there's no move under way. Unreal:
+    /// `AAIController::PauseMove`.
+    pub fn pause(self) -> bool {
+        let me = self.ctx.entity;
+        nav::pause(self.ctx.ecs, me)
+    }
+
+    /// Goes on with the move [`Self::pause`] paused, along the way it had; false if
+    /// there's no move under way. Unreal: `AAIController::ResumeMove`.
+    pub fn resume(self) -> bool {
+        let me = self.ctx.entity;
+        nav::resume(self.ctx.ecs, me)
+    }
+
+    /// Whether this character's move is under way: `Idle` (none), `Waiting` (for
+    /// the level's mesh to be built), `Paused` or `Moving`. Unreal:
+    /// `AAIController::GetMoveStatus`.
+    pub fn move_status(self) -> MoveStatus {
+        nav::move_status(self.ctx.ecs, self.ctx.entity)
+    }
+
+    /// Sets whether `of` is a Navigation Link, as its level's setting in
+    /// Properties > Collision does: moves that come to it tell their class
+    /// (`on_move_reached_link`), as for a door to open. Where it is: the boxes its
+    /// meshes fill, as they are at the time. False if `of` is gone. Unreal: a Nav Link
+    /// Proxy's smart link made relevant (`SetSmartLinkEnabled`), or a nav area on a
+    /// door.
+    pub fn set_navigation_link(self, of: Entity, on: bool) -> bool {
+        nav::links::set_navigation_link(self.ctx.ecs, of, on)
+    }
+
+    /// Whether `of` is a Navigation Link; false if it's gone. Unreal:
+    /// `ANavLinkProxy::IsSmartLinkEnabled`.
+    pub fn is_navigation_link(self, of: Entity) -> bool {
+        nav::links::is_navigation_link(self.ctx.ecs, of)
+    }
+
+    /// The Navigation Links the way from `from` to `to` goes through for the
+    /// project's walker (`project.ron`'s `navigation`), in the order it comes to them:
+    /// along [`Self::find_path`]'s way, or straight on a level without Navigation
+    /// Bounds; empty if there's no way, or the mesh is still being built. For a
+    /// class asking ahead whether a locked door is in the way. Unreal: the custom
+    /// links on a path's points (`FNavPathPoint::CustomNavLinkId`).
+    pub fn links_on_path(self, from: Vec3, to: Vec3) -> Vec<Entity> {
+        nav::links_on_path(self.ctx.ecs, from, to)
     }
 }
 

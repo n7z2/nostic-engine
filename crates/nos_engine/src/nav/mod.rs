@@ -11,9 +11,14 @@
 //! frame the move adds its input to the character's [`Pawn`], as Unreal's path
 //! following does through the movement component, so it works with whatever else
 //! moves the character.
+//!
+//! What a way goes through ([`links`]): objects set as a Navigation Link, as a door;
+//! a move coming to one tells its class (`on_move_reached_link`), which may pause
+//! it while it opens it.
 
 pub mod build;
 pub mod editing;
+pub mod links;
 pub mod mesh;
 pub mod saved;
 
@@ -21,6 +26,7 @@ use bevy::{ecs::entity_disabling::Disabled, prelude::*};
 
 pub use build::{Navigation, NavigationBounds, ProjectNavigation};
 pub use editing::UpdateNavigationWhileEditing;
+pub use links::{NavigationLink, LINK_AHEAD};
 pub use mesh::{NavMesh, DEFAULT_EXTENT};
 pub use saved::{level_of_navigation_file, navigation_file, NAVMESH_EXTENSION};
 
@@ -94,6 +100,22 @@ impl MoveEnd {
     }
 }
 
+/// Whether a character's move is under way, and how, as `nav.move_status` gives it.
+/// Unreal: `EPathFollowingStatus` (`Idle`, `Waiting`, `Paused`, `Moving`), in the
+/// same order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum MoveStatus {
+    /// No move under way.
+    Idle = 0,
+    /// On its way, waiting for the level's navigation mesh to be built.
+    Waiting = 1,
+    /// Paused by `nav.pause` until `nav.resume`.
+    Paused = 2,
+    /// On its way.
+    Moving = 3,
+}
+
 /// A move ends `Blocked` when it moved less than [`BLOCKED_DISTANCE`] in this
 /// many seconds. (Unreal's path following samples where it is the same way.)
 pub const BLOCKED_SECONDS: f32 = 1.0;
@@ -143,6 +165,11 @@ struct Moving {
     /// been trying since.
     checked_at: Vec3,
     trying_for: f32,
+    /// `nav.pause()`: it stands, until `nav.resume()`.
+    paused: bool,
+    /// The links it has told its class it came to (`on_move_reached_link`), so it
+    /// tells each once.
+    links_reached: Vec<Entity>,
 }
 
 /// An ending to report in `on_move_done` this frame, unless a new move starts
@@ -180,7 +207,7 @@ fn request(world: &mut World, me: Entity, goal: Goal, within: f32) -> MoveResult
         entity.insert(MoveEnding(MoveEnd::Arrived));
         return MoveResult::AtGoal;
     }
-    entity.insert(Moving { goal, within, route, checked_at: at, trying_for: 0.0 });
+    entity.insert(Moving { goal, within, route, checked_at: at, trying_for: 0.0, paused: false, links_reached: Vec::new() });
     MoveResult::Done
 }
 
@@ -223,6 +250,46 @@ pub(crate) fn stop(world: &mut World, me: Entity) {
     if entity.take::<Moving>().is_some() {
         entity.insert(MoveEnding(MoveEnd::Stopped));
     }
+}
+
+/// Pauses the move under way: it stands where it is, not counted as blocked, until
+/// [`resume`]; false if there's none.
+pub(crate) fn pause(world: &mut World, me: Entity) -> bool {
+    let Some(mut moving) = world.get_mut::<Moving>(me) else { return false };
+    moving.paused = true;
+    true
+}
+
+/// Goes on with the move [`pause`] paused; false if there's no move under way.
+pub(crate) fn resume(world: &mut World, me: Entity) -> bool {
+    let at = world.get::<Transform>(me).map(|t| t.translation);
+    let Some(mut moving) = world.get_mut::<Moving>(me) else { return false };
+    if moving.paused {
+        moving.paused = false;
+        // The time it stood doesn't count toward being blocked.
+        moving.checked_at = at.unwrap_or(moving.checked_at);
+        moving.trying_for = 0.0;
+    }
+    true
+}
+
+/// Whether `me`'s move is under way, and how.
+pub(crate) fn move_status(world: &World, me: Entity) -> MoveStatus {
+    match world.get::<Moving>(me) {
+        None => MoveStatus::Idle,
+        Some(moving) if moving.paused => MoveStatus::Paused,
+        Some(Moving { route: Route::Waiting, .. }) => MoveStatus::Waiting,
+        Some(_) => MoveStatus::Moving,
+    }
+}
+
+/// The Navigation Links ([`links`]) the way from `from` to `to` goes through, in
+/// the order it comes to them: along [`find_path`]'s way, straight on a level
+/// without Navigation Bounds; none if there's no way (or the mesh isn't built yet).
+pub(crate) fn links_on_path(world: &mut World, from: Vec3, to: Vec3) -> Vec<Entity> {
+    let mesh = mesh_now(world);
+    let unbounded = world.resource::<Navigation>().is_unbounded();
+    links::links_on_path(world, mesh.as_deref(), unbounded, from, to)
 }
 
 /// The shortest way from `from` to `to` across the level's navigation mesh: where
@@ -353,6 +420,14 @@ fn follow_moves(
     let moving: Vec<Entity> = moving.iter(world).collect();
     for e in moving {
         let Some(mut m) = world.get::<Moving>(e).cloned() else { continue };
+        if m.paused {
+            // It stands until resumed; the object it goes to removed meanwhile ends it.
+            if goal_location(world, m.goal).is_none() {
+                world.entity_mut(e).remove::<Moving>();
+                call_actor(world, e, Call::MoveDone(MoveEnd::Stopped));
+            }
+            continue;
+        }
         let (Some(at), Some(character)) = (world.get::<Transform>(e).map(|t| t.translation), world.get::<Character>(e))
         else {
             continue;
@@ -365,6 +440,11 @@ fn follow_moves(
                 Some(_) if reached(at, target, m.within, character.height) => Some(MoveEnd::Arrived),
                 Some(_) if route_end(&m.route).is_some_and(|end| reached(at, end, m.within, character.height)) => {
                     Some(MoveEnd::Arrived)
+                }
+                Some(toward) if reached_link(world, e, &mut m, at, toward, &character, dt) => {
+                    // Its class was told (it may have paused, stopped or replaced
+                    // the move): it moves on next frame.
+                    None
                 }
                 Some(toward) => {
                     // Only while it can really move: not while the level loads or its
@@ -395,6 +475,31 @@ fn follow_moves(
             call_actor(world, e, Call::MoveDone(how));
         }
     }
+}
+
+/// Whether the way ahead of a move comes to a Navigation Link it hasn't told of
+/// yet, within [`LINK_AHEAD`] and a frame's step of touching it: if so its class is
+/// told (`on_move_reached_link`), the move as it is now kept first so the class can
+/// pause it.
+fn reached_link(world: &mut World, e: Entity, m: &mut Moving, at: Vec3, toward: Option<Vec3>, character: &Character, dt: f32) -> bool {
+    let Some(toward) = toward else { return false };
+    let mut way = vec![at, toward];
+    if let Route::Path { corners, .. } = &m.route {
+        way.extend(corners.iter().skip(1));
+    }
+    let boxes = links::link_boxes(world, Some(e));
+    if boxes.is_empty() {
+        return false;
+    }
+    let ahead = LINK_AHEAD + character.walk_speed * dt;
+    let met = links::links_along(&boxes, &way, character.radius, character.height, ahead);
+    let Some(link) = met.into_iter().map(|(link, _)| link).find(|link| !m.links_reached.contains(link)) else {
+        return false;
+    };
+    m.links_reached.push(link);
+    world.entity_mut(e).insert(m.clone());
+    call_actor(world, e, Call::MoveReachedLink(link));
+    true
 }
 
 /// Where a move goes this frame, its path found (again) if it has to be: the goal
@@ -468,9 +573,15 @@ mod tests {
         follow: String,
         /// Stop after this many seconds; 0 never.
         stop_after: f32,
+        /// Pauses its move at each Navigation Link it comes to.
+        pause_at_links: bool,
         #[serde(skip)]
         asked: Option<MoveResult>,
     }
+
+    /// The Navigation Links goers were told they came to, and by whom.
+    #[derive(Resource, Default)]
+    struct LinksReached(Vec<(Entity, Entity)>);
 
     /// A pawn that isn't a character: stands where it's placed.
     #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
@@ -508,11 +619,19 @@ mod tests {
         fn on_move_done(&mut self, ctx: &mut ActorContext, how: MoveEnd) {
             ctx.ecs.resource_mut::<Ended>().0.push(how);
         }
+        fn on_move_reached_link(&mut self, ctx: &mut ActorContext, link: Entity) {
+            let me = ctx.me();
+            ctx.ecs.resource_mut::<LinksReached>().0.push((me, link));
+            if self.pause_at_links {
+                assert!(ctx.nav().pause());
+                assert_eq!(ctx.nav().move_status(), MoveStatus::Paused);
+            }
+        }
     }
 
     fn app() -> App {
         let mut app = test_app(60.0);
-        app.init_resource::<Ended>().add_actor::<Goer>().add_actor::<Sentry>().add_actor::<Marker>();
+        app.init_resource::<Ended>().init_resource::<LinksReached>().add_actor::<Goer>().add_actor::<Sentry>().add_actor::<Marker>();
         spawn_object(app.world_mut(), &floor());
         app
     }
@@ -1023,7 +1142,7 @@ mod tests {
     /// A game's app that opens and saves level files, with a floor.
     fn level_app() -> App {
         let mut app = crate::testing::test_app_with(60.0, crate::level::LevelPlugin);
-        app.init_resource::<Ended>().add_actor::<Goer>().init_resource::<crate::bake::BakeCountdown>();
+        app.init_resource::<Ended>().init_resource::<LinksReached>().add_actor::<Goer>().init_resource::<crate::bake::BakeCountdown>();
         spawn_object(app.world_mut(), &floor());
         app
     }
@@ -1199,4 +1318,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+
+    /// Something 1.6 m wide across the way at z -2, 2 m high, set as a Navigation
+    /// Link and left out of the mesh: solid as a door, or that nothing bumps into.
+    fn link_across(solid_one: bool) -> LevelObjectData {
+        link_at(solid_one, Transform::from_xyz(0.0, 1.0, -2.0))
+    }
+
+    /// The same placed at `place`.
+    fn link_at(solid_one: bool, place: Transform) -> LevelObjectData {
+        let mut link = solid(Shape::Cuboid { size: [1.6, 2.0, 0.1] }, place);
+        link.name = "Link".into();
+        link.navigation_link = true;
+        link.affects_navigation = false;
+        if !solid_one {
+            link.collision.filter = "No Collision".into();
+        }
+        link
+    }
+
+    fn links_reached(app: &App) -> Vec<(Entity, Entity)> {
+        app.world().resource::<LinksReached>().0.clone()
+    }
+
+    fn status(app: &mut App, e: Entity) -> MoveStatus {
+        ActorContext { ecs: app.world_mut(), entity: e }.nav().move_status()
+    }
+
+    #[test]
+    fn a_move_tells_its_class_of_a_link_on_the_way_and_waits_there_while_paused() {
+        let mut app = app();
+        let link = spawn_object(app.world_mut(), &link_across(false));
+        let g = goer(&mut app, &[("z", "-5.0"), ("within", "0.2"), ("pause_at_links", "true")]);
+        run(&mut app, 2.0);
+        assert_eq!(links_reached(&app), [(g, link)]);
+        // Stopped short of it: about 0.3 m before its body (0.4 m round) would touch it.
+        let z = at(&app, g).z;
+        let touching = -1.95 + 0.4;
+        assert!((z - (touching + LINK_AHEAD)).abs() < 0.15, "{z}");
+        assert_eq!(status(&mut app, g), MoveStatus::Paused);
+        // Waiting isn't being blocked.
+        run(&mut app, 2.0);
+        assert!(ended(&app).is_empty() && (at(&app, g).z - z).abs() < 0.02, "stood: {}", at(&app, g).z);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert!(ctx.nav().resume() && ctx.nav().resume(), "going on, and still on its way");
+        assert_eq!(ctx.nav().move_status(), MoveStatus::Moving);
+        run(&mut app, 3.0);
+        assert_eq!(ended(&app), [MoveEnd::Arrived]);
+        assert!(at(&app, g).z < -4.7, "{}", at(&app, g));
+        assert_eq!(links_reached(&app).len(), 1, "told once");
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert_eq!(ctx.nav().move_status(), MoveStatus::Idle);
+        assert!(!ctx.nav().pause() && !ctx.nav().resume(), "no move under way");
+    }
+
+    #[test]
+    fn a_class_that_doesnt_pause_goes_on_through_a_link_and_stop_ends_a_pause() {
+        let mut app = app();
+        let link = spawn_object(app.world_mut(), &link_across(false));
+        let g = goer(&mut app, &[("z", "-5.0"), ("within", "0.2")]);
+        run(&mut app, 2.5);
+        assert_eq!(links_reached(&app), [(g, link)]);
+        assert_eq!(ended(&app), [MoveEnd::Arrived]);
+        // Paused away from any link, then stopped.
+        let g = goer(&mut app, &[("z", "5.0"), ("within", "0.2")]);
+        run(&mut app, 0.1);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert!(ctx.nav().pause());
+        ctx.nav().stop();
+        run(&mut app, 0.1);
+        assert_eq!(ended(&app), [MoveEnd::Arrived, MoveEnd::Stopped]);
+        // Paused on its way to an object that's then removed: ended as when moving.
+        let target = spawn_object(app.world_mut(), &LevelObjectData::new("Target", Transform::from_xyz(5.0, 0.0, 5.0), ObjectKind::Empty));
+        let g = goer(&mut app, &[("follow", "\"Target\""), ("within", "0.2")]);
+        run(&mut app, 0.1);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert!(ctx.nav().pause());
+        ctx.world().despawn(target);
+        run(&mut app, 0.1);
+        assert_eq!(ended(&app), [MoveEnd::Arrived, MoveEnd::Stopped, MoveEnd::Stopped]);
+    }
+
+    #[test]
+    fn a_link_out_of_the_way_or_unset_isnt_told_and_links_are_set_from_code_and_saved() {
+        let mut app = app();
+        let link = spawn_object(app.world_mut(), &link_across(false));
+        // Turned a quarter round, beside the way (a door swung open): not across it.
+        let turned = Transform::from_xyz(1.3, 1.0, -3.0).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        spawn_object(app.world_mut(), &link_at(false, turned));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: link };
+        assert!(ctx.nav().is_navigation_link(link));
+        assert!(ctx.nav().set_navigation_link(link, false) && !ctx.nav().is_navigation_link(link));
+        goer(&mut app, &[("z", "-5.0"), ("within", "0.2"), ("pause_at_links", "true")]);
+        run(&mut app, 3.0);
+        assert!(links_reached(&app).is_empty());
+        assert_eq!(ended(&app), [MoveEnd::Arrived]);
+
+        // Saved with the level, and read back as it is.
+        let text = ron::to_string(&link_across(false)).unwrap();
+        assert!(text.contains("navigation_link:true") && !ron::to_string(&wall()).unwrap().contains("navigation_link"), "{text}");
+        let read: LevelObjectData = ron::from_str(&text).unwrap();
+        let placed = spawn_object(app.world_mut(), &read);
+        assert!(app.world().get::<NavigationLink>(placed).is_some());
+        assert!(crate::level::object_data(app.world().entity(placed)).unwrap().navigation_link);
+        assert!(!crate::level::object_data(app.world().entity(link)).unwrap().navigation_link, "set from code");
+        app.world_mut().despawn(placed);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: link };
+        assert!(!ctx.nav().set_navigation_link(placed, true) && !ctx.nav().is_navigation_link(placed), "gone");
+    }
+
+    #[test]
+    fn with_bounds_a_door_left_out_of_the_mesh_is_on_the_way_and_the_class_opens_it() {
+        let mut app = app();
+        spawn_object(app.world_mut(), &bounds());
+        // A wall across z -2 with a doorway 1.6 m wide in the middle, and a door in it.
+        for x in [-4.8, 4.8] {
+            spawn_object(app.world_mut(), &solid(Shape::Cuboid { size: [8.0, 2.0, 0.2] }, Transform::from_xyz(x, 1.0, -2.0)));
+        }
+        let door = spawn_object(app.world_mut(), &link_across(true));
+        let g = goer(&mut app, &[("x", "0.5"), ("z", "-5.0"), ("within", "0.2"), ("pause_at_links", "true")]);
+        app.update();
+        assert_eq!(status(&mut app, g), MoveStatus::Waiting, "for the mesh");
+        until_built(&mut app);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert_eq!(ctx.nav().links_on_path(Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, -5.0)), [door]);
+        assert!(ctx.nav().links_on_path(Vec3::new(0.0, 0.0, 2.0), Vec3::new(3.0, 0.0, 0.0)).is_empty(), "not through it");
+        assert!(ctx.nav().links_on_path(Vec3::new(0.0, 0.0, 2.0), Vec3::new(30.0, 0.0, 0.0)).is_empty(), "off the mesh");
+        for _ in 0..240 {
+            if !links_reached(&app).is_empty() {
+                break;
+            }
+            app.update();
+        }
+        assert_eq!(links_reached(&app), [(g, door)]);
+        run(&mut app, 1.5);
+        assert!(ended(&app).is_empty() && at(&app, g).z > -1.5, "waits at the door: {}", at(&app, g));
+        // Its class opens the door (here: takes it out of the way) and goes on.
+        app.world_mut().get_mut::<Transform>(door).unwrap().translation.x = 3.0;
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: g };
+        assert!(ctx.nav().resume());
+        run(&mut app, 3.0);
+        assert_eq!(ended(&app), [MoveEnd::Arrived]);
+        assert!(at(&app, g).z < -4.7, "through the doorway: {}", at(&app, g));
+
+        // Without bounds, straight: the way asked from code too.
+        let mut app = self::app();
+        let link = spawn_object(app.world_mut(), &link_across(false));
+        run(&mut app, 0.1);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: link };
+        assert_eq!(ctx.nav().links_on_path(Vec3::ZERO, Vec3::new(0.0, 0.0, -5.0)), [link]);
+        assert!(ctx.nav().links_on_path(Vec3::ZERO, Vec3::new(0.0, 0.0, 5.0)).is_empty());
+    }
 }
