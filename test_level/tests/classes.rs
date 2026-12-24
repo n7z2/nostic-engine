@@ -1037,10 +1037,7 @@ fn the_storage_room_has_its_own_post_process_volume() {
 #[test]
 fn stalker_only_moves_unseen() {
     let at = |z| Transform::from_xyz(0.0, 0.0, z);
-    let stalker = |z| {
-        LevelObjectData::new("Stalker", at(z), ObjectKind::Mannequin)
-            .with_actor(actor("Stalker", &[]))
-    };
+    let stalker = |z| stalker_object(at(z), &[]);
     // In plain view.
     let mut seen = app(&[floor(), player(Vec3::ZERO), stalker(-8.0)]);
     run(&mut seen, 1.5);
@@ -1061,8 +1058,7 @@ fn stalker_only_moves_unseen() {
 
 #[test]
 fn stalker_freezes_when_turned_to_and_goes_on_after() {
-    let stalker = LevelObjectData::new("Stalker", Transform::from_xyz(0.0, 0.0, 10.0), ObjectKind::Mannequin)
-        .with_actor(actor("Stalker", &[]));
+    let stalker = stalker_object(Transform::from_xyz(0.0, 0.0, 10.0), &[]);
     let mut app = app(&[floor(), player(Vec3::ZERO), stalker]);
     let turn = |app: &mut App, yaw: f32| {
         let mut players = app.world_mut().query_filtered::<&mut Pawn, With<PlayerController>>();
@@ -1093,12 +1089,13 @@ fn stalker_walks_round_what_is_in_its_way() {
     // From x -3 to 3, between the player and the Stalker behind their back.
     let wall = || solid(Shape::Cuboid { size: [6.0, 2.0, 0.4] }, Transform::from_xyz(0.0, 1.0, 4.0));
     let mut round = app(&[floor(), wall(), navigation_bounds(), player(Vec3::ZERO), stalker_at(8.0, &[])]);
-    let mut widest = 0.0f32;
+    let (mut widest, mut near) = (0.0f32, f32::MAX);
     for _ in 0..60 {
         run(&mut round, 0.1);
         widest = widest.max(position(&mut round, "Stalker").x.abs());
+        // (Once it catches them it's put back in its place: the closest it came.)
+        near = near.min(position(&mut round, "Stalker").distance(position(&mut round, "Player")));
     }
-    let near = position(&mut round, "Stalker").distance(position(&mut round, "Player"));
     assert!(widest > 3.0 && near < 1.3, "round the wall's end ({widest} m out) to the player ({near} m away)");
 
     let mut straight = app(&[floor(), wall(), player(Vec3::ZERO), stalker_at(8.0, &[])]);
@@ -1275,8 +1272,26 @@ fn the_music_goes_tense_with_a_stinger_and_chases_by_tags() {
 }
 
 fn stalker_at_x(x: f32, z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
-    LevelObjectData::new("Stalker", Transform::from_xyz(x, 0.0, z), ObjectKind::Mannequin)
-        .with_actor(actor("Stalker", fields))
+    stalker_object(Transform::from_xyz(x, 0.0, z), fields)
+}
+
+/// A Stalker (Stalker.cpp) on a stand-in, with the class's `fields`, and its
+/// Perception (Properties > Perception) as the class's own fields gave it before
+/// it went by what it perceives: it notices the player all round within
+/// "notice_distance" (15 m unless given), walls or not, and hears as far as
+/// "hearing_range" (6 m), a quarter of that through walls. The tests of how it
+/// moves and is seen keep that; those of how it sees give it their own.
+fn stalker_object(transform: Transform, fields: &[(&str, &str)]) -> LevelObjectData {
+    use nos_engine::actor::{HearingSense, Perception, SightSense};
+    let number = |name: &str, default: f32| fields.iter().find(|(n, _)| *n == name).map_or(default, |(_, v)| v.parse().unwrap());
+    let own: Vec<(&str, &str)> = fields.iter().copied().filter(|(n, _)| *n != "notice_distance" && *n != "hearing_range").collect();
+    let distance = number("notice_distance", 15.0);
+    let mut object = LevelObjectData::new("Stalker", transform, ObjectKind::Mannequin).with_actor(actor("Stalker", &own));
+    object.perception = Perception {
+        sight: Some(SightSense { distance, lose_distance: distance, angle: 180.0, line_of_sight: false, ..Default::default() }),
+        hearing: Some(HearingSense { range: number("hearing_range", 6.0), through_walls: 0.25, ..Default::default() }),
+    };
+    object
 }
 
 /// The Apartment as saved: play starts with the navigation mesh kept beside it
@@ -1333,8 +1348,7 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
 }
 
 fn stalker_at(z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
-    LevelObjectData::new("Stalker", Transform::from_xyz(0.0, 0.0, z), ObjectKind::Mannequin)
-        .with_actor(actor("Stalker", fields))
+    stalker_object(Transform::from_xyz(0.0, 0.0, z), fields)
 }
 
 fn turn(app: &mut App, yaw: f32) {
@@ -1416,6 +1430,137 @@ fn stalker_catches_a_player_who_walks_into_it_looking() {
     assert!((z + 3.0).abs() < 0.2, "it didn't move while looked at: {z}");
 }
 
+/// A Stalker that sees only in its view cone (Properties > Perception > Sight,
+/// 60 degrees either way, walls in the way), not standing still when looked at.
+fn hunter(z: f32, fields: &[(&str, &str)]) -> LevelObjectData {
+    use nos_engine::actor::{HearingSense, Perception, SightSense};
+    let mut all = vec![("moves_only_unseen", "false")];
+    all.extend_from_slice(fields);
+    let mut object = LevelObjectData::new("Stalker", Transform::from_xyz(0.0, 0.0, z), ObjectKind::Mannequin).with_actor(actor("Stalker", &all));
+    object.perception = Perception { sight: Some(SightSense::default()), hearing: Some(HearingSense { range: 12.0, ..Default::default() }) };
+    object
+}
+
+/// It goes by what it perceives (Stalker.cpp's on_perception_changed): the player
+/// behind it isn't seen, and it stands; their running steps are heard, it goes
+/// there, sees them and comes for them.
+#[test]
+fn stalker_sees_only_ahead_and_goes_to_what_it_hears() {
+    // 8 m beyond the player, facing away from them (-Z, as placed).
+    let mut app = app(&[floor(), player(Vec3::ZERO), hunter(-8.0, &[])]);
+    run(&mut app, 1.0);
+    assert!((position(&mut app, "Stalker").z + 8.0).abs() < 0.05, "the player behind it, unseen");
+    assert_eq!(tags_of(&mut app, "Stalker"), ["Awake"]);
+    // Running away from it, a step's noise.
+    turn(&mut app, std::f32::consts::PI);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Pressed);
+    walk(&mut app, 0.6);
+    key(&mut app, KeyCode::ShiftLeft, ButtonState::Released);
+    let (mut chased, mut caught) = (false, false);
+    for _ in 0..60 {
+        run(&mut app, 0.1);
+        chased |= tags_of(&mut app, "Stalker").iter().any(|t| t == "Chasing");
+        caught |= object_named_has(&mut app, "CaughtFade");
+        if caught {
+            break;
+        }
+    }
+    assert!(chased && caught, "heard, it turned, saw them and caught them: chased {chased}, caught {caught}");
+}
+
+/// Whether a widget element called `name` is on screen.
+fn object_named_has(app: &mut App, name: &str) -> bool {
+    use nos_engine::widget::WidgetElement;
+    let mut query = app.world_mut().query::<&WidgetElement>();
+    query.iter(app.world()).any(|e| e.0.name == name)
+}
+
+/// Out of its sight, it goes to where it saw the player last and searches round
+/// there (nav.random_point), then goes back to where it began.
+#[test]
+fn stalker_searches_where_it_lost_the_player_then_goes_back() {
+    let wall = solid(Shape::Cuboid { size: [0.4, 3.0, 12.0] }, Transform::from_xyz(4.0, 1.5, -2.0));
+    let fields = [("search_time", "3.0"), ("search_radius", "2.0")];
+    let mut app = app(&[floor(), wall, navigation_bounds(), player(Vec3::new(0.0, 0.0, -2.0)), hunter(6.0, &fields)]);
+    run(&mut app, 0.4);
+    assert!(tags_of(&mut app, "Stalker").iter().any(|t| t == "Chasing"), "it sees them ahead and comes");
+    // Behind the wall, far out of its sight.
+    let player = object_named(&mut app, "Player");
+    nos_engine::teleport::teleport(app.world_mut(), player, Transform::from_xyz(8.0, 0.0, -6.0), false);
+    let lost_at = Vec3::new(0.0, 0.0, -2.0);
+    run(&mut app, 0.2);
+    assert_eq!(tags_of(&mut app, "Stalker"), ["Awake"], "lost them");
+    let (mut reached, mut wandered) = (false, false);
+    for _ in 0..40 {
+        run(&mut app, 0.1);
+        let at = position(&mut app, "Stalker").with_y(0.0);
+        reached |= at.distance(lost_at) < 1.0;
+        wandered |= reached && at.distance(lost_at) > 0.8;
+        assert!(at.distance(lost_at) < 8.0, "on its way there or searching round it: {at}");
+    }
+    assert!(reached && wandered, "went to where it saw them and searched about: {reached} {wandered}");
+    run(&mut app, 6.0);
+    let home = position(&mut app, "Stalker").with_y(0.0);
+    assert!(home.distance(Vec3::new(0.0, 0.0, 6.0)) < 0.6, "back where it began: {home}");
+}
+
+/// Caught: the player's view turned to it and held, the screen faded out, both put
+/// back where they began, and the screen faded in.
+#[test]
+fn stalker_catching_holds_the_view_fades_out_and_puts_both_back() {
+    let mut app = app(&[floor(), player(Vec3::ZERO), stalker_at(3.0, &[])]);
+    let mut held = false;
+    let mut faded = false;
+    for _ in 0..40 {
+        run(&mut app, 0.05);
+        faded |= object_named_has(&mut app, "CaughtFade");
+        if faded {
+            break;
+        }
+    }
+    assert!(faded, "caught from behind: the screen's cover");
+    let start = Vec3::ZERO;
+    for _ in 0..16 {
+        run(&mut app, 0.05);
+        let mut players = app.world_mut().query_filtered::<&Pawn, With<PlayerController>>();
+        let yaw = players.single(app.world()).unwrap().yaw.rem_euclid(std::f32::consts::TAU);
+        held |= (yaw - std::f32::consts::PI).abs() < 0.3;
+    }
+    assert!(held, "the player's view turned round to it");
+    // Held: the controls do nothing.
+    let before = position(&mut app, "Player");
+    walk(&mut app, 0.3);
+    assert!(position(&mut app, "Player").distance(before) < 0.05, "held still");
+    run(&mut app, 1.0);
+    assert!(position(&mut app, "Player").distance(start) < 0.2, "put back where they began");
+    assert!((position(&mut app, "Stalker").z - 3.0).abs() < 0.1, "and it in its place");
+    run(&mut app, 1.0);
+    assert!(!object_named_has(&mut app, "CaughtFade"), "faded in again, the cover gone");
+    walk(&mut app, 0.3);
+    assert!(position(&mut app, "Player").distance(start) > 0.3, "the controls given back");
+}
+
+/// With no hold (`caught_hold` 0) a catch still fades out and puts the player back.
+#[test]
+fn stalker_catch_with_no_hold_still_fades_out_and_puts_the_player_back() {
+    let mut app = app(&[floor(), player(Vec3::ZERO), stalker_at(3.0, &[("caught_hold", "0.0")])]);
+    let mut caught = false;
+    for _ in 0..40 {
+        run(&mut app, 0.05);
+        caught |= object_named_has(&mut app, "CaughtFade");
+        if caught {
+            break;
+        }
+    }
+    assert!(caught, "never caught");
+    let pawn = object_named(&mut app, "Player");
+    nos_engine::teleport::teleport(app.world_mut(), pawn, Transform::from_xyz(0.0, 0.0, 2.2), false);
+    run(&mut app, 0.9);
+    assert!(position(&mut app, "Player").distance(Vec3::ZERO) < 0.2, "faded out and put back, though there was no hold");
+    run(&mut app, 1.0);
+    assert!(!object_named_has(&mut app, "CaughtFade"), "and faded in");
+}
+
 /// The editor's Start Here: the Stalker sends who it catches back to where this play
 /// started, not to where the level has the player.
 #[test]
@@ -1436,7 +1581,8 @@ fn stalker_sends_the_player_back_to_where_this_play_started() {
     let beside = position(&mut app, "Stalker") + Vec3::X * 0.5;
     let player = app.world_mut().query_filtered::<Entity, With<PlayerController>>().single(app.world()).unwrap();
     nos_engine::teleport::teleport(app.world_mut(), player, Transform::from_translation(beside), false);
-    run(&mut app, 0.1);
+    // (Caught, the player is held a second and the screen fades out before they're put back.)
+    run(&mut app, 2.0);
     let back = position(&mut app, "Player");
     assert!(back.distance(Vec3::new(6.0, 0.0, 6.0)) < 0.2, "{back}");
     stop(&mut app);

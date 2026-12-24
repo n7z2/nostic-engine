@@ -28,8 +28,10 @@ behaves is the game's own class (the Apartment's `Stalker`).
       Properties > Perception (item 43 part 1)
 ## 4. Behaviour (game code, in the Apartment)
 - [ ] Patrol between points placed in the editor
-- [ ] Suspicious, search, chase, lose you
-- [ ] Getting caught: death scene, back to checkpoint
+- [x] Suspicious, search, chase, lose you (the Stalker, item 43 part 2; "suspicious" is going to
+      what it heard)
+- [ ] Getting caught: death scene, back to checkpoint (item 43 part 2: the view held on it, a
+      fade, back to where play began; a death scene and a checkpoint that keeps places left)
 ## 5. Beyond
 - [ ] Retargeting between skeletons, root motion
 - [ ] Control rig: IK for hands, feet and looking at you
@@ -171,7 +173,7 @@ parts, each built, tested and checked by eye:
       Max Age and Auto Success Range (what's lost is kept until Stop or `forget_all`), more senses
       (damage, touch), a Dominant Sense, `light.brightness_at` by Light groups, and its cost with
       many perceivers needing light (every light each frame each: spread over frames or cached))
-- [ ] **Part 2: the Stalker searches, chases and catches, in the Apartment's C++** from
+- [x] **Part 2: the Stalker searches, chases and catches, in the Apartment's C++** from
       perception: its Perception set in Properties (sight in its view cone, the dark hiding the
       player, hearing); asleep until woken; searching where it last heard or saw something
       (`nav.random_point` round it, a while, then back to where it began); chasing while it
@@ -179,7 +181,10 @@ parts, each built, tested and checked by eye:
       screen fading out, back to where they began (a checkpoint: the save slot if there is
       one), the Stalker back to its place. Its "only moves unseen" behaviour kept as a field.
       Its tags for the Music as now. Tests in `classes.rs`, `Apartment.navmesh` written again
-      if the level changes, pictures
+      if the level changes, pictures (done 2026-12-24, Session 187: the player held by
+      `PlayerCharacter`'s "hold" / "release" events and a black widget faded over the screen; back
+      to where play began, as the save slot keeps no places yet; Perception in the level and the
+      Stalker prefab)
 - [ ] **Part 3: doors on the way** (Unreal: a Nav Link Proxy's smart link and
       `OnSmartLinkReached`, a nav area on the door's modifier, the path following paused while
       the AI opens it). The engine: a path says what it goes through, as a general way: objects

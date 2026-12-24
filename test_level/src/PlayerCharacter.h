@@ -28,6 +28,10 @@
 /// Falling below the level's kill height (Level Settings > World), it's put back
 /// where it began this play, standing still, instead of being removed.
 ///
+/// The event "hold" takes its controls away and turns its view to who sent it
+/// (`hold_turn_speed`), as the Stalker does when it catches the player; "release"
+/// gives them back.
+///
 /// Written from general engine functions (input actions, motion.add_yaw_input,
 /// motion.add_pitch_input, camera.set_view_pitch_limits, motion.add_input,
 /// motion.control_rotation, movement.set_max_walk_speed, movement.jump,
@@ -59,6 +63,8 @@ public:
     float run_noise = 1.0f;
     /// Metres walked between two steps' noises.
     float noise_stride = 1.5f;
+    /// How fast its view turns to who holds it: the share of the way left, each second.
+    float hold_turn_speed = 6.0f;
 
     static void fields(nos::Fields<PlayerCharacter>& f) {
         f.add("walk_speed", &PlayerCharacter::walk_speed).units(nos::Unit::MetresPerSecond).clamp_min(0);
@@ -72,9 +78,17 @@ public:
         f.add("step_noise", &PlayerCharacter::step_noise).clamp_min(0);
         f.add("run_noise", &PlayerCharacter::run_noise).clamp_min(0);
         f.add("noise_stride", &PlayerCharacter::noise_stride).units(nos::Unit::Metres).clamp_min(0.1);
+        f.add("hold_turn_speed", &PlayerCharacter::hold_turn_speed).clamp_min(0);
+    }
+
+    /// What its on_event answers.
+    static void answers(nos::EventList& e) {
+        e.add("hold", "Takes the player's controls and turns their view to who sent it");
+        e.add("release", "Gives the player's controls back");
     }
 
     void on_begin() override;
+    void on_event(const std::string& name, nos::Entity from) override;
     void on_tick(float dt) override;
     void on_fell_out_of_level() override;
 
@@ -83,6 +97,10 @@ private:
     void use_view();
     /// A step's noise each noise_stride metres walked across the floor.
     void make_step_noise(float dt);
+    /// Turns the view a step toward `held_by_`'s head.
+    void turn_to_holder(float dt);
+    /// Who holds it, if anyone.
+    nos::Entity held_by_;
     /// Metres walked since the last step's noise.
     float walked_ = 0.0f;
     /// Where it began this play.

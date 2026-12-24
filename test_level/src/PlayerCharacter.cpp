@@ -1,5 +1,7 @@
 #include "PlayerCharacter.h"
 
+#include <cmath>
+
 void PlayerCharacter::on_begin() {
     // The keys of its actions are the project's ("Player" in Project Settings >
     // Input); the engine has turned that context on as play started.
@@ -14,7 +16,16 @@ void PlayerCharacter::on_fell_out_of_level() {
     transform.teleport(self, start_);
 }
 
+void PlayerCharacter::on_event(const std::string& name, nos::Entity from) {
+    if (name == "hold") held_by_ = from;
+    else if (name == "release") held_by_ = nos::Entity();
+}
+
 void PlayerCharacter::on_tick(float dt) {
+    if (held_by_) {
+        turn_to_holder(dt);
+        return;
+    }
     // The view turns first, so walking goes where it faces now.
     // Look's value is how far the mouse moved, y up; inverted, y down.
     nos::Vec3 turn = input.action_value("Look") * look_sensitivity;
@@ -62,6 +73,28 @@ void PlayerCharacter::make_step_noise(float dt) {
     walked_ = 0.0f;
     float loudness = speed > walk_speed + 0.5f ? run_noise : step_noise;
     if (loudness > 0.0f) hearing.emit(transform.location(), loudness, 0.0f, "steps");
+}
+
+void PlayerCharacter::turn_to_holder(float dt) {
+    auto holder = transform.location_of(held_by_);
+    if (!holder) {
+        held_by_ = nos::Entity(); // gone: the controls come back
+        return;
+    }
+    // Toward its head, from where the view is now.
+    nos::Transform view = camera.view_point();
+    nos::Vec3 to = *holder + nos::Vec3(0.0f, 1.5f, 0.0f) - view.translation;
+    nos::Vec3 ahead = view.forward();
+    auto yaw_of = [](nos::Vec3 v) { return std::atan2(-v.x, -v.z); };
+    auto pitch_of = [](nos::Vec3 v) { return std::atan2(v.y, std::sqrt(v.x * v.x + v.z * v.z)); };
+    float yaw = yaw_of(to) - yaw_of(ahead);
+    const float pi = 3.14159265f;
+    while (yaw > pi) yaw -= 2.0f * pi;
+    while (yaw < -pi) yaw += 2.0f * pi;
+    float share = std::fmin(1.0f, hold_turn_speed * dt);
+    // (Turning right is a positive yaw input, a smaller yaw.)
+    motion.add_yaw_input(-yaw * share);
+    motion.add_pitch_input((pitch_of(to) - pitch_of(ahead)) * share);
 }
 
 void PlayerCharacter::use_view() {

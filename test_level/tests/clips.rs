@@ -227,7 +227,7 @@ const STALKER_STATES: &str = "Characters/Stalker.states.ron";
 
 /// The Stalker's model (made by `tools/make_stalker.py`) has its three clips, its
 /// Animation States blend only those, and its class tells them how fast it goes:
-/// walking to the player behind it, its `speed` is its own; turned to, it stands and
+/// walking to the player it sees, behind their back, its `speed` is its own; turned to, it stands and
 /// it's 0, its clips blending to Idle.
 #[test]
 fn the_stalker_blends_its_clips_by_how_fast_it_goes() {
@@ -238,6 +238,8 @@ fn the_stalker_blends_its_clips_by_how_fast_it_goes() {
     spawn_object(app.world_mut(), &player(Vec3::ZERO));
     let mut data = model("Stalker", STALKER, true, Transform::from_xyz(0.0, 0.0, 9.0), "Stalker", &[("speed", "1.6")]);
     data.animation_states = STALKER_STATES.into();
+    // It sees the player ahead of it (Properties > Perception > Sight, as placed).
+    data.perception = nos_engine::actor::Perception { sight: Some(Default::default()), hearing: None };
     let stalker = spawn_object(app.world_mut(), &data);
     let clips = until(&mut app, "the Stalker was never read", |app| {
         let library = app.world().get::<AnimationLibrary>(stalker)?;

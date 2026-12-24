@@ -31,6 +31,21 @@
                     "speed": 1.6,
                 },
             )),
+            perception: (
+                sight: Some((
+                    distance: 12.0,
+                    lose_distance: 15.0,
+                    angle: 60.0,
+                    line_of_sight: true,
+                    needs_light: 0.1,
+                    dark_distance: 3.0,
+                )),
+                hearing: Some((
+                    range: 6.0,
+                    through_walls: 0.25,
+                    remember_for: 3.0,
+                )),
+            ),
         ),
     ],
 )

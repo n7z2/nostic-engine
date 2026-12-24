@@ -322,6 +322,19 @@ fn a_class_that_sets_only_hearing_through_walls_still_hears_as_far_as_properties
 }
 
 #[test]
+fn another_objects_code_setting_only_hearing_through_walls_first_leaves_properties_range() {
+    let mut app = app();
+    let ears = Perception { sight: None, hearing: Some(HearingSense { range: 8.0, through_walls: 0.5, remember_for: 1.0 }) };
+    let listener = watcher(&mut app, Vec3::ZERO, ears, &[]);
+    let other = spawn_object(app.world_mut(), &LevelObjectData::new("Other", Transform::IDENTITY, ObjectKind::Empty));
+    // Before the listener's first frame: a Hearing with only its share through walls.
+    assert!(ctx(&mut app, other).hearing().set_through_walls(listener, 0.25));
+    assert_eq!(ctx(&mut app, other).hearing().range(listener), 0.0, "not listening yet");
+    run(&mut app, 0.1);
+    assert_eq!((ctx(&mut app, other).hearing().range(listener), ctx(&mut app, other).hearing().through_walls(listener)), (8.0, 0.25));
+}
+
+#[test]
 fn a_pawn_another_perceivers_class_removed_is_neither_seen_nor_lost_at_the_middle_of_the_level() {
     let mut app = app();
     // Needing no line of sight, the middle of the level (where a removed object would be) is in view of both.

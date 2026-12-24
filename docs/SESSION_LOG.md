@@ -5,6 +5,64 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 187, the Stalker hunts (item 43 part 2)
+
+**Done**
+- The Apartment (C++ only, no engine change): `Stalker` rewritten on part 1's perception (`on_perception_changed`):
+  asleep until "wake" or a noise; woken it chases the player if it sees them, else goes to where they are; seeing
+  them it chases, losing them it goes to where it saw them last; a noise while not chasing draws it there; there it
+  searches (`search_time` 15 s round `search_radius` 4 m, `nav.random_point`), then goes back to where it began.
+  Catching: "hold" sent to the player, a black widget over the screen faded out after `caught_hold` (1 s) over
+  `caught_fade` (0.75 s), the player put back where play began and the Stalker in its place, "release", faded in.
+  `moves_only_unseen` (on) keeps the old stand-still-while-seen. Tags "Awake" / "Chasing" for the Music as before.
+  Its fields `notice_distance`, `hearing_range`, `hears_through_walls` gone: Properties > Perception instead
+- `PlayerCharacter` answers "hold" (controls off, view turned to the sender, `hold_turn_speed`) and "release"
+- `Apartment.level.ron`: the Stalker's Perception (sight 12 m, lost at 15 m, 60 degrees, line of sight, Needs Light
+  0.1, Dark Distance 3 m; hearing 6 m, a quarter through walls, 3 s); the same on `Characters/Stalker.prefab.ron`.
+  `Apartment.navmesh` written again by the hidden editor on a copy with the level file the same (`cmp`); only its 8
+  fingerprint bytes changed (4620 bytes)
+- Engine test (reviewer's note on part 1): another object's code setting only `hearing.set_through_walls` before
+  the listener's first frame leaves Properties' range (fails without part 1's fill-in)
+- After review: "sleep" ignored while it catches; a catch goes on (and ends) if the player's gone, and the Stalker's
+  `on_end` takes the cover away and releases the player if it's removed mid-catch; `caught_hold` 0 fades at once;
+  the item 42 DOCS_TODO line no longer lists the gone fields
+- Tests (`classes.rs`): with no hold a catch still fades out, puts the player back and fades in; sees only ahead and goes to what it hears, then catches; searches where it lost the player
+  behind a wall and goes back; catching holds and turns the view, holds the controls, fades, puts both back, gives
+  the controls back. The older Stalker tests give it the all-round sight through walls its old notice distance
+  was (`stalker_object`); the walk-round test takes the closest it came (caught, it's put back); the sent-back test
+  waits out the hold and fade; `clips.rs`' Stalker gets sight
+- DOCS_TODO: one line for the Stalker's hunt and `PlayerCharacter`'s hold; ENEMIES.md and ROADMAP ticked
+
+**Tests**: `cargo.exe build` and the Apartment's C++ fine; workspace tests 1548 passed, 0 failed,
+1 ignored (editor_speed among them), Windows awake through the run
+
+**Checked by eye** (`target/s128/i43p2`, a copy of the project pointed at its own level)
+- `1_stalker_perception.png`: the Stalker selected, Properties > Perception with the level's values (Sight 12.0 m,
+  15.0 m, 60.0 degrees, line of sight, Needs Light 0.1, Dark Distance 3.0 m; Hearing 6.0 m, 0.25, 3.0 s)
+- The game, hidden (`nos_game --screenshot --frames N --start-at 2.4,0,-2.0,90` on the copy `play`: in the storage
+  room 2 m from the sleeping Stalker, facing away; the zone wakes it 3 s on, it comes and catches):
+  `2_held_view_on_it.png` the view turned round to its face and held, no cover yet; `3_fading_half.png` the black
+  cover about half over it; `4_nearly_black.png` nearly all black; `5_put_back_faded_in.png` faded in again, the
+  Stalker back in its corner, the player where they began, still looking at it
+
+**Unverified**
+- By eye: the Stalker walking through the flat towards the player (it stands still whenever it's in view, so a
+  picture from the player shows it standing); how dark the flat's rooms are against Needs Light 0.1 (the
+  Apartment's test passes with it: woken in the storage room it follows the player out and catches them)
+- By hand with mouse and keys: playing the scene through
+- The Stalker removed mid-catch (`on_end`): no test, as only game code removes objects so that `on_end` runs
+- A player starting within catching distance of it is caught again each time they're put back (seen while
+  sweeping for the pictures from 0.8 m; not so in the Apartment)
+
+**Decided myself**
+- Caught: back to where this play began (as before), not a save slot: `SaveSlot` keeps flags and counts, no places
+- After a catch the Stalker stands awake in its place (not asleep again), so the storage room's scare isn't repeated
+- "wake" also sends it to where the player is if it doesn't see them (it was "starts following the player")
+- The player is held by events to its own class rather than a new engine function (Unreal's SetIgnoreMoveInput):
+  the controls are game code here
+
+**Next**: item 43 part 3, doors on the way
+
 ## 2026-12-24: Session 186, perception (item 43 part 1)
 
 **Done**
