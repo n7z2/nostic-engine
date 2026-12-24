@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 68
+#define NOS_API_VERSION 69
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -892,6 +892,23 @@ struct NosApi {
     uint32_t (*nav_move_to_object)(void*, NosEntity goal, float within);
     /* Ends the move under way (on_move_done with NOS_MOVE_STOPPED). Unreal: StopMovement. */
     void (*nav_stop)(void*);
+    /* The shortest way from `from` to `to` across the level's navigation mesh:
+       where it starts on it, each corner, where it ends, put in `out` if they fit
+       in `max` (else none are); returns how many there are, 0 if there's no mesh
+       (or it's still being built), either is off it, or there's no way. Unreal:
+       FindPathToLocationSynchronously. */
+    uint32_t (*nav_find_path)(void*, NosVec3 from, NosVec3 to, NosVec3* out, uint32_t max);
+    /* The nearest place on the mesh to `point` within `extent` each way (half a
+       box's size; 0 for 0.5, 2.5, 0.5 m); fills `out` (may be NULL), false if
+       there's none. Unreal: ProjectPointToNavigation. */
+    bool (*nav_project_point)(void*, NosVec3 point, NosVec3 extent, NosVec3* out);
+    /* A random place on the mesh that can be walked to from `origin`, at most
+       `radius` from it across; fills `out` (may be NULL), false if there's none.
+       Unreal: GetRandomReachablePointInRadius. */
+    bool (*nav_random_point)(void*, NosVec3 origin, float radius, NosVec3* out);
+    /* Whether the level has Navigation Bounds whose mesh isn't built yet. Unreal:
+       IsNavigationBeingBuilt. */
+    bool (*nav_is_building)(void*);
     /* A character's walking speed, metres per second; 0 if `of` isn't one.
        Unreal: GetCharacterMovement()->MaxWalkSpeed. */
     float (*movement_max_walk_speed_of)(void*, NosEntity of);

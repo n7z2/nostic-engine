@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 68;
+pub const NOS_API_VERSION: u32 = 69;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1050,6 +1050,14 @@ pub struct NosApi {
     /// Goal object, within; gives [`MoveResult`] as a number.
     pub nav_move_to_object: extern "C" fn(Ctx, u64, f32) -> u32,
     pub nav_stop: extern "C" fn(Ctx),
+    /// From, to, out, max: the path's points put in `out` if they fit in `max`
+    /// (else none are); gives how many there are, 0 for no way.
+    pub nav_find_path: extern "C" fn(Ctx, NosVec3, NosVec3, *mut NosVec3, u32) -> u32,
+    /// Point, extent, out; false if there's no place on the mesh there.
+    pub nav_project_point: extern "C" fn(Ctx, NosVec3, NosVec3, *mut NosVec3) -> bool,
+    /// Origin, radius, out; false if there's none.
+    pub nav_random_point: extern "C" fn(Ctx, NosVec3, f32, *mut NosVec3) -> bool,
+    pub nav_is_building: extern "C" fn(Ctx) -> bool,
     /// Of any character; 0 if it isn't one.
     pub movement_max_walk_speed_of: extern "C" fn(Ctx, u64) -> f32,
     /// False if it isn't a character.
@@ -2100,6 +2108,34 @@ extern "C" fn api_nav_move_to_object(ctx: Ctx, goal: u64, within: f32) -> u32 {
 extern "C" fn api_nav_stop(ctx: Ctx) {
     with(ctx, |ctx| ctx.nav().stop())
 }
+extern "C" fn api_nav_find_path(ctx: Ctx, from: NosVec3, to: NosVec3, out: *mut NosVec3, max: u32) -> u32 {
+    let path = with(ctx, |ctx| ctx.nav().find_path(from.into(), to.into()));
+    if !out.is_null() && path.len() <= max as usize {
+        for (i, point) in path.iter().enumerate() {
+            // SAFETY: C++ gives room for `max` points at `out`.
+            unsafe { *out.add(i) = (*point).into() };
+        }
+    }
+    path.len() as u32
+}
+/// Puts `found` in `out` (if it's given): whether there was one.
+fn put_point(found: Option<Vec3>, out: *mut NosVec3) -> bool {
+    let Some(found) = found else { return false };
+    if !out.is_null() {
+        // SAFETY: C++ gives a writable NosVec3.
+        unsafe { *out = found.into() };
+    }
+    true
+}
+extern "C" fn api_nav_project_point(ctx: Ctx, point: NosVec3, extent: NosVec3, out: *mut NosVec3) -> bool {
+    put_point(with(ctx, |ctx| ctx.nav().project_point(point.into(), extent.into())), out)
+}
+extern "C" fn api_nav_random_point(ctx: Ctx, origin: NosVec3, radius: f32, out: *mut NosVec3) -> bool {
+    put_point(with(ctx, |ctx| ctx.nav().random_point(origin.into(), radius)), out)
+}
+extern "C" fn api_nav_is_building(ctx: Ctx) -> bool {
+    with(ctx, |ctx| ctx.nav().is_building())
+}
 extern "C" fn api_movement_max_walk_speed_of(ctx: Ctx, of: u64) -> f32 {
     with(ctx, |ctx| entity(of).map_or(0.0, |of| ctx.movement().max_walk_speed_of(of)))
 }
@@ -2648,6 +2684,10 @@ static API: NosApi = NosApi {
     nav_move_to: api_nav_move_to,
     nav_move_to_object: api_nav_move_to_object,
     nav_stop: api_nav_stop,
+    nav_find_path: api_nav_find_path,
+    nav_project_point: api_nav_project_point,
+    nav_random_point: api_nav_random_point,
+    nav_is_building: api_nav_is_building,
     movement_max_walk_speed_of: api_movement_max_walk_speed_of,
     movement_set_max_walk_speed_of: api_movement_set_max_walk_speed_of,
     movement_jump: api_movement_jump,
@@ -3197,6 +3237,7 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
 
     let events = class_events(table, &name);
     let component = text(table.base) == "Component";
+    let pawn = matches!(text(table.base), "Pawn" | "Character");
     let insert = Arc::new(move |entity: &mut EntityWorldMut, data: &super::ActorData| {
         let table = class.get();
         match text(table.base) {
@@ -3247,7 +3288,16 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         entity.insert(CppActor(Arc::new(object)));
         Ok(())
     });
-    let actor = ActorClass { fields: list, events, component, insert, end: end_cpp_actor, call: call_cpp, begin: |world, e| super::begin_actor(world, e, &DRIVER) };
+    let actor = ActorClass {
+        fields: list,
+        events,
+        component,
+        pawn,
+        insert,
+        end: end_cpp_actor,
+        call: call_cpp,
+        begin: |world, e| super::begin_actor(world, e, &DRIVER),
+    };
     super::add_class(world, name.clone(), actor);
     Ok(name)
 }
@@ -3500,6 +3550,8 @@ mod tests {
         assert_eq!(class.info.len(), 3, "only fields something is said about");
         // Names as Details shows them: as C++ says, else made from the name.
         assert_eq!((class.display_name("on"), class.display_name("speed")), ("Switched On".into(), "Speed".into()));
+        // Which become pawns as play starts (left out of the navigation mesh while editing).
+        assert!(class.pawn && registry.0["FakePawn"].pawn && !registry.0["FakeOdd"].pawn);
 
         let mut actor = ActorData::new("Fake");
         actor.set("speed", "2").unwrap(); // a whole number for a decimal field
@@ -3721,6 +3773,54 @@ mod tests {
         let moved = app.world().get::<Transform>(g).unwrap().translation;
         assert!(moved.x > at.x && moved.z < at.z, "for one frame: {moved}");
         assert_eq!(*MOVE_ENDS.lock().unwrap(), [MoveEnd::Arrived as u32; 2], "AtGoal reports arriving too");
+    }
+
+    #[test]
+    fn the_navigation_mesh_is_asked_from_c() {
+        use crate::{
+            level::Shape,
+            nav::NavigationBounds,
+            testing::{floor, solid},
+        };
+        let mut app = test_app(60.0);
+        let bounds = ObjectKind::NavigationBounds(NavigationBounds { size: [10.0, 4.0, 10.0] });
+        let wall = solid(Shape::Cuboid { size: [6.0, 2.0, 0.2] }, Transform::from_xyz(-1.0, 1.0, -1.5));
+        for object in [floor(), LevelObjectData::new("Bounds", Transform::from_xyz(0.0, 2.0, 0.0), bounds), wall] {
+            spawn_object(app.world_mut(), &object);
+        }
+        let thing = spawn_object(app.world_mut(), &LevelObjectData::new("Thing", Transform::IDENTITY, ObjectKind::Empty));
+        let building = |app: &mut App| {
+            let mut actx = ActorContext { ecs: app.world_mut(), entity: thing };
+            (API.nav_is_building)(&mut actx as *mut ActorContext as Ctx)
+        };
+        assert!(building(&mut app));
+        for _ in 0..300 {
+            if !building(&mut app) {
+                break;
+            }
+            app.update();
+        }
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: thing };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!(!(API.nav_is_building)(ctx), "built");
+        let (from, to) = (NosVec3::default(), NosVec3 { x: 0.0, y: 0.0, z: -4.0 });
+        let count = (API.nav_find_path)(ctx, from, to, std::ptr::null_mut(), 0);
+        assert!(count >= 3, "round the wall: {count}");
+        let mut out = vec![NosVec3::default(); count as usize];
+        assert_eq!((API.nav_find_path)(ctx, from, to, out.as_mut_ptr(), count - 1), count, "too little room");
+        assert!(out.iter().all(|p| *p == NosVec3::default()), "none given then");
+        assert_eq!((API.nav_find_path)(ctx, from, to, out.as_mut_ptr(), count), count);
+        assert!(out.iter().any(|p| p.x > 2.0) && (out[count as usize - 1].z + 4.0).abs() < 0.01, "{out:?}");
+        assert_eq!((API.nav_find_path)(ctx, from, NosVec3 { x: 50.0, y: 0.0, z: 0.0 }, out.as_mut_ptr(), count), 0, "off it");
+
+        let mut on = NosVec3::default();
+        assert!((API.nav_project_point)(ctx, NosVec3 { x: 1.0, y: 1.0, z: 1.0 }, NosVec3::default(), &mut on));
+        assert!((on.x - 1.0).abs() < 0.01 && (on.z - 1.0).abs() < 0.01 && on.y.abs() < 0.2, "{on:?}");
+        assert!(!(API.nav_project_point)(ctx, NosVec3 { x: 50.0, y: 0.0, z: 0.0 }, NosVec3::default(), &mut on));
+        assert!((API.nav_project_point)(ctx, NosVec3 { x: 1.0, y: 0.0, z: 1.0 }, NosVec3::default(), std::ptr::null_mut()));
+        assert!((API.nav_random_point)(ctx, from, 2.0, &mut on));
+        assert!((on.x * on.x + on.z * on.z).sqrt() <= 2.001, "{on:?}");
+        assert!(!(API.nav_random_point)(ctx, NosVec3 { x: 50.0, y: 0.0, z: 0.0 }, 2.0, std::ptr::null_mut()));
     }
 
     /// A C++ class's `static void answers(nos::EventList&)` as its library gives it:

@@ -119,6 +119,7 @@ pub fn look_of(kind: &ObjectKind, has_actor: bool) -> (&'static str, egui::Color
         ObjectKind::Particles(_) => (icons::SPARKLE, kind::EFFECT),
         ObjectKind::PostProcessVolume(_) => (icons::BOUNDING_BOX, kind::EFFECT),
         ObjectKind::BakeBounds(_) => (icons::BOUNDING_BOX, kind::LIGHT),
+        ObjectKind::NavigationBounds(_) => (icons::FOOTPRINTS, kind::CHARACTER),
         ObjectKind::Player => (icons::GAME_CONTROLLER, kind::CHARACTER),
         ObjectKind::Mannequin => (icons::PERSON, kind::CHARACTER),
         ObjectKind::Tv { .. } => (icons::TELEVISION, kind::MODEL),
@@ -139,7 +140,7 @@ pub fn group_of(data: &LevelObjectData) -> &'static str {
         ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::HeightFog(_) | ObjectKind::Particles(_) | ObjectKind::PostProcessVolume(_) => {
             "Sky and effects"
         }
-        ObjectKind::Player | ObjectKind::Mannequin => "Characters",
+        ObjectKind::Player | ObjectKind::Mannequin | ObjectKind::NavigationBounds(_) => "Characters",
         ObjectKind::Empty => "Events",
         _ if data.actor.is_some() => "Events",
         ObjectKind::Model { .. } | ObjectKind::Tv { .. } | ObjectKind::Camera(_) | ObjectKind::Panel(_) => "Props",

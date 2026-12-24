@@ -136,6 +136,8 @@ fn run_of(world: &mut World, start_at: Option<Transform>) -> StandaloneRun {
         more_args: Vec::new(),
         // As they were last written: a bake writes them at once.
         lightmaps: world.get_resource::<nos_engine::lightmap::LevelLightmaps>().and_then(|l| l.file().map(std::path::Path::to_path_buf)),
+        // As last written: each mesh built while editing is.
+        navigation: world.get_resource::<nos_engine::nav::Navigation>().and_then(|n| n.kept_file().map(std::path::Path::to_path_buf)),
     }
 }
 

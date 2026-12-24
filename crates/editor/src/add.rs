@@ -196,6 +196,13 @@ fn groups() -> Vec<Group> {
         Group { name: "Characters", icon: icons::PERSON, items: vec![player, person] },
         Group { name: "Helpers", icon: icons::CUBE_TRANSPARENT, items: vec![
             blocker,
+            // Unreal's Place Actors has its Nav Mesh Bounds Volume under Volumes.
+            item(
+                "Navigation Bounds",
+                nos_engine::nav::NavigationBounds::default().size[1] / 2.0,
+                ObjectKind::NavigationBounds(nos_engine::nav::NavigationBounds::default()),
+                "A box round where characters find their way: the navigation mesh is built from what's in it, and moves go round what's in the way",
+            ),
             item("Empty", 0.0, ObjectKind::Empty, "Only a place, for game code"),
         ] },
         // Filled from the game's classes in `add_menu`.

@@ -9,8 +9,9 @@
 //! opens first, and the editor; the classes a level's game runs with when its
 //! Level Settings > Game chooses none), Input (its keys: `project_input`), Collision
 //! (object kinds, ray kinds and collision filters: `project_collision`), Rendering
-//! (the screen's defaults, the PS2 switches: `project_rendering`) and Sound (its
-//! sound groups: `project_sound`). A search box over the list keeps the
+//! (the screen's defaults, the PS2 switches: `project_rendering`), Sound (its
+//! sound groups: `project_sound`) and Navigation (the walker navigation meshes are
+//! made for: `project_navigation`). A search box over the list keeps the
 //! sections whose title, description or rows have what's typed, as Unreal's
 //! search over its categories. A text row's text counts on Enter or when it's
 //! left, as Unreal's ([`text_box`]).
@@ -28,7 +29,7 @@ use crate::{
     content::ContentKind,
     project_collision,
     project_input::{self, KeyCapture},
-    project_rendering, project_sound,
+    project_navigation, project_rendering, project_sound,
     theme::{self, icons},
     thumbs::Thumbnails,
     ui::EditorState,
@@ -45,10 +46,12 @@ pub enum Section {
     Collision,
     Rendering,
     Sound,
+    Navigation,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [Self::Description, Self::Levels, Self::Input, Self::Collision, Self::Rendering, Self::Sound];
+    pub const ALL: [Self; 7] =
+        [Self::Description, Self::Levels, Self::Input, Self::Collision, Self::Rendering, Self::Sound, Self::Navigation];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -58,6 +61,7 @@ impl Section {
             Self::Collision => "Collision",
             Self::Rendering => "Rendering",
             Self::Sound => "Sound",
+            Self::Navigation => "Navigation",
         }
     }
 
@@ -69,6 +73,7 @@ impl Section {
             Self::Collision => icons::INTERSECT,
             Self::Rendering => icons::MONITOR,
             Self::Sound => icons::SPEAKER_HIGH,
+            Self::Navigation => icons::FOOTPRINTS,
         }
     }
 
@@ -90,6 +95,10 @@ impl Section {
                  level's colours."
             }
             Self::Sound => "The game's sound groups, each with its own volume, and the group of a sound that names none.",
+            Self::Navigation => {
+                "The size of the walker the levels' navigation meshes are made for, in their Navigation Bounds: \
+                 where characters can find their way. And whether play builds them itself."
+            }
         }
     }
 
@@ -108,6 +117,7 @@ impl Section {
                 "Sharp Textures", "Mipmaps", "PS2 Materials", "New Levels", "Colour Levels", "Dither",
             ],
             Self::Sound => &["Groups", "Default Group", "Sound Groups", "Add Group", "Volume", "Reverb", "Outdoors", "Plays While Paused"],
+            Self::Navigation => &["Walker", "Walker Radius", "Walker Height", "Step Height", "Max Slope", "Play", "Rebuild At Play"],
         }
     }
 
@@ -305,6 +315,7 @@ fn page(
         Section::Collision => project_collision::collision_page(ui, &mut project.collision),
         Section::Rendering => project_rendering::rendering_page(ui, &mut project.rendering, &mut project.screen),
         Section::Sound => project_sound::sound_page(ui, &mut project.sound),
+        Section::Navigation => project_navigation::navigation_page(ui, &mut project.navigation),
     }
 }
 
@@ -545,6 +556,11 @@ mod tests {
         for row in ["Sound", "Default Group", "SOUND GROUPS", "Ambience", "Volume"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
+
+        let texts = draw(Section::Navigation, &mut project, &files);
+        for row in ["Navigation", "WALKER", "Walker Radius", "Step Height", "Max Slope"] {
+            assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
+        }
     }
 
     #[test]
@@ -552,6 +568,8 @@ mod tests {
         let found = |search: &str| Section::ALL.into_iter().filter(|s| s.matches(search)).collect::<Vec<_>>();
         assert_eq!(found("vsync"), [Section::Rendering]);
         assert_eq!(found("REVERB"), [Section::Sound], "any case");
+        assert_eq!(found("slope"), [Section::Navigation]);
+        assert_eq!(found("rebuild at play"), [Section::Navigation]);
         assert_eq!(found("editor start"), [Section::Levels], "every word");
         assert_eq!(found(""), Section::ALL, "nothing typed: all of them");
         assert!(found("teleport").is_empty());

@@ -398,6 +398,12 @@ pub struct ActorClass {
     /// It goes on an object's components, not on an object ([`Actor::COMPONENT`],
     /// C++ `nos::Component`): what + Add offers, not an object's Class.
     pub component: bool,
+    /// Its objects become pawns as play starts (a Rust class with
+    /// `#[require(Pawn)]` or `#[require(Character)]`, a C++ `nos::Pawn` or
+    /// `nos::Character`; Unreal: an `APawn` subclass): while editing, before they
+    /// are, what's made of the level leaves them out as play does (the navigation
+    /// mesh: as Unreal's pawns, they don't affect navigation).
+    pub pawn: bool,
     insert: Inserter,
     end: fn(&mut World, Entity),
     /// Runs one of its events on an object of the class.
@@ -456,6 +462,10 @@ pub trait ActorAppExt {
 impl ActorAppExt for App {
     fn add_actor<T: Actor>(&mut self) -> &mut Self {
         let name = class_name::<T>();
+        // `#[require(Pawn)]`, directly or through another component (`Character` requires it).
+        let world = self.world_mut();
+        let (own, pawn) = (world.register_component::<T>(), world.register_component::<crate::character::Pawn>());
+        let pawn = world.components().get_info(own).is_some_and(|info| info.required_components().iter_ids().any(|id| id == pawn));
         let class = ActorClass {
             fields: FieldList::of_rust::<T>(&name, T::fields),
             events: {
@@ -468,6 +478,7 @@ impl ActorAppExt for App {
                 Ok(())
             }),
             component: T::COMPONENT,
+            pawn,
             end: end_actor::<T>,
             begin: |world, e| begin_actor(world, e, &rust_driver::<T>()),
             call: call_rust::<T>,

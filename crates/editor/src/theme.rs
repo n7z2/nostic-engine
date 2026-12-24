@@ -66,6 +66,10 @@ pub mod shape {
     pub const EFFECT_VOLUME: Color = PARTICLES;
     /// A Bake Bounds' box: a warm yellow, as the lights' baked light.
     pub const BAKE_BOUNDS: Color = Color::srgb(0.95, 0.82, 0.35);
+    /// A Navigation Bounds' box: a soft green, as where characters can go.
+    pub const NAVIGATION_BOUNDS: Color = Color::srgb(0.45, 0.85, 0.5);
+    /// The navigation mesh (Show > Navigation): a brighter green, its polygons' edges.
+    pub const NAVIGATION: Color = Color::srgb(0.35, 1.0, 0.45);
     pub const HEIGHT_FOG: Color = Color::srgb(0.72, 0.78, 0.88);
     pub const EMPTY: Color = Color::srgb(0.77, 0.53, 0.94);
     pub const CAMERA: Color = Color::srgb(0.85, 0.85, 0.9);

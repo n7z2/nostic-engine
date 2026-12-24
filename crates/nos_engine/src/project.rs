@@ -113,6 +113,10 @@ pub struct ProjectSettings {
     pub screen: ProjectScreen,
     pub collision: ProjectCollision,
     pub sound: ProjectSound,
+    /// The walker the levels' navigation meshes are made for; not written while
+    /// it's a character's, so older projects' files stay as they are.
+    #[serde(skip_serializing_if = "crate::nav::ProjectNavigation::is_default")]
+    pub navigation: crate::nav::ProjectNavigation,
 }
 
 /// Project Settings > Sound: the game's sound groups, each with its own
@@ -582,6 +586,12 @@ mod tests {
     fn missing_lines_are_the_defaults() {
         assert_eq!(ProjectSettings::from_ron("()").unwrap(), ProjectSettings::default());
         assert_eq!(ProjectSettings::default().rendering.render_scale, 1.0, "off by default");
+        // Navigation: a character's own size, the step it walks up and its steepest slope.
+        let walker = ProjectSettings::from_ron("(navigation: (walker_radius: 0.5))").unwrap().navigation;
+        let character = crate::character::Character::default();
+        assert_eq!((walker.walker_radius, walker.walker_height, walker.step_height), (0.5, character.height, character.step_height));
+        assert_eq!(walker.max_slope_degrees, character.max_slope_degrees);
+        assert!(!ProjectSettings::default().to_ron().contains("navigation"), "not written as it is by default");
         let low = ProjectSettings::from_ron("(rendering: (render_scale: 0.4))").unwrap();
         assert_eq!(low.rendering.render_scale, 0.4);
         let named = ProjectSettings::from_ron("(description: (name: \"Apartment\"), screen: (window_mode: Borderless))").unwrap();
@@ -729,6 +739,7 @@ mod tests {
                 default_group: "Effects".into(),
                 groups: vec![ProjectSoundGroup { name: "Music".into(), volume: 0.5, reverb: false, outdoors: false, plays_while_paused: true }],
             },
+            navigation: crate::nav::ProjectNavigation { walker_radius: 0.3, walker_height: 1.6, step_height: 0.25, max_slope_degrees: 40.0, rebuild_at_play: true },
         };
         let text = settings.to_ron();
         assert!(text.starts_with("// "), "says what the file is");

@@ -27,6 +27,7 @@ use nos_engine::{
     import::{asset_of_settings, settings_file, ImportSettings},
     lightmap::{level_of_lightmap_file, lightmap_file},
     level::{apply_object, object_data, write_safely},
+    nav::{level_of_navigation_file, navigation_file},
     prelude::*,
     sound::is_sound_file,
 };
@@ -292,6 +293,18 @@ fn is_level(path: &str) -> bool {
     kind_of(file_name(path)) == ContentKind::Level
 }
 
+/// The files the engine keeps beside a level, built from it (Unreal: its built
+/// data): its lightmaps and its navigation mesh, with what each is called in a
+/// message. They go with it, are copied and deleted with it, and listed as its.
+fn built_data(level: &Path) -> [(PathBuf, &'static str); 2] {
+    [(lightmap_file(level), "lightmaps"), (navigation_file(level), "navigation mesh")]
+}
+
+/// The name of the level a file named `name` is the built data of ([`built_data`]).
+fn level_of_built_data(name: &str) -> Option<String> {
+    level_of_lightmap_file(name).or_else(|| level_of_navigation_file(name))
+}
+
 pub fn kind_of(name: &str) -> ContentKind {
     let name = name.to_ascii_lowercase();
     if name.ends_with(&format!(".{LEVEL_EXTENSION}")) {
@@ -472,8 +485,9 @@ impl Content {
                 } else if asset_of_settings(&name).is_some_and(|asset| dir.join(asset).is_file()) {
                     // An asset's import settings: the asset's, not one of their own. (One
                     // whose asset was taken away elsewhere shows, to be deleted.)
-                } else if level_of_lightmap_file(&name).is_some_and(|level| dir.join(level).is_file()) {
-                    // A level's lightmaps: the level's, as its import settings are an asset's.
+                } else if level_of_built_data(&name).is_some_and(|level| dir.join(level).is_file()) {
+                    // A level's lightmaps or navigation mesh: the level's, as its import
+                    // settings are an asset's.
                 } else {
                     let kind = kind_of(&name);
                     let data_kind = match kind {
@@ -558,10 +572,11 @@ fn delete_on_disk(root: &Path, path: &str, replace_with: Option<&str>, not: &Not
     if settings.is_file() {
         std::fs::remove_file(&settings).map_err(|e| format!("Deleted {path}, but not its import settings: {e}"))?;
     }
-    // A level's lightmaps go with it (Unreal: its built data).
-    let lightmaps = lightmap_file(&target);
-    if is_level(path) && lightmaps.is_file() {
-        std::fs::remove_file(&lightmaps).map_err(|e| format!("Deleted {path}, but not its lightmaps: {e}"))?;
+    // A level's lightmaps and navigation mesh go with it (Unreal: its built data).
+    for (file, what) in built_data(&target) {
+        if is_level(path) && file.is_file() {
+            std::fs::remove_file(&file).map_err(|e| format!("Deleted {path}, but not its {what}: {e}"))?;
+        }
     }
     Ok(corrected.len())
 }
@@ -676,17 +691,20 @@ fn duplicate_on_disk(root: &Path, path: &str, unsaved: Option<&String>) -> Resul
         return Err(format!("Only files can be duplicated, {path} isn't one"));
     }
     let level = is_level(path);
-    let taken = |copy: &str| root.join(copy).exists() || settings_file(&root.join(copy)).exists() || (level && lightmap_file(&root.join(copy)).exists());
+    let built = |copy: &str| built_data(&root.join(copy)).iter().any(|(file, _)| file.exists());
+    let taken = |copy: &str| root.join(copy).exists() || settings_file(&root.join(copy)).exists() || (level && built(copy));
     let copy = copy_name(path, taken);
     // Its import settings first: with only those copied, nothing else has changed.
     let settings = settings_file(&source);
     if settings.is_file() {
         std::fs::copy(&settings, settings_file(&root.join(&copy))).map_err(|e| format!("Can't copy {path}'s import settings: {e}"))?;
     }
-    // A level's lightmaps too: the copy's objects are where they were baked.
-    let lightmaps = lightmap_file(&source);
-    if level && lightmaps.is_file() {
-        std::fs::copy(&lightmaps, lightmap_file(&root.join(&copy))).map_err(|e| format!("Can't copy {path}'s lightmaps: {e}"))?;
+    // A level's lightmaps and navigation mesh too: the copy's objects are where
+    // they were built from (the copy's mesh is of the same objects).
+    for ((file, what), (copied, _)) in built_data(&source).into_iter().zip(built_data(&root.join(&copy))) {
+        if level && file.is_file() {
+            std::fs::copy(&file, copied).map_err(|e| format!("Can't copy {path}'s {what}: {e}"))?;
+        }
     }
     match unsaved {
         Some(text) => write_safely(&root.join(&copy), text)?,
@@ -2275,27 +2293,35 @@ mod tests {
     }
 
     #[test]
-    fn a_levels_lightmaps_go_with_it_and_are_its_own() {
+    fn a_levels_lightmaps_and_navigation_mesh_go_with_it_and_are_its_own() {
         let root = assets("lightmaps");
         std::fs::write(root.join("levels/A.lightmaps"), "baked").unwrap();
+        std::fs::write(root.join("levels/A.navmesh"), "built").unwrap();
         // Listed as the level's, as an asset's import settings are; one without its level shows.
         let mut content = Content::default();
         std::fs::write(root.join("levels/Gone.lightmaps"), "left").unwrap();
+        std::fs::write(root.join("levels/Gone.navmesh"), "left").unwrap();
         content.scan(&root);
-        let listed: Vec<&str> = content.files.iter().map(|f| f.path.as_str()).filter(|p| p.starts_with("levels/")).collect();
-        assert_eq!(listed, ["levels/A.level.ron", "levels/Gone.lightmaps"]);
-        // Duplicated with it, and its copy's name not taken by one of another.
+        let mut listed: Vec<&str> = content.files.iter().map(|f| f.path.as_str()).filter(|p| p.starts_with("levels/")).collect();
+        listed.sort();
+        assert_eq!(listed, ["levels/A.level.ron", "levels/Gone.lightmaps", "levels/Gone.navmesh"]);
+        // Duplicated with it, and its copy's name not taken by one of another (A2's
+        // lightmaps, A3's navigation mesh).
         std::fs::write(root.join("levels/A2.lightmaps"), "another's").unwrap();
+        std::fs::write(root.join("levels/A3.navmesh"), "another's").unwrap();
         let copy = duplicate_on_disk(&root, "levels/A.level.ron", None).unwrap();
-        assert_eq!(copy, "levels/A3.level.ron");
-        assert_eq!(std::fs::read_to_string(root.join("levels/A3.lightmaps")).unwrap(), "baked");
+        assert_eq!(copy, "levels/A4.level.ron");
+        assert_eq!(std::fs::read_to_string(root.join("levels/A4.lightmaps")).unwrap(), "baked");
+        assert_eq!(std::fs::read_to_string(root.join("levels/A4.navmesh")).unwrap(), "built");
         // Deleted with it.
-        delete_on_disk(&root, "levels/A3.level.ron", None, &default()).unwrap();
-        assert!(!root.join("levels/A3.lightmaps").exists() && root.join("levels/A.lightmaps").is_file());
-        // Only a level's: a model's file of that name stays.
+        delete_on_disk(&root, "levels/A4.level.ron", None, &default()).unwrap();
+        assert!(!root.join("levels/A4.lightmaps").exists() && !root.join("levels/A4.navmesh").exists());
+        assert!(root.join("levels/A.lightmaps").is_file() && root.join("levels/A.navmesh").is_file());
+        // Only a level's: a model's files of that name stay.
         std::fs::write(root.join("models/sofa.lightmaps"), "not a level's").unwrap();
+        std::fs::write(root.join("models/sofa.navmesh"), "not a level's").unwrap();
         delete_on_disk(&root, "models/sofa.glb", None, &default()).unwrap();
-        assert!(root.join("models/sofa.lightmaps").is_file());
+        assert!(root.join("models/sofa.lightmaps").is_file() && root.join("models/sofa.navmesh").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 

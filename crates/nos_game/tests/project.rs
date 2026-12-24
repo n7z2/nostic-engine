@@ -108,6 +108,7 @@ fn a_tool_starts_games_on_a_level_that_isnt_saved() {
             save_folder: None,
             more_args: ["--screenshot".into(), picture.into(), "--frames".into(), "5".into()].to_vec(),
             lightmaps: None,
+            navigation: None,
         })
     };
     let pictures = [dir.join("one.png"), dir.join("two.png")];

@@ -196,6 +196,8 @@ pub enum Command {
     /// The transform tools along the world's axes or the object's.
     WorldOrLocal,
     HideEditorShapes,
+    /// Show > Navigation on or off.
+    ShowNavigation,
     FocusSelected,
     AssetTray,
     Screenshot,
@@ -292,6 +294,7 @@ impl Command {
             Self::WorldOrLocal,
             Self::FocusSelected,
             Self::HideEditorShapes,
+            Self::ShowNavigation,
             Self::Screenshot,
         ]);
         all.extend(ViewType::ALL.map(Self::View));
@@ -349,6 +352,7 @@ impl Command {
             Self::ScaleTool => "Scale Tool",
             Self::WorldOrLocal => "World or Local Axes",
             Self::HideEditorShapes => "Hide Editor Shapes",
+            Self::ShowNavigation => "Show Navigation",
             Self::FocusSelected => "Focus Selected",
             Self::AssetTray => "Asset Tray",
             Self::Screenshot => "Screenshot",
@@ -373,9 +377,14 @@ impl Command {
             Self::View(_) => Group::Views,
             Self::DrawMode(_) => Group::DrawModes,
             Self::Fly(_) => Group::Flying,
-            Self::MoveTool | Self::RotateTool | Self::ScaleTool | Self::WorldOrLocal | Self::HideEditorShapes | Self::FocusSelected | Self::Screenshot => {
-                Group::Viewport
-            }
+            Self::MoveTool
+            | Self::RotateTool
+            | Self::ScaleTool
+            | Self::WorldOrLocal
+            | Self::HideEditorShapes
+            | Self::ShowNavigation
+            | Self::FocusSelected
+            | Self::Screenshot => Group::Viewport,
         }
     }
 
@@ -463,6 +472,7 @@ impl Command {
             Self::ScaleTool => vec![Chord::key(KeyR)],
             Self::WorldOrLocal => vec![Chord::ctrl(Backquote)],
             Self::HideEditorShapes => vec![Chord::key(KeyG)],
+            Self::ShowNavigation => vec![Chord::key(KeyP)],
             Self::FocusSelected => vec![Chord::key(KeyF)],
             Self::AssetTray => vec![Chord::ctrl(Space)],
             Self::Screenshot => vec![Chord::key(F12)],
@@ -537,6 +547,7 @@ impl Command {
             Self::ScaleTool => "ScaleTool",
             Self::WorldOrLocal => "WorldOrLocal",
             Self::HideEditorShapes => "HideEditorShapes",
+            Self::ShowNavigation => "ShowNavigation",
             Self::FocusSelected => "FocusSelected",
             Self::AssetTray => "AssetTray",
             Self::Screenshot => "Screenshot",

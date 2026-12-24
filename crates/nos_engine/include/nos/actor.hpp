@@ -2421,24 +2421,71 @@ public:
     void add_pitch_input(float radians) { api().motion_add_pitch_input(ctx(), radians); }
 };
 
-/// `nav` (on nos::Character): sending it to a place or an object; on_move_done
-/// says how the move ended. Unreal: AAIController's moves.
+/// `nav`: sending a nos::Character to a place or an object (on_move_done says how
+/// the move ended), and ways across the level's navigation mesh, built in its
+/// Navigation Bounds for a walker of the project's size (project.ron's navigation). Unreal:
+/// AAIController's moves, and UNavigationSystemV1.
 class NavGroup : public detail::Group {
 public:
     using Group::Group;
     /// Goes to `place` until within `within` metres across. A new move replaces
-    /// the one under way. Straight there for now. Unreal: MoveToLocation.
+    /// the one under way. With a navigation mesh it follows the shortest path
+    /// across it, round what's in the way, and fails if it or the place is off
+    /// the mesh or there's no way (while the mesh is still being built it waits,
+    /// and ends Blocked if there's no way then); without one it goes straight
+    /// there. Failed too if this isn't a character. Unreal: MoveToLocation.
     MoveResult move_to(Vec3 place, float within) {
         return static_cast<MoveResult>(api().nav_move_to(ctx(), detail::c(place), within));
     }
-    /// The same toward another object, following it as it moves; the move ends
-    /// Stopped if it's removed. Unreal: MoveToActor.
+    /// The same toward another object, following it as it moves (its way found
+    /// again as it moves on); the move ends Stopped if it's removed, Blocked if
+    /// there's no longer a way to it. Unreal: MoveToActor.
     MoveResult move_to_object(Entity goal, float within) {
         return static_cast<MoveResult>(api().nav_move_to_object(ctx(), goal.bits(), within));
     }
     /// Stops the move under way: on_move_done(Stopped) later this frame, unless a
     /// new move was started by then. Unreal: StopMovement.
     void stop() { api().nav_stop(ctx()); }
+    /// The shortest way from `from` to `to` across the level's navigation mesh:
+    /// where it starts on the mesh, each corner it turns at, and where it ends.
+    /// Empty if the level has no mesh (or it's still being built: is_building),
+    /// either place is off it (further than 0.5 m across, 2.5 m up or down), or
+    /// there's no way. Unreal: FindPathToLocationSynchronously (its PathPoints).
+    std::vector<Vec3> find_path(Vec3 from, Vec3 to) {
+        std::vector<NosVec3> points(16);
+        uint32_t count = 0;
+        // With more points than room, none are given: ask again with room for all.
+        while ((count = api().nav_find_path(ctx(), detail::c(from), detail::c(to), points.data(),
+                                            static_cast<uint32_t>(points.size()))) > points.size()) {
+            points.resize(count);
+        }
+        std::vector<Vec3> path;
+        for (uint32_t i = 0; i < count; ++i) path.push_back(detail::cpp(points[i]));
+        return path;
+    }
+    /// The nearest place on the level's navigation mesh to `point`, looking as far
+    /// as `extent` from it each way (half a box's size, metres; 0 for 0.5 across
+    /// and 2.5 up and down); none if there's none there, or no mesh. Unreal:
+    /// ProjectPointToNavigation (its query extent).
+    std::optional<Vec3> project_point(Vec3 point, Vec3 extent = {0.0f, 0.0f, 0.0f}) {
+        NosVec3 found{0.0f, 0.0f, 0.0f};
+        if (!api().nav_project_point(ctx(), detail::c(point), detail::c(extent), &found)) return std::nullopt;
+        return detail::cpp(found);
+    }
+    /// A random place on the level's navigation mesh that can be walked to from
+    /// `origin`, at most `radius` metres from it across; none if `origin` is off
+    /// the mesh, or there's no mesh. The same places each play. Unreal:
+    /// GetRandomReachablePointInRadius.
+    std::optional<Vec3> random_point(Vec3 origin, float radius) {
+        NosVec3 found{0.0f, 0.0f, 0.0f};
+        if (!api().nav_random_point(ctx(), detail::c(origin), radius, &found)) return std::nullopt;
+        return detail::cpp(found);
+    }
+    /// Whether the level has Navigation Bounds whose mesh isn't built yet: it's
+    /// built in the background as play starts, once everything is solid, and as
+    /// another level opens; moves asked for meanwhile wait for it. Unreal:
+    /// IsNavigationBeingBuilt.
+    bool is_building() { return api().nav_is_building(ctx()); }
 };
 
 /// `movement` (on nos::Character): how it moves. Unreal: UCharacterMovementComponent.
@@ -2932,6 +2979,7 @@ protected:
     GameGroup game{link_};
     SavesGroup saves{link_};
     AnimationGroup animation{link_};
+    NavGroup nav{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,
@@ -2972,7 +3020,6 @@ public:
     virtual void on_move_done(MoveEnd /*how*/) {}
 
 protected:
-    NavGroup nav{link_};
     MovementGroup movement{link_};
 };
 

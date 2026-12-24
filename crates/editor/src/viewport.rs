@@ -170,11 +170,24 @@ pub struct EditorShow {
     pub cameras: bool,
     /// Empties' crosses.
     pub helpers: bool,
+    /// The level's navigation mesh, where characters can find their way
+    /// (Unreal's Show > Navigation, `P`).
+    pub navigation: bool,
 }
 
 impl Default for EditorShow {
     fn default() -> Self {
-        Self { grid: true, selection: true, bounds: false, lights: true, sounds: true, volumes: true, cameras: true, helpers: true }
+        Self {
+            grid: true,
+            selection: true,
+            bounds: false,
+            lights: true,
+            sounds: true,
+            volumes: true,
+            cameras: true,
+            helpers: true,
+            navigation: false,
+        }
     }
 }
 
@@ -508,7 +521,7 @@ pub fn apply_view(
 }
 
 /// The keys of the draw modes and views (Unreal's: Alt+2 to Alt+7, Alt+G, J,
-/// H, K, with Shift the other side), the person's (Preferences > Shortcuts). Not while the
+/// H, K, with Shift the other side) and of Show > Navigation (P), the person's (Preferences > Shortcuts). Not while the
 /// Model tab has the keys: the level is behind it.
 pub fn viewport_shortcuts(
     mut contexts: EguiContexts,
@@ -531,6 +544,9 @@ pub fn viewport_shortcuts(
         if keymap.pressed(Command::View(view), &keys) {
             settings.view = view;
         }
+    }
+    if keymap.pressed(Command::ShowNavigation, &keys) {
+        settings.show.navigation = !settings.show.navigation;
     }
 }
 
@@ -656,6 +672,16 @@ fn check_row(ui: &mut egui::Ui, on: &mut bool, text: &str) {
     ui.checkbox(on, text);
 }
 
+/// A check box row with its shortcut on the right.
+fn check_row_with_keys(ui: &mut egui::Ui, on: &mut bool, text: &str, shortcut: &str) {
+    ui.horizontal(|ui| {
+        ui.checkbox(on, text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(shortcut).small().color(theme::TEXT_DIM));
+        });
+    });
+}
+
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(egui::RichText::new(text).small().strong().color(theme::TEXT_DIM));
 }
@@ -674,6 +700,8 @@ const DROPDOWN_WIDTH: f32 = 210.0;
 
 /// The Show dropdown: what's drawn.
 fn show_menu(ui: &mut egui::Ui, edited: &mut ViewportSettings) {
+    // (Its rows' shortcuts are put at its right edge: no wider than it is.)
+    ui.set_max_width(DROPDOWN_WIDTH);
     if ui.button("Back to Defaults").clicked() {
         edited.show = EditorShow::default();
         edited.engine_show = ShowFlags::default();
@@ -690,6 +718,8 @@ fn show_menu(ui: &mut egui::Ui, edited: &mut ViewportSettings) {
     check_row(ui, &mut show.volumes, "Volumes and zones");
     check_row(ui, &mut show.cameras, "Cameras");
     check_row(ui, &mut show.helpers, "Helpers");
+    let keys = shortcuts::text(ui.ctx(), Command::ShowNavigation);
+    check_row_with_keys(ui, &mut show.navigation, "Navigation", &keys);
     heading(ui, "WORLD");
     let engine = &mut edited.engine_show;
     check_row(ui, &mut engine.fog, "Fog");

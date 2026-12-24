@@ -5,6 +5,159 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 181, the navigation mesh kept beside the level (item 41 part 3b-2)
+
+**Done**
+- From the 3b-1 review: play always builds its own mesh, never reusing the one from editing (the class scan and the
+  staleness checks gone; the pawns left out and the changes noticed while editing kept, for Show > Navigation)
+- Engine (`nav/saved.rs`): the mesh kept beside the level, `Hall.level.ron`'s in `Hall.navmesh` (binary: the
+  polygons, the walker, the fingerprint of the level's objects it was built from, FNV-1a of them as a level file has
+  them); the editor writes it with the level's save (from the review: the mesh once it's of the objects as saved, at
+  the save or as the build lands after, and again when a build of those objects differs: a model read again, the
+  filters, a class's base; never for edits not saved; not again when what's there is the same), with `write_safely`
+  (now taking bytes too); a game only reads it, as the level opens. Play pressed while the editor is still to build
+  the mesh again for a change builds its own (from the review: a Hot Reload or reimport keeps the objects as they
+  were) Play in the editor and in a game start with it when it's of the objects as they are as play starts
+  (or as the level opened while playing) for the project's walker, as Unreal's Static runtime generation; else (no
+  file, another level's objects, another walker, a file that can't be read, the bounds changed while playing) they
+  build their own once all is solid, as before
+- `ProjectNavigation::rebuild_at_play`: Project Settings > Navigation > Play > Rebuild At Play (off) always builds at
+  Play, for games whose classes move solid things in Begin Play (roughly Unreal's Dynamic)
+- Editor: a level's `.navmesh` listed as the level's in Assets, copied by Duplicate and deleted with it, as its
+  lightmaps (levels can't be moved or renamed); Standalone Game takes it along with the level's copy
+  (`StandaloneRun::navigation`, `Navigation::kept_file`)
+- Tests: the mesh written on save, play after reopening starting with it without building, a game starting with it,
+  Rebuild At Play and another walker building instead; a level file changed since building its own (and a game never
+  writing), the editor writing the new one as it opens, an unsaved move built again but not written and play
+  building its own, then written on save; a class's base changed and a model's import settings changed with the
+  level untouched: Play pressed at once building its own, the mesh written again, then play starting with it; the file's bytes read back
+  the same and a broken, cut-short or lying file refused; Assets and Standalone Game taking it along; the page's row
+  and search
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` with
+Windows awake (Kernel-Power 507 at 06:00:18, no 506 during the run, 06:36 to 06:57), `editor_speed` included:
+1509 passed, 0 failed, 1 ignored; editor_speed's 2 passed (39.9 s). An earlier full run (after the review's
+fixes) failed one new test that pressed Play before the editor's rebuild after reopening had landed under the
+suite's load (play then rightly builds its own): the tests now wait for the build, the waits a little apart
+
+**Checked by eye** (`target/s128/i41p3b2`, a copy of the project with a Navigation Bounds round the flat)
+- `project_settings.png`: Project Settings > Navigation: Walker's four rows, then Play > Rebuild At Play, unticked
+- The editor's log (after the review's fixes, the file taken away first): built (35 polygons) and "Wrote the
+  navigation mesh to ...Apartment.navmesh" (5 KB) as the copy's level opened, its objects being as saved; opened
+  again, built and not written again (the file untouched)
+- The game's log, opening the copy's Apartment: "Navigation mesh read from beside the level: 35 polygons", nothing built
+
+**Unverified**
+- Play pressed by hand in the editor (tested); Rebuild At Play ticked by hand (tested); a big level's file size
+- A change noticed only the frame Play is pressed (a reimport landing that very frame) isn't caught; one noticed a
+  frame before is
+
+**Next**: item 41 part 4, the Apartment's Stalker walking and animating with them
+
+---
+
+## 2026-12-24: Session 180, the navigation mesh in the editor (item 41 part 3b-1)
+
+**Done**
+- Part 3b split in two (ENEMIES.md, the ROADMAP line): 3b-1 here; 3b-2 the mesh kept beside the level and read as
+  it opens (ready from the start of play, and in a game)
+- Engine (`nav/editing.rs`): `UpdateNavigationWhileEditing` (the editor inserts it; Unreal's Update Navigation
+  Automatically): the mesh built again in the background 0.3 s after the level last changed in a way that changes it
+  (solid meshes moved, placed or removed, a collision filter, Navigation Bounds, another level, the walker), from the
+  solid meshes as character placement asks them (no colliders while editing), not objects whose class makes them
+  pawns as play starts (`ActorClass::pawn`, from a Rust class's `#[require(Pawn)]` (`Character` requires it) or a C++
+  class on Pawn or Character; from the reviews: they'd have left a hole, as play leaves pawns out); also built again
+  after an object's or component's settings, its class (given, changed or taken away), the classes (game code built
+  again) or a model's import settings changed; the one before shown meanwhile (`Navigation::shown`,
+  `NavMesh::outlines`, for tools; never another level's); play starts with it when it's up to date and nothing in the
+  level has a class, else builds its own once all is solid: what a class's Begin Play does (moves, makes, hides,
+  changes collision) can't be known while editing, the one input play's mesh has that editing's can't (all else, the
+  collision filters among it, both take from the same place)
+- From the 3a review: Navigation Bounds placed, changed or removed while playing build the mesh again; a test that
+  another level opened while playing waits for its collision (`CollisionReady` reset) and gets its own mesh
+- Editor: Project Settings > Navigation (Walker: Walker Radius, Walker Height, Step Height, Max Slope); Show >
+  Navigation (`P`, Preferences > Shortcuts > Viewport > Show Navigation) drawing the polygons' edges in green; the Show
+  menu kept to its width (its new row's key on the right had stretched it)
+- Later (EDITOR.md): the mesh filled, an on/off preference with Build Paths, several walkers
+- Tests: built while editing and again after a wall moved (not while it's moved, the old one shown meanwhile), for a
+  wider walker, none once the bounds are gone; nothing without the editor's asking; play starting with the mesh from
+  editing, or its own after a late change; a character and a pawn placed while editing (Rust classes requiring
+  Character and Pawn) no hole while editing nor in play, a classless mannequin and one of a class that's no pawn
+  holes in both, the character's move Done, C++ classes on Pawn and Character marked so; a class given and taken
+  away while editing noticed and the mesh built again, the classes or an object's settings changing noticed, and
+  play started at once after a class was given with no hole; bounds placed and removed while playing;
+  another level opened while playing; the Navigation page and its search
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` without
+`editor_speed`'s two tests: 1502 passed, 0 failed, 1 ignored (after the second review's fixes). Windows was still in standby (Kernel-Power 506 at 20:48
+the day before, no 507 since), so editor_speed wasn't run: it needs a run once Windows is awake, for 3a and 3b-1
+
+**Checked by eye** (`target/s128/i41p3b`, a copy of the project with a Navigation Bounds round the flat)
+- `show_navigation_crop.png`: Show > Navigation on (`P`): green polygon edges on the flat's floors, round the
+  furniture and away from walls, and on the ceiling's top (in the bounds: Recast's way); built once, 38 polygons
+- `show_menu_crop.png`: Show lists Navigation ticked under Helpers with `P` on the right, the menu its usual width
+- `project_settings.png`: Project Settings > Navigation: Walker with its four rows (0.4 m, 1.8 m, 0.35 m, 46.0°)
+- `rebuilt_crop.png`: the bounds' Size X dragged to 6.35 m: built once more after the drag (24 polygons), the mesh
+  stopping at the narrower box
+- `after_fix.png` (after the second review): the flat's mesh shown, built once on opening (35 polygons, 60926
+  triangles where it was 61950: the Characters folder's pawns left out), nothing building it again each frame
+
+**Unverified**
+- Changing a Project Settings > Navigation value by hand and seeing the mesh change (tested, not seen); the mesh
+  while playing with Show > Navigation on; big levels' build times while editing
+
+**Next**: item 41 part 3b-2, the mesh kept beside the level
+
+## 2026-12-23: Session 179, the navigation mesh and paths in play (item 41 part 3a of 4)
+
+**Done**
+- Part 3 split in two (ENEMIES.md, the ROADMAP line): 3a the mesh and paths in play, done here; 3b in the editor
+  (Project Settings > Navigation, built again while editing, kept beside the level, Show > Navigation)
+- The mesh's builder: `rerecast` 1.0 (a kept-up Rust port of Recast, MIT / Apache, knows nothing of Bevy; its own
+  glam 0.33 only to hand it triangles), credited in `crates/nos_engine/CREDITS.md`. `oxidized_navigation` was
+  checked first: its last release (0.12) is for Bevy 0.15 and avian 0.2, none for 0.16; `bevy_rerecast` is for
+  Bevy 0.20; `landmass` / `vleue_navigator` find paths but don't build meshes from solid shapes
+- Engine (`nav/build.rs`): `ObjectKind::NavigationBounds` (`NavigationBounds { size }`, Unreal's NavMeshBoundsVolume);
+  `ProjectNavigation` (`project.ron`'s `navigation`: walker radius, height, step, slope, a character's by default);
+  the mesh built from every collider that blocks characters (not volumes, not characters' own capsules) in the
+  bounds, Recast's steps with cells a third of the walker across, only inside the (turned) boxes, in the background
+  once `CollisionReady`, again when another level opens, forgotten on Stop; a line in the log with its size and time;
+  a panic in the builder caught (an empty mesh and a warning, not a crash) and its polygons read with bounds checks
+- Engine (`nav/mesh.rs`, ours, after Detour): the nearest place on it within a box, A* over its polygons (each side
+  crossed where the way is shortest, not at its middle: with big polygons the middles chose the long way round), the
+  funnel for the corners, a random reachable place within a radius
+- Moves (`nav/mod.rs`): with bounds, `move_to` / `move_to_object` follow the path (`Failed` off the mesh or with no
+  way; asked while it's built they wait, and end `Blocked` if there's no way then); an object's way found again once
+  it moved 0.5 m; without bounds straight as before
+- Game code: `nav.find_path`, `nav.project_point`, `nav.random_point`, `nav.is_building` in Rust and C++ (C API
+  69, pinned); C++ `nav` now on every `nos::Actor` (the queries are the world's, as Unreal's navigation system)
+- Editor: Create > Helpers > Navigation Bounds, Properties > Navigation Bounds > Size, its box in green lines, a
+  footprints icon in the Scene list (sorted with Characters)
+- Tests: the mesh's queries on a hand-made mesh, building (a floor kept to the bounds and off its edges, round a wall,
+  closed in, a step walked up, turned bounds, silly walker sizes), moves round a wall, closed off, following an object
+  round a wall, game code's queries, the C API's (room for all points or none), the Apartment's C++ (a `Mover` round
+  a wall there and back, a `NavProbe` that isn't a character asking)
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built without warnings; the full `test --workspace` without
+`editor_speed`'s two tests: 1494 passed, 0 failed, 1 ignored. Windows went into standby at 20:48 (506, no 507 since) and
+stayed there: editor_speed in it failed with single frames of 460-514 ms (in the full run and alone 3 times: 470, 513,
+467 ms). It passed in the full run before the standby, on the same navigation code. Checked every 10 minutes from 21:28 to 23:32
+for a wake (507): none came, so editor_speed wasn't run again awake: it needs one more run once Windows is awake
+
+**Checked by eye** (`target/s128/i41p3`, a copy of the project with a Navigation Bounds 10 x 3 x 10 m round the flat)
+- `selected.png`: Navigation Bounds selected: its green box round the flat, Properties > Navigation Bounds > Size
+  10 / 3 / 10 m, its footprints icon in the Scene list; `create_helpers_crop.png`: Create > Helpers lists Invisible
+  Wall, Navigation Bounds, Empty
+- `playing.png` with its log: played, "Navigation mesh built: 35 polygons from 60386 triangles in 14 ms" (the mesh
+  itself can't be seen until Show > Navigation in 3b)
+
+**Unverified**
+- The mesh's shape in the Apartment (35 polygons, not seen); a character walking round furniture there (part 4);
+  placing and sizing the box by hand; a level opened while playing (no game code opens one yet; `CollisionReady` is reset
+  by one and the mesh is meant to be built again for it, but that isn't tested)
+
+**Next**: item 41 part 3b, the navigation mesh in the editor
+
 ## 2026-12-23: Session 178, Animation States on models in the level (item 41 part 2b of 4; part 2 done)
 
 **Done**

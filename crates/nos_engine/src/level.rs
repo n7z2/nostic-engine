@@ -162,8 +162,8 @@ impl Level {
 }
 
 /// Writes a file next to it first, so that a crash halfway doesn't leave half a
-/// level. If it can't be written, `path` is as it was.
-pub fn write_safely(path: &Path, text: &str) -> Result<(), String> {
+/// level. If it can't be written, `path` is as it was. Text or bytes.
+pub fn write_safely(path: &Path, text: impl AsRef<[u8]>) -> Result<(), String> {
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(error)?;
@@ -800,6 +800,9 @@ pub enum ObjectKind {
     /// A box the lightmap bake keeps its light probes and bounce to
     /// ([`crate::lightmap::BakeBounds`]).
     BakeBounds(crate::lightmap::BakeBounds),
+    /// A box the level's navigation mesh is built in
+    /// ([`crate::nav::NavigationBounds`]).
+    NavigationBounds(crate::nav::NavigationBounds),
     Sky(Sky),
     Clouds(Clouds),
     Particles(Particles),
@@ -1527,9 +1530,9 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
         ObjectKind::Mannequin => {
             build_mannequin(world, id, Color::srgb(0.6, 0.6, 0.65));
         }
-        // `render::sky`, `render::world_light`, `particles`, `sound::zone` and `render::post_process_volume` look at the kind.
+        // `render::sky`, `render::world_light`, `particles`, `sound::zone`, `render::post_process_volume` and `nav::build` look at the kind.
         // `widget::world` builds its panel.
-        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::BakeBounds(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
+        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::BakeBounds(_) | ObjectKind::NavigationBounds(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
         ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) | ObjectKind::HeightFog(_) => {}
     }
 
@@ -1841,6 +1844,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
             | (ObjectKind::SoundZone(_), ObjectKind::SoundZone(_))
             | (ObjectKind::PostProcessVolume(_), ObjectKind::PostProcessVolume(_))
             | (ObjectKind::BakeBounds(_), ObjectKind::BakeBounds(_))
+            | (ObjectKind::NavigationBounds(_), ObjectKind::NavigationBounds(_))
             | (ObjectKind::Sky(_), ObjectKind::Sky(_))
             | (ObjectKind::DirectionalLight(_), ObjectKind::DirectionalLight(_))
             | (ObjectKind::AmbientLight(_), ObjectKind::AmbientLight(_))
@@ -1948,23 +1952,25 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
 /// Snapshot of the current world as a [`Level`].
 pub fn collect_level(world: &mut World, name: &str) -> Level {
     let environment = EnvironmentData::from(world.resource::<NosEnvironment>());
-    let mut ids: Vec<(Option<ListOrder>, Entity)> = world
-        .query_filtered::<(Option<&ListOrder>, Entity), InLevel>()
-        .iter(world)
-        .map(|(order, id)| (order.copied(), id))
-        .collect();
-    ids.sort();
     Level {
         name: name.into(),
         environment,
         world: world.get_resource::<WorldRules>().copied().unwrap_or_default(),
         game: world.get_resource::<GameClasses>().cloned().unwrap_or_default(),
         folders: world.get_resource::<LevelFolders>().cloned().unwrap_or_default().0,
-        objects: ids
-            .into_iter()
-            .filter_map(|(_, id)| object_data(world.entity(id)))
-            .collect(),
+        objects: level_objects(world),
     }
+}
+
+/// The level's objects as [`collect_level`] has them, in their order.
+pub fn level_objects(world: &mut World) -> Vec<LevelObjectData> {
+    let mut ids: Vec<(Option<ListOrder>, Entity)> = world
+        .query_filtered::<(Option<&ListOrder>, Entity), InLevel>()
+        .iter(world)
+        .map(|(order, id)| (order.copied(), id))
+        .collect();
+    ids.sort();
+    ids.into_iter().filter_map(|(_, id)| object_data(world.entity(id))).collect()
 }
 
 fn level_name_from_path(path: &Path) -> String {

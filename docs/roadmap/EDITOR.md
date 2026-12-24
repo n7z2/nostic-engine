@@ -2185,3 +2185,12 @@ a game needs them:
       at once (for now from the next Play), and the Animation States tab showing what
       a selected playing model's states are doing (Unreal's debug object; left out of
       roadmap item 41 part 2b)
+- [ ] Show > Navigation drawing the mesh filled (green see-through polygons, as Unreal's), and
+      with its detail triangles; for now its polygons' edges in lines (left out of roadmap
+      item 41 part 3b-1)
+- [ ] Editor Preferences > Update Navigation Automatically (on or off) and Build > Build
+      Paths, for big levels whose mesh takes long; for now always kept up to date while
+      editing (left out of roadmap item 41 part 3b-1)
+- [ ] Project Settings > Navigation with several walkers (Unreal's Supported Agents: a mesh
+      for each size), and its cell size and region settings (Unreal's Generation); for now
+      one walker, Recast's own cell sizes (left out of roadmap item 41 part 3b-1)

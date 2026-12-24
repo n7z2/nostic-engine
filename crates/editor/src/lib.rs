@@ -48,6 +48,7 @@ mod preferences;
 mod project_collision;
 mod project_input;
 mod project_rendering;
+mod project_navigation;
 mod project_settings;
 mod project_sound;
 mod property_menu;
@@ -159,6 +160,8 @@ pub fn run<M>(game: impl Plugins<M>) {
         .add_plugins((NosEnginePlugin::default(), DemoPlugin, screenshot::ScreenshotPlugin, history::HistoryPlugin, autosave::AutosavePlugin, thumbs::ThumbnailPlugin))
         // Light is baked while the editor goes on (a game waits for it).
         .insert_resource(nos_engine::bake::BakeSettings { in_background: true, ..default() })
+        // The open level's navigation mesh kept up to date as it's edited (Show > Navigation).
+        .init_resource::<nos_engine::nav::UpdateNavigationWhileEditing>()
         .add_plugins(game)
         .init_resource::<EditorState>()
         .insert_resource(colour_picker::SavedColours::load())
@@ -236,7 +239,7 @@ pub fn run<M>(game: impl Plugins<M>) {
                 gizmo::process_viewport_pick,
                 gizmo::process_viewport_box,
                 gizmo::draw_selection_bounds,
-                (gizmo::draw_lights, gizmo::draw_markers, gizmo::draw_volumes),
+                (gizmo::draw_lights, gizmo::draw_markers, gizmo::draw_volumes, gizmo::draw_navigation),
                 sound_ui::draw_sounds,
                 menu::menu_shortcuts,
             )

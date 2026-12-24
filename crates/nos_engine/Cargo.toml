@@ -26,6 +26,13 @@ kira = { version = "0.12", default-features = false, features = ["cpal", "mp3", 
 # unpacks with, with the same kinds of file.
 symphonia = { version = "0.5.4", default-features = false, features = ["mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
 crossbeam-channel = "0.5"
+# Builds navigation meshes (`nav::build`) as Unreal's Recast does: rerecast, a kept-up
+# Rust port of Recast (MIT or Apache-2.0, credited in CREDITS.md). Only the mesh: the
+# paths across it are our own (`nav::mesh`). It knows nothing of Bevy, so it doesn't
+# hold back an upgrade.
+rerecast = "1"
+# rerecast's own maths types (a newer glam than Bevy 0.16's), only to hand it triangles.
+rerecast_glam = { package = "glam", version = "0.33" }
 # Each system's time from Bevy's spans (`frame_timing`); Bevy's own logging uses it.
 tracing = "0.1"
 serde = { workspace = true }

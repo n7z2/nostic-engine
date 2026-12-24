@@ -85,8 +85,45 @@ senses and behaviour (items 42 and 43).
       opens; shown in the viewport (Show > Navigation); `nav.move_to` and `move_to_object`
       following paths round obstacles (and Failed when there's no way), `nav.find_path`,
       `nav.project_point`, `nav.random_point` in Rust and C++ (C API 69); a level without
-      bounds goes straight as now
+      bounds goes straight as now. In two:
+  - [x] **3a: the mesh and paths, in play.** A **Navigation Bounds** box (Unreal's
+        NavMeshBoundsVolume: Create > Helpers, its Size in Properties, drawn as lines as
+        Bake Bounds is); the mesh built by `rerecast` (a maintained Rust port of Recast,
+        MIT / Apache, credited; `oxidized_navigation` has no Bevy 0.16 release) from what
+        blocks characters in it, for a walker's radius, height, step and slope
+        (`project.ron`'s `navigation`, a character's defaults), in the background as play
+        starts and again when another level opens; our own paths on it (A* over its
+        polygons, then the funnel, as Detour); `nav.move_to` and `move_to_object` following
+        them round obstacles (Failed when there's no way), `nav.find_path`,
+        `nav.project_point`, `nav.random_point`, `nav.is_building` in Rust and C++ (C API
+        69); a level without bounds goes straight as now (done 2026-12-23, Session 179:
+        rerecast 1.0 for the mesh, our A* crossing sides where the way is shortest and
+        Detour's funnel; `nav` on every C++ actor, not only characters; a move asked for
+        while the mesh is built waits, and ends Blocked if there's no way then)
+  - [x] **3b: in the editor**, in two:
+    - [x] **3b-1:** Project Settings > Navigation (the walker's fields); the mesh built
+          again in the background as the level changes while editing; shown in the
+          viewport (Show > Navigation, `P`) (done 2026-12-24, Session 180: built from the
+          solid meshes as character placement asks them, 0.3 s after the last change, the
+          mesh before shown meanwhile, pawns left out as in play; play builds its own (from
+          the review: no reuse of the editing mesh); bounds
+          placed or removed while playing noticed; a filled mesh, an on/off preference and
+          several walkers under EDITOR.md's Later)
+    - [x] **3b-2:** the mesh kept beside the level and read as it opens (ready from the
+          start of play, and in a game) (done 2026-12-24, Session 181: `Hall.navmesh`,
+          written by the editor with the level's save (and again when a build of the
+          objects as saved differs: a model read again, filters, a class's base), never for
+          edits not saved, with the fingerprint of the level's objects and the walker; play
+          in the editor and a game start with it when it's of the objects as play starts
+          and the editor wasn't behind, as Unreal's Static, else build their own; Project
+          Settings > Navigation > Play > Rebuild At Play always builds; copied and deleted
+          with its level in Assets, and taken along by Standalone Game)
 - [ ] **Part 4: the Apartment.** The Stalker as an animated model (made by a tool script:
       idle, walk and run), its Animation States with a blend by speed, set from its C++ by
       how fast it goes; Navigation Bounds round the flat, the Stalker walking round its
       furniture to the player; tests, pictures, frame times
+- Later: Export Game (roadmap item 48) builds every level's navigation mesh again and
+  takes the `.navmesh` files along, as Unreal's Build All before packaging (until then a
+  level's file is as the editor last wrote it: open each level after changing models'
+  collision, or turn on Rebuild At Play)
+- Later (known gap): a collision filter change made in the same frame as pressing Play, or a reimport that finishes just after it, can give one Play session the mesh from before the change. The rebuild after Stop rewrites the file, so the next Play is right.

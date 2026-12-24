@@ -19,6 +19,7 @@ use nos_engine::{
     anim::{states::StatesPlay, SkeletonBakeJob},
     level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
+    nav::NavigationBounds,
     look::{SwayProblem, TextureLayersProblem},
     prelude::*,
     project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
@@ -1195,6 +1196,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.post_process(object, entity, commands);
     panel.post_process_volume(object);
     panel.bake_bounds(object);
+    panel.navigation_bounds(object);
     panel.placed_widget(object);
     panel.sky(object, commands);
     panel.clouds(object);
@@ -1887,6 +1889,21 @@ impl Panel<'_, '_> {
                 let hint = "The box, turned and moved with it: put it round where play is. Lit per pixel, the next Bake Lighting \
                     fills it with light probes and gathers bounced light only in it (outside, lightmaps get their direct light \
                     alone), which makes the bake quicker. A level without one bakes everywhere";
+                field(ui, "Size", hint, &mut bounds.size, &normal.size, |ui, v| xyz(ui, v, 0.05, 0.1..=10_000.0, " m"));
+            });
+        });
+    }
+
+    /// A Navigation Bounds' box (Unreal: a Nav Mesh Bounds Volume's brush).
+    fn navigation_bounds(&mut self, object: &mut LevelObjectData) {
+        let ObjectKind::NavigationBounds(bounds) = &mut object.kind else { return };
+        let normal = NavigationBounds::default();
+        self.section("Navigation Bounds", "navigation bounds navmesh nav mesh paths walk size box", |ui, _| {
+            grid(ui, "navigation_bounds", |ui| {
+                let hint = "The box, turned and moved with it: put it round where characters walk. As play starts, the \
+                    navigation mesh is built from what's solid in it, for a walker of the project's size (a character's by default), \
+                    and moves go round what's in the way. Several make one mesh where they meet. A level without one has no \
+                    mesh: moves go straight";
                 field(ui, "Size", hint, &mut bounds.size, &normal.size, |ui, v| xyz(ui, v, 0.05, 0.1..=10_000.0, " m"));
             });
         });
@@ -2944,6 +2961,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
         }
         (Camera(to), Camera(before), Camera(after)) => copy_changes!(to, before, after, fov width far effects),
         (BakeBounds(to), BakeBounds(before), BakeBounds(after)) => copy_changes!(to, before, after, size),
+        (NavigationBounds(to), NavigationBounds(before), NavigationBounds(after)) => copy_changes!(to, before, after, size),
         (PostProcessVolume(to), PostProcessVolume(before), PostProcessVolume(after)) => {
             copy_changes!(to, before, after, size priority blend_radius blend_weight enabled unbound effects);
             let (to, before, after) = (&mut to.picture, &before.picture, &after.picture);

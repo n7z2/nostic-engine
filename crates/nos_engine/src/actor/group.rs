@@ -100,7 +100,8 @@ groups! {
     /// `APawn` movement input and control rotation.
     motion -> MotionGroup;
     /// Sending a character to a place or an object, like Unreal's
-    /// `AAIController` moves.
+    /// `AAIController` moves, and ways across the level's navigation mesh, like
+    /// Unreal's `UNavigationSystemV1`.
     nav -> NavGroup;
     /// How a character moves, like Unreal's `UCharacterMovementComponent`.
     movement -> MovementGroup;
@@ -1675,16 +1676,21 @@ impl AnimationGroup<'_, '_> {
 impl NavGroup<'_, '_> {
     /// Sends this character to `place`, until it's within `within` metres of
     /// it across. Gives `Done` (on its way), `AtGoal` (already there) or
-    /// `Failed` (not a character, or not a real place); then `on_move_done`
-    /// says how it ended. A new move replaces the one under way. Goes straight
-    /// there for now. Unreal: `AAIController::MoveToLocation`.
+    /// `Failed` (not a character, not a real place, or on a level with a
+    /// navigation mesh: it or the place is off the mesh, or there's no way);
+    /// then `on_move_done` says how it ended. A new move replaces the one under
+    /// way. With a navigation mesh it follows the shortest path across it, round
+    /// what's in the way (while the mesh is still being built it waits, and the
+    /// move ends `Blocked` if there's no way once it's built); without one it goes
+    /// straight there. Unreal: `AAIController::MoveToLocation`.
     pub fn move_to(self, place: Vec3, within: f32) -> MoveResult {
         let me = self.ctx.entity;
         nav::move_to(self.ctx.ecs, me, place, within)
     }
 
-    /// The same toward another object, following it as it moves; `Failed` if
-    /// it's gone, and the move ends `Stopped` if it goes. Unreal:
+    /// The same toward another object, following it as it moves (its way found
+    /// again as it moves on); `Failed` if it's gone, and the move ends `Stopped`
+    /// if it goes, `Blocked` if there's no longer a way to it. Unreal:
     /// `AAIController::MoveToActor`.
     pub fn move_to_object(self, goal: Entity, within: f32) -> MoveResult {
         let me = self.ctx.entity;
@@ -1697,6 +1703,40 @@ impl NavGroup<'_, '_> {
     pub fn stop(self) {
         let me = self.ctx.entity;
         nav::stop(self.ctx.ecs, me);
+    }
+
+    /// The shortest way from `from` to `to` across the level's navigation mesh,
+    /// for any walker of the project's size (`project.ron`'s `navigation`): where it starts on
+    /// the mesh, each corner it turns at, and where it ends. Empty if the level has
+    /// no mesh (or it's still being built: [`Self::is_building`]), either place is
+    /// off it (further than [`nav::DEFAULT_EXTENT`]), or there's no way. Unreal:
+    /// `UNavigationSystemV1::FindPathToLocationSynchronously` (its `PathPoints`).
+    pub fn find_path(self, from: Vec3, to: Vec3) -> Vec<Vec3> {
+        nav::find_path(self.ctx.ecs, from, to)
+    }
+
+    /// The nearest place on the level's navigation mesh to `point`, looking as far
+    /// as `extent` from it each way (half a box's size, metres; a size of 0 takes
+    /// [`nav::DEFAULT_EXTENT`]'s); `None` if there's none there, or no mesh.
+    /// Unreal: `UNavigationSystemV1::ProjectPointToNavigation` (its query extent).
+    pub fn project_point(self, point: Vec3, extent: Vec3) -> Option<Vec3> {
+        nav::project_point(self.ctx.ecs, point, extent)
+    }
+
+    /// A random place on the level's navigation mesh that can be walked to from
+    /// `origin`, at most `radius` metres from it across; `None` if `origin` is off
+    /// the mesh, or there's no mesh. The same places each play. Unreal:
+    /// `UNavigationSystemV1::GetRandomReachablePointInRadius`.
+    pub fn random_point(self, origin: Vec3, radius: f32) -> Option<Vec3> {
+        nav::random_point(self.ctx.ecs, origin, radius)
+    }
+
+    /// Whether the level has Navigation Bounds whose mesh isn't built yet: it's
+    /// built in the background as play starts, once everything is solid, and as
+    /// another level opens; moves asked for meanwhile wait for it. Unreal:
+    /// `UNavigationSystemV1::IsNavigationBeingBuilt`.
+    pub fn is_building(self) -> bool {
+        nav::is_building(self.ctx.ecs)
     }
 }
 

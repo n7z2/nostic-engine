@@ -550,6 +550,7 @@ fn only_lines(kind: &ObjectKind) -> bool {
             | ObjectKind::SoundZone(_)
             | ObjectKind::PostProcessVolume(_)
             | ObjectKind::BakeBounds(_)
+            | ObjectKind::NavigationBounds(_)
             | ObjectKind::Particles(_)
             | ObjectKind::Camera(_)
             | ObjectKind::DirectionalLight(_)
@@ -629,6 +630,13 @@ pub fn draw_markers(
                 gizmos.cuboid(global.mul_transform(size), color);
                 (color, None)
             }
+            // And a Navigation Bounds' (Unreal draws a Nav Mesh Bounds Volume's brush).
+            ObjectKind::NavigationBounds(bounds) if show.volumes => {
+                let color = theme::shape::NAVIGATION_BOUNDS.with_alpha(alpha);
+                let size = Transform::from_scale(Vec3::from(bounds.size).abs().max(Vec3::splat(0.01)));
+                gizmos.cuboid(global.mul_transform(size), color);
+                (color, None)
+            }
             ObjectKind::Empty if show.helpers => (theme::shape::EMPTY.with_alpha(alpha), None),
             ObjectKind::DirectionalLight(sun) if show.lights => {
                 draw_sun(&mut gizmos, global, hue_of(sun.color).with_alpha(alpha), selected);
@@ -658,6 +666,31 @@ pub fn draw_markers(
         }
     }
 }
+
+/// Show > Navigation: the edges of the level's navigation mesh's polygons, a
+/// little above them, as Unreal's Show > Navigation draws the mesh (kept up to
+/// date as the level is edited: `nos_engine::nav::editing`).
+pub fn draw_navigation(
+    state: Res<EditorState>,
+    settings: Res<ViewportSettings>,
+    navigation: Option<Res<nos_engine::nav::Navigation>>,
+    mut gizmos: Gizmos<LightShapes>,
+) {
+    if state.game_view || !settings.show.navigation {
+        return;
+    }
+    let Some(mesh) = navigation.and_then(|navigation| navigation.shown()) else { return };
+    let color = theme::shape::NAVIGATION.with_alpha(0.8);
+    for corners in mesh.outlines() {
+        let lifted = |i: usize| corners[i % corners.len()] + Vec3::Y * NAVIGATION_LIFT;
+        for i in 0..corners.len() {
+            gizmos.line(lifted(i), lifted(i + 1), color);
+        }
+    }
+}
+
+/// How far above the navigation mesh its edges are drawn, so the floor doesn't hide them.
+const NAVIGATION_LIFT: f32 = 0.05;
 
 /// Collision volumes, as Unreal draws shape components: their edges, while
 /// editing. In the Collision view mode the engine draws them (also while playing).

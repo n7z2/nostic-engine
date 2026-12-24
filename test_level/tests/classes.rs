@@ -1222,6 +1222,8 @@ extern "C" {
     fn nesting_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/Mover.cpp.
     fn mover_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/NavProbe.cpp.
+    fn nav_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/Watcher.cpp.
     fn watcher_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/Timekeeper.cpp.
@@ -1302,7 +1304,7 @@ fn mover_moves(extra: &[LevelObjectData]) -> (Vec<String>, Vec3, f32) {
     let fields = [("z", "-3.0"), ("other", "\"Player\"")];
     let mover = LevelObjectData::new("Mover", Transform::IDENTITY, ObjectKind::Mannequin).with_actor(actor("Mover", &fields));
     let mover = spawn_object(app.world_mut(), &mover);
-    run(&mut app, 6.0);
+    run(&mut app, 12.0);
     let tags = app.world().get::<nos_engine::level::Tags>(mover).map(|t| t.0.clone()).unwrap_or_default();
     let player_speed = {
         let mut query = app.world_mut().query_filtered::<&Character, With<PlayerController>>();
@@ -1320,9 +1322,37 @@ fn cpp_characters_hear_how_their_moves_ended() {
 
     // A wall across the way: the first move ends Blocked, and it can still go back.
     let wall = solid(Shape::Cuboid { size: [4.0, 2.0, 0.2] }, Transform::from_xyz(0.0, 1.0, -1.5));
-    let (tags, at, _) = mover_moves(&[wall]);
+    let (tags, at, _) = mover_moves(&[wall.clone()]);
     assert_eq!(tags, ["Speed", "OtherSpeed", "Going", "Move1.Blocked", "Move2.Arrived"]);
     assert!(at.xz().length() < 0.25, "{at}");
+
+    // In Navigation Bounds: round the wall there and back.
+    let (tags, at, _) = mover_moves(&[wall, navigation_bounds()]);
+    assert_eq!(tags, ["Speed", "OtherSpeed", "Going", "Move1.Arrived", "Move2.Arrived"]);
+    assert!(at.xz().length() < 0.25, "{at}");
+}
+
+/// Navigation Bounds 20 m across round the middle, from the floor up.
+fn navigation_bounds() -> LevelObjectData {
+    let bounds = nos_engine::nav::NavigationBounds { size: [20.0, 4.0, 20.0] };
+    LevelObjectData::new("Navigation Bounds", Transform::from_xyz(0.0, 2.0, 0.0), ObjectKind::NavigationBounds(bounds))
+}
+
+#[test]
+fn cpp_classes_ask_the_navigation_mesh() {
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(nav_probe_test_classes);
+    // A wall from x -4 to 2 between the probe and z -4.
+    let wall = solid(Shape::Cuboid { size: [6.0, 2.0, 0.2] }, Transform::from_xyz(-1.0, 1.0, -1.5));
+    for object in [floor(), wall, navigation_bounds()] {
+        spawn_object(app.world_mut(), &object);
+    }
+    let fields = [("to_x", "0.0"), ("to_z", "-4.0")];
+    let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("NavProbe", &fields));
+    let probe = spawn_object(app.world_mut(), &probe);
+    run(&mut app, 3.0);
+    let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Building", "Path", "Round", "Projected", "OffMesh", "Random"]);
 }
 
 #[test]
