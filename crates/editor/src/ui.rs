@@ -673,8 +673,12 @@ pub fn ui_viewport(
         // What the Timeline shows over the picture: a camera cut's bars and sign, a line.
         Option<ResMut<crate::timeline_view::TimelineView>>,
     ),
-    // `stats fps` and `stats times`, drawn over the picture.
-    (shown_stats, frame_times): (Option<Res<nos_engine::console::ShownStats>>, Option<Res<nos_engine::frame_timing::FrameTimes>>),
+    // `stats fps`, `stats times` and the other pages, drawn over the picture.
+    (shown_stats, frame_times, stat_numbers): (
+        Option<Res<nos_engine::console::ShownStats>>,
+        Option<Res<nos_engine::frame_timing::FrameTimes>>,
+        Option<Res<nos_engine::console::StatNumbers>>,
+    ),
 ) {
     let editing = *mode.get() == EngineMode::Editing;
     let detached = !editing && view_detached(detached);
@@ -711,8 +715,10 @@ pub fn ui_viewport(
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
-            // `stats fps` (Options > Show FPS) and `stats times`.
-            let stats_at = shown_stats.as_deref().and_then(|shown| crate::console_tab::draw_stats(ui, image_rect, shown, frame_times.as_deref()));
+            // `stats fps` (Options > Show FPS), `stats times` and the other pages.
+            let stats_at = shown_stats
+                .as_deref()
+                .and_then(|shown| crate::console_tab::draw_stats(ui, image_rect, shown, frame_times.as_deref(), stat_numbers.as_deref()));
             // Each below the one before, where it would cover it.
             let mut signs: Vec<egui::Rect> = stats_at.into_iter().collect();
             if let Some(pause) = pause.as_deref().filter(|_| !editing) {

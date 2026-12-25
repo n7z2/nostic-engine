@@ -78,6 +78,7 @@ pub use timers::{TimerFunction, TimerHandle};
 pub use group::LogLevel;
 
 use crate::{
+    frame_timing::{PartKind, PartTimer},
     nav::MoveEnd,
     pause::{self, not_held, not_paused},
     level::{apply_object, object_data, set_marker, LevelObjectData},
@@ -904,7 +905,14 @@ pub(crate) fn call_actor(world: &mut World, e: Entity, call: Call) {
     let Some(run) = world.resource::<ActorRegistry>().0.get(&class).map(|c| c.call) else {
         return;
     };
+    let _timed = PartTimer::start(PartKind::Class, || Some(class));
     run(world, e, call);
+}
+
+/// Times an object's class's calls as a part of the frame, for the Profiler
+/// (only while parts are measured: [`crate::frame_timing`]).
+fn time_class(world: &World, e: Entity) -> PartTimer {
+    PartTimer::start(PartKind::Class, || world.get::<ActorData>(e).map(|data| data.class.clone()))
 }
 
 /// Tells the object on `e` it fell below the kill height
@@ -1023,6 +1031,7 @@ fn run_actors<T: Actor>(world: &mut World, actors: &mut QueryState<(Entity, Has<
 /// that ran out, its routines and `on_tick`. While the game is paused, its
 /// timers and routines wait, and only a class that asked to gets `on_tick`.
 pub(crate) fn run_actor(world: &mut World, e: Entity, has_begun: bool, driver: &Driver) {
+    let _timed = time_class(world, e);
     if !has_begun {
         begin_actor(world, e, driver);
     }
@@ -1099,6 +1108,7 @@ fn end_actor<T: Actor>(world: &mut World, entity: Entity) {
 /// and takes off what came with the class.
 pub(crate) fn end_actor_with(world: &mut World, entity: Entity, driver: &Driver) {
     if world.get::<Begun>(entity).is_some() {
+        let _timed = time_class(world, entity);
         (driver.call)(world, entity, Call::End);
     }
     world.resource_mut::<timers::Timers>().clear_for(entity);

@@ -150,6 +150,11 @@ struct CaptureLayer {
 impl<S: Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let metadata = event.metadata();
+        // Bevy's renderer marks each frame for Tracy with a line of its own
+        // (`--features bevy/trace_tracy`): not kept, as Bevy's own log leaves it out.
+        if metadata.fields().field("tracy.frame_mark").is_some() {
+            return;
+        }
         let level = match *metadata.level() {
             Level::ERROR => LogLevel::Error,
             Level::WARN => LogLevel::Warning,

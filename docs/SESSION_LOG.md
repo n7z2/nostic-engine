@@ -5,6 +5,77 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 198, stats pages and the Profiler (item 45 part 2)
+
+**Done**
+- `stats` pages (console `stats.rs`, `StatNumbers`, worked out twice a second only while shown): `stats draw` (meshes seen
+  by a view, triangles, the card's own triangle count, vertices, lights and those with shadows), `stats objects`
+  (entities, level objects, objects with a class, the five classes with most), `stats sound` (playing, heard of 32, the
+  five loudest in dB), `stats memory` (the program's working set and committed memory, the card's where its driver
+  says, textures', meshes', sounds' bytes); `stats times` has GPU (Bevy's render diagnostics, timestamp queries); each
+  page under its heading in the game's corner and over the editor's viewport; `stats off` turns all off
+- Frames' parts (`frame_timing`): while a tool asks (`FrameTimes::ask_for_parts`) or with `--profile`: each system's time
+  with its schedule (Bevy's `trace` spans: the engine's new `profiler` feature, off by default as measured below,
+  `--features nos_engine/profiler` to have them), each game class's begin / events / timers / routines / ticks / end (C++ and Rust, in `run_actor`, `call_actor`,
+  `end_actor_with`), the engine's jobs (navigation mesh, light bakes, sound reads), the card's passes; `--frame-times`
+  writes them to `FILE-parts.csv`; unasked, a flag per class call and job. Always on: the marks between schedules and,
+  where something is drawn, Bevy's `RenderDiagnosticsPlugin` (timestamp and pipeline-statistics queries every frame)
+- Editor: the **Profiler** tab (Window > Profiler, under the viewport with the Console): Pause / Resume (a click on a
+  bar pauses), Save (`.editor/Profiles/`), the frames as bars with freezes marked, the frame chosen (the slowest if
+  none) in rows that open: Game > schedules > systems (crate beside), Draw (render world's systems), GPU passes,
+  Classes with calls, Jobs; `--profiler-pause`, `--profiler-open` for pictures
+- Tests: engine (parts asked / not, a timer inside another, systems by schedule, jobs; the card's time from the
+  diagnostics; parts CSV; each page by name; the pages' counts; texture and mesh bytes; the sound page; a class's ticks
+  as a part), editor (system names, the tab pausing with the slowest chosen, its place), the tab names
+- DOCS_TODO lines; EDITOR.md 11 two rows ticked, part 2 ticked, part 3 written, a Later line; ROADMAP item 45 notes part 2
+
+**Measured (after review)**: the Apartment, 600 frames, frames 200 to 600 averaged, two runs each, in ms a frame (editor:
+`--ui-screenshot --frames 600 --frame-times`, the game: `--screenshot --window 1280x720 --frames 600 --frame-times`, a
+copy of the project, no vsync); `trace` is the `profiler` feature, `rdp` Bevy's render diagnostics (turned off for this
+by a temporary switch, since taken out):
+
+| build | editor | game |
+|---|---|---|
+| trace + rdp | 11.38, 12.45 | 13.99, 14.73 |
+| trace, no rdp | 12.19, 12.96 | 15.19, 14.76 |
+| no trace + rdp | 10.87, 10.59 | 11.28, 11.59 |
+| no trace, no rdp | 10.47, 10.58 | 11.84, 12.28 |
+
+The render diagnostics make no difference past the noise between runs (+-0.5 ms): kept always on. Bevy's spans,
+unmeasured, cost about 1.3 to 2 ms in the editor and 3 ms in the game (20 to 25 %), far more than the 100 ns a system
+of the empty-system test, as every span also goes through the log's filter, its formatting and its error layer: the
+`profiler` feature is now off by default (Unreal's `-statnamedevents` is asked for too). Earlier, `what_system_spans_cost`:
+Bevy's spans cost about 100 ns a system a frame unmeasured and 233 measured (`what_system_spans_cost`, 500
+empty systems: 566 µs a frame without, 616 with, 682 measured); the frame's marks 9 µs. With trace built in, Bevy's log
+lines in the terminal name the system they were said in (`system{name=...}`)
+
+**Tests**: on the final code (the `profiler` feature off): `cargo.exe build` without warnings, the Apartment's C++
+fine; workspace tests to 22:05 UTC (awake: Kernel-Power 507 at 18:36:55, no 506 since): 1638 passed, 0 failed, 2
+ignored (nos_engine lib 802, editor lib 538, apartment classes 159, editor_speed 2 in 40.9 s); with the feature on,
+`cargo.exe test -p nos_engine --lib --features profiler -- frame_timing console`: 28 passed, 2 ignored (systems by
+schedule measured); no C API change (stays 78)
+
+**Checked by eye** (`target/s128/i45p2`, a copy with the committed `project.ron` and its own `last_level`):
+`1_stats_play.png` (editor playing: Frame / Game / Draw / GPU, Drawn, Objects with the classes, Sound with the
+loudest, Memory), `2_profiler_play.png` (docked under the viewport: 600 bars, the chosen one outlined, Game >
+PostUpdate / RunFixedMainLoop / Update), `3_profiler_floating.png` (floating: PostUpdate's systems with crates and
+calls, "87 smaller ones"), `4_profiler_classes_gpu.png` (GPU's passes, the Apartment's C++ classes with calls),
+`5_game_stats.png` (the game at 1280x720 with the pages); in the default build (no `profiler`):
+`6_profiler_default_build.png` (docked: the first frames' freezes marked red with their triangles),
+`7_profiler_default_floating.png` (schedules without systems to open, Draw, GPU, the classes with calls)
+
+**Unverified**: the render diagnostics' cost and the GPU line seen on this machine's graphics card only; clicking a bar, Pause / Resume and Save by hand (Save writes into the project's `.editor`); the
+graphics card's memory (the driver gave no report here: the line isn't shown); the GPU line counts Bevy's passes, not the engine's own
+(screen effect, ambient occlusion, volumetric fog, the picture: Later); a game in its own program is measured only
+with `--profile --frame-times FILE`, not live in the tab
+
+**Found**: in the Apartment's editor while playing, `bevy_egui`'s `update_egui_textures_system` takes about 14 ms of a
+35 ms frame (for item 47)
+
+**Next**: item 45 part 3 (the Messages tab's level problems, as Map Check)
+
+---
+
 ## 2026-12-25: Session 197, logs and console commands (item 45 part 1)
 
 **Done**

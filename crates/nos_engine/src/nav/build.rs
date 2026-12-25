@@ -253,6 +253,7 @@ impl Navigation {
         self.state = NavState::Building(AsyncComputeTaskPool::get().spawn(async move {
             let started = std::time::Instant::now();
             let mesh = build_mesh(&input);
+            crate::frame_timing::add_part(crate::frame_timing::PartKind::Job, "Navigation mesh", started.elapsed());
             info!(
                 "Navigation mesh built: {} polygons from {} triangles in {:.0} ms",
                 mesh.polygon_count(),

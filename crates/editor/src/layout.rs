@@ -76,11 +76,14 @@ pub enum EditorTab {
     /// What the engine, the editor and the game said, and the console's command
     /// line (Unreal's Output Log).
     Console,
+    /// The last seconds' frames, and what one's time went on (Unreal Insights,
+    /// simply).
+    Profiler,
 }
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -95,10 +98,11 @@ impl EditorTab {
         Self::Timeline,
         Self::Messages,
         Self::Console,
+        Self::Profiler,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 16] = [
+    pub const EVERY: [Self; 17] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -113,6 +117,7 @@ impl EditorTab {
         Self::Timeline,
         Self::Messages,
         Self::Console,
+        Self::Profiler,
         Self::ProjectSettings,
         Self::Preferences,
     ];
@@ -136,6 +141,7 @@ impl EditorTab {
             Self::AnimationStates => "Animation States",
             Self::Messages => "Messages",
             Self::Console => "Console",
+            Self::Profiler => "Profiler",
         }
     }
 
@@ -157,6 +163,7 @@ impl EditorTab {
             Self::AnimationStates => icons::PERSON_SIMPLE_WALK,
             Self::Messages => icons::LIST_BULLETS,
             Self::Console => icons::TERMINAL_WINDOW,
+            Self::Profiler => icons::CHART_BAR,
         }
     }
 
@@ -167,6 +174,8 @@ impl EditorTab {
             Self::ProjectSettings => egui::vec2(760.0, 540.0),
             Self::Preferences => egui::vec2(720.0, 480.0),
             Self::Model | Self::Texture | Self::Sound | Self::AnimationStates => egui::vec2(900.0, 560.0),
+            // The bars and the rows of a frame want the room.
+            Self::Profiler => egui::vec2(900.0, 640.0),
             _ => FLOAT_SIZE,
         }
     }
@@ -302,21 +311,23 @@ impl Default for EditorLayout {
 }
 
 /// Where a tab goes that has never been open and isn't in the default layout:
-/// Assets, the Timeline, Messages and the Console in one stack under the viewport (between
-/// Scene and Properties, which stay full height), as Unreal docks them.
+/// Assets, the Timeline, Messages, the Console and the Profiler in one stack under the
+/// viewport (between Scene and Properties, which stay full height), as Unreal docks them.
 fn first_homes(tab: EditorTab) -> Vec<Home> {
     let under_viewport = Home::Beside { tabs: vec![EditorTab::Viewport], side: Side::Below, fraction: 0.7 };
     match tab {
-        EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages, EditorTab::Console]), under_viewport],
-        EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages, EditorTab::Console]), under_viewport],
+        EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages, EditorTab::Console, EditorTab::Profiler]), under_viewport],
+        EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // A picture with its settings beside it needs the room.
         EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates => vec![Home::With(vec![EditorTab::Viewport])],
         // Under the viewport too, as Unreal docks its Message Log.
-        EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Console]), under_viewport],
+        EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Under the viewport too, as Unreal docks its Output Log.
-        EditorTab::Console => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Messages]), under_viewport],
+        EditorTab::Console => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Messages, EditorTab::Profiler]), under_viewport],
+        // With the Console: the bars want the width.
+        EditorTab::Profiler => vec![Home::With(vec![EditorTab::Console, EditorTab::Messages, EditorTab::Assets, EditorTab::Timeline]), under_viewport],
         _ => Vec::new(),
     }
 }
@@ -862,6 +873,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
             EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),
             EditorTab::Console => crate::console_tab::console_tab(ui, self.world),
+            EditorTab::Profiler => crate::profiler_tab::profiler_tab(ui, self.world),
         }
         crate::data_assets::lose_keys_to(ui, &mut self.world.resource_mut::<EditorState>(), *tab);
     }
@@ -1808,10 +1820,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Timeline", "Messages", "Console"]);
-        assert_eq!(EditorTab::EVERY[..14], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[14].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[15].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Timeline", "Messages", "Console", "Profiler"]);
+        assert_eq!(EditorTab::EVERY[..15], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[15].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[16].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.
@@ -1854,6 +1866,17 @@ mod tests {
         layout.open(EditorTab::Messages);
         assert!(layout.stack_of(EditorTab::Messages).contains(&EditorTab::Console), "in one stack");
         assert_eq!(EditorTab::from_name("console"), Some(EditorTab::Console));
+    }
+
+    #[test]
+    fn the_profiler_opens_under_the_viewport_beside_the_console() {
+        let mut layout = EditorLayout::default();
+        assert!(!layout.is_open(EditorTab::Profiler), "not in the default layout: opened from Window");
+        layout.open(EditorTab::Console);
+        layout.open(EditorTab::Profiler);
+        assert!(layout.is_in_front(EditorTab::Profiler) && !layout.is_floating(EditorTab::Profiler));
+        assert!(layout.stack_of(EditorTab::Profiler).contains(&EditorTab::Console), "in one stack");
+        assert_eq!(EditorTab::from_name("profiler"), Some(EditorTab::Profiler));
     }
 
     #[test]

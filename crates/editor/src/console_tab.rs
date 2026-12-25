@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     actor::LogLevel,
-    console::{stat_lines, ConsoleCommands, ConsoleInput, LogLine, OutputLog, ShownStats, StatRating},
+    console::{stat_lines, ConsoleCommands, ConsoleInput, LogLine, OutputLog, ShownStats, StatNumbers, StatRating},
     frame_timing::FrameTimes,
 };
 
@@ -506,8 +506,8 @@ pub fn status_bar_line(ui: &mut egui::Ui, view: &mut ConsoleView, commands: &Con
 
 /// The stats over the viewport, in its top right corner below `top`: gives where
 /// they are. Nothing without frames or stats asked for.
-pub fn draw_stats(ui: &egui::Ui, picture: egui::Rect, shown: &ShownStats, times: Option<&FrameTimes>) -> Option<egui::Rect> {
-    let lines = stat_lines(shown, times?);
+pub fn draw_stats(ui: &egui::Ui, picture: egui::Rect, shown: &ShownStats, times: Option<&FrameTimes>, numbers: Option<&StatNumbers>) -> Option<egui::Rect> {
+    let lines = stat_lines(shown, times?, &numbers.cloned().unwrap_or_default());
     if lines.is_empty() {
         return None;
     }
@@ -520,8 +520,11 @@ pub fn draw_stats(ui: &egui::Ui, picture: egui::Rect, shown: &ShownStats, times:
             StatRating::Good => theme::GOOD,
             StatRating::Slow => theme::ACCENT,
             StatRating::TooSlow => theme::STOP,
+            StatRating::Plain => theme::TEXT,
+            StatRating::Heading => theme::TEXT_DIM,
         };
-        let drawn = painter.text(at, egui::Align2::RIGHT_TOP, format!("{}  {}", line.name, line.value), font.clone(), colour);
+        let text = format!("{}  {}", line.name, line.value);
+        let drawn = painter.text(at, egui::Align2::RIGHT_TOP, text.trim_end(), font.clone(), colour);
         rect = Some(rect.map_or(drawn, |r| r.union(drawn)));
         at.y = drawn.bottom() + 1.0;
     }

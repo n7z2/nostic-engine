@@ -733,7 +733,7 @@ fn bake_when_asked(
         build.job = None;
         if settings.in_background {
             // Counted once its texels are known.
-            build.job = Some((BakeJob::run(1, move |progress| bake_lightmaps(input, progress)), current.generation));
+            build.job = Some((BakeJob::run("Light bake (lightmaps)", 1, move |progress| bake_lightmaps(input, progress)), current.generation));
         } else {
             let (started, progress) = (Instant::now(), BakeProgress::new(0));
             ended = Some((BakeEnd::Baked(bake_lightmaps(input, &progress).expect("not dropped")), started));

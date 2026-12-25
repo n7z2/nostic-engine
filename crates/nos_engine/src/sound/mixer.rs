@@ -20,8 +20,8 @@ use kira::{
 use super::{mix_groups, streamed, zone::Acoustics, SoundData, SoundFile, SoundGroupLevels, SoundVolumes, Voice};
 use crate::project::{ProjectSettings, ProjectSound};
 
-/// More than this at once can't be told apart.
-const MAX_AUDIBLE: usize = 32;
+/// More than this at once can't be told apart: the quieter ones aren't played.
+pub const MAX_AUDIBLE: usize = 32;
 /// Quieter than this isn't played.
 pub(super) const INAUDIBLE: f32 = 0.001;
 

@@ -1,6 +1,7 @@
 //! The console: commands typed by a person (in the editor's Console tab and status
 //! bar, or the game's own console line), what the log says ([`log`]), and stats
-//! over the screen (`stats fps`, `stats times`).
+//! over the screen (`stats fps`, `stats times`, and the pages of [`stats`]:
+//! `stats draw`, `stats objects`, `stats sound`, `stats memory`).
 //!
 //! * A command is a name and words after it: `stats fps`, `time_scale 0.5`,
 //!   `time_of_day 18`. The engine has a few of its own ([`ConsoleCommands`]: `help`,
@@ -19,10 +20,12 @@
 //!   it has the keys, as a text box does (the game reads none).
 //!
 //! Unreal: `IConsoleManager` (`RegisterConsoleCommand`), `UEngine::Exec`, the game
-//! viewport's `UConsole` and its Console Keys, `stat fps` and `stat unit`.
+//! viewport's `UConsole` and its Console Keys, `stat fps`, `stat unit` and its other
+//! `stat` pages.
 
 pub mod log;
 mod overlay;
+pub mod stats;
 #[cfg(test)]
 mod tests;
 
@@ -32,12 +35,13 @@ use bevy::prelude::*;
 
 use crate::{
     actor::{call_actor, ActorContext, Call, PlaySet},
-    frame_timing::FrameTimes,
+    frame_timing::{FrameTimes, GpuTiming},
     world_rules::{clamp_time_scale, WorldRules},
     EngineMode,
 };
 pub use log::{LogLine, OutputLog};
 pub use overlay::GameConsole;
+pub use stats::StatNumbers;
 
 /// The log's lines kept ([`OutputLog`]), commands ([`ConsoleCommands`],
 /// [`ConsoleInput`]), stats over the screen ([`ShownStats`]) and the game's
@@ -56,6 +60,8 @@ impl Plugin for ConsolePlugin {
         app.insert_resource(input)
             .init_resource::<ConsoleCommands>()
             .init_resource::<ShownStats>()
+            .init_resource::<StatNumbers>()
+            .add_systems(Last, stats::gather_stats)
             .add_systems(First, log::take_new_lines)
             .add_systems(Update, run_typed_commands.after(PlaySet::Actors).before(PlaySet::Movement));
         overlay::build(app);
@@ -113,7 +119,11 @@ impl Default for ConsoleCommands {
     fn default() -> Self {
         let mut commands = Self { list: BTreeMap::new() };
         commands.add("help", "Lists the commands, or says what one does: help stats", help);
-        commands.add("stats", "Shows numbers over the view: stats fps (frames a second), stats times (each part's time), stats off", stats_command);
+        commands.add(
+            "stats",
+            "Shows numbers over the view: stats fps (frames a second), stats times (each part's time), stats draw (meshes, triangles, lights), stats objects, stats sound, stats memory, stats off",
+            stats_command,
+        );
         commands.add("time_scale", "Plays the game slower or faster while playing: time_scale 0.5 (1 is normal)", time_scale_command);
         commands
     }
@@ -322,16 +332,26 @@ fn help(world: &mut World, words: &[String]) {
     info!(target: "console", "{said}");
 }
 
-/// Which numbers are shown over the view (`stats fps`, `stats times`). The game's
-/// screen shows them in its top right corner; the editor's viewport draws them
-/// itself ([`on_screen`](Self::on_screen) off). Unreal: a viewport's enabled stats.
+/// Which numbers are shown over the view (`stats fps`, `stats times`, `stats
+/// draw`...). The game's screen shows them in its top right corner; the editor's
+/// viewport draws them itself ([`on_screen`](Self::on_screen) off). Unreal: a
+/// viewport's enabled stats.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct ShownStats {
     /// Frames a second and the frame's time (`stats fps`).
     pub fps: bool,
-    /// The frame's time and its parts': the game's schedules and the drawing
-    /// (`stats times`).
+    /// The frame's time and its parts': the game's schedules, the drawing and
+    /// the graphics card's (`stats times`).
     pub times: bool,
+    /// Meshes, triangles, vertices and lights drawn (`stats draw`).
+    pub draw: bool,
+    /// Entities, level objects, objects with a class, the classes (`stats objects`).
+    pub objects: bool,
+    /// Sounds playing and heard, the loudest (`stats sound`).
+    pub sound: bool,
+    /// The program's and the graphics card's memory, textures', meshes' and
+    /// sounds' (`stats memory`).
+    pub memory: bool,
     /// Drawn over the game's screen by the engine. Off where a tool draws them
     /// over its own view of the game instead (the editor).
     pub on_screen: bool,
@@ -339,28 +359,48 @@ pub struct ShownStats {
 
 impl Default for ShownStats {
     fn default() -> Self {
-        Self { fps: false, times: false, on_screen: true }
+        Self { fps: false, times: false, draw: false, objects: false, sound: false, memory: false, on_screen: true }
     }
 }
 
 impl ShownStats {
     /// Any is shown.
     pub fn any(&self) -> bool {
-        self.fps || self.times
+        self.fps || self.times || self.draw || self.objects || self.sound || self.memory
     }
+
+    /// The page called `name` (`fps`, `times`, `draw`, `objects`, `sound`,
+    /// `memory`), to turn on or off; none for another name.
+    pub fn page_mut(&mut self, name: &str) -> Option<&mut bool> {
+        Some(match name.to_lowercase().as_str() {
+            "fps" => &mut self.fps,
+            "times" => &mut self.times,
+            "draw" => &mut self.draw,
+            "objects" => &mut self.objects,
+            "sound" => &mut self.sound,
+            "memory" => &mut self.memory,
+            _ => return None,
+        })
+    }
+
+    /// The pages' names, as `stats` takes them.
+    pub const PAGES: [&'static str; 6] = ["fps", "times", "draw", "objects", "sound", "memory"];
 }
 
-/// `stats fps`, `stats times` (each turned on or off), `stats off`.
+/// `stats fps`, `stats draw`... (each turned on or off), `stats off`.
 fn stats_command(world: &mut World, words: &[String]) {
     let mut shown = world.resource_mut::<ShownStats>();
-    match words.first().map(|w| w.to_lowercase()).as_deref() {
-        Some("fps") => shown.fps = !shown.fps,
-        Some("times") => shown.times = !shown.times,
-        Some("off") => {
-            shown.fps = false;
-            shown.times = false;
-        }
-        _ => warn!(target: "console", "stats fps, stats times or stats off"),
+    let Some(page) = words.first() else {
+        warn!(target: "console", "stats and a page: {}, or off", ShownStats::PAGES.join(", "));
+        return;
+    };
+    if page.eq_ignore_ascii_case("off") {
+        *shown = ShownStats { on_screen: shown.on_screen, ..default() };
+        return;
+    }
+    match shown.page_mut(page) {
+        Some(on) => *on = !*on,
+        None => warn!(target: "console", "No stats page \"{page}\": {}, or off", ShownStats::PAGES.join(", ")),
     }
 }
 
@@ -379,12 +419,17 @@ fn time_scale_command(world: &mut World, words: &[String]) {
 }
 
 /// How good a time is, for its colour: within the frame time aimed for, near
-/// it, or over. Unreal: `stat unit`'s green, yellow and red.
+/// it, or over (Unreal: `stat unit`'s green, yellow and red); or a number that
+/// isn't good or bad, or a page's heading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatRating {
     Good,
     Slow,
     TooSlow,
+    /// A count or an amount.
+    Plain,
+    /// The name of a page (its value empty).
+    Heading,
 }
 
 /// One line of the stats over the view: its name, the number as it's shown, and how good.
@@ -410,14 +455,20 @@ fn rating(ms: f32) -> StatRating {
     }
 }
 
-/// The stats lines `shown` asks for, worked out from the frames of the last
-/// half second: `62 FPS  16.1 ms` for `stats fps`; Frame, Game (the game's
-/// schedules) and Draw (the render world's time) for `stats times`. Empty with
-/// nothing shown or no frames yet. Unreal: `stat fps`, `stat unit`'s Frame, Game, Draw.
-pub fn stat_lines(shown: &ShownStats, times: &FrameTimes) -> Vec<StatLine> {
+/// The stats lines `shown` asks for: from the frames of the last half second,
+/// `62 FPS  16.1 ms` for `stats fps`; Frame, Game (the game's schedules), Draw
+/// (the render world's time) and GPU (the graphics card's) for `stats times`;
+/// then the pages of `numbers` ([`stats`]), each under its heading. Empty with
+/// nothing shown; the times' lines only once there are frames. Unreal: `stat
+/// fps`, `stat unit`'s Frame, Game, Draw and GPU, and its other `stat` pages.
+pub fn stat_lines(shown: &ShownStats, times: &FrameTimes, numbers: &StatNumbers) -> Vec<StatLine> {
     let mut lines = Vec::new();
+    if !shown.any() {
+        return lines;
+    }
     let mut count = 0u32;
     let (mut total, mut game, mut draw) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut gpu, mut gpu_frames) = (0.0f32, 0u32);
     for frame in times.frames.iter().rev() {
         if total >= 500.0 && count > 0 {
             break;
@@ -426,21 +477,100 @@ pub fn stat_lines(shown: &ShownStats, times: &FrameTimes) -> Vec<StatLine> {
         total += frame.total.as_secs_f32() * 1000.0;
         game += frame.schedules.iter().sum::<std::time::Duration>().as_secs_f32() * 1000.0;
         draw += frame.render.as_secs_f32() * 1000.0;
+        if let Some(time) = frame.gpu {
+            gpu += time.as_secs_f32() * 1000.0;
+            gpu_frames += 1;
+        }
     }
-    if count == 0 || !shown.any() {
-        return lines;
-    }
-    let n = count as f32;
-    let (frame, game, draw) = (total / n, game / n, draw / n);
     let ms = |ms: f32| format!("{ms:.1} ms");
-    if shown.fps {
-        let fps = if frame > 0.0 { 1000.0 / frame } else { 0.0 };
-        lines.push(StatLine { name: format!("{fps:.0} FPS"), value: ms(frame), rating: rating(frame) });
+    let plain = |name: &str, value: String| StatLine { name: name.into(), value, rating: StatRating::Plain };
+    let heading = |name: &str| StatLine { name: name.into(), value: String::new(), rating: StatRating::Heading };
+    if count > 0 {
+        let n = count as f32;
+        let (frame, game, draw) = (total / n, game / n, draw / n);
+        if shown.fps {
+            let fps = if frame > 0.0 { 1000.0 / frame } else { 0.0 };
+            lines.push(StatLine { name: format!("{fps:.0} FPS"), value: ms(frame), rating: rating(frame) });
+        }
+        if shown.times {
+            lines.push(StatLine { name: "Frame".into(), value: ms(frame), rating: rating(frame) });
+            lines.push(StatLine { name: "Game".into(), value: ms(game), rating: rating(game) });
+            lines.push(StatLine { name: "Draw".into(), value: ms(draw), rating: rating(draw) });
+            match times.gpu_timing {
+                GpuTiming::Measured if gpu_frames > 0 => {
+                    let gpu = gpu / gpu_frames as f32;
+                    lines.push(StatLine { name: "GPU".into(), value: ms(gpu), rating: rating(gpu) });
+                }
+                GpuTiming::Measured => lines.push(plain("GPU", "waiting for the card".into())),
+                GpuTiming::NotOnThisCard => lines.push(plain("GPU", "this card can't say".into())),
+                GpuTiming::NothingDrawn => {}
+            }
+        }
     }
-    if shown.times {
-        lines.push(StatLine { name: "Frame".into(), value: ms(frame), rating: rating(frame) });
-        lines.push(StatLine { name: "Game".into(), value: ms(game), rating: rating(game) });
-        lines.push(StatLine { name: "Draw".into(), value: ms(draw), rating: rating(draw) });
+    if let (true, Some(draw)) = (shown.draw, &numbers.draw) {
+        lines.push(heading("Drawn"));
+        lines.push(plain("Meshes", draw.meshes.to_string()));
+        lines.push(plain("Triangles", thousands(draw.triangles)));
+        if let Some(triangles) = times.frames.iter().rev().find_map(|f| f.gpu_triangles) {
+            lines.push(plain("GPU triangles", thousands(triangles)));
+        }
+        lines.push(plain("Vertices", thousands(draw.vertices)));
+        lines.push(plain("Lights", format!("{} ({} with shadows)", draw.lights, draw.shadowed_lights)));
+    }
+    if let (true, Some(objects)) = (shown.objects, &numbers.objects) {
+        lines.push(heading("Objects"));
+        lines.push(plain("Entities", objects.entities.to_string()));
+        lines.push(plain("Level objects", objects.level_objects.to_string()));
+        lines.push(plain("With a class", format!("{} of {} classes", objects.with_class, objects.classes.len())));
+        for (class, n) in objects.classes.iter().take(5) {
+            lines.push(plain(class, n.to_string()));
+        }
+    }
+    if let (true, Some(sound)) = (shown.sound, &numbers.sound) {
+        lines.push(heading("Sound"));
+        lines.push(plain("Playing", sound.playing.to_string()));
+        lines.push(plain("Heard", format!("{} ({} at most)", sound.heard.min(crate::sound::mixer::MAX_AUDIBLE), crate::sound::mixer::MAX_AUDIBLE)));
+        for (name, gain) in &sound.loudest {
+            let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+            lines.push(plain(file, format!("{:.0} dB", 20.0 * gain.max(1e-6).log10())));
+        }
+    }
+    if let (true, Some(memory)) = (shown.memory, &numbers.memory) {
+        lines.push(heading("Memory"));
+        lines.push(plain(
+            "Program",
+            match memory.program {
+                Some((used, committed)) => format!("{} ({} committed)", bytes(used), bytes(committed)),
+                None => "not known here".into(),
+            },
+        ));
+        if let Some(graphics) = memory.graphics {
+            lines.push(plain("Graphics card", bytes(graphics)));
+        }
+        for (name, (n, size)) in [("Textures", memory.textures), ("Meshes", memory.meshes), ("Sounds", memory.sounds)] {
+            lines.push(plain(name, format!("{n}, {}", bytes(size))));
+        }
     }
     lines
+}
+
+/// `85.2 K`, `1.3 M`, or the number below a thousand.
+fn thousands(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{:.1} K", n as f64 / 1e3),
+        _ => format!("{:.2} M", n as f64 / 1e6),
+    }
+}
+
+/// `120.3 MB`, `2.1 GB`, `512 KB`.
+fn bytes(n: u64) -> String {
+    let n = n as f64;
+    if n >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", n / (1024.0 * 1024.0 * 1024.0))
+    } else if n >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", n / (1024.0 * 1024.0))
+    } else {
+        format!("{:.0} KB", n / 1024.0)
+    }
 }

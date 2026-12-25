@@ -11,7 +11,7 @@ use bevy::{
     text::FontSmoothing,
 };
 
-use super::{stat_lines, ConsoleCommands, ConsoleInput, OutputLog, ShownStats, StatRating};
+use super::{stat_lines, ConsoleCommands, ConsoleInput, OutputLog, ShownStats, StatNumbers, StatRating};
 use crate::{
     actor::{LogLevel, PlaySet},
     frame_timing::FrameTimes,
@@ -228,7 +228,7 @@ fn draw_overlay(
     screens: Query<(Entity, &Camera), With<NosScreenCamera>>,
     roots: Query<(), With<OverlayRoot>>,
     shown: Res<ShownStats>,
-    times: Option<Res<FrameTimes>>,
+    (times, numbers): (Option<Res<FrameTimes>>, Option<Res<StatNumbers>>),
     console: Res<GameConsole>,
     log: Res<OutputLog>,
     mut boxes: Query<(&mut Node, Option<&StatsBox>), Or<(With<StatsBox>, With<ConsoleBox>)>>,
@@ -272,7 +272,10 @@ fn draw_overlay(
     // The stats.
     drawn.stats_age += time.delta_secs();
     let stats: Vec<(String, Color)> = match times.as_deref() {
-        Some(times) if shown.on_screen => stat_lines(&shown, times).into_iter().map(|line| (format!("{}  {}", line.name, line.value), stat_colour(line.rating))).collect(),
+        Some(times) if shown.on_screen => {
+            let numbers = numbers.as_deref().cloned().unwrap_or_default();
+            stat_lines(&shown, times, &numbers).into_iter().map(|line| (format!("{}  {}", line.name, line.value).trim_end().to_owned(), stat_colour(line.rating))).collect()
+        }
         _ => Vec::new(),
     };
     let due = drawn.stats_age >= STATS_EVERY || stats.len() != drawn.stats.len();
@@ -330,5 +333,7 @@ fn stat_colour(rating: StatRating) -> Color {
         StatRating::Good => Color::srgb(0.45, 0.9, 0.45),
         StatRating::Slow => Color::srgb(1.0, 0.85, 0.3),
         StatRating::TooSlow => Color::srgb(1.0, 0.4, 0.35),
+        StatRating::Plain => Color::srgb(0.85, 0.85, 0.85),
+        StatRating::Heading => Color::srgb(0.6, 0.6, 0.62),
     }
 }

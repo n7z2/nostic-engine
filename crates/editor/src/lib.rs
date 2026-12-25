@@ -23,6 +23,7 @@ mod build_cpp;
 mod camera;
 mod colour_picker;
 mod console_tab;
+mod profiler_tab;
 mod content;
 mod cpp_classes;
 mod data_assets;
@@ -186,6 +187,8 @@ pub fn run<M>(game: impl Plugins<M>) {
         // The Console tab and the status bar's command line; the stats over the
         // viewport are the editor's to draw (`console_tab::draw_stats`).
         .insert_resource(console_tab::ConsoleView::from_args(&screenshot::args()))
+        // The Profiler tab's (Window > Profiler).
+        .insert_resource(profiler_tab::ProfilerView::from_args(&screenshot::args()))
         .insert_resource(nos_engine::console::ShownStats { on_screen: false, ..default() })
         .add_systems(Update, console_tab::show_fps_is_stats_fps)
         .init_gizmo_group::<gizmo::LightShapes>()

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{log::category_of, overlay::{open_console_arg, CONSOLE_KEY}, *};
 use crate::{
     actor::{Actor, ActorAppExt, ActorData, ClassFields, LogLevel},
-    frame_timing::FrameTime,
+    frame_timing::{FrameTime, GpuTiming},
     level::{spawn_object, LevelObjectData, ObjectKind},
     project::ProjectSettings,
     testing::{run, stop, test_app, test_app_with},
@@ -184,7 +184,7 @@ fn help_lists_the_commands() {
     let lines = said(&app);
     assert_eq!(lines[0], "> help");
     assert!(lines[1].starts_with("Commands:\n  help: Lists") && lines[1].contains("\n  time_scale: ") && lines[1].contains("\n  stats: "), "{}", lines[1]);
-    assert_eq!(lines[3], "stats: Shows numbers over the view: stats fps (frames a second), stats times (each part's time), stats off");
+    assert!(lines[3].starts_with("stats: Shows numbers over the view: stats fps (frames a second), stats times (each part's time), stats draw "), "{}", lines[3]);
     assert_eq!(lines[5], "No command \"nonsense\" (help lists them)");
     let log = app.world().resource::<OutputLog>();
     assert!(log.lines().iter().all(|l| l.category == "console"));
@@ -194,8 +194,9 @@ fn help_lists_the_commands() {
 #[test]
 fn stats_are_worked_out_over_the_last_half_second() {
     let mut times = FrameTimes::default();
-    let shown = ShownStats { fps: true, times: true, on_screen: true };
-    assert!(stat_lines(&shown, &times).is_empty(), "no frames yet");
+    let shown = ShownStats { fps: true, times: true, ..default() };
+    let none = StatNumbers::default();
+    assert!(stat_lines(&shown, &times, &none).is_empty(), "no frames yet");
     let frame = |total: u64, game: u64, render: u64| FrameTime {
         total: Duration::from_millis(total),
         schedules: vec![Duration::from_millis(game / 2), Duration::from_millis(game - game / 2)],
@@ -207,7 +208,7 @@ fn stats_are_worked_out_over_the_last_half_second() {
     for _ in 0..30 {
         times.frames.push_back(frame(20, 12, 6));
     }
-    let lines = stat_lines(&shown, &times);
+    let lines = stat_lines(&shown, &times, &none);
     let shown_as: Vec<(&str, &str, StatRating)> = lines.iter().map(|l| (l.name.as_str(), l.value.as_str(), l.rating)).collect();
     assert_eq!(
         shown_as,
@@ -221,9 +222,118 @@ fn stats_are_worked_out_over_the_last_half_second() {
     for _ in 0..30 {
         times.frames.push_back(frame(40, 60, 1));
     }
-    let lines = stat_lines(&ShownStats { fps: false, ..shown }, &times);
+    let lines = stat_lines(&ShownStats { fps: false, ..shown }, &times, &none);
     assert_eq!(lines.iter().map(|l| l.rating).collect::<Vec<_>>(), [StatRating::Slow, StatRating::TooSlow, StatRating::Good]);
-    assert!(stat_lines(&ShownStats::default(), &times).is_empty(), "none asked for");
+    assert!(stat_lines(&ShownStats::default(), &times, &none).is_empty(), "none asked for");
+    // The graphics card's, where it's measured: the frames it came in.
+    times.gpu_timing = GpuTiming::Measured;
+    let line = |times: &FrameTimes| stat_lines(&ShownStats { times: true, ..default() }, times, &none).pop().map(|l| (l.name, l.value));
+    assert_eq!(line(&times), Some(("GPU".into(), "waiting for the card".into())));
+    for i in 0..30 {
+        times.frames.push_back(FrameTime { gpu: (i % 3 == 0).then(|| Duration::from_millis(4)), ..frame(20, 12, 6) });
+    }
+    assert_eq!(line(&times), Some(("GPU".into(), "4.0 ms".into())), "of the frames it came in");
+    times.gpu_timing = GpuTiming::NotOnThisCard;
+    assert_eq!(line(&times), Some(("GPU".into(), "this card can't say".into())));
+    times.gpu_timing = GpuTiming::NothingDrawn;
+    assert_eq!(line(&times).unwrap().0, "Draw", "no line where nothing's drawn");
+}
+
+#[test]
+fn each_stats_page_is_turned_on_and_off_by_its_name() {
+    let mut app = console_app();
+    let world = app.world_mut();
+    for page in ["draw", "Objects", "sound", "memory"] {
+        run_command(world, &format!("stats {page}"));
+    }
+    let shown = *world.resource::<ShownStats>();
+    assert!(shown.draw && shown.objects && shown.sound && shown.memory && !shown.fps);
+    run_command(world, "stats sound");
+    assert!(!world.resource::<ShownStats>().sound, "again: off");
+    run_command(world, "stats nonsense");
+    run_command(world, "stats");
+    assert!(world.resource::<ShownStats>().draw, "nothing else changed");
+    world.resource_mut::<ShownStats>().on_screen = false;
+    run_command(world, "stats off");
+    assert_eq!(*world.resource::<ShownStats>(), ShownStats { on_screen: false, ..default() }, "all off, where they're drawn kept");
+}
+
+#[test]
+fn the_pages_count_what_is_drawn_and_in_the_world() {
+    let mut app = console_app();
+    app.world_mut().resource_mut::<crate::render::NosEnvironment>().sun_intensity = 0.0;
+    let cube = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    // Seen by a view, as a camera's visibility check says (after it's cleared).
+    #[derive(Component)]
+    struct Seen;
+    app.add_systems(Last, (|mut seen: Query<&mut ViewVisibility, With<Seen>>| seen.iter_mut().for_each(|mut v| v.set())).before(stats::gather_stats));
+    app.world_mut().spawn((Mesh3d(cube.clone()), Seen));
+    app.world_mut().spawn(Mesh3d(cube));
+    app.world_mut().spawn((crate::render::NosPointLight::default(), Transform::default()));
+    app.world_mut().spawn((PointLight { shadows_enabled: true, ..default() }, Transform::default()));
+    for class in ["Door", "Door", "Lamp"] {
+        app.world_mut().spawn(ActorData::new(class));
+    }
+    // Kept, as a texture in use is.
+    let _texture = app.world_mut().resource_mut::<Assets<Image>>().add(Image::new_fill(
+        bevy::render::render_resource::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+        bevy::render::render_resource::TextureDimension::D2,
+        &[0, 0, 0, 255],
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        default(),
+    ));
+    app.update();
+    assert_eq!(*app.world().resource::<StatNumbers>(), StatNumbers::default(), "no page shown: nothing worked out");
+    for page in ["draw", "objects", "memory"] {
+        app.world_mut().resource_mut::<ConsoleInput>().run(&format!("stats {page}"));
+    }
+    app.update();
+    let numbers = app.world().resource::<StatNumbers>().clone();
+    let draw = numbers.draw.clone().unwrap();
+    assert_eq!((draw.meshes, draw.vertices, draw.triangles), (1, 24, 12), "only the one in view: {draw:?}");
+    assert_eq!((draw.lights, draw.shadowed_lights), (1, 1));
+    let objects = numbers.objects.clone().unwrap();
+    assert_eq!(objects.classes, [("Door".to_owned(), 2), ("Lamp".to_owned(), 1)]);
+    assert_eq!(objects.with_class, 3);
+    let memory = numbers.memory.clone().unwrap();
+    assert!(memory.textures.0 >= 1 && memory.textures.1 >= 64 && memory.meshes.0 >= 1, "{memory:?}");
+    assert!(numbers.sound.is_none(), "not asked for");
+    if cfg!(windows) {
+        let (used, committed) = memory.program.unwrap();
+        assert!(used > 1 << 20 && committed > 1 << 20, "{used} {committed}");
+    }
+    let times = app.world().resource::<FrameTimes>();
+    let lines: Vec<String> = stat_lines(app.world().resource::<ShownStats>(), times, &numbers).into_iter().map(|l| format!("{}|{}", l.name, l.value)).collect();
+    assert_eq!(lines[..6], ["Drawn|", "Meshes|1", "Triangles|12", "Vertices|24", "Lights|1 (1 with shadows)", "Objects|"]);
+    assert!(lines.contains(&"With a class|3 of 2 classes".to_owned()) && lines.contains(&"Door|2".to_owned()), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Textures|")) && lines.iter().any(|l| l.starts_with("Program|")), "{lines:?}");
+    // A page turned off is forgotten.
+    app.world_mut().resource_mut::<ConsoleInput>().run("stats draw");
+    app.update();
+    assert!(app.world().resource::<StatNumbers>().draw.is_none());
+}
+
+#[test]
+fn a_textures_bytes_are_its_own_and_its_smaller_copies() {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let mut image = Image::new_fill(Extent3d { width: 4, height: 4, depth_or_array_layers: 1 }, TextureDimension::D2, &[0; 4], TextureFormat::Rgba8Unorm, default());
+    assert_eq!(stats::image_bytes(&image), 64);
+    image.texture_descriptor.mip_level_count = 3;
+    assert_eq!(stats::image_bytes(&image), 64 + 16 + 4);
+    image.texture_descriptor.format = TextureFormat::Bc1RgbaUnorm;
+    assert_eq!(stats::image_bytes(&image), 8 + 8 + 8, "a block of 4 by 4 pixels in 8 bytes, at least one");
+    let cube = Mesh::from(Cuboid::default());
+    assert_eq!(stats::mesh_bytes(&cube), 24 * cube.get_vertex_size() as u64 + 36 * 4, "its indices 32-bit");
+}
+
+#[test]
+fn the_sound_page_names_the_loudest_in_decibels() {
+    let numbers = StatNumbers {
+        sound: Some(stats::SoundNumbers { playing: 3, heard: 2, loudest: vec![("Sounds/Ambience/hum.ogg".into(), 1.0), ("tick.wav".into(), 0.1)] }),
+        ..default()
+    };
+    let lines: Vec<String> = stat_lines(&ShownStats { sound: true, ..default() }, &FrameTimes::default(), &numbers).into_iter().map(|l| format!("{}|{}", l.name, l.value)).collect();
+    assert_eq!(lines, ["Sound|", "Playing|3", "Heard|2 (32 at most)", "hum.ogg|0 dB", "tick.wav|-20 dB"]);
 }
 
 /// Answers a console command of its own.
@@ -441,4 +551,43 @@ fn the_screen_shows_the_stats_and_the_console() {
     app.update();
     let shown = texts(&mut app);
     assert!(shown.contains(&"> he_".to_owned()), "{shown:?}");
+}
+
+/// Ticks, taking a moment each time.
+#[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+#[serde(default)]
+struct Metronome {
+    #[serde(skip)]
+    ticks: u32,
+}
+
+impl Actor for Metronome {
+    fn on_tick(&mut self, _: &mut ActorContext, _: f32) {
+        self.ticks += 1;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_classes_ticks_are_a_part_of_the_frame_while_parts_are_measured() {
+    let mut app = test_app_with(60.0, |app: &mut App| {
+        app.add_actor::<Metronome>().add_plugins(crate::frame_timing::FrameTimingPlugin);
+    });
+    for name in ["Metronome A", "Metronome B"] {
+        let data = LevelObjectData::new(name, Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("Metronome"));
+        spawn_object(app.world_mut(), &data);
+    }
+    run(&mut app, 0.1);
+    let class = |app: &App| {
+        let frame = app.world().resource::<FrameTimes>().last().cloned().unwrap();
+        frame.parts.into_iter().find(|p| p.kind == crate::frame_timing::PartKind::Class && &*p.name == "Metronome")
+    };
+    assert!(class(&app).is_none(), "not measured unasked");
+    for _ in 0..3 {
+        app.world_mut().resource_mut::<FrameTimes>().ask_for_parts();
+        app.update();
+    }
+    let part = class(&app).expect("its ticks timed");
+    assert_eq!(part.count, 2, "both objects' ticks, called once a frame");
+    assert!(part.time >= Duration::from_millis(2), "{part:?}");
 }

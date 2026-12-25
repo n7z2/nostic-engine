@@ -119,6 +119,14 @@ impl From<SoundData> for SoundFile {
 }
 
 impl SoundFile {
+    /// The memory its sound takes: unpacked, or as it is in its file (`stats memory`).
+    pub fn bytes(&self) -> usize {
+        match &self.data {
+            SoundData::Decoded(sound) => std::mem::size_of_val(&*sound.frames),
+            SoundData::Packed { bytes, .. } => bytes.len(),
+        }
+    }
+
     pub fn seconds(&self) -> f32 {
         self.length() as f32
     }
@@ -258,8 +266,10 @@ impl AssetLoader for SoundLoader {
             Some(ImportSettings::Sound(sound)) => sound,
             _ => default(),
         };
+        let started = std::time::Instant::now();
         let sound = SoundFile::read(bytes, &settings).map_err(std::io::Error::other)?;
         let file = context.asset_path();
+        crate::frame_timing::add_part(crate::frame_timing::PartKind::Job, &format!("Sound read: {file}"), started.elapsed());
         if settings.decoding == SoundDecoding::WhilePlaying && matches!(sound.data, SoundData::Decoded(_)) {
             warn!("{file} can't be unpacked while it plays, as it doesn't say how long it is: it's unpacked as it's loaded");
         }
@@ -758,6 +768,12 @@ impl Voice {
     /// The sound this plays (its file or folder).
     pub fn sound(&self) -> &str {
         &self.sound.sound
+    }
+
+    /// It's one the mixer may play now: loud enough, not waiting to repeat or
+    /// for a pause to end. The loudest [`mixer::MAX_AUDIBLE`] of these are heard.
+    pub fn is_heard(&self) -> bool {
+        self.heard.gain > mixer::INAUDIBLE && self.wait <= 0.0 && !self.waits
     }
 
     /// The settings it plays with, as it was started. For the engine and

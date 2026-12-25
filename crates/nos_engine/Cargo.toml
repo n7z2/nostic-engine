@@ -6,7 +6,12 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+# The Profiler's time per system (`frame_timing`): Bevy's tracing spans around
+# every system and schedule. Off unless asked for (`cargo build --features
+# nos_engine/profiler`): the spans cost every frame, measured or not, about 1.3 ms
+# of the Apartment's 12 in the editor and 3 of 14.5 in the game (item 45).
 default = []
+profiler = ["bevy/trace"]
 # Decode real video files (mp4/mkv/webm...) onto in-game screens.
 # Needs the FFmpeg dev libraries installed (see README).
 video-ffmpeg = ["dep:ffmpeg-next"]

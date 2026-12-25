@@ -1755,9 +1755,10 @@ are the game's, in its `project.ron` beside `assets/` (read by the engine,
 - [x] Console commands typed in the status bar, as Unreal's (`stats fps`,
       `stats times`, the game's own commands; `show collision` is item 58's debug
       drawing) (item 45 part 1)
-- [ ] Stats over the viewport: frame time, draw calls, triangles, lights, sounds
-- [ ] A profiler window: time per system and per class over the last seconds
-      (Unreal Insights, simply)
+- [x] Stats over the viewport: frame time, draw calls, triangles, lights, sounds
+      (item 45 part 2: `stats times` with GPU, `stats draw`, `objects`, `sound`, `memory`)
+- [x] A profiler window: time per system and per class over the last seconds
+      (Unreal Insights, simply) (item 45 part 2: the **Profiler** tab)
 - [ ] Message Log: problems found in the level (missing assets, events whose
       target is gone), with a button to select the object (Unreal's Map Check).
       **Messages** has the build's errors and warnings since roadmap item 31
@@ -1782,13 +1783,18 @@ times`, `stats off` and `time_scale` (rule 15).
       Clear, lines chosen and copied, its command line with the commands that fit and the
       history), a command line in the status bar, the stats over the viewport (Options >
       Show FPS is `stats fps`). The Apartment's player has `walk_speed`
-- [ ] **Part 2: measuring the whole engine, and the level's problems.** For item 47:
-      `stats times` with the GPU's time where wgpu gives it, `stats` pages of draw calls,
-      triangles, lights, sounds, objects and memory where it can be had; a Profiler tab
-      (the last seconds' frames as bars, a frame chosen shows its schedules, systems with
-      Bevy's tracing and classes' events by class, freezes marked, written to a file); the
-      Messages tab's second page (missing assets, event calls whose target is gone, bake,
-      import and load problems, each with a button to the object or asset), as Map Check
+- [x] **Part 2: measuring the whole engine.** For item 47: `stats times` with the GPU's
+      time (Bevy's render diagnostics, timestamp queries); `stats draw` (meshes in view,
+      triangles, the card's own triangle count, vertices, lights and shadows), `stats
+      objects`, `stats sound`, `stats memory`; the frames' parts while asked (systems by
+      schedule with Bevy's tracing, the engine's `profiler` feature, off by default as it
+      costs 1 to 3 ms a frame even unasked; classes' events;
+      jobs; the card's passes), `--profile`; the **Profiler** tab (bars with freezes
+      marked, Pause, Save to a file, a frame chosen broken down in rows that open)
+- [ ] **Part 3: the level's problems.** The Messages tab's second page (missing assets,
+      event calls and object references whose target is gone, things outside the world,
+      duplicates; bake, import and load problems), run on load, on save and with a button,
+      each line selecting its object or asset, as Map Check; the Apartment's coming up clean
 
 ### Roadmap item 32 in parts (planned 2026-12-18)
 Speed in the editor, measured first. Unreal: `stat unit` (Frame, Game, Draw), its
@@ -1899,8 +1905,16 @@ a game needs them:
       for a command's words, a category's verbosity set by a command (`log game verbose`),
       the game's console bigger with a second press of its key (Unreal's full console), the
       console line over the viewport while editing (the status bar's and the tab's are there)
+- [ ] Profiler (item 45 part 2): a timeline of threads as Insights' (each system where it
+      ran in the frame, the render world's beside the next), a saved capture or a game's
+      own program's (`--profile --frame-times`) opened in the tab, a live link to a game in
+      its own program, game code's own timed scopes (Unreal's `TRACE_CPUPROFILER_EVENT_SCOPE`),
+      the engine's own render passes timed on the card (screen effect, ambient occlusion,
+      volumetric fog, the picture), a search of the systems, memory over time, frames
+      compared; `stats` pages of draw calls after Bevy batches them, physics and navigation
 - [ ] The game's console in an exported game: on now; off in Export Game's final kind,
-      as Unreal's Shipping builds, once Export Game has a development and a final kind
+      as Unreal's Shipping builds, once Export Game has a development and a final kind;
+      Export Game's final kind builds without the `profiler` feature
 - [ ] Timeline (item 44 part 2a): zoom and scroll along the timeline (it fits the sequence's
       length now), keys chosen with a box, copy and paste of keys, a section's end dragged
       to trim it, a sound's section as long as its sound, folders of tracks, tracks with

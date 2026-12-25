@@ -709,20 +709,24 @@ pub(crate) struct BakeJob<T> {
 impl BakeJob<BakeOutput> {
     fn start(input: BakeInput) -> Self {
         let total = input.vertices_to_do();
-        Self::run(total, move |progress| bake(input, progress))
+        Self::run("Light bake (vertices)", total, move |progress| bake(input, progress))
     }
 }
 
 impl<T: Send + 'static> BakeJob<T> {
     /// Does `work` on a thread of its own, not one of Bevy's pools (the async
-    /// compute pool compiles shaders, and may have one thread).
-    pub(crate) fn run(total: usize, work: impl FnOnce(&BakeProgress) -> Option<T> + Send + 'static) -> Self {
+    /// compute pool compiles shaders, and may have one thread): a job called
+    /// `name` in the Profiler.
+    pub(crate) fn run(name: &'static str, total: usize, work: impl FnOnce(&BakeProgress) -> Option<T> + Send + 'static) -> Self {
         let progress = Arc::new(BakeProgress::new(total));
         let end = Arc::new(std::sync::Mutex::new(None));
         let (working, ending) = (progress.clone(), end.clone());
         let finish = move |ended: BakeEnd<T>| *ending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ended);
         let thread = std::thread::Builder::new().name("lighting bake".into()).spawn(move || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&working))) {
+            let started = Instant::now();
+            let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&working)));
+            crate::frame_timing::add_part(crate::frame_timing::PartKind::Job, name, started.elapsed());
+            match worked {
                 Ok(Some(output)) => finish(BakeEnd::Baked(output)),
                 // Dropped: nobody waits for it.
                 Ok(None) => {}
@@ -1565,7 +1569,7 @@ mod tests {
     #[test]
     fn a_bake_that_fails_keeps_the_light_and_says_so() {
         let mut app = bake_app(default());
-        app.world_mut().resource_mut::<LightingBuild>().job = Some(BakeJob::run(10, |_| panic!("a broken mesh")));
+        app.world_mut().resource_mut::<LightingBuild>().job = Some(BakeJob::run("Test", 10, |_| panic!("a broken mesh")));
         let start = Instant::now();
         while app.world().resource::<LightingBuild>().is_running() {
             assert!(start.elapsed() < Duration::from_secs(10), "it never ended");
