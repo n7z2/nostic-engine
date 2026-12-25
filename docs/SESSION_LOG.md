@@ -5,6 +5,47 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 196, the rest of item 44 in the Apartment (item 44a)
+
+**Done**
+- Game code and level data only (no engine change, C API stays 77)
+- The placed Sequence Player "Intro Sequence" (Cutscene folder, Play on Start off) plays `Cutscenes/Intro.sequence.ron`;
+  its When Finished tells "Intro" `finished`
+- C++ `Cutscene`: a new field `sequence_player`; it sends that player `play` (again: `stop`, then `play`) and `skip`
+  (Space, or "skip" sent to it), and gives the controls, body and crosshair back on its `finished` from that player
+  (Unreal: a Level Sequence Actor's player played from code, `OnFinished`). With no player it still plays its
+  `sequence` from code (`sequences.play`, `on_sequence_finished`), as before
+- The intro's sequence: a move track ("Intro Camera: TV" pushing in 0.4 m from 4.5 s to its end), four event keys
+  (the TV Light `turn_off` 7.0, `turn_on` 7.1, `turn_off` 7.2, `turn_on` 7.9: it flickers out), and a subtitle key of
+  its own: "[TV, whispering] ...No, you don't." from 7.2 s for 1.6 s, after "I live alone."
+- `Apartment.navmesh` written again by a hidden editor run on a copy (its level saved: the same bytes as the hand
+  edit; the navmesh differs only in bytes 13 to 20, the fingerprint)
+- Tests (`tests/cutscene.rs`): the TV light off and back on at its keys, the sequence's own line shown by `Subtitles`,
+  the camera pushing in with the view on it, at its last key at the end and after a skip, skipped events not sent;
+  the player placed with Play on Start off and When Finished to Intro; without When Finished the sequence ends but
+  the controls stay off; with no player the Cutscene plays it from code and gives the controls back
+- DOCS_TODO: the `Cutscene` line updated; CINEMATICS.md part 3b ticked
+
+**Tests**: on the final code: `cargo.exe build` without warnings, the Apartment's C++ fine; workspace tests 15:40 to
+15:44 (UTC, awake: Kernel-Power 507 at 14:53:18, no 506 since): 1604 passed, 0 failed, 1 ignored (nos_engine lib
+778, editor lib 529, apartment classes 158, editor_speed 2 in 31.5 s)
+
+**Checked by eye** (`target/s128/i44a`, a copy with the committed `project.ron` and its own `last_level`; game at
+1280x720): `4_game_540.png` ("I live alone.", the TV lit blue), `4_game_580/620.png` (pushing in), `4_game_660.png`
+and `700` (the TV Light off, the wall dark, "[TV, whispering] ...No, you don't." in the bottom bar),
+`4_game_745.png` (the light back on, the line still shown); `1_saved.png` (128 objects, Cutscene folder of 4),
+`2_select_Intro_Sequence_small.png` (Properties > Sequence Player: Intro.sequence, Play on Start off, When Finished
+1 item)
+
+**Unverified**: the Cutscene's Sequence Player row in Properties (below the fold in the pictures; Properties' search
+doesn't find class fields, EDITOR.md Later); Space pressed by hand; the TV's hiss heard over the flicker (runs silent)
+
+**Decided for you**: the whispered line and the flicker's timing; `sequence` kept as Cutscene's way without a player
+
+**Next**: item 45 (Editor, logs and performance)
+
+---
+
 ## 2026-12-25: Session 195, cutscenes and voice lines, part 3: the Apartment's intro (item 44)
 
 **Done**

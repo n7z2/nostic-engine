@@ -2,7 +2,30 @@
     name: "Intro",
     length: 9.0,
     fps: 30.0,
-    tracks: [],
+    tracks: [
+        (
+            target: [
+                "Intro Camera: TV",
+            ],
+            target_id: None,
+            keys: [
+                (
+                    time: 4.5,
+                    translation: (-2.9, 1.2, 2.4),
+                    rotation: (-0.082052, 0.52328, 0.050711, 0.846684),
+                    scale: (1.0, 1.0, 1.0),
+                    interp: Linear,
+                ),
+                (
+                    time: 9.0,
+                    translation: (-3.251, 1.123, 2.224),
+                    rotation: (-0.082052, 0.52328, 0.050711, 0.846684),
+                    scale: (1.0, 1.0, 1.0),
+                    interp: Linear,
+                ),
+            ],
+        ),
+    ],
     camera_cuts: [
         (
             time: 0.0,
@@ -20,6 +43,35 @@
             sound: "Sounds/Voice/tv_on_again.wav",
             volume: 1.0,
             group: "Voice",
+        ),
+    ],
+    subtitles: [
+        (
+            time: 7.2,
+            text: "[TV, whispering] ...No, you don't.",
+            seconds: 1.6,
+        ),
+    ],
+    events: [
+        (
+            time: 7.0,
+            object: "TV Light",
+            event: "turn_off",
+        ),
+        (
+            time: 7.1,
+            object: "TV Light",
+            event: "turn_on",
+        ),
+        (
+            time: 7.2,
+            object: "TV Light",
+            event: "turn_off",
+        ),
+        (
+            time: 7.9,
+            object: "TV Light",
+            event: "turn_on",
         ),
     ],
     blend_out: 1.5,

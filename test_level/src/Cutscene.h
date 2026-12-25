@@ -4,10 +4,14 @@
 #include <string>
 #include <vector>
 
-/// A cutscene: plays its `sequence` (a file made on the Timeline) as play starts, or
+/// A cutscene: plays a sequence (a file made on the Timeline) as play starts, or
 /// when sent "play", with the player's controls off until it ends, and lets the
 /// player skip it. Put it on an object of the level (an Empty with this class).
 ///
+/// - It plays through `sequence_player`, a placed Sequence Player (its Play on Start
+///   off), sending it "play" and "skip"; that player's When Finished tells this object
+///   "finished", which gives the controls back. With none, it plays `sequence` itself
+///   (sequences.play) and hears it end (on_sequence_finished).
 /// - While it plays, the mapping contexts in `contexts_off` are off (the player's
 ///   walking and looking, the hands, the flashlight), and back on as it ends; those
 ///   that weren't on stay off.
@@ -20,8 +24,8 @@
 ///   binding of "Skip" is used). "[Space] Skip" shows in a corner, with the key bound now.
 /// - "skip" sent to it skips it too; "play" plays it again.
 ///
-/// Written from general engine functions (sequences.play / skip_to_end,
-/// on_sequence_finished, input.bind_key / add_context / remove_context /
+/// Written from general engine functions (events.send to a Sequence Player,
+/// sequences.play / skip_to_end, on_sequence_finished, input.bind_key / add_context / remove_context /
 /// has_context / action_started / keys_for_action, rendering.set_visible, widgets):
 /// the engine takes no controls away and reads no skip key itself.
 class Cutscene : public nos::Actor {
@@ -29,7 +33,10 @@ public:
     /// To hide its hint while a screen has the game paused (the sequence waits too).
     static constexpr bool ticks_when_paused = true;
 
-    /// The sequence it plays.
+    /// The placed Sequence Player that plays it; its When Finished tells this object
+    /// "finished". Unreal: a Level Sequence Actor's player, played from code.
+    nos::Entity sequence_player;
+    /// The sequence it plays itself when it has no sequence_player.
     std::string sequence;
     /// Plays it as play starts.
     bool play_on_start = true;
@@ -43,6 +50,7 @@ public:
     float hint_size = 14.0f;
 
     static void fields(nos::Fields<Cutscene>& f) {
+        f.add("sequence_player", &Cutscene::sequence_player);
         f.add("sequence", &Cutscene::sequence).asset(nos::AssetKind::Sequence);
         f.add("play_on_start", &Cutscene::play_on_start);
         f.add("contexts_off", &Cutscene::contexts_off);
@@ -55,6 +63,7 @@ public:
     static void answers(nos::EventList& e) {
         e.add("play", "Plays its sequence from the start, the player's controls off");
         e.add("skip", "Skips to the end of its sequence, if it plays");
+        e.add("finished", "Its Sequence Player's sequence ended: the controls back (its When Finished)");
     }
 
     void on_begin() override;
@@ -67,7 +76,11 @@ private:
     void play();
     /// Gives the controls back and takes the hint off.
     void finish();
-    /// What sequences.play gave; none while it doesn't play.
+    /// Skips to the end of what it plays.
+    void skip();
+    /// It plays now (through sequence_player or itself).
+    bool playing_ = false;
+    /// What sequences.play gave, when it plays the sequence itself; none otherwise.
     nos::Entity player_;
     /// The contexts it turned off, to turn on again.
     std::vector<std::string> turned_off_;

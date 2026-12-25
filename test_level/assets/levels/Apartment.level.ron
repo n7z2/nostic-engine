@@ -3374,9 +3374,34 @@
             actor: Some((
                 class: "Cutscene",
                 fields: {
-                    "sequence": "Cutscenes/Intro.sequence.ron",
+                    "sequence_player": "Intro Sequence",
                 },
             )),
+        ),
+        (
+            name: "Intro Sequence",
+            folder: "Cutscene",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: SequencePlayer((
+                sequence: "Cutscenes/Intro.sequence.ron",
+                when_finished: [
+                    (
+                        object: "Intro",
+                        event: "finished",
+                    ),
+                ],
+            )),
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: None,
         ),
         (
             name: "Subtitles",

@@ -9,6 +9,7 @@ constexpr int32_t PRIORITY = 10;
 }  // namespace
 
 void Cutscene::on_begin() {
+    playing_ = false;
     player_ = nos::Entity();
     turned_off_.clear();
     hidden_ = nos::Entity();
@@ -20,8 +21,11 @@ void Cutscene::on_begin() {
 }
 
 void Cutscene::play() {
-    if (player_) sequences.stop(player_);
-    else {
+    bool again = playing_;
+    if (again) {
+        if (player_) sequences.stop(player_);
+        player_ = nos::Entity();
+    } else {
         // The player's controls off, those that were on remembered.
         for (const std::string& context : contexts_off) {
             if (!input.has_context(context)) continue;
@@ -36,10 +40,18 @@ void Cutscene::play() {
             hidden_ = pawn;
         }
     }
-    player_ = sequences.play(sequence);
-    if (!player_) {
-        finish();
-        return;
+    playing_ = true;
+    if (sequence_player) {
+        // Sent "play" while it plays, it would only go on: stopped (not told as
+        // finished), it starts again from its start.
+        if (again) events.send(sequence_player, "stop");
+        events.send(sequence_player, "play");
+    } else {
+        player_ = sequences.play(sequence);
+        if (!player_) {
+            finish();
+            return;
+        }
     }
     std::vector<std::string> keys = input.keys_for_action(SKIP);
     if (hint_size <= 0.0f || keys.empty() || hint_root_) return;
@@ -55,7 +67,15 @@ void Cutscene::play() {
     widgets.play_fade(hint, 0.0f, 1.0f, 0.5f);
 }
 
+void Cutscene::skip() {
+    if (!playing_) return;
+    // The Sequence Player tells "finished" as it's skipped, as at its end.
+    if (player_) sequences.skip_to_end(player_);
+    else if (sequence_player) events.send(sequence_player, "skip");
+}
+
 void Cutscene::finish() {
+    playing_ = false;
     player_ = nos::Entity();
     input.remove_context(CONTEXT);
     // As the project has them: on, at priority 0.
@@ -71,15 +91,17 @@ void Cutscene::on_tick(float) {
     // Nothing over a screen that has the game paused; the sequence waits too.
     bool waits = world.is_paused();
     if (hint_root_) widgets.set_visible(hint_root_, !waits);
-    if (waits || !player_) return;
-    if (input.action_started(SKIP)) sequences.skip_to_end(player_);
+    if (waits || !playing_) return;
+    if (input.action_started(SKIP)) skip();
 }
 
-void Cutscene::on_event(const std::string& name, nos::Entity) {
+void Cutscene::on_event(const std::string& name, nos::Entity from) {
     if (name == "play") play();
-    else if (name == "skip" && player_) sequences.skip_to_end(player_);
+    else if (name == "skip") skip();
+    // Its Sequence Player's When Finished: only from that player, while it plays through it.
+    else if (name == "finished" && playing_ && !player_ && sequence_player && from == sequence_player) finish();
 }
 
 void Cutscene::on_sequence_finished(nos::Entity player) {
-    if (player == player_) finish();
+    if (player_ && player == player_) finish();
 }

@@ -122,6 +122,13 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
       `skip_key` in a context of its own, a "[Space] Skip" hint), `Subtitles` (the game's
       subtitle widget from `on_subtitle`), `Hands` hiding its crosshair while
       `camera.seen_through()`. No engine change
+- [x] **Part 3b (item 44a): the rest of item 44 in the Apartment** (done 2026-12-25,
+      Session 196). The intro played by a placed Sequence Player, "Intro Sequence" (Play
+      on Start off): `Cutscene` sends it `play` and `skip` (`sequence_player`), its When
+      Finished tells "Intro" `finished` and the controls come back (`sequence` from code
+      kept for a Cutscene with no player). The sequence's move track (the TV camera pushing
+      in), event keys (the TV Light's `turn_off` / `turn_on`, flickering out) and its own
+      subtitle key ("[TV, whispering] ...No, you don't."). No engine change
 - Later (part 1): a paused sequence's sounds paused with it (they play on now); sounds
   started from their middle when a sequence jumps or starts into them (Unreal's audio
   scrub); Restore State (what it moved put back as it ends); a model playing animation
