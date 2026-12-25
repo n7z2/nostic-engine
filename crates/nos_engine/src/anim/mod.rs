@@ -39,7 +39,8 @@ impl Plugin for AnimPlugin {
         events::build(app);
         states::build(app);
         app.add_systems(PostUpdate, states::play_states.before(events::tell_events).before(bevy::animation::advance_animations));
-        app.init_resource::<ActiveSequence>().add_systems(
+        sequence::build(app);
+        app.add_systems(
             Update,
             (
                 instantiate_animated_models,
@@ -382,9 +383,12 @@ fn run_skeleton_bake_job(
         player.stop_all();
         let mut baked = std::mem::take(&mut job.sequence);
         baked.length = job.duration;
+        // (What the sequence before it moved is still to go back.)
         *active = ActiveSequence {
             sequence: baked,
             binding: Some(job.player),
+            poses: active.poses,
+            before: std::mem::take(&mut active.before),
             ..default()
         };
         active.scrubbed = true;

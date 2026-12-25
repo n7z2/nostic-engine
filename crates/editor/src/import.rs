@@ -523,7 +523,7 @@ fn why_not_into(folder: &str, playing: bool) -> Option<&'static str> {
     if playing {
         return Some("Stop playing first");
     }
-    is_fixed(folder).then_some("Levels, sequences and C++ classes have folders of their own: open another one to import into")
+    is_fixed(folder).then_some("Levels and C++ classes have folders of their own: open another one to import into")
 }
 
 /// Imports `files` into `folder` of Assets; asks first about names that are taken.

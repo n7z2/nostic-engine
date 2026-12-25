@@ -327,6 +327,10 @@ impl MenuCommand {
             Duplicate | Delete | Rename | HideSelected | DropToFloor if now.model_keys => Some("Choose a point or an event in the Model tab, or click in the level first"),
             KeepChanges if now.playing && now.model_keys => Some("Click in the level first"),
             // Nor behind the Texture or Sound tab, which have nothing of their own for them.
+            // The Timeline's Delete is its own (keys, or a track).
+            Delete if now.timeline_keys => None,
+            Duplicate | Rename | HideSelected | DropToFloor if now.timeline_keys => Some("Click in the level first"),
+            KeepChanges if now.playing && now.timeline_keys => Some("Click in the level first"),
             Duplicate | Delete | Rename | HideSelected | DropToFloor if now.picture_or_sound_keys => Some("Click in the level first"),
             KeepChanges if now.playing && now.picture_or_sound_keys => Some("Click in the level first"),
             Play | Simulate if now.playing => Some("Already playing"),
@@ -396,6 +400,8 @@ pub struct MenuContext {
     pub point: Option<String>,
     /// ...or the Texture or the Sound tab has them.
     pub picture_or_sound_keys: bool,
+    /// The Timeline has the keys: Delete is its own, the level's other commands aren't.
+    pub timeline_keys: bool,
     /// The level has unsaved changes.
     pub level_unsaved: bool,
     /// A menu or popup was open last frame: Esc and the keys were its.
@@ -447,6 +453,7 @@ impl MenuContext {
             model_keys: state.models.with_keys().is_some(),
             point: state.models.point_with_keys(),
             picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || state.anim_states.with_keys().is_some(),
+            timeline_keys: state.timeline.has_keys(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
             menu_open: state.menu_open,
@@ -604,7 +611,8 @@ pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Optio
         .filter(|c| c.why_not(now).is_none())
         // Esc is Stop's while playing, also where Deselect All can run (detached).
         .filter(|c| !(now.playing && *c == MenuCommand::DeselectAll))
-        .filter(|c| !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()))
+        // (The Timeline's Delete is its own: its keys or track.)
+        .filter(|c| !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()) || (now.timeline_keys && *c == MenuCommand::Delete))
         .find(|c| now.keymap.pressed(Command::Menu(*c), keys))
 }
 
@@ -743,6 +751,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
     let state = world.resource::<EditorState>();
     let (data_keys, import_keys) = (state.data.has_keys(), state.tab_steps_have_keys());
     let states_keys = state.anim_states.with_keys().is_some();
+    let timeline_keys = state.timeline.has_keys();
     if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !((data_keys || import_keys) && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
         if state.colour_picker.open {
@@ -753,9 +762,12 @@ pub fn run(world: &mut World, command: MenuCommand) {
     if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && world.resource::<EditorState>().models.with_keys().is_some() {
         return crate::model_tab::act_on_point(world, command);
     }
+    if command == Delete && timeline_keys {
+        return crate::timeline::delete_chosen(world); // its keys or track
+    }
     let state = world.resource::<EditorState>();
-    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || states_keys) {
-        return; // not for the level behind the Texture, Sound or Animation States tab
+    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || states_keys || timeline_keys) {
+        return; // not for the level behind the Texture, Sound, Animation States or Timeline tab
     }
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.
@@ -790,6 +802,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
         Exit => leave(world, Leave::Exit),
         Undo | Redo if data_keys => data_assets::undo_or_redo(world, command == Redo),
         Undo | Redo if states_keys => crate::states_tab::undo_or_redo(world, command == Redo),
+        Undo | Redo if timeline_keys => crate::timeline::undo_or_redo(world, command == Redo),
         Undo | Redo if import_keys => crate::import_settings::undo_or_redo(world, command == Redo),
         Undo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo),
         Redo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Redo),

@@ -717,6 +717,10 @@ fn draw_layout(ctx: &egui::Context, world: &mut World, layout: &mut Mut<EditorLa
     if content_drawer(ctx, world, layout, area, tray) {
         shown.push(EditorTab::Assets);
     }
+    // Closed (not only behind another tab): what the Timeline's sequence moved goes back.
+    if asked != Some(EditorTab::Timeline) && layout.dock.find_tab(&EditorTab::Timeline).is_none() {
+        crate::timeline::closed(world);
+    }
     after_tabs(world, &shown);
 }
 
@@ -786,6 +790,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::AnimationStates) && opened != Some(EditorTab::AnimationStates) {
         crate::states_tab::not_drawn(world);
     }
+    if !shown.contains(&EditorTab::Timeline) && opened != Some(EditorTab::Timeline) {
+        crate::timeline::not_drawn(world);
+    }
     if !shown.contains(&EditorTab::Viewport) {
         if let Some(mut cursor) = world.get_resource_mut::<nos_engine::widget::PictureCursor>() {
             cursor.set_if_neq(nos_engine::widget::PictureCursor::At(None));
@@ -841,7 +848,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Sound => crate::sound_tab::sound_tab(ui, self.world),
             EditorTab::AnimationStates => crate::states_tab::states_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
-            EditorTab::Timeline => run_panel!(self.world, ui, crate::ui::ui_sequencer),
+            EditorTab::Timeline => crate::timeline::timeline_tab(ui, self.world),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
             EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),

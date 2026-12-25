@@ -162,6 +162,11 @@ pub(crate) fn slider<'a, N: Numeric>(ui: &egui::Ui, value: &'a mut N, range: Ran
 /// `decimals` is egui's guess from the drag speed, not asked for: left out.
 pub(crate) fn shown(value: f64, decimals: RangeInclusive<usize>) -> String {
     let text = format!("{value:.*}", *decimals.end());
+    // A tiny number under nought shown as nought isn't "-0".
+    let text = match text.strip_prefix('-') {
+        Some(rest) if rest.chars().all(|c| c == '0' || c == '.') => rest.to_owned(),
+        _ => text,
+    };
     let Some((whole, part)) = text.split_once('.') else { return text };
     let mut part = part.trim_end_matches('0').to_owned();
     if part.is_empty() {
@@ -404,6 +409,9 @@ mod tests {
         assert_eq!(shown(10.7, 1..=2), "10.7");
         assert_eq!(shown(0.123456, 0..=3), "0.123");
         assert_eq!(shown(40.0, 0..=0), "40");
+        assert_eq!(shown(-0.0, 0..=2), "0.0");
+        assert_eq!(shown(-0.0000001, 0..=3), "0.0", "rounds to nought");
+        assert_eq!(shown(-0.0001, 0..=0), "0");
     }
 
     #[test]

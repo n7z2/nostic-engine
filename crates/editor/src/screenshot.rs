@@ -69,7 +69,10 @@
 //!   seconds and `--sound-play 0.4` plays it from there (round its loop region; nothing is
 //!   heard in a hidden run, the marker moves); for Animation States, `--states-values
 //!   "Speed=2,Hurt=1"` sets the preview's values and `--states-choose "Moving"` (or
-//!   `"Idle > Moving"`, `"Any State > Flinch"`) chooses that state or transition in its list; `--import-settings "Meshes/sofa.glb"` shows that asset's import
+//!   `"Idle > Moving"`, `"Any State > Flinch"`) chooses that state or transition in its list;
+//!   for a sequence (in the Timeline), `--timeline-time 1.5` puts the playhead there and
+//!   `--timeline-choose "Camera Cuts,1"` chooses that track's second key (an object's
+//!   track: `"Lamp/Events,0"`); `--import-settings "Meshes/sofa.glb"` shows that asset's import
 //!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
 //!   files into the folder that's open (with a question where a name is taken; run it on
 //!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
@@ -307,6 +310,8 @@ struct AutoScreenshot {
     sound: [Option<String>; 2],
     /// `--states-values` and `--states-choose`.
     states: [Option<String>; 2],
+    /// `--timeline-time` and `--timeline-choose`.
+    timeline: [Option<String>; 2],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -381,6 +386,7 @@ impl AutoScreenshot {
             texture: ["--texture-mipmap", "--texture-zoom", "--texture-channels"].map(value_after),
             sound: ["--sound-view", "--sound-play"].map(value_after),
             states: ["--states-values", "--states-choose"].map(value_after),
+            timeline: ["--timeline-time", "--timeline-choose"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -731,6 +737,11 @@ fn auto_screenshot(
     if auto.elapsed == 150 && auto.states.iter().any(Option::is_some) {
         let [values, choose] = auto.states.clone();
         commands.queue(move |world: &mut World| crate::states_tab::set_up(world, values.as_deref(), choose.as_deref()));
+    }
+    if auto.elapsed == 150 && auto.timeline.iter().any(Option::is_some) {
+        let [time, choose] = auto.timeline.clone();
+        let time = time.and_then(|time| time.trim().parse().ok());
+        commands.queue(move |world: &mut World| crate::timeline::set_up(world, time, choose.as_deref()));
     }
     if auto.elapsed == 60 {
         if let Some(ctx) = contexts.try_ctx_mut().filter(|_| auto.scale_lock) {

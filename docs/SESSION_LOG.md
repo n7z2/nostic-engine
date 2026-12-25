@@ -5,6 +5,72 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 192, cutscenes and voice lines, part 2a: the Timeline tab (item 44)
+
+**Done**
+- Part 2 split in two (CINEMATICS.md): 2a, the Timeline tab and sequences in Assets, done here; 2b left
+- The Timeline tab (`crates/editor/src/timeline.rs`, our name for Unreal's Sequencer), in place of the old one (a
+  Name field, Key selected, Save to `sequences/`): + Track for Camera Cuts, Subtitles, Sounds and objects of the level
+  (the selected one, or any from a list), an object's + for its Animation, Sound and Events tracks; a key at the
+  playhead from a track's key button or Enter; keys chosen (Ctrl / Shift for more), dragged along on frames, deleted
+  with Delete (a track with no key chosen); a track's right-click menu (Add Key, Delete Track); cuts, clips, lines
+  and sounds drawn as sections that last to the next key (a line for its seconds), moves and events as diamonds;
+  the ruler scrubs the playhead; To Start, Play / Pause (Space), Stop, To End, Loop; on the right the chosen key's
+  settings (Time; a cut's Camera and Blend; a clip's Clip, Loop, Blend; a sound's file, Volume, Group; a line's Text
+  and Seconds; an event; a move's Location, Rotation, Scale, Interpolation) and the sequence's (Length, Frame Rate,
+  Blend Out). Written as it's let go of, its own Undo / Redo while it has the keys (Edit's too), the level's
+  Duplicate and so on greyed out then. A clip baked in Properties opens unsaved, with Save As
+- Sequences as an asset kind: `.sequence.ron` (`SEQUENCE_EXTENSION`), in any folder (`sequences/` no longer fixed,
+  older `.ron` ones still read as sequences); + New > Sequence and a folder's New Sequence; a double click (or Open in
+  Timeline) opens it; moved, renamed or deleted, the tab follows; only their `sound` fields count as paths for
+  Where It's Used and for following a moved sound
+- Restore State (engine `anim/sequence.rs`, Unreal Sequencer's pre-animated state): `ActiveSequence::before` keeps
+  where each object was before the sequence first moved it; `collect_level` sees them there
+  (`with_state_restored`), so Save Level and autosave write the level as it was; `restore_state` puts them back
+  as the Timeline closes, opens another sequence or loses its file, and as Play starts. `ActiveSequence::poses`
+  counts the sequence's poses (and restores) so the undo history takes them as the sequence's, not as edits. At
+  Stop (any way: Stop, Esc, the game window's X) `forget_play_poses` forgets the places it found while playing
+  (the game's), before the level's are put back. As in Unreal, a posed object moved by hand and not keyed is
+  saved where it was before the pose
+- After review: a sound deleted with another in its place is corrected in the open sequence, its held change and
+  steps (`timeline::retarget`); a Move key's Time typed past its neighbour, or a change in a drag, keeps its track
+  in order (also sorted as any change is written); "-0.0" shown as 0.0 in every number box (`number_field::shown`); the ruler shows the file's name;
+  keys scrolled out of sight can't be pressed
+- 3 DOCS_TODO lines; EDITOR.md section 12 ticked, its extras under Later (with a held change dropped by a
+  bake, and old plain `.ron` sequences' sounds not followed). Tests: `timeline` (11), `history`
+  (`a_pose_put_between_two_runs_is_the_sequencers`), `anim::sequence` (`what_it_moved_goes_back...`, `what_it_moved_while_playing_is_forgotten_at_stop...`),
+  `number_field` (`-0.0`); the test desk holds Ctrl / Shift (`Desk::modifiers`)
+
+**Tests**: on the final code (after the second review's fix): `cargo.exe build` without warnings, the
+Apartment's C++ fine; workspace tests 11:10 to 11:26: 1588 passed, 2 failed, 1 ignored (nos_engine lib 772,
+editor lib 524, apartment classes 155, cpp_parity 3; C API still 76). The 2 failures are both editor_speed, one
+frame of about 470 ms each (frames 306 and 316), with Windows in standby: Kernel-Power 506 at 11:17, 507 at
+11:26:09. editor_speed alone afterwards, awake (no 506 after 11:26:09): round 1 (11:27) 2 passed in 31.5 s,
+round 2 2 passed in 29.7 s, round 3 2 passed in 30.9 s. Earlier runs: before review (09:01, awake) 1585 passed,
+0 failed; after the first review's fixes (09:59, standby since 09:41) editor_speed's 2 failed the same way
+(470 ms frames), the rest passed
+
+**Checked by eye** (`target/s128/i44p2`, a copy of the Apartment with the committed `project.ron`, its own
+`last_level`, and `Cutscenes/Intro.sequence.ron` naming its Storage Camera, Player, Storage Door, Stalker and
+Ceiling Tube Light; not in `test_level`): `timeline.png` (docked under the viewport, a cut chosen with its Camera and
+Blend), `timeline_tall.png` (made taller: every kind of track, a Move key chosen with Location, Rotation, Scale,
+Interpolation, the sequence's settings), `track_menu.png` (+ Track: tracks already there greyed out, Object list),
+`assets_menu.png` (the sequence's icon and right-click menu with Open in Timeline), `new_menu.png` (+ New > Sequence).
+Fixed after looking: "-0.0°" in Rotation, and "1 to save" after a time set from the screenshot flags;
+`timeline_tall.png` taken again after review (0.0°, "Intro" on the ruler from its file, "0 to save" now true:
+a save writes the Storage Door where it was)
+
+**Unverified**: by hand with the mouse: dragging keys and scrubbing in the real window (tested on the test desk
+only), the right-click menus of tracks, typing in the side panel, Space / Enter / Delete going to the tab and not
+the level, hover hints; closing the tab by its x and Play putting scrubbed objects back (tested on the functions, not
+in the window); scrubbing previews only moves (cuts, clips and lines not shown: part 2b)
+
+**Next**: item 44 part 2b (scrubbing that previews cuts, clips and lines; a placed sequence player with Auto Play and
+Loop answering play / pause / stop; `AssetKind::Sequence` for class fields, C API 77; the Sound tab's subtitle
+lines), then part 3 (the Apartment's intro)
+
+---
+
 ## 2026-12-25: Session 191, cutscenes and voice lines, part 1: the engine (item 44)
 
 **Done**

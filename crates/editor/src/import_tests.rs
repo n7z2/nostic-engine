@@ -9,6 +9,8 @@ pub(crate) struct Desk {
     pub root: PathBuf,
     pub outside: PathBuf,
     ctx: egui::Context,
+    /// The keys held as it draws (Ctrl, Shift).
+    pub modifiers: egui::Modifiers,
 }
 
 impl Drop for Desk {
@@ -32,7 +34,7 @@ impl Desk {
         app.add_systems(Update, (take_dropped_files, take_chosen_files, finish_checks, finish_copies, say_reimported).chain());
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
-        Self { app, root, outside, ctx }
+        Self { app, root, outside, ctx, modifiers: egui::Modifiers::NONE }
     }
 
     pub fn state(&mut self) -> Mut<'_, EditorState> {
@@ -101,7 +103,7 @@ impl Desk {
     /// Draws with `draw`, `events` coming in; gives what's written and where.
     pub fn draw(&mut self, events: Vec<egui::Event>, mut draw: impl FnMut(&egui::Context, &mut World, &Path)) -> Vec<(String, egui::Rect)> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 800.0));
-        let input = egui::RawInput { events, screen_rect: Some(screen), ..default() };
+        let input = egui::RawInput { events, screen_rect: Some(screen), modifiers: self.modifiers, ..default() };
         let root = self.root.clone();
         let output = self.ctx.clone().run(input, |ctx| draw(ctx, self.app.world_mut(), &root));
         let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
@@ -113,7 +115,7 @@ impl Desk {
 
     /// The mouse goes to `at`, and its left button down or up there.
     pub fn press(&mut self, at: egui::Pos2, down: bool, draw: impl FnMut(&egui::Context, &mut World, &Path)) {
-        let button = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: default() };
+        let button = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: self.modifiers };
         self.draw(vec![egui::Event::PointerMoved(at), button], draw);
     }
 

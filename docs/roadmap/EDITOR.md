@@ -1818,7 +1818,13 @@ by freezing the editor.
 
 ## 12. Sequencer
 - [x] Sequencer with keys for objects and bones
-- [ ] Camera cuts, events and sounds on the timeline
+- [x] Camera cuts, events and sounds on the timeline (item 44 part 2a: the Timeline tab
+      with + Track, keys added, chosen, dragged and deleted, the playhead and transport;
+      sequences as `.sequence.ron` assets made and opened in Assets; Restore State: what
+      a scrub moved is saved where it was, and goes back as the tab closes, another
+      sequence opens or Play starts, and what it found while playing is forgotten at Stop;
+      as in Unreal, a posed object moved by hand and not keyed is saved where it was
+      before the pose)
 - [ ] Curve editor, choosing bones in the viewport
 - [ ] The rest is in [Cutscenes](CINEMATICS.md)
 
@@ -1854,6 +1860,12 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
+- [ ] Timeline (item 44 part 2a): zoom and scroll along the timeline (it fits the sequence's
+      length now), keys chosen with a box, copy and paste of keys, a section's end dragged
+      to trim it, a sound's section as long as its sound, folders of tracks, tracks with
+      no keys kept in the file (only a Move track is), its file read again when changed
+      outside, a change still held when a clip is baked in Properties kept (it's dropped),
+      older plain `.ron` sequences' sounds followed when moved (only `.sequence.ron` are)
 - [ ] The editor closed or crashed in the middle of a Replace leaves the old file beside
       its place as `.replaced-<number>-<name>`; nothing puts it back at the next start
 - [ ] Import settings (item 36 part 1): a model's parts merged into one (its parts have

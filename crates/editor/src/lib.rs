@@ -64,6 +64,7 @@ mod status_bar;
 mod texture_tab;
 mod theme;
 mod thumbs;
+mod timeline;
 mod toast;
 mod toolbar;
 mod ui;
@@ -248,6 +249,7 @@ pub fn run<M>(game: impl Plugins<M>) {
         )
         .add_systems(Update, (gizmo::drop_to_floor, content::place_assets).run_if(in_state(EngineMode::Editing)))
         .add_plugins((camera::play_in_editor_keys, play_pause::build, detach::build, details::build, keep::build, live_move::build, start_here::build, own_program::build, new_window::build, data_assets::build, import::build))
+        .add_systems(OnExit(EngineMode::Editing), timeline::as_play_starts.before(history::look_as_play_starts))
         .add_systems(OnEnter(EngineMode::Playing), (camera::save_editor_camera, viewport::game_projection, ui::close_save_as, layout::viewport_to_front))
         .add_systems(OnExit(EngineMode::Playing), (camera::restore_editor_camera, viewport::after_play))
         .run();

@@ -21,7 +21,7 @@ use std::{
 use bevy::prelude::*;
 use nos_engine::{
     actor::{DataRegistry, FieldList, DATA_EXTENSION},
-    anim::states::STATES_EXTENSION,
+    anim::{sequence::SEQUENCE_EXTENSION, states::STATES_EXTENSION},
     level::{apply_object, collect_level, object_data, CurrentLevel},
     prelude::*,
 };
@@ -59,7 +59,7 @@ fn is_gltf(file: &str) -> bool {
 /// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
-    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION]
+    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION]
         .iter()
         .any(|ending| name.ends_with(&format!(".{ending}")))
         || is_gltf(&name)
@@ -314,11 +314,16 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
 
 /// The texts of `file`, a `.ron` file's `text`, that are the path `path` or that of
 /// something inside it ([`paths_in`]): of an Animation States file only its Preview
-/// Model, the rest being names of its states, values and clips.
+/// Model, the rest being names of its states, values and clips; of a sequence only its
+/// sounds, the rest being names of objects, cameras, clips and events, and lines.
 fn paths_of<'a>(file: &str, text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
     let mut found = paths_in(text, path, not);
-    if file.to_ascii_lowercase().ends_with(&format!(".{STATES_EXTENSION}")) {
-        found.retain(|one| one.place.iter().rev().map(|(_, name)| name.as_ref()).find(|name| !name.is_empty()) == Some("preview_model"));
+    let field = |one: &Quoted| one.place.iter().rev().map(|(_, name)| name.as_ref()).find(|name: &&str| !name.is_empty()).map(str::to_owned);
+    let file = file.to_ascii_lowercase();
+    if file.ends_with(&format!(".{STATES_EXTENSION}")) {
+        found.retain(|one| field(one).as_deref() == Some("preview_model"));
+    } else if file.ends_with(&format!(".{SEQUENCE_EXTENSION}")) {
+        found.retain(|one| field(one).as_deref() == Some("sound"));
     }
     found
 }

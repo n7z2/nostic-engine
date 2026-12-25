@@ -7,9 +7,11 @@
 //! model (`target = ["Armature", "Hips", "Spine"]`, plus the exact glTF
 //! `AnimationTargetId` in `target_id`).
 //!
-//! Sequences are plain data: saved / loaded as RON in `assets/sequences/`,
-//! previewed by [`drive_active_sequence`], and converted to a Bevy
-//! `AnimationClip` with [`Sequence::to_animation_clip`] for gameplay use.
+//! Sequences are plain data: files of `assets/` ending in [`SEQUENCE_EXTENSION`]
+//! (anywhere, as Unreal's Level Sequences in the Content Browser; older ones are
+//! plain `.ron`), made and edited in the editor's Timeline tab, previewed there by
+//! [`drive_active_sequence`], and converted to a Bevy `AnimationClip` with
+//! [`Sequence::to_animation_clip`] for gameplay use.
 //!
 //! Values are stored as plain arrays so the file format doesn't depend on
 //! Bevy's serde features.
@@ -24,6 +26,9 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// The ending of a sequence's file: `Intro.sequence.ron`. Unreal: a Level Sequence asset.
+pub const SEQUENCE_EXTENSION: &str = "sequence.ron";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Interp {
     #[default]
@@ -33,7 +38,7 @@ pub enum Interp {
     // TODO: Bezier with tangents, like UE's curve editor.
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TransformKey {
     pub time: f32,
     pub translation: [f32; 3],
@@ -72,7 +77,7 @@ impl TransformKey {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TransformTrack {
     /// Name path from the animation root (or a single object name).
     pub target: Vec<String>,
@@ -215,7 +220,7 @@ fn is_false(b: &bool) -> bool {
 /// A sequence of keys on tracks, played from game code (`sequences.play`): what
 /// moves where (`tracks`), the camera cuts, the clips models play, sounds,
 /// subtitle lines and events, each at its time. Unreal: a Level Sequence.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
     pub name: String,
     pub length: f32,
@@ -381,13 +386,80 @@ pub struct ActiveSequence {
     pub scrubbed: bool,
     /// Restrict bone tracks to the skeleton driven by this AnimationPlayer.
     pub binding: Option<Entity>,
+    /// Counts the times it put objects where its tracks say, so the editor's undo history
+    /// takes those moves as the sequence's, not as edits, whenever in a frame they're made.
+    pub poses: u32,
+    /// Where each object it moved was before it first moved it (Unreal: the Sequencer's
+    /// pre-animated state), put back by [`restore_state`] and seen by
+    /// [`crate::level::collect_level`], so a level saved while it's posed is saved as it was.
+    pub before: HashMap<Entity, Transform>,
+}
+
+/// Puts every object the active sequence moved back where it was before it first moved it,
+/// and forgets those places (Unreal: Sequencer's Restore State, as it closes or Play starts).
+/// Scrubbed again, it moves them again.
+pub fn restore_state(world: &mut World) {
+    let Some(mut active) = world.get_resource_mut::<ActiveSequence>() else { return };
+    if active.before.is_empty() {
+        return;
+    }
+    let before = std::mem::take(&mut active.before);
+    // (Put back by the sequence, not by hand: the editor's undo history takes it so.)
+    active.poses = active.poses.wrapping_add(1);
+    for (entity, transform) in before {
+        if let Some(mut now) = world.get_mut::<Transform>(entity) {
+            *now = transform;
+        }
+    }
+}
+
+/// Registers the active sequence and what Stop does to it ([`forget_play_poses`]).
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<ActiveSequence>()
+        .add_systems(OnExit(crate::EngineMode::Playing), forget_play_poses.in_set(crate::actor::StopSet::Revive));
+}
+
+/// Stop: where the sequence found objects while playing was the game's, not the level's
+/// (Stop puts the level's back, `StopSet::Restore`), so it's forgotten, and it stops
+/// playing. Scrubbed again, it finds them where the level has them.
+pub fn forget_play_poses(mut active: ResMut<ActiveSequence>) {
+    if !active.before.is_empty() {
+        active.before.clear();
+    }
+    if active.playing {
+        active.playing = false;
+    }
+}
+
+/// Runs `look` with every object the active sequence moved where it was before, and puts
+/// them where the sequence has them again after, all in one go: what's seen (a level
+/// collected to be saved) is the level as it is without the sequence.
+pub fn with_state_restored<T>(world: &mut World, look: impl FnOnce(&mut World) -> T) -> T {
+    let before: Vec<(Entity, Transform)> = world
+        .get_resource::<ActiveSequence>()
+        .map(|active| active.before.iter().map(|(e, t)| (*e, *t)).collect())
+        .unwrap_or_default();
+    // (Not as a change: put back before anything else looks, nothing moved.)
+    let mut posed = Vec::with_capacity(before.len());
+    for (entity, transform) in before {
+        if let Some(mut now) = world.get_mut::<Transform>(entity) {
+            posed.push((entity, std::mem::replace(now.bypass_change_detection(), transform)));
+        }
+    }
+    let seen = look(world);
+    for (entity, transform) in posed {
+        if let Some(mut now) = world.get_mut::<Transform>(entity) {
+            *now.bypass_change_detection() = transform;
+        }
+    }
+    seen
 }
 
 /// Applies the active sequence to named objects / bones.
 pub fn drive_active_sequence(
     time: Res<Time>,
     mut active: ResMut<ActiveSequence>,
-    mut targets: Query<(Option<&Name>, Option<&AnimationTarget>, &mut Transform)>,
+    mut targets: Query<(Entity, Option<&Name>, Option<&AnimationTarget>, &mut Transform)>,
 ) {
     let length = active.sequence.length.max(0.001);
     if active.playing {
@@ -408,9 +480,11 @@ pub fn drive_active_sequence(
         return;
     }
 
+    active.poses = active.poses.wrapping_add(1);
     let t = active.time;
     let binding = active.binding;
-    let tracks = &active.sequence.tracks;
+    let ActiveSequence { sequence, before, .. } = &mut *active;
+    let tracks = &sequence.tracks;
     let mut by_id: HashMap<u128, usize> = HashMap::new();
     let mut by_name: HashMap<&str, usize> = HashMap::new();
     for (i, track) in tracks.iter().enumerate() {
@@ -426,7 +500,7 @@ pub fn drive_active_sequence(
         }
     }
 
-    for (name, target, mut transform) in &mut targets {
+    for (entity, name, target, mut transform) in &mut targets {
         let index = match target {
             Some(target) if binding.is_none_or(|b| b == target.player) => {
                 by_id.get(&target.id.0.as_u128()).copied()
@@ -436,6 +510,7 @@ pub fn drive_active_sequence(
         .or_else(|| name.and_then(|n| by_name.get(n.as_str()).copied()));
 
         if let Some(sample) = index.and_then(|i| tracks[i].sample(t)) {
+            before.entry(entity).or_insert(*transform);
             *transform = sample;
         }
     }
@@ -444,6 +519,66 @@ pub fn drive_active_sequence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_it_moved_goes_back_and_is_seen_where_it_was() {
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<ActiveSequence>().add_systems(Update, drive_active_sequence);
+        let door = app.world_mut().spawn((Name::new("Door"), Transform::from_xyz(5.0, 0.0, 0.0))).id();
+        let other = app.world_mut().spawn((Name::new("Lamp"), Transform::from_xyz(1.0, 0.0, 0.0))).id();
+        let mut sequence = Sequence::default();
+        sequence.key_transform("Door", 0.0, &Transform::from_xyz(0.0, 2.0, 0.0));
+        app.world_mut().insert_resource(ActiveSequence { sequence, scrubbed: true, ..default() });
+        let at = |app: &mut App, e: Entity| app.world().get::<Transform>(e).unwrap().translation;
+        app.update();
+        assert_eq!(at(&mut app, door), Vec3::new(0.0, 2.0, 0.0), "posed");
+        // Posed again, where it was first is still where it was.
+        app.world_mut().resource_mut::<ActiveSequence>().scrubbed = true;
+        app.update();
+        assert_eq!(app.world().resource::<ActiveSequence>().before.len(), 1, "the lamp isn't in it");
+
+        let seen = with_state_restored(app.world_mut(), |world| world.get::<Transform>(door).unwrap().translation);
+        assert_eq!(seen, Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(at(&mut app, door), Vec3::new(0.0, 2.0, 0.0), "and posed again after");
+
+        let poses = app.world().resource::<ActiveSequence>().poses;
+        restore_state(app.world_mut());
+        assert_eq!((at(&mut app, door), at(&mut app, other)), (Vec3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)));
+        let active = app.world().resource::<ActiveSequence>();
+        assert!(active.before.is_empty() && active.poses != poses, "forgotten, and counted as the sequence's");
+    }
+
+    #[test]
+    fn what_it_moved_while_playing_is_forgotten_at_stop_and_the_level_saved_as_placed() {
+        use crate::{level::{collect_level, spawn_object}, testing};
+        let mut app = testing::test_app(60.0);
+        build(&mut app);
+        app.add_systems(Update, drive_active_sequence);
+        testing::stop(&mut app);
+        let mut data = testing::solid(crate::level::Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(5.0, 0.0, 0.0));
+        data.name = "Door".into();
+        let door = spawn_object(app.world_mut(), &data);
+        app.update();
+        let placed = collect_level(app.world_mut(), "").objects;
+        app.world_mut().resource_mut::<NextState<crate::EngineMode>>().set(crate::EngineMode::Playing);
+        for _ in 0..5 {
+            app.update();
+        }
+        // The game moves it, then the Timeline is scrubbed (or played) while playing.
+        app.world_mut().get_mut::<Transform>(door).unwrap().translation = Vec3::new(9.0, 0.0, 0.0);
+        let mut sequence = Sequence::default();
+        sequence.key_transform("Door", 0.0, &Transform::from_xyz(0.0, 2.0, 0.0));
+        app.world_mut().insert_resource(ActiveSequence { sequence, scrubbed: true, ..default() });
+        app.update();
+        assert_eq!(app.world().resource::<ActiveSequence>().before.len(), 1, "posed while playing");
+
+        testing::stop(&mut app);
+        assert!(app.world().resource::<ActiveSequence>().before.is_empty(), "the game's place forgotten");
+        assert_eq!(collect_level(app.world_mut(), "").objects, placed, "saved where the level has it");
+        restore_state(app.world_mut());
+        let door = app.world_mut().query::<(Entity, &Name)>().iter(app.world()).find(|(_, n)| n.as_str() == "Door").unwrap().0;
+        assert_eq!(app.world().get::<Transform>(door).unwrap().translation, Vec3::new(5.0, 0.0, 0.0), "and stays there");
+    }
 
     #[test]
     fn keys_in_effect_at_a_time() {

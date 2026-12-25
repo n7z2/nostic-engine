@@ -2003,8 +2003,13 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     true
 }
 
-/// Snapshot of the current world as a [`Level`].
+/// Snapshot of the current world as a [`Level`]: objects a sequence previewed in the editor
+/// moved as they were before it ([`crate::anim::sequence::with_state_restored`]).
 pub fn collect_level(world: &mut World, name: &str) -> Level {
+    crate::anim::sequence::with_state_restored(world, |world| collect_level_as_it_is(world, name))
+}
+
+fn collect_level_as_it_is(world: &mut World, name: &str) -> Level {
     let environment = EnvironmentData::from(world.resource::<NosEnvironment>());
     Level {
         name: name.into(),

@@ -130,6 +130,8 @@ pub struct EditorHistory {
     ignore_changes: bool,
     /// The sequencer posed objects since the last run.
     posed: bool,
+    /// How many times the sequencer had posed them at the last run (`ActiveSequence::poses`).
+    poses: u32,
     next_step: u64,
     /// The state from before the first step that can still be undone.
     base: u64,
@@ -344,12 +346,15 @@ pub(crate) fn update_history(world: &mut World) {
 
         // The sequencer poses objects later this frame (in `Update`), so what
         // it changes shows up, and is ignored, on the next run.
+        // (Also when it was told to and did so between two runs: a time put from a
+        // screenshot's flag or a shortcut.)
         let sequence = world.resource::<ActiveSequence>();
-        let animating = sequence.playing || sequence.scrubbed;
+        let (animating, poses) = (sequence.playing || sequence.scrubbed, sequence.poses);
         if std::mem::take(&mut history.ignore_changes) {
             history.baseline = None;
         }
-        if std::mem::replace(&mut history.posed, animating) {
+        let posed_since = std::mem::replace(&mut history.poses, poses) != poses;
+        if std::mem::replace(&mut history.posed, animating) || posed_since {
             accept_sequence_pose(world, history);
         }
 
@@ -1438,6 +1443,23 @@ mod tests {
         update_history(&mut world);
         update_history(&mut world);
         assert_eq!(steps(&world), (0, 1));
+    }
+
+    #[test]
+    fn a_pose_put_between_two_runs_is_the_sequencers() {
+        let mut world = test_world();
+        let e = spawn_object(&mut world, &cube());
+        update_history(&mut world);
+        world.resource_mut::<ActiveSequence>().sequence.key_transform("Cube", 0.0, &Transform::IDENTITY);
+        // Told to put it, and put it, with no run between (`scrubbed` already taken back).
+        set_x(&mut world, e, 3.0);
+        world.resource_mut::<ActiveSequence>().poses += 1;
+        update_history(&mut world);
+        update_history(&mut world);
+        assert_eq!(steps(&world), (0, 0));
+        set_x(&mut world, e, 5.0);
+        update_history(&mut world);
+        assert_eq!(steps(&world), (1, 0), "a move of the user's still is one");
     }
 
     #[test]

@@ -23,7 +23,10 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     actor::{DataAsset, DataText, DATA_EXTENSION},
-    anim::states::{AnimationStates, STATES_EXTENSION},
+    anim::{
+        sequence::{Sequence, SEQUENCE_EXTENSION},
+        states::{AnimationStates, STATES_EXTENSION},
+    },
     import::{asset_of_settings, settings_file, ImportSettings},
     lightmap::{level_of_lightmap_file, lightmap_file},
     level::{apply_object, object_data, write_safely},
@@ -42,7 +45,6 @@ use crate::{
     theme::{self, icons, Row},
     thumbs::{Picture, Thumbnails},
     toast::ToastKind,
-    layout::EditorTab,
     ui::{assets_root, EditorHidden, EditorState, Leave, Leaving},
 };
 
@@ -50,7 +52,7 @@ use crate::{
 pub const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "mkv", "webm", "mov", "avi", "mpg", "mpeg"];
 
 /// The engine looks for these files in a fixed place.
-const FIXED: [&str; 2] = ["levels", "sequences"];
+const FIXED: [&str; 1] = ["levels"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ContentKind {
@@ -251,6 +253,8 @@ enum Action {
     NewData { folder: String, kind: String },
     /// Make an Animation States file in this folder, its name typed next.
     NewStates(String),
+    /// Make a sequence in this folder, its name typed next.
+    NewSequence(String),
     /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
     Open(String),
     /// Choose files to copy into this folder (`import`).
@@ -318,6 +322,9 @@ pub fn kind_of(name: &str) -> ContentKind {
     }
     if name.ends_with(&format!(".{STATES_EXTENSION}")) {
         return ContentKind::AnimationStates;
+    }
+    if name.ends_with(&format!(".{SEQUENCE_EXTENSION}")) {
+        return ContentKind::Sequence;
     }
     if asset_of_settings(&name).is_some() {
         return ContentKind::Other; // import settings whose asset is gone
@@ -531,7 +538,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), String> {
 fn create_folder(root: &Path, path: &str) -> Result<(), String> {
     check_name(file_name(path))?;
     if is_fixed(path) {
-        return Err("Levels and sequences don't have folders".into());
+        return Err("Levels don't have folders".into());
     }
     std::fs::create_dir(root.join(path)).map_err(|e| format!("Can't create {path}: {e}"))?;
     // Git doesn't keep empty folders.
@@ -596,7 +603,7 @@ struct Corrected {
 fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corrected, String> {
     check_name(file_name(to))?;
     if is_fixed(from) || is_fixed(to) {
-        return Err("Levels and sequences have to stay in their own folders".into());
+        return Err("Levels have to stay in their own folder".into());
     }
     if after_move(to, from, "").is_some() {
         return Err(format!("{from} can't go inside itself"));
@@ -655,7 +662,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
 pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION] {
+    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION] {
         let ending = format!(".{ending}");
         if lower.ends_with(&ending) && lower.len() > ending.len() {
             return name.split_at(name.len() - ending.len());
@@ -717,7 +724,7 @@ fn duplicate_on_disk(root: &Path, path: &str, unsaved: Option<&String>) -> Resul
 /// free. Gives its path.
 fn new_data_asset(root: &Path, folder: &str, kind: &str) -> Result<String, String> {
     if is_fixed(folder) {
-        return Err("Levels, sequences and C++ classes have folders of their own".into());
+        return Err("Levels and C++ classes have folders of their own".into());
     }
     let first = join(folder, &format!("New {kind}.{DATA_EXTENSION}"));
     check_name(file_name(&first))?;
@@ -731,12 +738,25 @@ fn new_data_asset(root: &Path, folder: &str, kind: &str) -> Result<String, Strin
 /// Animation Blueprint has an empty graph.
 fn new_states_asset(root: &Path, folder: &str) -> Result<String, String> {
     if is_fixed(folder) {
-        return Err("Levels, sequences and C++ classes have folders of their own".into());
+        return Err("Levels and C++ classes have folders of their own".into());
     }
     let first = join(folder, &format!("New Animation States.{STATES_EXTENSION}"));
     let taken = |path: &str| root.join(path).exists();
     let path = if taken(&first) { copy_name(&first, taken) } else { first };
     write_safely(&root.join(&path), &AnimationStates::default().to_text()).map_err(|why| format!("Can't create {why}"))?;
+    Ok(path)
+}
+
+/// Makes a sequence with no tracks yet in `folder`, as Unreal's new Level Sequence is empty.
+pub(crate) fn new_sequence_asset(root: &Path, folder: &str) -> Result<String, String> {
+    if is_fixed(folder) {
+        return Err("Levels and C++ classes have folders of their own".into());
+    }
+    let first = join(folder, &format!("New Sequence.{SEQUENCE_EXTENSION}"));
+    let taken = |path: &str| root.join(path).exists();
+    let path = if taken(&first) { copy_name(&first, taken) } else { first };
+    let name = shown_name(&path, Some(ContentKind::Sequence));
+    Sequence { name, ..default() }.save_ron(&root.join(&path)).map_err(|why| format!("Can't create {path}: {why}"))?;
     Ok(path)
 }
 
@@ -790,6 +810,7 @@ pub fn open_asset(world: &mut World, path: &str) {
         ContentKind::Image => crate::texture_tab::open(world, path),
         ContentKind::Sound => crate::sound_tab::open(world, path),
         ContentKind::AnimationStates => crate::states_tab::open(world, path),
+        ContentKind::Sequence => crate::timeline::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -807,6 +828,7 @@ pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &st
         crate::texture_tab::follow_move(world, from, to);
         crate::sound_tab::follow_move(world, from, to);
         crate::states_tab::follow_move(world, from, to);
+        crate::timeline::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -925,12 +947,14 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
     if result.is_ok() {
         if let Some(to) = replace_with {
             crate::data_assets::retarget(world, path, to);
+            crate::timeline::retarget(world, path, to);
         }
         crate::data_assets::close_deleted(world, path);
         crate::model_tab::close_deleted(world, path);
         crate::texture_tab::close_deleted(world, path);
         crate::sound_tab::close_deleted(world, path);
         crate::states_tab::close_deleted(world, path);
+        crate::timeline::close_deleted(world, path);
         let files = world.resource::<EditorState>().content.files_in(path);
         crate::import::follow_delete(world, path, &files);
     }
@@ -975,6 +999,7 @@ pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
         Some(ContentKind::Prefab) => name.strip_suffix(&format!(".{PREFAB_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Data) => name.strip_suffix(&format!(".{DATA_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::AnimationStates) => name.strip_suffix(&format!(".{STATES_EXTENSION}")).unwrap_or(name),
+        Some(ContentKind::Sequence) => name.strip_suffix(&format!(".{SEQUENCE_EXTENSION}")).or_else(|| name.strip_suffix(".ron")).unwrap_or(name),
         Some(ContentKind::Level) => name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name),
         Some(_) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         None => name,
@@ -1138,6 +1163,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             action = new_data_menu(ui, content, path, "New Data File").or(action);
             if entry(ui, ContentKind::AnimationStates.icon(), "New Animation States", "", true) {
                 action = Some(Action::NewStates(own()));
+            }
+            if entry(ui, ContentKind::Sequence.icon(), "New Sequence", "", true) {
+                action = Some(Action::NewSequence(own()));
             }
         }
         if entry(ui, icons::DOWNLOAD_SIMPLE, "Import Here...", "", !fixed) {
@@ -1602,7 +1630,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
     let mut action = naming_window(ui.ctx(), content).or(delete_window(ui.ctx(), content));
     ui.horizontal(|ui| {
         let allowed = editing && !is_fixed(&content.folder);
-        let why_not = if editing { "Levels, sequences and C++ classes are made elsewhere" } else { "Not while playing" };
+        let why_not = if editing { "Levels and C++ classes are made elsewhere" } else { "Not while playing" };
         ui.add_enabled_ui(allowed, |ui| {
             let new = ui.menu_button(format!("{}  New", icons::PLUS), |ui| {
                 theme::menu_style(ui.style_mut());
@@ -1615,6 +1643,10 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                 let states = ContentKind::AnimationStates;
                 if theme::menu_row(ui, states.icon(), states.label(), "", true).on_hover_text("Which clips a model plays, chosen by values game code sets").clicked() {
                     action = Some(Action::NewStates(folder.clone()));
+                }
+                let sequence = ContentKind::Sequence;
+                if theme::menu_row(ui, sequence.icon(), sequence.label(), "", true).on_hover_text("A cutscene: camera cuts, moves, clips, sounds, subtitle lines and events on a timeline, edited in the Timeline tab").clicked() {
+                    action = Some(Action::NewSequence(folder.clone()));
                 }
             });
             new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
@@ -1791,7 +1823,6 @@ pub fn content_browser(
     ui: &mut egui::Ui,
     state: &mut EditorState,
     commands: &mut Commands,
-    active: &mut ActiveSequence,
     (thumbs, images): (&mut Thumbnails, &Assets<Image>),
     editing: bool,
     classes: Vec<String>,
@@ -1818,6 +1849,7 @@ pub fn content_browser(
         | Action::PlaceAnimated(_)
         | Action::NewData { .. }
         | Action::NewStates(_)
+        | Action::NewSequence(_)
         | Action::Import(_)
             if !editing =>
         {
@@ -1850,6 +1882,11 @@ pub fn content_browser(
             format!("Created {path}")
         }),
         Action::NewStates(folder) => new_states_asset(&root, &folder).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}")
+        }),
+        Action::NewSequence(folder) => new_sequence_asset(&root, &folder).map(|path| {
             state.content.reveal(&path);
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")
@@ -1920,14 +1957,10 @@ pub fn content_browser(
             state.leaving = Some(Leaving::new(Leave::Open(root.join(path))));
             return;
         }
-        Action::OpenSequence(path) => match Sequence::load_ron(&root.join(path)) {
-            Ok(sequence) => {
-                *active = ActiveSequence { sequence, scrubbed: true, ..default() };
-                state.open_tab = Some(EditorTab::Timeline);
-                return;
-            }
-            Err(e) => Err(format!("Load failed: {e}")),
-        },
+        Action::OpenSequence(path) => {
+            commands.queue(move |world: &mut World| crate::timeline::open(world, &path));
+            return;
+        }
     };
     state.content.scanned = false;
     state.toasts.result(result);

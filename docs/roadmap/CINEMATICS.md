@@ -19,7 +19,9 @@ quick time events and story choices are game code built from them.
       part 1, in the file; the Timeline shows them in part 2)
 - [x] Sequence editor in the editor: scrub, play, keyframes ([EDITOR.md](EDITOR.md) 12)
 - [ ] Sequencer as Unreal's: tracks added with **+ Track**, keys on a timeline you
-      can drag, a curve editor, folders of tracks, a camera cut track
+      can drag, a curve editor, folders of tracks, a camera cut track (the Timeline tab
+      with + Track, keys dragged and a Camera Cuts track done in item 44 part 2a; a curve
+      editor and folders: Later)
 - [ ] Play from game code and events, skip, wait until done (from game code: item 44
       part 1, `sequences.play` / `pause` / `resume` / `stop` / `skip_to_end` / `set_time`,
       `on_sequence_finished`; from events: a placed sequence player, part 2)
@@ -77,15 +79,27 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
       Voice lines: a sound's subtitle lines in its import settings told to every class
       as it plays (`on_subtitle`, `Subtitle`; Unreal `FSubtitleCue`, `OnQueueSubtitles`).
       Rust and C++ (C API 76)
-- [ ] **Part 2: the Timeline tab and a placed sequence player.** The Sequencer tab
-      (our name: Timeline) as Unreal 5.8's: + Track (object moves, Camera Cuts, clips,
-      sounds, subtitles, events), keys dragged on the timeline, a camera cut track, the
-      sequence's files in Assets (opened by a double click; `.sequence.ron`), scrubbing
-      that previews every track; a placed object that plays a sequence (its file, Auto
-      Play), answering `play` / `pause` / `stop` events so an EventZone starts one
-      (Unreal: a Level Sequence Actor); a class field picking a sequence's file
-      (`AssetKind::Sequence`); the Sound tab's subtitle lines (added, timed and typed on
-      its wave)
+- [ ] **Part 2: the Timeline tab and a placed sequence player**, in two:
+  - [x] **2a: the Timeline tab and sequences in Assets** (done 2026-12-25, Session 192). The
+        Sequencer tab (our name: Timeline, `crates/editor/src/timeline.rs`) as Unreal 5.8's:
+        + Track (Camera Cuts, Subtitles, Sounds, an object of the level with its Move track;
+        an object's + for its Animation, Sound and Events tracks), a key at the playhead
+        from a track's key button or Enter, keys chosen (Ctrl / Shift for more), dragged on
+        frames and deleted (Delete; a track with none chosen), a track's right-click menu,
+        the chosen key's settings and the sequence's (Length, Frame Rate, Blend Out) on the
+        right, the ruler's playhead, To Start, Play / Pause (Space), Stop, To End, Loop;
+        written as it's let go of, its own Undo and Redo, Save As for a clip baked in
+        Properties. Sequences are `.sequence.ron` files in any folder of Assets
+        (`SEQUENCE_EXTENSION`; `sequences/` no longer fixed, older `.ron` ones still read),
+        made with + New > Sequence, opened by a double click, followed when moved or deleted,
+        their sounds corrected when those move or are replaced; Restore State (what a scrub
+        moved is saved where it was, and goes back as the tab closes or Play starts)
+  - [ ] **2b: what's left of part 2.** Scrubbing that previews the other tracks (the
+        viewport through the camera cut to, models posed in their clips, the line shown); a
+        placed object that plays a sequence (its file, Auto Play, Loop), answering `play` /
+        `pause` / `stop` events so an EventZone starts one (Unreal: a Level Sequence Actor); a
+        class field picking a sequence's file (`AssetKind::Sequence`, C API); the Sound tab's
+        subtitle lines (added, timed and typed on its wave)
 - [ ] **Part 3: the Apartment's intro.** A short cutscene as the game starts: camera cuts
       through a Camera with Letterbox, a voice line with its subtitles (a sound of its
       own with credits), skippable by a key, written in the game's C++ (its own

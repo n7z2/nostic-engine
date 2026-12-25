@@ -34,9 +34,9 @@ use crate::{
     selection::Selection,
     start_here,
     status_bar::{self, StatusBar},
-    theme::{self, icons},
+    theme,
     thumbs::Thumbnails,
-    toast::{ToastId, ToastKind, Toasts},
+    toast::{ToastId, Toasts},
     toolbar::{self, EditorMode, Tool, ToolbarChoices},
     viewport::ViewportSettings,
 };
@@ -81,6 +81,8 @@ pub struct EditorState {
     pub sounds: crate::sound_tab::OpenSounds,
     /// The Animation States files open in their tab.
     pub anim_states: crate::states_tab::OpenStates,
+    /// The Timeline tab: the sequence open in it (`ActiveSequence`), its keys chosen.
+    pub timeline: crate::timeline::Timeline,
     /// Files being imported into `assets/`.
     pub importing: crate::import::Importing,
     /// Notifications in the bottom right corner, as Unreal's toasts (`toast`).
@@ -147,12 +149,17 @@ impl EditorState {
         self.textures.lose_keys();
         self.sounds.lose_keys();
         self.anim_states.lose_keys();
+        self.timeline.lose_keys();
     }
 
-    /// An asset's own tab (Model, Texture, Sound) has the keys: the level's shortcuts don't
-    /// act behind it.
+    /// An asset's own tab (Model, Texture, Sound, Animation States, Timeline) has the keys:
+    /// the level's shortcuts don't act behind it.
     pub fn asset_tab_has_keys(&self) -> bool {
-        self.models.with_keys().is_some() || self.textures.with_keys().is_some() || self.sounds.with_keys().is_some() || self.anim_states.with_keys().is_some()
+        self.models.with_keys().is_some()
+            || self.textures.with_keys().is_some()
+            || self.sounds.with_keys().is_some()
+            || self.anim_states.with_keys().is_some()
+            || self.timeline.has_keys()
     }
 
     /// The asset whose import settings Undo and Redo are for, while a tab that shows them
@@ -167,17 +174,18 @@ impl EditorState {
     }
 
     /// A tab with undo steps of its own has the keys (Import Settings, Model, Texture,
-    /// Sound, Animation States; not the Data File tab's, which has its own Save too):
-    /// Undo and Redo are its.
+    /// Sound, Animation States, Timeline; not the Data File tab's, which has its own Save
+    /// too): Undo and Redo are its.
     pub fn tab_steps_have_keys(&self) -> bool {
-        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some()
+        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some() || self.timeline.has_keys()
     }
 
     /// What Undo and Redo would do in that tab.
     pub fn tab_steps(&self) -> (Option<String>, Option<String>) {
-        match self.anim_states.with_keys() {
-            Some(_) => self.anim_states.steps(),
-            None => self.settings_steps(),
+        match () {
+            _ if self.anim_states.with_keys().is_some() => self.anim_states.steps(),
+            _ if self.timeline.has_keys() => self.timeline.steps(),
+            _ => self.settings_steps(),
         }
     }
 }
@@ -241,6 +249,7 @@ pub fn leave_level(
         commands.queue(crate::texture_tab::keep_typed);
         commands.queue(crate::sound_tab::keep_typed);
         commands.queue(crate::states_tab::keep_typed);
+        commands.queue(crate::timeline::keep_typed);
     }
     if !(leaving.saving && naming) {
         leaving.age += 1;
@@ -577,7 +586,7 @@ pub fn ui_menu_bar(
 }
 
 // ---------------------------------------------------------------------------
-// Content Browser and Sequencer tabs
+// Content Browser tab
 // ---------------------------------------------------------------------------
 
 pub fn ui_content_browser(
@@ -586,7 +595,6 @@ pub fn ui_content_browser(
     mut commands: Commands,
     mut thumbs: ResMut<Thumbnails>,
     images: Res<Assets<Image>>,
-    mut active: ResMut<ActiveSequence>,
     mode: Res<State<EngineMode>>,
     libraries: Option<Res<nos_engine::actor::cpp::CppGameLibraries>>,
     data: Option<Res<DataRegistry>>,
@@ -594,184 +602,7 @@ pub fn ui_content_browser(
     let editing = *mode.get() == EngineMode::Editing;
     let classes = crate::cpp_classes::library_classes(libraries.as_deref());
     state.content.data_kinds = data.map(|data| data.0.keys().cloned().collect()).unwrap_or_default();
-    content_browser(ui, &mut state, &mut commands, &mut active, (&mut thumbs, &images), editing, classes);
-}
-
-pub fn ui_sequencer(
-    InMut(ui): InMut<egui::Ui>,
-    mut state: ResMut<EditorState>,
-    mut active: ResMut<ActiveSequence>,
-    named: Query<(&Name, &Transform)>,
-) {
-    let selected = state.selected.main();
-    sequencer(ui, &mut active, selected, &named, &mut state.toasts);
-}
-
-fn sequencer(
-    ui: &mut egui::Ui,
-    active: &mut ActiveSequence,
-    selected: Option<Entity>,
-    named: &Query<(&Name, &Transform)>,
-    toasts: &mut Toasts,
-) {
-    // Transport + actions
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        ui.add(egui::TextEdit::singleline(&mut active.sequence.name).desired_width(140.0));
-        if ui.button(if active.playing { icons::PAUSE } else { icons::PLAY }).clicked() {
-            active.playing = !active.playing;
-        }
-        if ui.button(icons::SKIP_BACK).clicked() {
-            active.time = 0.0;
-            active.playing = false;
-            active.scrubbed = true;
-        }
-        ui.checkbox(&mut active.looping, "Loop");
-        ui.separator();
-        ui.label("Time");
-        let length = active.sequence.length;
-        let unit = crate::number_field::shown_unit(ui, " s");
-        if ui
-            .add(egui::DragValue::new(&mut active.time).speed(0.01).range(0.0..=length).suffix(unit))
-            .changed()
-        {
-            active.scrubbed = true;
-        }
-        ui.label("Length");
-        ui.add(egui::DragValue::new(&mut active.sequence.length).speed(0.05).range(0.1..=600.0));
-        ui.separator();
-
-        let selected_named = selected.and_then(|e| named.get(e).ok());
-        if ui
-            .add_enabled(selected_named.is_some(), egui::Button::new(format!("{}  Key selected", icons::DIAMOND)))
-            .on_hover_text("Record the selected object's / bone's transform at the playhead")
-            .clicked()
-        {
-            if let Some((name, transform)) = selected_named {
-                let t = active.time;
-                active.sequence.key_transform(name.as_str(), t, transform);
-            }
-        }
-        if ui
-            .add_enabled(selected_named.is_some(), egui::Button::new(format!("{}  Delete key", icons::X)))
-            .clicked()
-        {
-            if let Some((name, _)) = selected_named {
-                let t = active.time;
-                let tol = 0.5 / active.sequence.fps.max(1.0);
-                for track in &mut active.sequence.tracks {
-                    if track.target.last().map(String::as_str) == Some(name.as_str()) {
-                        track.remove_key_near(t, tol);
-                    }
-                }
-            }
-        }
-        if ui.button("Save").clicked() {
-            let path = assets_root()
-                .join("sequences")
-                .join(format!("{}.ron", active.sequence.name));
-            match active.sequence.save_ron(&path) {
-                Ok(()) => toasts.push(ToastKind::Success, format!("Saved {}", active.sequence.name), format!("sequences/{}.ron", active.sequence.name)),
-                Err(e) => toasts.fail(format!("Save failed: {e}")),
-            };
-        }
-        if ui.button("New").clicked() {
-            *active = ActiveSequence::default();
-        }
-    });
-
-    // Timeline
-    let row_h = 18.0;
-    let label_w = 170.0;
-    let track_count = active.sequence.tracks.len();
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        let height = row_h * (track_count.max(1) as f32 + 1.0);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), height),
-            egui::Sense::click_and_drag(),
-        );
-        let painter = ui.painter_at(rect);
-        let timeline = egui::Rect::from_min_max(egui::pos2(rect.left() + label_w, rect.top()), rect.max);
-        let length = active.sequence.length.max(0.01);
-        let x_of = |t: f32| timeline.left() + t / length * timeline.width();
-
-        painter.rect_filled(rect, 0.0, theme::BG_BAR);
-        painter.rect_filled(
-            egui::Rect::from_min_max(rect.min, egui::pos2(timeline.left(), rect.bottom())),
-            0.0,
-            theme::BG_PANEL,
-        );
-
-        // Ruler: a tick per second, minor ticks per 0.25 s.
-        let steps = (length * 4.0).ceil() as i32;
-        for i in 0..=steps {
-            let t = i as f32 * 0.25;
-            let x = x_of(t);
-            let major = i % 4 == 0;
-            painter.line_segment(
-                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                egui::Stroke::new(1.0_f32, if major { theme::BG_HOVER } else { theme::BG_WIDGET }),
-            );
-            if major {
-                painter.text(
-                    egui::pos2(x + 3.0, rect.top() + 2.0),
-                    egui::Align2::LEFT_TOP,
-                    format!("{}s", i / 4),
-                    egui::FontId::monospace(10.0),
-                    theme::TEXT_DIM,
-                );
-            }
-        }
-
-        if track_count == 0 {
-            painter.text(
-                egui::pos2(rect.left() + 6.0, rect.top() + row_h * 1.5),
-                egui::Align2::LEFT_CENTER,
-                "No tracks: select an object, move it, and press Key selected. \
-                 Or bake a clip from an animated model's Properties.",
-                egui::FontId::proportional(12.0),
-                theme::TEXT,
-            );
-        }
-
-        for (i, track) in active.sequence.tracks.iter().enumerate() {
-            let y = rect.top() + row_h * (i as f32 + 1.0) + row_h * 0.5;
-            painter.text(
-                egui::pos2(rect.left() + 6.0, y),
-                egui::Align2::LEFT_CENTER,
-                track.label(),
-                egui::FontId::proportional(12.0),
-                theme::TEXT,
-            );
-            for key in &track.keys {
-                let x = x_of(key.time);
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        egui::pos2(x, y - 5.0),
-                        egui::pos2(x + 5.0, y),
-                        egui::pos2(x, y + 5.0),
-                        egui::pos2(x - 5.0, y),
-                    ],
-                    theme::PINNED,
-                    egui::Stroke::NONE,
-                ));
-            }
-        }
-
-        // Scrub by clicking / dragging on the timeline.
-        if let Some(p) = response.interact_pointer_pos() {
-            if p.x >= timeline.left() {
-                active.time = ((p.x - timeline.left()) / timeline.width() * length).clamp(0.0, length);
-                active.scrubbed = true;
-            }
-        }
-
-        let x = x_of(active.time);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(2.0_f32, theme::PLAYHEAD),
-        );
-    });
+    content_browser(ui, &mut state, &mut commands, (&mut thumbs, &images), editing, classes);
 }
 
 // ---------------------------------------------------------------------------
