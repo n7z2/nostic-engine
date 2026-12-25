@@ -368,13 +368,34 @@ pub struct SoundImport {
     pub subtitles: Vec<SubtitleLine>,
 }
 
-/// A line of a sound's subtitles: its text, from `time` seconds into the sound.
-/// Unreal: `FSubtitleCue`.
+/// A line of a sound's subtitles: its text, from `time` seconds into the sound, shown
+/// for `seconds`, or with 0 until the next line or the sound's end (a file written
+/// before it had seconds reads as 0). Unreal: `FSubtitleCue` (its `Time`), with the
+/// duration of a Subtitle asset's cue.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubtitleLine {
     pub time: f32,
     pub text: String,
+    /// How long it's shown; 0: until the next line or the sound's end. Never past
+    /// the next line, which takes its place.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub seconds: f32,
+}
+
+fn is_zero(seconds: &f32) -> bool {
+    *seconds == 0.0
+}
+
+impl SubtitleLine {
+    /// Seconds into its sound where it's taken off: after its own seconds, or at
+    /// `next` (the next line's time, or the sound's end), whichever comes first.
+    pub fn ends(&self, next: f32) -> f32 {
+        match self.seconds {
+            seconds if seconds > 0.0 => (self.time + seconds).min(next),
+            _ => next,
+        }
+    }
 }
 
 /// From where to where in a sound a loop goes round, in seconds from its start.

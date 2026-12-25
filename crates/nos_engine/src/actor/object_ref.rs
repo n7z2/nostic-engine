@@ -15,7 +15,7 @@ use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
 };
 
-use super::{class_name, ActorData, ActorRegistry};
+use super::{class_name, ActorData, ActorRegistry, EventCall};
 use crate::level::LevelObject;
 
 /// The keys of an [`ObjectRef`] as the engine hands a new actor its object:
@@ -196,11 +196,7 @@ pub(crate) fn find_objects(world: &mut World, owner: Entity, data: &ActorData) -
     if objects.is_empty() {
         return data.clone();
     }
-    let mut query = world.query_filtered::<(Entity, &Name, Option<&ActorData>), With<LevelObject>>();
-    let level: Vec<(Entity, String, String)> = query
-        .iter(world)
-        .map(|(e, name, actor)| (e, name.as_str().to_owned(), actor.map_or(String::new(), |a| a.class.clone())))
-        .collect();
+    let level = level_objects(world);
     let owner_name = world.get::<Name>(owner).map_or(String::new(), |n| n.as_str().to_owned());
     let mut found = data.clone();
     for (field, wants, call) in &objects {
@@ -225,6 +221,55 @@ pub(crate) fn find_objects(world: &mut World, owner: Entity, data: &ActorData) -
         }
     }
     found
+}
+
+/// The objects of the level: each with its name and class ("" for none).
+fn level_objects(world: &mut World) -> Vec<(Entity, String, String)> {
+    let mut query = world.query_filtered::<(Entity, &Name, Option<&ActorData>), With<LevelObject>>();
+    query.iter(world).map(|(e, name, actor)| (e, name.as_str().to_owned(), actor.map_or(String::new(), |a| a.class.clone()))).collect()
+}
+
+/// The objects an engine object's own event calls name ([`ObjectKind::event_calls`](crate::level::ObjectKind::event_calls):
+/// a Sequence Player's When Finished), found once as play reaches it, as
+/// [`find_objects`] finds a class's: one per call, none for a call naming none.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub(crate) struct CallsFound(pub Vec<Option<Entity>>);
+
+/// Those of a prefab's objects made with it ([`link_within`]), before the rest are
+/// looked up in the level.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub(crate) struct CallsWithin(Vec<Option<Entity>>);
+
+/// Finds the objects `owner`'s own event calls name (`calls`), as [`find_objects`]
+/// does a class's: those of a prefab made with it first ([`CallsWithin`]), the rest
+/// in the level, with a warning for a name it doesn't have; kept as [`CallsFound`].
+pub(crate) fn find_called(world: &mut World, owner: Entity, calls: &[EventCall]) -> Vec<Option<Entity>> {
+    let level = level_objects(world);
+    let within = world.get::<CallsWithin>(owner).map(|within| within.0.clone()).unwrap_or_default();
+    let owner_name = world.get::<Name>(owner).map_or(String::new(), |n| n.as_str().to_owned());
+    let found: Vec<Option<Entity>> = calls
+        .iter()
+        .enumerate()
+        .map(|(nth, call)| {
+            within.get(nth).copied().flatten().or_else(|| {
+                let (entity, warning) = look_up(&level, call.object.name(), "");
+                if let Some(warning) = warning {
+                    warn!("\"{owner_name}\": its event call to {:?} {warning}", call.event);
+                }
+                entity
+            })
+        })
+        .collect();
+    world.entity_mut(owner).insert(CallsFound(found.clone()));
+    found
+}
+
+/// Forgets the objects found for engine objects' own event calls, as play stops.
+pub(crate) fn forget_called(world: &mut World) {
+    let mut query = world.query_filtered::<Entity, Or<(With<CallsFound>, With<CallsWithin>)>>();
+    for entity in query.iter(world).collect::<Vec<_>>() {
+        world.entity_mut(entity).remove::<(CallsFound, CallsWithin)>();
+    }
 }
 
 /// Objects made together (a prefab's) keep their links to each other, as
@@ -266,6 +311,14 @@ pub(crate) fn link_within(world: &mut World, made: &[Entity]) {
         }
         if changed {
             world.entity_mut(entity).insert(data);
+        }
+    }
+    // And engine objects' own event calls (a Sequence Player's When Finished).
+    for &entity in made {
+        let Some(LevelObject(kind)) = world.get::<LevelObject>(entity) else { continue };
+        let within: Vec<Option<Entity>> = kind.event_calls().iter().map(|call| look_up(&together, call.object.name(), "").0).collect();
+        if within.iter().any(Option::is_some) {
+            world.entity_mut(entity).insert(CallsWithin(within));
         }
     }
 }

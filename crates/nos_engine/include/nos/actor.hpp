@@ -3448,6 +3448,9 @@ enum class AssetKind : uint32_t {
     /// An Animation States file (.states.ron), for animation.set_states. Unreal: a
     /// TSubclassOf<UAnimInstance> (an Animation Blueprint).
     AnimationStates = NOS_ASSET_ANIMATION_STATES,
+    /// A sequence (.sequence.ron, a cutscene), for sequences.play. Unreal: a
+    /// TSoftObjectPtr<ULevelSequence>.
+    Sequence = NOS_ASSET_SEQUENCE,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

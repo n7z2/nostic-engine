@@ -1761,7 +1761,8 @@ mod tests {
         assert_eq!(Unit::Metres.symbol(), "m");
         assert_eq!((Unit::from_c(1), Unit::from_c(9), Unit::from_c(0), Unit::from_c(10)), (Some(Unit::Metres), Some(Unit::Pixels), None, None));
         let kinds = (AssetKind::from_c(1), AssetKind::from_c(4), AssetKind::from_c(5), AssetKind::from_c(6), AssetKind::from_c(7), AssetKind::from_c(8));
-        assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), None));
+        assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), Some(AssetKind::Sequence)));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(9)), (None, None));
     }
 
     #[test]

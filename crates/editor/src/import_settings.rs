@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     import::{
-        reimport::{events_changed, points_changed, Reimports}, settings_file, ImportSettings, LoopRegion, Mipmaps, ModelCollision, ModelImport, ModelImports, SoundDecoding, SoundImport, TextureFilter, TextureHolds,
+        reimport::{events_changed, points_changed, Reimports}, settings_file, ImportSettings, LoopRegion, Mipmaps, ModelCollision, ModelImport, ModelImports, SoundDecoding, SoundImport, SubtitleLine, TextureFilter, TextureHolds,
         TextureImport, UpAxis, LARGEST_CHOICES, SCALES,
     },
     project::{ProjectRendering, ProjectSettings},
@@ -24,6 +24,7 @@ use nos_engine::{
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::{
+    array_field::{self, Array},
     asset_picker::{dropdown_button, dropdown_menu},
     content::{after_move, file_name, kind_of, shown_name},
     details::{self, field, grid, Files, Panel},
@@ -521,7 +522,9 @@ pub(crate) fn what_changed(before: &ImportSettings, after: &ImportSettings) -> S
             all.extend(quality((a.filter, a.mipmaps, a.largest), (b.filter, b.mipmaps, b.largest)));
             all
         }
-        (ImportSettings::Sound(a), ImportSettings::Sound(b)) => vec![("Unpacked", a.decoding != b.decoding), ("Loop Region", a.loop_region != b.loop_region)],
+        (ImportSettings::Sound(a), ImportSettings::Sound(b)) => {
+            vec![("Unpacked", a.decoding != b.decoding), ("Loop Region", a.loop_region != b.loop_region), ("Subtitles", a.subtitles != b.subtitles)]
+        }
         _ => vec![("Import Settings", true)],
     };
     let names: Vec<&str> = all.into_iter().filter(|(_, changed)| *changed).map(|(name, _)| name).collect();
@@ -657,6 +660,39 @@ pub(crate) fn sound_rows(panel: &mut Panel, sound: &mut SoundImport, length: Opt
             let choices = [(SoundDecoding::WhenLoaded, "When Loaded"), (SoundDecoding::WhilePlaying, "While It Plays")];
             list(ui, "Unpacked", hint, &mut sound.decoding, &choices);
             loop_rows(ui, &mut sound.loop_region, length);
+        });
+    });
+    subtitle_rows(panel, &mut sound.subtitles, length);
+}
+
+/// Subtitles: the lines a voice says, each its text, from a time into it, for some
+/// seconds (Unreal: a Sound Wave's Subtitles, its `FSubtitleCue`s).
+fn subtitle_rows(panel: &mut Panel, lines: &mut Vec<SubtitleLine>, length: Option<f64>) {
+    panel.section("Subtitles", "subtitles lines text voice says said time seconds caption", |ui, _| {
+        grid(ui, "import sound subtitles", |ui| {
+            let hint = "What it says, as lines each shown from a time into it: as it plays (placed, from game code or in a sequence) each \
+                        is told to the game's classes (on_subtitle) for its widget to show";
+            let longest = length.map_or(f32::MAX, |length| length as f32);
+            // A new one after the last, where there's room.
+            let next = lines.iter().map(|line| line.time + line.seconds.max(1.0)).fold(0.0, f32::max).min(longest);
+            let new = SubtitleLine { time: next, ..default() };
+            let array = Array { id: "subtitles", of: ui.id(), label: "Lines", hint, enabled: true, default: &[], new, within: None };
+            array_field::array_with_children(
+                ui,
+                array,
+                lines,
+                |ui, id, line| array_field::text(ui, id, &mut line.text, "What's said", None, str::to_owned),
+                |ui, id, line| {
+                    let hint = "Seconds into the sound where it's shown";
+                    if let Some(time) = details::element_number_row(ui, id.with("time"), "Time", hint, line.time, 0.0, 0.0..=longest, " s") {
+                        line.time = time;
+                    }
+                    let hint = "How long it's shown. 0: until the next line or the sound's end. Never past the next line";
+                    if let Some(seconds) = details::element_number_row(ui, id.with("seconds"), "Seconds", hint, line.seconds, 0.0, 0.0..=600.0, " s") {
+                        line.seconds = seconds;
+                    }
+                },
+            );
         });
     });
 }

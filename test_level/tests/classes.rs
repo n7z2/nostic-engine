@@ -4702,6 +4702,7 @@ fn cpp_field_info_reaches_details_as_cpp_says_it() {
     assert_eq!((steps.condition(), steps.edit_condition_hides), (Some(("lit", false)), true));
     assert_eq!(class.info("hum_sound").asset, Some(AssetKind::Sound));
     assert_eq!(class.info("pictures").asset, Some(AssetKind::Texture), "on an array's texts");
+    assert_eq!(class.info("cutscene").asset, Some(AssetKind::Sequence), "a sequence's file (C API 77)");
     let delays = class.info("delays");
     assert_eq!((delays.units, delays.clamp_min, delays.clamp_max), (Some(Unit::Seconds), Some(0.1), None));
     assert_eq!(class.info("lit").tooltip, "On as play starts.");

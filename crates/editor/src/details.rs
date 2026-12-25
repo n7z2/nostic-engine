@@ -190,6 +190,7 @@ impl Files<'_> {
             AssetKind::Shader => ContentKind::Shader,
             AssetKind::Prefab => ContentKind::Prefab,
             AssetKind::AnimationStates => ContentKind::AnimationStates,
+            AssetKind::Sequence => ContentKind::Sequence,
         };
         let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
@@ -742,8 +743,18 @@ const SETTING_INDENT: f32 = 30.0;
 
 /// A number row under an element of an array: indented, its name dragging it,
 /// a reset arrow and its own right-click menu (`row`), not one of its
-/// section's rows (the array is, whole). Gives the value if it changed.
-fn element_number_row(ui: &mut egui::Ui, row: egui::Id, label: &str, hint: &str, value: f32, default: f32, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
+/// section's rows (the array is, whole), `suffix` after its number (" s"). Gives the
+/// value if it changed.
+pub(crate) fn element_number_row(
+    ui: &mut egui::Ui,
+    row: egui::Id,
+    label: &str,
+    hint: &str,
+    value: f32,
+    default: f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &'static str,
+) -> Option<f32> {
     let mut value_now = value;
     let name = ui.horizontal(|ui| {
         ui.add_space(SETTING_INDENT);
@@ -754,7 +765,7 @@ fn element_number_row(ui: &mut egui::Ui, row: egui::Id, label: &str, hint: &str,
     });
     let shown = number_field::with_name_drag(ui, &name.response, label, hint, |ui| {
         ui.horizontal(|ui| {
-            ui.add(number(ui, &mut value_now, 0.01, range.clone(), ""));
+            ui.add(number(ui, &mut value_now, 0.01, range.clone(), suffix));
             if value_now != default {
                 let arrow = egui::RichText::new(icons::ARROW_COUNTER_CLOCKWISE).size(12.0).color(theme::TEXT_DIM);
                 if ui.add(egui::Button::new(arrow).frame(false)).on_hover_text("Reset to Default").clicked() {
@@ -824,7 +835,7 @@ fn effect_vector_row(ui: &mut egui::Ui, row: egui::Id, setting: &EffectSetting, 
 fn effect_settings(ui: &mut egui::Ui, id: egui::Id, effect: &mut ScreenEffect, files: &Files) {
     let hint = "How much of it is mixed over the picture, 0 (off) to 1";
     let default = ScreenEffect::default().weight;
-    if let Some(weight) = element_number_row(ui, id.with("weight"), "Weight", hint, effect.weight, default, 0.0..=1.0) {
+    if let Some(weight) = element_number_row(ui, id.with("weight"), "Weight", hint, effect.weight, default, 0.0..=1.0, "") {
         effect.weight = weight;
     }
     let Some(shaders) = files.effects.filter(|_| !effect.shader.is_empty()) else { return };
@@ -855,7 +866,7 @@ fn effect_settings(ui: &mut egui::Ui, id: egui::Id, effect: &mut ScreenEffect, f
         if setting.numbers == 1 {
             let default = setting.default[0];
             let value = effect.value(&setting.name).unwrap_or(default);
-            match element_number_row(ui, row, &label, &setting.tooltip, value, default, f32::MIN..=f32::MAX) {
+            match element_number_row(ui, row, &label, &setting.tooltip, value, default, f32::MIN..=f32::MAX, "") {
                 Some(value) if value == default => effect.reset_value(&setting.name),
                 Some(value) => effect.set_value(&setting.name, value),
                 None => {}

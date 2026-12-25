@@ -105,10 +105,13 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
         with Sequence, Play on Start, Loop and When Finished in Properties, answering `play`,
         `pause`, `stop` and `skip` so a level starts a cutscene from a trigger with no code.
         Letterbox and Skippable left to the Camera and the game (EDITOR.md, Later)
-  - [ ] **2c: what's left of part 2.** A class field picking a sequence's file
-        (`AssetKind::Sequence`, C API 77, C++ `nos::AssetKind::Sequence`); the Sound tab's
-        subtitle lines (added, removed, their text, time and seconds, on its wave or in the
-        import settings; `SubtitleLine` gets its seconds)
+  - [x] **2c: a sequence field and a sound's subtitle lines** (done 2026-12-25, Session
+        194). A class field picking a sequence's file (`AssetKind::Sequence`, C API 77, C++
+        `nos::AssetKind::Sequence`); a sound's Subtitles in the Sound tab and its import
+        settings (lines added and removed, their text, Time and Seconds, drawn along its
+        wave; `SubtitleLine::seconds`, older files read as before). After 2b's review: a
+        Sequence Player's When Finished found as play reaches it and within a prefab spawned
+        from code, as a class's event calls; F lets go of the camera cut as flying does
 - [ ] **Part 3: the Apartment's intro.** A short cutscene as the game starts: camera cuts
       through a Camera with Letterbox, a voice line with its subtitles (a sound of its
       own with credits), skippable by a key, written in the game's C++ (its own
@@ -122,3 +125,5 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
   hidden, a play rate, a loop count), for when a second game needs them
 - Later: sequence players cleaned up when the level changes, once game code can load
   levels (item 48); now they end when play stops
+- Later (item 47): a `run_if` on `drive_active_sequence`, so the editor's Timeline preview
+  doesn't stop every other system each frame (an exclusive system) while nothing is open

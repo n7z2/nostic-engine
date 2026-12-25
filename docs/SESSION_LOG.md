@@ -5,6 +5,54 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 194, cutscenes and voice lines, part 2c: a sequence field and a sound's subtitle lines (item 44)
+
+**Done**
+- `AssetKind::Sequence` (C `NOS_ASSET_SEQUENCE` = 8, C++ `nos::AssetKind::Sequence`, C API 77, parity re-pinned): a
+  class's text field picked as a `.sequence.ron` in Properties (Unreal: a `TSoftObjectPtr<ULevelSequence>`);
+  `tests/cpp/FieldInfoProbe.cpp` has one
+- A sound's Subtitles (Unreal: a Sound Wave's Subtitles): Subtitles > Lines in the Sound tab and the Import Settings
+  tab, each line its text, Time and Seconds, added / removed / moved with the array's own buttons and Undo ("Edit
+  Subtitles"); the lines drawn along the bottom of the Sound tab's wave. `SubtitleLine::seconds` (0: until the next
+  line or the sound's end, never past the next; `ends`), told to classes as `on_subtitle`'s seconds; files written
+  before it read as before
+- After 2b's review: a Sequence Player's When Finished found once as play reaches it, as class event calls are, and
+  within a prefab spawned from code (`link_within` now also does engine objects' own calls:
+  `ObjectKind::event_calls`, `object_ref::find_called`, `CallsFound`, forgotten at Stop); the viewport moved by
+  anything else while it looks through a cut (F, Focus Selected) lets go of it, as flying does; the playing
+  sequence's component renamed `PlayingSequence`
+- Later lines: `drive_active_sequence`'s `run_if` for item 47 (CINEMATICS.md and item 47's text); adding a line at
+  the Sound tab's marker or dragging it on the wave (EDITOR.md)
+- 4 DOCS_TODO lines. Tests: `subtitles` (`a_line_with_its_own_seconds_is_shown_for_them`), `sequences`
+  (`a_prefabs_sequence_player_tells_the_object_made_with_it`), `timeline_view`
+  (`the_viewport_moved_by_focus_lets_go_of_the_cut`), `import_settings` (`a_sounds_subtitle_lines_are_shown_and_added`),
+  `field_info_says_...` and `classes.rs` (the Sequence kind from Rust and C++)
+
+**Tests**: on the final code: `cargo.exe build` without warnings, the Apartment's C++ fine; workspace tests
+13:34 to 13:58 (UTC): 1599 passed, 2 failed, 1 ignored (nos_engine lib 778, editor lib 529, apartment classes 155,
+cpp_parity 3 with C API 77). The 2 failures are both editor_speed, one frame of 416 ms and 479 ms (frames 47 and 219),
+with Windows in standby: Kernel-Power 506 at 13:46:02 and no 507 since. editor_speed alone afterwards, still in
+standby: round 1 (14:04) 2 failed the same way (frames 280 and 297 at 469 ms). Windows woke at 14:17:35 (507); awake, no 506
+during them: round 1 (14:21:12) 2 passed in 29.3 s, round 2 (14:21:43) 2 passed in 31.1 s, round 3 (14:22:15) 2
+passed in 31.8 s
+
+**Checked by eye** (`target/s128/i44p2c`, a copy of the Apartment with the committed `project.ron`, its own
+`last_level`, the 2b cutscene and Sequence Player, subtitle lines on `rain_on_window.wav`, and, in the copy only, a
+`cutscene` field of kind Sequence on its EventZone class, its C++ built there): `sound_subtitles.png` (the Sound tab: Subtitles > Lines with
+three lines, their text, Time and Seconds, under Sound's rows; the lines drawn along the bottom of the wave, each for
+as long as it's shown), `sequence_field.png` (the zone's Cutscene row pinned: a sequence picker with its film-strip
+thumbnail showing Intro.sequence.ron), `sequence_player.png` (taken again with the dropdown closed: Sequence, Play on
+Start, Loop, When Finished, Open in Timeline). Fixed after looking: nothing needed; the Properties search doesn't find
+a class's field by its name (it finds Game Class by its section's words), so the row was pinned for the picture
+
+**Unverified**: by hand: typing a line's text and dragging its Time / Seconds in the window (the add and the file
+are tested on the test desk), F while the viewport looks through a cut in the real window (tested on the system)
+
+**Next**: item 44 part 3 (the Apartment's intro: a Sequence Player started by an event zone, a voice line with its
+subtitles, the game's subtitle widget, skipping by a key)
+
+---
+
 ## 2026-12-25: Session 193, cutscenes and voice lines, part 2b: the preview and a Sequence Player (item 44)
 
 **Done**

@@ -94,12 +94,23 @@ pub enum AssetKind {
     /// An Animation States file (`.states.ron`), for `animation.set_states`. Unreal: a
     /// `TSubclassOf<UAnimInstance>` (an Animation Blueprint) property.
     AnimationStates,
+    /// A sequence (`.sequence.ron`, a cutscene), for `sequences.play`. Unreal: a
+    /// `TSoftObjectPtr<ULevelSequence>` property.
+    Sequence,
 }
 
 impl AssetKind {
     /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
-    pub const ALL: [AssetKind; 7] =
-        [AssetKind::Sound, AssetKind::Texture, AssetKind::Video, AssetKind::Model, AssetKind::Shader, AssetKind::Prefab, AssetKind::AnimationStates];
+    pub const ALL: [AssetKind; 8] = [
+        AssetKind::Sound,
+        AssetKind::Texture,
+        AssetKind::Video,
+        AssetKind::Model,
+        AssetKind::Shader,
+        AssetKind::Prefab,
+        AssetKind::AnimationStates,
+        AssetKind::Sequence,
+    ];
 
     pub(crate) fn from_c(number: u32) -> Option<AssetKind> {
         Self::ALL.get((number as usize).checked_sub(1)?).copied()

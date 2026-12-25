@@ -251,3 +251,25 @@ fn a_region_out_of_range_is_left_as_it_is() {
         assert_eq!(desk.state().settings_steps(), (None, None), "{region}: no step");
     }
 }
+
+/// A sound's subtitle lines: one from a file written before lines had seconds shown as it
+/// is (looking changes nothing), with its Time and Seconds; + adds one after it, written at
+/// once as a step of its own.
+#[test]
+fn a_sounds_subtitle_lines_are_shown_and_added() {
+    let mut desk = desk("settings_subtitles");
+    let path = "Meshes/hum.ogg";
+    let older = r#"(subtitles: [(time: 1.0, text: "Hello.")])"#;
+    std::fs::write(settings_file(&desk.root.join(path)), older).unwrap();
+    sound_of(&mut desk, path, 3.0);
+    let drawn = desk.draw(vec![], draw);
+    for row in ["SUBTITLES", "Lines", "1 item", "[0]", "Hello.", "Time", "1.0 s", "Seconds", "0.0 s"] {
+        assert!(drawn.iter().any(|(text, _)| text == row), "{row}: {drawn:?}");
+    }
+    assert_eq!(std::fs::read_to_string(settings_file(&desk.root.join(path))).unwrap(), older, "not written");
+    desk.click(icons::PLUS, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(file(&desk, path).as_deref(), Some(r#"(subtitles:[(time:1.0,text:"Hello.",),(time:2.0,text:"",),],)"#));
+    assert_eq!(desk.state().settings_steps().0.as_deref(), Some("Edit Subtitles"));
+    assert!(says(&mut desk, "2 items"));
+}

@@ -1,6 +1,7 @@
 // A class only for tests/classes.rs, not one of the Apartment's: fields that say
 // more about themselves for Details, as Unreal's UPROPERTY meta (ToolTip, Units,
-// ClampMin / ClampMax, EditCondition / EditConditionHides, an asset kind).
+// ClampMin / ClampMax, EditCondition / EditConditionHides, an asset kind: a sound,
+// pictures, a sequence).
 #include <cstddef>
 
 #include <nos/actor.hpp>
@@ -15,6 +16,7 @@ public:
     std::vector<std::string> pictures;
     std::vector<float> delays;
     std::string note;
+    std::string cutscene;
 
     static void fields(nos::Fields<FieldInfoProbe>& f) {
         f.add("lit", &FieldInfoProbe::lit).tooltip("On as play starts.");
@@ -29,6 +31,7 @@ public:
         f.add("pictures", &FieldInfoProbe::pictures).asset(nos::AssetKind::Texture);
         f.add("delays", &FieldInfoProbe::delays).units(nos::Unit::Seconds).clamp_min(0.1);
         f.add("note", &FieldInfoProbe::note);
+        f.add("cutscene", &FieldInfoProbe::cutscene).asset(nos::AssetKind::Sequence);
     }
 };
 

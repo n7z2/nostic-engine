@@ -14,6 +14,8 @@
 //!   all of it moved by its middle, a new one dragged where it has none. The same settings
 //!   rows and undo as the Import Settings tab (`import_settings`) beside it, what it is
 //!   (length, channels, rate, its file and what it takes in memory) and what uses it.
+//! - Its subtitle lines under Subtitles (added, removed, their text, time and seconds), each
+//!   drawn along the bottom of the wave for as long as it's shown.
 //! - Nothing is made again while nothing changes: its wave when its file does, the lanes'
 //!   columns when the view does.
 
@@ -681,6 +683,7 @@ impl OpenSound {
             None => _ = painter.text(lanes.center(), egui::Align2::CENTER_CENTER, self.failed.as_deref().unwrap_or("Making its wave…"), egui::FontId::proportional(13.0), theme::TEXT_DIM),
         }
         self.region(&painter, band, lanes, scale);
+        self.lines(&painter, lanes, length, scale);
         // Where it plays from, and where it is.
         let marker = |at: f64, colour: egui::Color32, wide: f32| {
             let x = x(at);
@@ -887,6 +890,27 @@ impl OpenSound {
             if (band.left()..=band.right()).contains(&edge) {
                 painter.line_segment([egui::pos2(edge, band.top()), egui::pos2(edge, lanes.bottom())], egui::Stroke::new(1.5_f32, theme::ACCENT));
             }
+        }
+    }
+
+    /// Its subtitle lines along the bottom of the lanes, each from its time for as long
+    /// as it's shown, with its text (as the Timeline's Subtitles track draws a line).
+    fn lines(&self, painter: &egui::Painter, lanes: egui::Rect, length: f64, scale: Scale) {
+        let mut lines = self.sound().subtitles;
+        lines.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let strip = lanes.with_min_y(lanes.bottom() - 22.0).shrink2(egui::vec2(0.0, 2.0));
+        for (nth, line) in lines.iter().enumerate() {
+            let next = lines.get(nth + 1).map_or(length as f32, |next| next.time);
+            let (from, to) = (scale.x(f64::from(line.time)), scale.x(f64::from(line.ends(next))));
+            let shown = egui::Rect::from_x_y_ranges(from..=to.max(from + 4.0), strip.y_range());
+            if !shown.intersects(lanes) {
+                continue;
+            }
+            let colour = theme::kind::DATA;
+            painter.rect(shown, 2.0, colour.gamma_multiply(0.35), egui::Stroke::new(1.0_f32, colour), egui::StrokeKind::Inside);
+            let clip = painter.with_clip_rect(shown.shrink(1.0).intersect(lanes));
+            let text = if line.text.is_empty() { "(no text)".to_owned() } else { format!("\u{201c}{}\u{201d}", line.text) };
+            clip.text(shown.left_center() + egui::vec2(5.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(11.0), theme::TEXT);
         }
     }
 }

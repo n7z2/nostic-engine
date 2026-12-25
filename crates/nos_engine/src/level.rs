@@ -854,6 +854,16 @@ impl ObjectKind {
         }
     }
 
+    /// The event calls it sends of its own, as a class's event call fields: a
+    /// Sequence Player's When Finished. Their objects are found as play reaches it
+    /// (`actor::object_ref::find_called`), or among a prefab's made with it.
+    pub(crate) fn event_calls(&self) -> &[crate::actor::EventCall] {
+        match self {
+            Self::SequencePlayer(placed) => &placed.when_finished,
+            _ => &[],
+        }
+    }
+
     /// Every file in `assets/` it names: the one it's made from, a Camera's or
     /// Post Process Volume's Post Process Materials' shaders, a Sequence Player's
     /// sequence. What moving or renaming one of those files changes.

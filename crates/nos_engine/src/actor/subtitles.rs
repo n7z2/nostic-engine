@@ -104,7 +104,7 @@ fn tell_voices_lines(world: &mut World) {
             said.next += 1;
         }
         if let Some(index) = passed.filter(|_| !stopping) {
-            let end = lines.get(index + 1).map_or(length, |next: &SubtitleLine| next.time);
+            let end = lines[index].ends(lines.get(index + 1).map_or(length, |next: &SubtitleLine| next.time));
             said.showing_until = Some(end);
             let seconds = ((end - time) / speed).max(0.0);
             told.push(Subtitle { text: lines[index].text.clone(), seconds, voice: Some(voice), speaker });
@@ -182,7 +182,7 @@ mod tests {
     }
 
     fn line(time: f32, text: &str) -> SubtitleLine {
-        SubtitleLine { time, text: text.into() }
+        SubtitleLine { time, text: text.into(), ..default() }
     }
 
     /// A silent file of `seconds` that says `lines`, kept loaded.
@@ -235,6 +235,33 @@ mod tests {
         assert_eq!(read(&mut app, reader), vec![Subtitle { voice: Some(voice), speaker: Some(speaker), ..default() }]);
         tenths(&mut app, 0.5);
         assert!(read(&mut app, reader).is_empty(), "once");
+    }
+
+    /// A line with its own seconds is shown for them (never past the next line); one
+    /// written before lines had seconds reads as shown until the next.
+    #[test]
+    fn a_line_with_its_own_seconds_is_shown_for_them() {
+        let mut app = test_app_with(10.0, |app: &mut App| {
+            app.add_actor::<Reader>();
+        });
+        let short = SubtitleLine { seconds: 0.5, ..line(0.0, "Wait.") };
+        let long = SubtitleLine { seconds: 9.0, ..line(1.0, "Listen.") };
+        voice_file(&mut app, "timed.wav", 3.0, vec![short.clone(), long, line(2.0, "There.")]);
+        let reader = reader(&mut app);
+        tenths(&mut app, 0.1);
+        let source = SoundSource { sound: "timed.wav".into(), ..default() };
+        crate::sound::play(app.world_mut(), source, SoundPlace::Everywhere).unwrap();
+        tenths(&mut app, 3.5);
+        let seconds: Vec<(String, f32)> = read(&mut app, reader).into_iter().map(|line| (line.text, (line.seconds * 10.0).round() / 10.0)).collect();
+        let texts: Vec<&str> = seconds.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["Wait.", "Listen.", "There."], "nothing taken off between: {seconds:?}");
+        assert!((seconds[0].1 - 0.5).abs() < 0.11 && (seconds[1].1 - 1.0).abs() < 0.11, "its own, then cut at the next: {seconds:?}");
+
+        let old: crate::import::SoundImport = ron::from_str(r#"(subtitles: [(time: 1.0, text: "Hello.")])"#).unwrap();
+        assert_eq!(old.subtitles, vec![line(1.0, "Hello.")], "an older file reads, shown until the next");
+        let written = ron::to_string(&crate::import::SoundImport { subtitles: vec![short.clone(), line(1.0, "Hello.")], ..default() }).unwrap();
+        assert!(written.contains("seconds:0.5") && written.matches("seconds").count() == 1, "only where it has some: {written}");
+        assert_eq!((short.ends(2.0), short.ends(0.3), line(1.0, "").ends(2.0)), (0.5, 0.3, 2.0));
     }
 
     #[test]

@@ -36,7 +36,8 @@ use std::{sync::Arc, time::Duration};
 use bevy::{animation::AnimationTarget, prelude::*};
 
 use super::{
-    call_actor, due_events, event_call::engine_answers, group::SequencesGroup, see_through, subtitles::{self, Subtitle}, ActorEvents, Call,
+    call_actor, due_events, event_call::engine_answers, group::SequencesGroup,
+    object_ref::{find_called, forget_called, CallsFound}, EventCall, see_through, subtitles::{self, Subtitle}, ActorEvents, Call,
     PlaySet, StopSet,
 };
 use crate::{
@@ -66,7 +67,7 @@ pub(super) fn build(app: &mut App) {
 /// A sequence playing: on its own entity, what `sequences.play` gives. Unreal: a
 /// `ULevelSequencePlayer` (its `ALevelSequenceActor`).
 #[derive(Component)]
-pub(crate) struct SequencePlayer {
+pub(crate) struct PlayingSequence {
     sequence: Arc<Sequence>,
     /// The actor that started it, told when it ends.
     owner: Entity,
@@ -109,7 +110,7 @@ fn read(file: &str) -> Result<Sequence, String> {
 /// Starts `sequence` from its start for `owner`, which is told as it ends: its player.
 pub(crate) fn play(world: &mut World, sequence: Sequence, owner: Entity, name: &str) -> Entity {
     let movers = vec![None; sequence.tracks.len()];
-    let player = SequencePlayer {
+    let player = PlayingSequence {
         sequence: Arc::new(sequence),
         owner,
         time: 0.0,
@@ -141,7 +142,7 @@ pub(super) fn is_placed(world: &World, object: Entity) -> bool {
 fn placed_player(world: &World, object: Entity) -> Option<Entity> {
     let placed = world.resource::<Placed>();
     let player = placed.playing.iter().find(|(of, _)| *of == object).map(|(_, player)| *player)?;
-    world.get::<SequencePlayer>(player).is_some().then_some(player)
+    world.get::<PlayingSequence>(player).is_some().then_some(player)
 }
 
 /// Has the placed Sequence Player `object` play its sequence from its start.
@@ -175,6 +176,15 @@ fn answer_placed(world: &mut World) {
         .filter(|(_, object)| matches!(&object.0, ObjectKind::SequencePlayer(placed) if placed.play_on_start))
         .map(|(entity, _)| entity)
         .collect();
+    // Their When Finished objects, found as play reaches them (as a class's event calls).
+    let mut unfound = world.query_filtered::<(Entity, &LevelObject), Without<CallsFound>>();
+    let unfound: Vec<(Entity, Vec<EventCall>)> = unfound
+        .iter(world)
+        .filter_map(|(entity, object)| matches!(object.0, ObjectKind::SequencePlayer(_)).then(|| (entity, object.0.event_calls().to_vec())))
+        .collect();
+    for (object, calls) in unfound {
+        find_called(world, object, &calls);
+    }
     for object in on_start {
         if !world.resource::<Placed>().started.contains(&object) {
             world.resource_mut::<Placed>().started.push(object);
@@ -215,10 +225,14 @@ fn placed_finished(world: &mut World, object: Entity, player: Entity) {
     let Some(at) = placed.playing.iter().position(|playing| *playing == (object, player)) else { return };
     placed.playing.remove(at);
     let Some(calls) = placed_of(world, object).map(|placed| placed.when_finished.clone()) else { return };
-    for call in calls.iter().filter(|call| !call.event.is_empty()) {
-        match find(world, call.object.name()) {
-            Some(to) => world.resource_mut::<ActorEvents>().send(to, object, &call.event),
-            None => warn!("Sequence Player: no object {:?} to send {:?} to", call.object.name(), call.event),
+    let found = match world.get::<CallsFound>(object) {
+        Some(found) => found.0.clone(),
+        None => find_called(world, object, &calls),
+    };
+    // (One naming no object of the level was warned of as play reached it.)
+    for (call, to) in calls.iter().zip(found).filter(|(call, _)| !call.event.is_empty()) {
+        if let Some(to) = to.filter(|to| world.get_entity(*to).is_ok()) {
+            world.resource_mut::<ActorEvents>().send(to, object, &call.event);
         }
     }
 }
@@ -242,15 +256,15 @@ fn find_mover(world: &mut World, sequence: &Sequence, track: usize) -> Option<En
     find(world, track.target.last()?)
 }
 
-fn player_mut(world: &mut World, player: Entity) -> Option<Mut<'_, SequencePlayer>> {
-    world.get_mut::<SequencePlayer>(player)
+fn player_mut(world: &mut World, player: Entity) -> Option<Mut<'_, PlayingSequence>> {
+    world.get_mut::<PlayingSequence>(player)
 }
 
 /// Puts the objects its tracks move where they are at `time`.
 fn put_movers(world: &mut World, player: Entity, time: f32) {
-    let Some(sequence) = world.get::<SequencePlayer>(player).map(|p| p.sequence.clone()) else { return };
+    let Some(sequence) = world.get::<PlayingSequence>(player).map(|p| p.sequence.clone()) else { return };
     for track in 0..sequence.tracks.len() {
-        let known = world.get::<SequencePlayer>(player).and_then(|p| p.movers[track]);
+        let known = world.get::<PlayingSequence>(player).and_then(|p| p.movers[track]);
         let mover = match known.filter(|e| world.get_entity(*e).is_ok()) {
             Some(mover) => Some(mover),
             None => {
@@ -311,7 +325,7 @@ fn hush(world: &mut World, player: Entity) {
 /// Puts what doesn't wait for keys as it is at `time`: moves, the camera cut (at
 /// once), each model's clip.
 fn put_as_at(world: &mut World, player: Entity, time: f32) {
-    let Some(sequence) = world.get::<SequencePlayer>(player).map(|p| p.sequence.clone()) else { return };
+    let Some(sequence) = world.get::<PlayingSequence>(player).map(|p| p.sequence.clone()) else { return };
     put_movers(world, player, time);
     if let Some(cut) = sequence.camera_cut_at(time) {
         let camera = cut.camera.clone();
@@ -324,7 +338,7 @@ fn put_as_at(world: &mut World, player: Entity, time: f32) {
 
 /// Does the keys of `player` from where it got to up to `to` seconds.
 fn do_keys(world: &mut World, player: Entity, to: f32) {
-    let Some((sequence, done_to)) = world.get::<SequencePlayer>(player).map(|p| (p.sequence.clone(), p.done_to)) else { return };
+    let Some((sequence, done_to)) = world.get::<PlayingSequence>(player).map(|p| (p.sequence.clone(), p.done_to)) else { return };
     let due = |time: f32| done_to.is_none_or(|done| time > done) && time <= to;
     if let Some(cut) = sequence.camera_cuts.iter().filter(|cut| due(cut.time)).max_by(|a, b| a.time.total_cmp(&b.time)) {
         cut_to(world, player, &cut.camera, cut.blend);
@@ -376,7 +390,7 @@ fn do_keys(world: &mut World, player: Entity, to: f32) {
 /// it was stopped.
 fn end(world: &mut World, player: Entity, blend: f32, tell: bool) {
     hush(world, player);
-    let Some(p) = world.get::<SequencePlayer>(player) else { return };
+    let Some(p) = world.get::<PlayingSequence>(player) else { return };
     let (owner, cut) = (p.owner, p.cut_to);
     if cut.is_some() && see_through::seen_through(world) == cut {
         see_through::see_through(world, None, blend, Ease::InOut);
@@ -389,10 +403,10 @@ fn end(world: &mut World, player: Entity, blend: f32, tell: bool) {
 
 fn run_sequences(world: &mut World) {
     let dt = world.resource::<Time>().delta_secs();
-    let mut players = world.query_filtered::<Entity, With<SequencePlayer>>();
+    let mut players = world.query_filtered::<Entity, With<PlayingSequence>>();
     let players: Vec<Entity> = players.iter(world).collect();
     for player in players {
-        let Some(p) = world.get::<SequencePlayer>(player) else { continue };
+        let Some(p) = world.get::<PlayingSequence>(player) else { continue };
         if p.paused {
             continue;
         }
@@ -420,19 +434,20 @@ fn run_sequences(world: &mut World) {
 /// Skips the rest of a sequence: everything as it is at its end, at once, and its actor
 /// told it finished.
 fn skip(world: &mut World, player: Entity) {
-    let Some(length) = world.get::<SequencePlayer>(player).map(|p| p.sequence.length.max(0.0)) else { return };
+    let Some(length) = world.get::<PlayingSequence>(player).map(|p| p.sequence.length.max(0.0)) else { return };
     put_as_at(world, player, length);
     end(world, player, 0.0, true);
 }
 
 fn end_all(world: &mut World) {
-    let mut players = world.query_filtered::<Entity, With<SequencePlayer>>();
+    let mut players = world.query_filtered::<Entity, With<PlayingSequence>>();
     let players: Vec<Entity> = players.iter(world).collect();
     for player in players {
         world.despawn(player);
     }
     world.resource_mut::<Finished>().0.clear();
     *world.resource_mut::<Placed>() = Placed::default();
+    forget_called(world);
 }
 
 impl SequencesGroup<'_, '_> {
@@ -471,7 +486,7 @@ impl SequencesGroup<'_, '_> {
     /// the view is the player's own again at once if it cut to a camera, and its player
     /// is gone. Its actor isn't told it finished. Unreal: `UMovieSceneSequencePlayer::Stop`.
     pub fn stop(self, player: Entity) {
-        if self.ctx.ecs.get::<SequencePlayer>(player).is_some() {
+        if self.ctx.ecs.get::<PlayingSequence>(player).is_some() {
             end(self.ctx.ecs, player, 0.0, false);
         }
     }
@@ -493,7 +508,7 @@ impl SequencesGroup<'_, '_> {
     /// `UMovieSceneSequencePlayer::SetPlaybackPosition` with `Jump`.
     pub fn set_time(self, player: Entity, seconds: f32) {
         let world = &mut *self.ctx.ecs;
-        let Some(length) = world.get::<SequencePlayer>(player).map(|p| p.sequence.length.max(0.0)) else { return };
+        let Some(length) = world.get::<PlayingSequence>(player).map(|p| p.sequence.length.max(0.0)) else { return };
         let to = if seconds.is_finite() { seconds.clamp(0.0, length) } else { 0.0 };
         hush(world, player);
         put_as_at(world, player, to);
@@ -505,24 +520,24 @@ impl SequencesGroup<'_, '_> {
     /// Seconds from a sequence's start to where it is; 0 if it isn't playing (ended,
     /// or never was). Unreal: `UMovieSceneSequencePlayer::GetCurrentTime`.
     pub fn time(self, player: Entity) -> f32 {
-        self.ctx.ecs.get::<SequencePlayer>(player).map_or(0.0, |p| p.time)
+        self.ctx.ecs.get::<PlayingSequence>(player).map_or(0.0, |p| p.time)
     }
 
     /// How long a sequence is, in seconds; 0 if it isn't playing. Unreal:
     /// `UMovieSceneSequencePlayer::GetDuration`.
     pub fn length(self, player: Entity) -> f32 {
-        self.ctx.ecs.get::<SequencePlayer>(player).map_or(0.0, |p| p.sequence.length.max(0.0))
+        self.ctx.ecs.get::<PlayingSequence>(player).map_or(0.0, |p| p.sequence.length.max(0.0))
     }
 
     /// Whether a sequence plays: started and not ended, nor paused. Unreal:
     /// `UMovieSceneSequencePlayer::IsPlaying`.
     pub fn is_playing(self, player: Entity) -> bool {
-        self.ctx.ecs.get::<SequencePlayer>(player).is_some_and(|p| !p.paused)
+        self.ctx.ecs.get::<PlayingSequence>(player).is_some_and(|p| !p.paused)
     }
 
     /// Whether a sequence is paused (`pause`). Unreal: `UMovieSceneSequencePlayer::IsPaused`.
     pub fn is_paused(self, player: Entity) -> bool {
-        self.ctx.ecs.get::<SequencePlayer>(player).is_some_and(|p| p.paused)
+        self.ctx.ecs.get::<PlayingSequence>(player).is_some_and(|p| p.paused)
     }
 }
 
@@ -704,7 +719,7 @@ mod tests {
         let mut scene = scene();
         use kira::{sound::static_sound::{StaticSoundData, StaticSoundSettings}, Frame};
         let data = StaticSoundData { sample_rate: 1000, frames: vec![Frame::ZERO; 3000].into(), settings: StaticSoundSettings::default(), slice: None };
-        let lines = vec![SubtitleLine { time: 0.0, text: "Listen.".into() }];
+        let lines = vec![SubtitleLine { time: 0.0, text: "Listen.".into(), ..default() }];
         let file = SoundFile::from(SoundData::Decoded(data)).with_subtitles(lines);
         let handle: Handle<SoundFile> = scene.app.world().resource::<AssetServer>().load("voice.wav");
         scene.app.world_mut().resource_mut::<Assets<SoundFile>>().insert(&handle, file);
@@ -767,6 +782,26 @@ mod tests {
         let classes = scene.app.world().resource::<crate::actor::ActorRegistry>();
         let names: Vec<String> = data.object_names_mut(classes).into_iter().map(|name| name.clone()).collect();
         assert_eq!(names, ["Lamp"], "what it tells follows the lamp's renames");
+        std::fs::remove_file(file).ok();
+    }
+
+    /// Made with a prefab, its When Finished tells the prefab's own object of that name,
+    /// as a class's event call does (`link_within`), not the level's one.
+    #[test]
+    fn a_prefabs_sequence_player_tells_the_object_made_with_it() {
+        let mut scene = scene();
+        let (object, file) = placed(&mut scene, "prefab", false);
+        let own = LevelObjectData::new("Lamp", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("Director"));
+        let own = spawn_object(scene.app.world_mut(), &own);
+        crate::actor::object_ref::link_within(scene.app.world_mut(), &[object, own]);
+        scene.app.update();
+        crate::actor::send_event(scene.app.world_mut(), object, "play");
+        tenths(&mut scene.app, 1.6);
+        assert!(told(&mut scene).is_empty(), "not the level's Lamp");
+        let events: Vec<(String, Entity)> = std::mem::take(&mut director(&mut scene.app, own).events).into_iter().filter(|(name, _)| name != "ping").collect();
+        assert_eq!(events, vec![("lit".to_owned(), object)], "its own");
+        stop(&mut scene.app);
+        assert!(scene.app.world().get::<CallsFound>(object).is_none(), "forgotten as play stops");
         std::fs::remove_file(file).ok();
     }
 

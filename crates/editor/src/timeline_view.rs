@@ -6,8 +6,8 @@
 //!   field of view and the bars of its Letterbox, blending between cuts as the game does
 //!   (`nos_engine::anim::sequence::cut_view`). Before the first cut it keeps its own view.
 //! - The way back to the viewport's own view: the eye on the Camera Cuts track (off: never
-//!   through a cut), the x on the viewport's sign, or flying the viewport (right mouse),
-//!   which flies on from the cut. The viewport's own view is put back where it was when
+//!   through a cut), the x on the viewport's sign, or flying or moving the viewport (right
+//!   mouse, F), which goes on from there (Unreal: moving the viewport ends its lock). The viewport's own view is put back where it was when
 //!   it stops looking through, as the tab closes and as Play starts.
 //! - The sequence's subtitle line at the playhead is written over the bottom of the picture.
 //!   Its sounds aren't played: the editor stays silent unless a sound is played on purpose
@@ -39,11 +39,13 @@ pub struct TimelineView {
     frame: Vec2,
     /// The sequence's subtitle line at the playhead.
     line: Option<String>,
+    /// Where it put the viewport's camera last, to see it moved by something else (F).
+    put_at: Option<Transform>,
 }
 
 impl Default for TimelineView {
     fn default() -> Self {
-        Self { look_through: true, kept: None, through: None, frame: Vec2::ONE, line: None }
+        Self { look_through: true, kept: None, through: None, frame: Vec2::ONE, line: None, put_at: None }
     }
 }
 
@@ -92,15 +94,20 @@ pub fn show_timeline_view(world: &mut World) {
     if view.line != line {
         view.line = line;
     }
-    // Flying the viewport (right mouse over it) flies on from the cut, in its own view.
+    // Flying the viewport (right mouse over it) flies on from the cut, in its own view; so
+    // does the viewport moved otherwise (F, Focus Selected), from where it was moved to.
     let flies = world.get_resource::<ButtonInput<MouseButton>>().is_some_and(|mouse| mouse.just_pressed(MouseButton::Right));
     let over = world.get_resource::<EditorState>().is_some_and(|state| state.viewport_hovered);
-    if flies && over && world.resource::<TimelineView>().through.is_some() {
+    let perspective = world.get_resource::<ViewportSettings>().is_none_or(|settings| !settings.view.is_ortho());
+    let put_at = world.resource::<TimelineView>().put_at.filter(|_| perspective);
+    let moved = put_at.zip(editor_camera(world)).is_some_and(|(put, (_, now, _))| {
+        put.translation.distance(now.translation) > 1e-4 || put.rotation.angle_between(now.rotation) > 1e-4
+    });
+    if (flies && over || moved) && world.resource::<TimelineView>().through.is_some() {
         world.resource_mut::<TimelineView>().look_through = false;
         fly_on_from_here(world);
         return;
     }
-    let perspective = world.get_resource::<ViewportSettings>().is_none_or(|settings| !settings.view.is_ortho());
     if !(open && perspective && world.resource::<TimelineView>().look_through) {
         put_back(world);
         return;
@@ -125,6 +132,9 @@ pub fn show_timeline_view(world: &mut World) {
     if view.frame != shown.frame {
         view.frame = shown.frame;
     }
+    if view.put_at != Some(shown.at) {
+        view.put_at = Some(shown.at);
+    }
     let mut entity = world.entity_mut(camera);
     if entity.get::<Transform>().is_some_and(|now| *now != shown.at) {
         entity.insert((shown.at, EditorCamera::from_transform(&shown.at)));
@@ -148,6 +158,9 @@ pub fn put_back(world: &mut World) {
     if view.frame != Vec2::ONE {
         view.frame = Vec2::ONE;
     }
+    if view.put_at.is_some() {
+        view.put_at = None;
+    }
     let Some(kept) = view.kept.take() else { return };
     let perspective = world.get_resource::<ViewportSettings>().is_none_or(|settings| !settings.view.is_ortho());
     if !perspective {
@@ -163,7 +176,7 @@ pub fn put_back(world: &mut World) {
 /// Flies on from the cut: the viewport keeps where it is, with its own lens again.
 fn fly_on_from_here(world: &mut World) {
     let mut view = world.resource_mut::<TimelineView>();
-    (view.through, view.frame) = (None, Vec2::ONE);
+    (view.through, view.frame, view.put_at) = (None, Vec2::ONE, None);
     let Some(kept) = view.kept.take() else { return };
     let Some((camera, at, _)) = editor_camera(world) else { return };
     world.entity_mut(camera).insert((EditorCamera::from_transform(&at), kept.projection));
@@ -319,5 +332,24 @@ mod tests {
         let view = app.world().resource::<TimelineView>();
         assert!(!view.look_through && view.through().is_none());
         assert_eq!((at(&app, camera), fov(&app, camera)), (Vec3::new(4.0, 2.0, 1.0), 1.0), "from there, with its own lens");
+    }
+
+    /// Moved by something else (F, Focus Selected), the viewport lets go of the cut and
+    /// stays where it was moved to, as Unreal's ends its lock.
+    #[test]
+    fn the_viewport_moved_by_focus_lets_go_of_the_cut() {
+        let (mut app, camera, _) = editor();
+        time(&mut app, 1.5);
+        app.update();
+        assert!(app.world().resource::<TimelineView>().through().is_some());
+        let focused = Transform::from_xyz(9.0, 3.0, 9.0).looking_at(Vec3::ZERO, Vec3::Y);
+        app.world_mut().entity_mut(camera).insert(focused);
+        app.update();
+        let view = app.world().resource::<TimelineView>();
+        assert!(!view.look_through && view.through().is_none());
+        assert_eq!((at(&app, camera), fov(&app, camera)), (Vec3::new(9.0, 3.0, 9.0), 1.0), "where it was moved, with its own lens");
+        time(&mut app, 2.0);
+        app.update();
+        assert_eq!(at(&app, camera), Vec3::new(9.0, 3.0, 9.0), "the playhead moved doesn't take it back");
     }
 }
