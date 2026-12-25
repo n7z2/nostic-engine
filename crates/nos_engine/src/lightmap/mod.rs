@@ -1668,14 +1668,13 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_typed_in_and_read_back_from_the_level_keeps_its_lightmap() {
-        use crate::level::TransformData;
-        // A turn as Properties makes it, and as the level gives it back: the
-        // same to a hair, not to the bit.
+    fn a_turn_a_hair_off_keeps_its_lightmap() {
+        // A turn as Properties makes it, and the same turn normalized once more:
+        // the same to a hair, not to the bit.
         let (typed, read) = (0..200)
             .map(|i| {
                 let typed = Transform::from_xyz(0.5, 0.25, -0.3).with_rotation(Quat::from_euler(EulerRot::YXZ, 0.1 * i as f32, 0.37, 0.05));
-                (typed, Transform::from(&TransformData::from(&typed)))
+                (typed, typed.with_rotation(typed.rotation.normalize()))
             })
             .find(|(typed, read)| typed.rotation.to_array() != read.rotation.to_array())
             .expect("one that normalize() changes");

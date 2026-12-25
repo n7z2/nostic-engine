@@ -5,6 +5,54 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-24: Session 190, a saved level reads back the same (item 43b)
+
+**Done**
+- Found by opening every committed level in a test app, saving it as Save does and opening that again, comparing
+  `level_objects`: only rotations differed (4 objects in the Apartment, LeavesTest and LeavesTestOff; 19 objects'
+  rotations read differently from what their file says). No data lost: `bus:` read as its group, fields left out, the
+  order, every other value the same. Reading a level normalized every rotation (`From<&TransformData> for Transform`),
+  and normalizing one that already is of unit length moves its last digits: a hand-written `(0.0, -0.70711, 0.0,
+  0.70711)` read as `0.70710677`, saved so, then read as `0.7071068`, so the fingerprint changed
+- Engine, `level.rs`: `saved_rotation` keeps a rotation as written when Bevy counts it as unit length
+  (`Quat::is_normalized`), else normalizes it as before (then kept). Old files load as before. No API change, no
+  DOCS_TODO line
+- `nav/editing.rs`'s module comment: a mesh asset changed in place under the same handle isn't noticed
+- The Apartment re-saved by the editor (hidden run on a copy with the committed `project.ron` and its own
+  `last_level`, Ctrl+S): CRLF, every field written, `group: "Ambience"` for the 7 `bus: Ambience`, the same 123
+  objects; its `.navmesh` written on opening (its fingerprint now of the rotations as written: only its 8 fingerprint
+  bytes differ, the mesh the same), not again after the save nor on opening the saved file (`cmp`). Copied back.
+  The other levels have no `.navmesh` and weren't re-saved
+- Tests: `level::tests::a_saved_rotation_reads_back_the_same`, `nav::saved::tests::a_saved_level_reads_back_as_the_same_objects`
+  (a hand-written file opened, saved, opened: same objects, fingerprint and file), and the Apartment's
+  `levels.rs` (`every_level_reads_back_as_the_same_objects`, every level in `test_level/assets/levels`; there, not in the
+  engine, as the engine never names the game's files). The lightmap test that got its turn a hair off
+  through the level's reading (exact now) makes the hair itself (normalized once more), renamed
+  `lightmap::tests::a_turn_a_hair_off_keeps_its_lightmap`: a lightmap is still found for a turn the same to a hair
+
+**Tests**: `cargo.exe build` without warnings and the Apartment's C++ fine; workspace tests on the final code (21:43 to
+22:05) 1561 passed, 2 failed, 1 ignored (nos_engine lib 757, editor lib 512, apartment classes 155, levels 1,
+cpp_parity 3): the 2 are editor_speed (frames 235 and 236 took 514 ms), run after Windows went into standby
+(Kernel-Power 506 at 21:59). Rerun once Windows was awake (507 at 05:15 on the 25th, no 506 during the runs,
+05:19 to 05:21), after the lightmap test's rename: `cargo.exe build` fine; editor_speed alone 3 times, 2 passed each
+(39.0 s, 33.5 s, 36.3 s); nos_engine lib 757 passed, 0 failed, 1 ignored. In the full run before (21:18 to 21:38,
+awake) editor_speed passed too (2 in 36.4 s), and only the lightmap test failed (fixed, above)
+
+**Checked by eye** (`target/s128/i43b`): `2_reopened.png`, the re-saved Apartment opened in the editor: 123 objects,
+Show > Navigation's polygons on the flat's floors, nothing to save; the log: built once, nothing written
+
+**Unverified**
+- Git stores the re-saved file with LF (`.gitattributes` `eol=lf`), not the editor's CRLF; the values are the same
+- A rotation up to Bevy's tolerance off unit length (2e-4 on its length squared) is now kept as written, so it scales
+  by up to 0.01 %; none of the committed levels is that far off (theirs are written to 5 or 6 digits)
+
+**Decided myself**
+- Keep a rotation that's already of unit length rather than make the fingerprint round values: the file then reads
+  back as it says, and the editor's Save no longer changes digits written by hand
+- The every-level test in `test_level/tests/`, the engine's own test on a hand-written level (rule 9)
+
+**Next**: item 44, cutscenes and voice lines
+
 ## 2026-12-24: Session 189, the navigation mesh while editing lit per vertex (item 43a)
 
 **Done**

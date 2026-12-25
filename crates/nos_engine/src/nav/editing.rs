@@ -14,7 +14,10 @@
 //! baked light, a lightmap's, painted colours moved), a material changed (which
 //! Bevy tells as the mesh changed: lit per vertex, a light that moves or flickers
 //! changes every material each frame), nor a place told changed that's where it
-//! was (as a mesh's baked light is shown anew).
+//! was (as a mesh's baked light is shown anew). What a shape is made from is told
+//! by its mesh's handle: a mesh asset changed in place, under the same handle
+//! (`Assets<Mesh>::get_mut`), isn't noticed; nothing does that to a solid mesh today
+//! (a shape edited gets another mesh).
 //!
 //! While editing there are no colliders: what's solid is the meshes physics will
 //! make colliders of, asked as character placement asks them

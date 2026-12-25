@@ -408,9 +408,23 @@ impl From<&TransformData> for Transform {
     fn from(t: &TransformData) -> Self {
         Transform {
             translation: Vec3::from_array(t.translation),
-            rotation: Quat::from_array(t.rotation).normalize(),
+            rotation: saved_rotation(t.rotation),
             scale: Vec3::from_array(t.scale),
         }
+    }
+}
+
+/// A rotation as a file has it: kept as written when it's already of unit length as
+/// far as Bevy is concerned ([`Quat::is_normalized`]), else made so. Normalizing one
+/// that already is moves its last digits (a file's `0.70711`, normalized, reads back
+/// as `0.70710677`, normalized again as `0.7071068`), so an object read, saved and
+/// read again would be another each time.
+fn saved_rotation(rotation: [f32; 4]) -> Quat {
+    let rotation = Quat::from_array(rotation);
+    if rotation.is_normalized() {
+        rotation
+    } else {
+        rotation.normalize()
     }
 }
 
@@ -2151,6 +2165,24 @@ mod tests {
             assert_eq!(a.static_geometry, b.static_geometry);
             assert_eq!(a.transform.translation, b.transform.translation);
         }
+    }
+
+    /// A rotation written by hand to a few digits is kept as written; read, saved and
+    /// read again, the same bits. One far from unit length is made so, then kept.
+    #[test]
+    fn a_saved_rotation_reads_back_the_same() {
+        let read = |rotation: [f32; 4]| Transform::from(&TransformData { translation: [0.0; 3], rotation, scale: [1.0; 3] }).rotation;
+        for written in [[0.0, -0.70711, 0.0, 0.70711], [-0.30703, -0.11619, -0.037797, 0.943824], [-0.70711, 0.0, 0.0, 0.70711], [0.0, 0.0, 0.0, 1.0]] {
+            let first = read(written);
+            assert_eq!(first.to_array(), written, "kept as written");
+            assert_eq!(read(first.to_array()).to_array(), written);
+        }
+        // Normalized once, as before; that one is then kept.
+        let far = read([0.0, 2.0, 0.0, 2.0]);
+        assert!(far.is_normalized() && far.abs_diff_eq(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), 1e-6), "{far}");
+        assert_eq!(read(far.to_array()), far);
+        let turned = Quat::from_euler(EulerRot::YXZ, 0.3, -0.7, 0.2);
+        assert_eq!(read(turned.to_array()), turned, "one the editor turned");
     }
 
     #[test]

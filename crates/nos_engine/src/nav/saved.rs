@@ -258,6 +258,46 @@ mod tests {
         assert_eq!(level_of_navigation_file(".navmesh"), None);
     }
 
+    /// A level file written by hand (rotations to a few digits, fields left out, the
+    /// old `bus:`), opened and saved as the editor does, then opened again: the same
+    /// objects, the same fingerprint, and saved again the same file.
+    #[test]
+    fn a_saved_level_reads_back_as_the_same_objects() {
+        use crate::level::{LevelCommand, LevelPlugin};
+        let dir = std::env::temp_dir().join(format!("nos_round_trip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (written, saved, again) = (dir.join("Hand.level.ron"), dir.join("saved/Hand.level.ron"), dir.join("again/Hand.level.ron"));
+        std::fs::write(&written, r#"(
+            name: "Hand",
+            objects: [
+                (name: "Turned", transform: (translation: (0.74, 1.48, 1.6), rotation: (0.0, -0.70711, 0.0, 0.70711), scale: (1.0, 1.0, 1.0)),
+                 kind: Primitive(shape: Cuboid(size: (1.0, 2.0, 0.5)), color: (1.0, 1.0, 1.0, 1.0)), static_geometry: true),
+                (name: "Tilted", transform: (translation: (-2.5, 4.0, 9.0), rotation: (-0.30703, -0.11619, -0.037797, 0.943824), scale: (1.0, 1.0, 1.0)),
+                 kind: Sound((sound: "rain.wav", bus: Ambience))),
+            ],
+        )"#).unwrap();
+        let open = |file: &Path, save_to: Option<&Path>| {
+            let mut app = crate::testing::test_app_with(60.0, LevelPlugin);
+            app.init_resource::<crate::bake::BakeCountdown>();
+            crate::testing::stop(&mut app);
+            app.world_mut().send_event(LevelCommand::Load(file.to_path_buf()));
+            app.update();
+            if let Some(path) = save_to {
+                app.world_mut().send_event(LevelCommand::Save(path.to_path_buf()));
+                app.update();
+            }
+            (level_objects(app.world_mut()), objects_fingerprint(app.world_mut()))
+        };
+        let first = open(&written, Some(&saved));
+        let second = open(&saved, Some(&again));
+        let files = (std::fs::read_to_string(&saved).unwrap_or_default(), std::fs::read_to_string(&again).unwrap_or_default());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first.0.len(), 2);
+        assert_eq!(first, second, "the same objects and fingerprint");
+        assert!(files.0.contains("rotation: (0.0, -0.70711, 0.0, 0.70711)") && files.0.contains("group: \"Ambience\""), "{}", files.0);
+        assert_eq!(files.0, files.1, "saved again, the same file");
+    }
+
     #[test]
     fn a_mesh_is_read_as_it_was_written_and_a_broken_file_is_refused() {
         let corners = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 2.0)];

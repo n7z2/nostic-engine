@@ -28,6 +28,10 @@ name = "game_library"
 path = "game_library.rs"
 
 [[test]]
+name = "levels"
+path = "levels.rs"
+
+[[test]]
 name = "new_class"
 path = "new_class.rs"
 
