@@ -107,17 +107,21 @@ pub struct KeysTaken(pub(crate) bool);
 /// frame's keys (the Escape that ended the typing too). As a system parameter
 /// (`keys: TextBoxKeys`, then `keys.taken()`), or as the run condition
 /// [`text_box_has_keys`]. Like Slate giving a focused editable text the keys
-/// before the game's input.
+/// before the game's input. The game's console line counts as one while it's
+/// open ([`GameConsole`](crate::console::GameConsole)).
 #[derive(SystemParam)]
 pub struct TextBoxKeys<'w, 's> {
     focus: Option<Res<'w, WidgetFocus>>,
     taken: Option<Res<'w, KeysTaken>>,
+    console: Option<Res<'w, crate::console::GameConsole>>,
     controls: Query<'w, 's, &'static WidgetControl>,
 }
 
 impl TextBoxKeys<'_, '_> {
     pub fn taken(&self) -> bool {
-        self.taken.as_ref().is_some_and(|t| t.0) || self.focus.as_ref().is_some_and(|f| f.typing(|e| self.controls.get(e).ok()))
+        self.taken.as_ref().is_some_and(|t| t.0)
+            || self.console.as_ref().is_some_and(|c| c.is_open())
+            || self.focus.as_ref().is_some_and(|f| f.typing(|e| self.controls.get(e).ok()))
     }
 }
 
@@ -129,8 +133,14 @@ pub fn text_box_has_keys(keys: TextBoxKeys) -> bool {
     keys.taken()
 }
 
-/// Whether a text box has the keys, or took this frame's, looked up in `world`.
+/// Whether a text box (or the game's console line) has the keys, or took this
+/// frame's, looked up in `world`.
 pub(crate) fn typing(world: &World) -> bool {
+    text_box_typing(world) || world.get_resource::<crate::console::GameConsole>().is_some_and(|c| c.is_open())
+}
+
+/// [`typing`], leaving out the game's console.
+pub(crate) fn text_box_typing(world: &World) -> bool {
     world.get_resource::<KeysTaken>().is_some_and(|k| k.0)
         || world.get_resource::<WidgetFocus>().is_some_and(|f| f.typing(|e| world.get::<WidgetControl>(e)))
 }

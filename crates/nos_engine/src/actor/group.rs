@@ -96,6 +96,10 @@ groups! {
     screen -> ScreenGroup;
     /// Messages in the log with the actor's name, like Unreal's `UE_LOG`.
     log -> LogGroup;
+    /// Console commands of this actor's, and commands run as if typed, like
+    /// Unreal's `IConsoleManager::RegisterConsoleCommand` and
+    /// `APlayerController::ConsoleCommand`.
+    console -> ConsoleGroup;
     /// What a pawn is told to do this frame and where it looks, like Unreal's
     /// `APawn` movement input and control rotation.
     motion -> MotionGroup;
@@ -1626,10 +1630,58 @@ impl LogGroup<'_, '_> {
     pub(crate) fn write(self, level: LogLevel, message: &str) {
         let me = self.ctx.entity;
         let who = self.ctx.get::<Name>(me).map_or_else(|| me.to_string(), |n| n.to_string());
+        // The Console's category `game` (Unreal: `LogTemp`).
         match level {
-            LogLevel::Info => info!("{who}: {message}"),
-            LogLevel::Warning => warn!("{who}: {message}"),
-            LogLevel::Error => error!("{who}: {message}"),
+            LogLevel::Info => info!(target: "game", "{who}: {message}"),
+            LogLevel::Warning => warn!(target: "game", "{who}: {message}"),
+            LogLevel::Error => error!(target: "game", "{who}: {message}"),
+        }
+    }
+}
+
+impl ConsoleGroup<'_, '_> {
+    /// Adds the console command `name`, which calls `function` of this actor
+    /// (class `T`) with the words typed after it: `ctx.console().add_command("time_of_day",
+    /// "Sets the hour: time_of_day 18", Self::set_time_of_day)`.
+    /// Typed in any case, in the editor's Console or the game's console, until
+    /// this actor ends or [`remove_command`](Self::remove_command). False (and said
+    /// in the log) if the name isn't one word of letters, digits, `_`, `.` or `-`,
+    /// or another's command has it; one of its own by that name is replaced.
+    /// Unreal: `IConsoleManager::RegisterConsoleCommand` with an
+    /// `FConsoleCommandWithArgsDelegate`.
+    pub fn add_command<T: Actor>(self, name: &str, help: &str, function: crate::console::ConsoleFunction<T>) -> bool {
+        if self.ctx.get::<T>(self.ctx.entity).is_none() {
+            let class = std::any::type_name::<T>();
+            self.ctx.log().warning(&format!("console.add_command: this actor isn't a {class}, so it has no such function"));
+            return false;
+        }
+        self.add_command_calling(name, help, Some(Arc::new(function)))
+    }
+
+    /// [`add_command`](Self::add_command) for a C++ class, whose header keeps the function.
+    pub(crate) fn add_command_calling(self, name: &str, help: &str, function: Option<Arc<dyn std::any::Any + Send + Sync>>) -> bool {
+        let me = self.ctx.entity;
+        let added = self.ctx.ecs.get_resource_mut::<crate::console::ConsoleCommands>().is_some_and(|mut c| c.add_for_actor(me, name, help, function));
+        if !added {
+            let why = if crate::console::is_command_name(name) { "another has a command by that name" } else { "a name is one word" };
+            self.ctx.log().warning(&format!("console.add_command(\"{name}\"): not added, {why}"));
+        }
+        added
+    }
+
+    /// Takes away this actor's command `name`; false if it has none by that
+    /// name (another's stays). Unreal: `IConsoleManager::UnregisterConsoleObject`.
+    pub fn remove_command(self, name: &str) -> bool {
+        let me = self.ctx.entity;
+        self.ctx.ecs.get_resource_mut::<crate::console::ConsoleCommands>().is_some_and(|mut c| c.remove_for_actor(me, name))
+    }
+
+    /// Runs `line` as if typed in the console ("stats fps", "time_scale 0.5"), later this
+    /// frame, after the actors' turns. Unreal: `APlayerController::ConsoleCommand`,
+    /// `UKismetSystemLibrary::ExecuteConsoleCommand`.
+    pub fn run(self, line: &str) {
+        if let Some(mut input) = self.ctx.ecs.get_resource_mut::<crate::console::ConsoleInput>() {
+            input.run(line);
         }
     }
 }

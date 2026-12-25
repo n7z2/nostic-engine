@@ -478,6 +478,12 @@ pub fn ui_menu_bar(
         Option<Res<BeforeDetach>>,
         Res<crate::new_window::KeptWindow>,
     ),
+    // The status bar's command line.
+    (mut console_view, console_commands, mut console_input): (
+        ResMut<crate::console_tab::ConsoleView>,
+        Res<nos_engine::console::ConsoleCommands>,
+        ResMut<nos_engine::console::ConsoleInput>,
+    ),
 ) {
     let Some(ctx) = contexts.try_ctx_mut() else {
         return; // window closed / not ready
@@ -580,7 +586,12 @@ pub fn ui_menu_bar(
     // The status bar, as Unreal's (`status_bar`); declared before the dock so
     // it sits below it.
     let bar = StatusBar { level: &current.name, unsaved: history.unsaved() };
-    if let Some(command) = status_bar::draw(ctx, &mut layout, &now, &bar) {
+    let mut console = status_bar::BarConsole { view: &mut console_view, commands: &console_commands, history: console_input.history(), ran: None };
+    let clicked = status_bar::draw(ctx, &mut layout, &now, &bar, &mut console);
+    if let Some(line) = console.ran.take() {
+        console_input.run(&line);
+    }
+    if let Some(command) = clicked {
         commands.queue(move |world: &mut World| menu::run(world, command));
     }
 }
@@ -662,6 +673,8 @@ pub fn ui_viewport(
         // What the Timeline shows over the picture: a camera cut's bars and sign, a line.
         Option<ResMut<crate::timeline_view::TimelineView>>,
     ),
+    // `stats fps` and `stats times`, drawn over the picture.
+    (shown_stats, frame_times): (Option<Res<nos_engine::console::ShownStats>>, Option<Res<nos_engine::frame_timing::FrameTimes>>),
 ) {
     let editing = *mode.get() == EngineMode::Editing;
     let detached = !editing && view_detached(detached);
@@ -698,18 +711,10 @@ pub fn ui_viewport(
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
-            let fps_at = viewport.show_fps.then(|| {
-                let fps = ui.input(|i| 1.0 / i.stable_dt.max(1e-4));
-                ui.painter().text(
-                    image_rect.right_top() + egui::vec2(-10.0, 8.0),
-                    egui::Align2::RIGHT_TOP,
-                    format!("{fps:.0} FPS  {:.1} ms", 1000.0 / fps),
-                    egui::FontId::monospace(12.0),
-                    theme::GOOD,
-                )
-            });
+            // `stats fps` (Options > Show FPS) and `stats times`.
+            let stats_at = shown_stats.as_deref().and_then(|shown| crate::console_tab::draw_stats(ui, image_rect, shown, frame_times.as_deref()));
             // Each below the one before, where it would cover it.
-            let mut signs: Vec<egui::Rect> = fps_at.into_iter().collect();
+            let mut signs: Vec<egui::Rect> = stats_at.into_iter().collect();
             if let Some(pause) = pause.as_deref().filter(|_| !editing) {
                 signs.extend(crate::play_pause::pause_sign(ui, image_rect, &signs, pause));
             }

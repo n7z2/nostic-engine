@@ -22,6 +22,7 @@ mod autosave;
 mod build_cpp;
 mod camera;
 mod colour_picker;
+mod console_tab;
 mod content;
 mod cpp_classes;
 mod data_assets;
@@ -182,6 +183,11 @@ pub fn run<M>(game: impl Plugins<M>) {
         .init_resource::<viewport::ShownView>()
         .init_resource::<timeline_view::TimelineView>()
         .init_resource::<gizmo::GizmoSettings>()
+        // The Console tab and the status bar's command line; the stats over the
+        // viewport are the editor's to draw (`console_tab::draw_stats`).
+        .insert_resource(console_tab::ConsoleView::from_args(&screenshot::args()))
+        .insert_resource(nos_engine::console::ShownStats { on_screen: false, ..default() })
+        .add_systems(Update, console_tab::show_fps_is_stats_fps)
         .init_gizmo_group::<gizmo::LightShapes>()
         .init_gizmo_group::<viewport::GridLines>()
         .add_systems(Startup, (setup_editor, (viewport::setup_grid, gizmo::setup_light_shapes).chain(), viewport::load_settings))

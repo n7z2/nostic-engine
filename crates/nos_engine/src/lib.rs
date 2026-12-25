@@ -21,6 +21,7 @@
 //! * [`widget`]  – a game's own interface, made of building blocks.
 //! * [`project`] – the game's own settings, `project.ron` (Unreal: Project Settings).
 //! * [`settings`] – each player's screen settings over the project's (Unreal: `UGameUserSettings`).
+//! * [`console`] – what the log said, console commands and stats over the screen (Unreal: the Output Log, console, `stat`).
 
 // So `#[derive(ClassFields)]`, which names `::nos_engine`, works in the engine's
 // own code and tests too.
@@ -32,6 +33,7 @@ pub mod bake;
 pub mod cctv;
 pub mod character;
 pub mod collision;
+pub mod console;
 pub mod copies;
 pub mod demo;
 pub mod detached_view;
@@ -112,6 +114,7 @@ impl Plugin for NosEnginePlugin {
             input_actions::InputActionsPlugin,
             object_light::ObjectLightPlugin,
             (level::LevelPlugin, look::LookPlugin, import::ImportPlugin, models::ModelsPlugin, copies::CopiesPlugin, particles::ParticlesPlugin, cctv::CctvPlugin, volume::VolumePlugin),
+            console::ConsolePlugin,
         ))
         .add_plugins((sound::SoundPlugin::default(), widget::WidgetPlugin));
         // A game started on its own opens its start level (the editor opens
@@ -170,8 +173,9 @@ pub fn default_plugins(title: &str) -> PluginGroupBuilder {
         // upgrading Bevy.
         .set(bevy::log::LogPlugin {
             filter: format!("{},bevy_pbr::render::mesh_view_bindings=error", bevy::log::DEFAULT_FILTER),
-            // Each system's time, for a hitch's log line (`frame_timing`).
-            custom_layer: frame_timing::system_times_layer,
+            // Each system's time, for a hitch's log line (`frame_timing`), and
+            // every line kept for the Console (`console::log`).
+            custom_layer: log_layers,
             ..default()
         })
         .set(window_plugin(title))
@@ -187,6 +191,13 @@ pub fn default_plugins(title: &str) -> PluginGroupBuilder {
             ..default()
         })
         .add(bevy::pbr::wireframe::WireframePlugin::default())
+}
+
+/// The engine's own layers of the log: [`frame_timing::system_times_layer`] and
+/// [`console::log::log_layer`].
+fn log_layers(app: &mut App) -> Option<bevy::log::BoxedLayer> {
+    let layers: Vec<bevy::log::BoxedLayer> = [frame_timing::system_times_layer(app), console::log::log_layer(app)].into_iter().flatten().collect();
+    Some(Box::new(layers))
 }
 
 /// Assets from the game's `assets/` folder ([`asset_root`]), its files not

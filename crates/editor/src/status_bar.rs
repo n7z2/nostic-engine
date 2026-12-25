@@ -1,8 +1,8 @@
 //! The status bar along the bottom, as Unreal 5.8's level editor's: on the left
-//! the Asset Tray button (Ctrl+Space); on the right the unsaved count ("1 to
+//! the Asset Tray button (Ctrl+Space) and the console's command line (Unreal's Cmd
+//! box: `console_tab::command_line`); on the right the unsaved count ("1 to
 //! save", Unreal's "1 Unsaved"), which saves the level and the open data assets. Only what this editor can do is on it
-//! (what Unreal has and we don't yet, such as the Output Log and the Cmd line:
-//! [EDITOR.md](../../../docs/roadmap/EDITOR.md) 1). What it used to say in
+//! ([EDITOR.md](../../../docs/roadmap/EDITOR.md) 1). What it used to say in
 //! passing (saved, baked, errors) is now said by toasts (`toast`).
 //!
 //! What it showed and Unreal's doesn't moved: the open level's name to the
@@ -31,6 +31,15 @@ pub struct StatusBar<'a> {
     pub level: &'a str,
     /// The level has changes not saved.
     pub unsaved: bool,
+}
+
+/// The status bar's command line: its state, the commands and history it offers,
+/// and what was typed when Enter was pressed.
+pub struct BarConsole<'a> {
+    pub view: &'a mut crate::console_tab::ConsoleView,
+    pub commands: &'a nos_engine::console::ConsoleCommands,
+    pub history: &'a [String],
+    pub ran: Option<String>,
 }
 
 /// Unreal's unsaved count: how many (the level and open data assets), its tooltip, and
@@ -65,7 +74,7 @@ pub fn window_title(level: &str, unsaved: bool, game: &str) -> String {
 }
 
 /// Draws the status bar; gives the command its unsaved count was clicked for.
-pub fn draw(ctx: &egui::Context, layout: &mut EditorLayout, now: &MenuContext, bar: &StatusBar) -> Option<MenuCommand> {
+pub fn draw(ctx: &egui::Context, layout: &mut EditorLayout, now: &MenuContext, bar: &StatusBar, console: &mut BarConsole) -> Option<MenuCommand> {
     let mut clicked = None;
     egui::TopBottomPanel::bottom("status_bar")
         .exact_height(STATUS_BAR_HEIGHT)
@@ -81,6 +90,8 @@ pub fn draw(ctx: &egui::Context, layout: &mut EditorLayout, now: &MenuContext, b
                 if button.clicked() {
                     layout.content_drawer();
                 }
+                ui.add_space(10.0);
+                console.ran = crate::console_tab::status_bar_line(ui, console.view, console.commands, console.history);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Unreal's unsaved count, at the right end.
                     let (count, tooltip, save) = unsaved_item(bar.level, bar.unsaved, now);

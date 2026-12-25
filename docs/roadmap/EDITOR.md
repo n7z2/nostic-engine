@@ -1750,10 +1750,11 @@ are the game's, in its `project.ron` beside `assets/` (read by the engine,
         modifiers, Shift flying faster
 
 ## 11. Logs, console and performance
-- [ ] Output Log tab: every message with time and source, filters by level and
-      category, search, clear
-- [ ] Console commands typed in the status bar, as Unreal's (`stat fps`,
-      `stat unit`, `show collision`, the game's own commands)
+- [x] Output Log tab: every message with time and source, filters by level and
+      category, search, clear (item 45 part 1: the **Console** tab)
+- [x] Console commands typed in the status bar, as Unreal's (`stats fps`,
+      `stats times`, the game's own commands; `show collision` is item 58's debug
+      drawing) (item 45 part 1)
 - [ ] Stats over the viewport: frame time, draw calls, triangles, lights, sounds
 - [ ] A profiler window: time per system and per class over the last seconds
       (Unreal Insights, simply)
@@ -1761,6 +1762,33 @@ are the game's, in its `project.ron` beside `assets/` (read by the engine,
       target is gone), with a button to select the object (Unreal's Map Check).
       **Messages** has the build's errors and warnings since roadmap item 31
       part 3; the level's problems would be a second page in it
+
+### Roadmap item 45 in parts (planned 2026-12-25)
+Unreal 5.8: the Output Log (Search Log, Filters with verbosities and categories,
+Clear Log, copy), its Cmd line and the status bar's, with autocomplete and history;
+`IConsoleManager` commands a game registers; the game viewport's console (Console
+Keys, ~); `stat fps` / `stat unit`; Unreal Insights' timing view; the Message Log's
+Map Check. Our names: **Console** and **Messages**, the commands `stats fps`, `stats
+times`, `stats off` and `time_scale` (rule 15).
+- [x] **Part 1: the Console tab, commands, the game's console, `stats fps` and `stats
+      times`.** Engine `console`: every line the log says kept with its time, level and
+      category (`OutputLog`, a layer of Bevy's log); commands by name (`ConsoleCommands`:
+      `help`, `stats`, `time_scale`), run after the actors' turns and said in the log;
+      game code's own (`console.add_command` / `remove_command` / `run`, Rust and C++,
+      C API 78); `--run-commands` (Unreal's `-ExecCmds`); the game's console line
+      (Project Settings > Input > Console Key, `` ` `` at first) with what it said above
+      it, which has the keys while open; `stats fps` and `stats times` (Frame, Game, Draw
+      from `FrameTimes`) in the game's corner. Editor: the Console tab (search, Filters,
+      Clear, lines chosen and copied, its command line with the commands that fit and the
+      history), a command line in the status bar, the stats over the viewport (Options >
+      Show FPS is `stats fps`). The Apartment's player has `walk_speed`
+- [ ] **Part 2: measuring the whole engine, and the level's problems.** For item 47:
+      `stats times` with the GPU's time where wgpu gives it, `stats` pages of draw calls,
+      triangles, lights, sounds, objects and memory where it can be had; a Profiler tab
+      (the last seconds' frames as bars, a frame chosen shows its schedules, systems with
+      Bevy's tracing and classes' events by class, freezes marked, written to a file); the
+      Messages tab's second page (missing assets, event calls whose target is gone, bake,
+      import and load problems, each with a button to the object or asset), as Map Check
 
 ### Roadmap item 32 in parts (planned 2026-12-18)
 Speed in the editor, measured first. Unreal: `stat unit` (Frame, Game, Draw), its
@@ -1864,6 +1892,15 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
+- [ ] Console (item 45 part 1): the history kept from one run to the next, a choice of
+      how times are shown (Unreal's Timestamp Mode), word wrap, lines cleared as Play
+      starts, a file or code line in a message opened with a click, the filters kept
+      after a restart, console variables (Unreal's CVars, `r.` settings) and suggestions
+      for a command's words, a category's verbosity set by a command (`log game verbose`),
+      the game's console bigger with a second press of its key (Unreal's full console), the
+      console line over the viewport while editing (the status bar's and the tab's are there)
+- [ ] The game's console in an exported game: on now; off in Export Game's final kind,
+      as Unreal's Shipping builds, once Export Game has a development and a final kind
 - [ ] Timeline (item 44 part 2a): zoom and scroll along the timeline (it fits the sequence's
       length now), keys chosen with a box, copy and paste of keys, a section's end dragged
       to trim it, a sound's section as long as its sound, folders of tracks, tracks with

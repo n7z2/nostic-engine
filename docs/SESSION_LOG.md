@@ -5,6 +5,46 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 197, logs and console commands (item 45 part 1)
+
+**Done**
+- Engine `console` (ConsolePlugin): `OutputLog` keeps the last 20,000 log lines with time, level and category (a
+  layer of Bevy's log; game code's lines now in the category `game`); `ConsoleCommands` (Unreal: IConsoleManager)
+  with the engine's `help`, `stats fps` / `stats times` / `stats off`, `time_scale` (our names, rule 15); `ConsoleInput` runs a line after the
+  actors' turn and says it in the log; `--run-commands "stats fps@120"` (Unreal: -ExecCmds); `ShownStats` and
+  `stat_lines` (Frame, Game, Draw from `FrameTimes`, half a second's average)
+- The game's console (Unreal: UConsole): Project Settings > Input > Console Key (`` ` `` at first, none possible), a line
+  along the bottom while playing with what was said since it opened, Enter / Up / Down / Tab / Esc, keys kept from
+  the game as a text box's are; stats in the top right corner; `--open-console` for pictures
+- Game code: `console.add_command` / `remove_command` / `run` in Rust and C++ (C API 78, `on_console_command`),
+  an actor's commands gone as it ends; the Apartment's player has `walk_speed` (says it, or sets it: `walk_speed 6`)
+- Editor: the Console tab (Window > Console, under the viewport beside Messages): search, Filters (Messages,
+  Warnings, Errors, categories), Clear, lines chosen and copied (Ctrl+C, right-click Copy / Select All / Clear
+  Console), its command line with the commands that fit and the history; the status bar's command line; the
+  stats over the viewport (Options > Show FPS is `stats fps`)
+- Tests: 15 engine console tests, the C++ commands test in cpp.rs, editor Console rows / filter / copy / args /
+  Show FPS tests, the tab's place, the Apartment's `walk_speed`; cpp_parity pinned at 78
+- DOCS_TODO lines; EDITOR.md 11 ticked with the item's parts and Later lines; ROADMAP item 45 part 1 noted
+- After review: the commands renamed to our own (`stats fps` / `times` / `off`, `time_scale`; Unreal's only in
+  DOCS_TODO's Unreal column); the log keeps its categories as lines come in (the Console works out nothing per
+  frame); the game console's Tab finishes only the name; a Console Key that isn't a keyboard key is warned of once
+
+**Tests**: on the final code: `cargo.exe build` without warnings, the Apartment's C++ fine; after the review's fixes, workspace run 18:25 to 18:46 (UTC; standby 18:17:08 to 18:36:55, Kernel-Power 506 / 507, the tests after it, awake): 1627 passed, 0 failed, 1 ignored (nos_engine lib 794, editor lib 535, apartment classes 159, editor_speed 2 in 33.0 s)
+
+**Checked by eye** (`target/s128/i45p1`, a copy with the committed `project.ron`): `1_console.png` (Console tab
+with time, category, message, warnings amber, `stats fps` and `stats times` in the viewport's corner, the status bar's
+command line), `2_filter_type.png` (warnings and errors only, "7 of 23 lines", `sta` typed with `stats` suggested
+above), `3_filters_menu.png` (SHOW and CATEGORIES with check boxes), `4_game_console.png` (the game at 1280x720:
+stats top right, the console's lines with `walk_speed`'s answers and its warning, `> walk_speed_` typed)
+
+**Unverified**: typing by hand in the three command lines (keys, Tab, Up / Down, the popup's click), the Console
+Key set in Project Settings by hand, Ctrl+C and right-click copy pasted elsewhere, `time_scale` felt while playing
+
+**Next**: item 45 part 2 (`stats` pages of draw calls, triangles, lights, sounds, memory; the Profiler tab; the
+Messages tab's level problems)
+
+---
+
 ## 2026-12-25: Session 196, the rest of item 44 in the Apartment (item 44a)
 
 **Done**

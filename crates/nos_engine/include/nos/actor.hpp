@@ -21,6 +21,7 @@
 // The groups and functions have the same names as the Rust ones in docs/manual.
 #pragma once
 
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2557,6 +2558,57 @@ public:
     void error(const std::string& message) { api().log_write(ctx(), 2, message.c_str()); }
 };
 
+/// `console`: console commands of this actor's, typed in the editor's Console or the
+/// game's console (Project Settings > Input > Console Key), and commands run as if
+/// typed. Unreal: IConsoleManager, APlayerController::ConsoleCommand.
+class ConsoleGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Adds the command `name`, which calls `function` with the words typed after
+    /// it ("time_of_day 18" gives {"18"}; "quoted words" are one). Typed in any case,
+    /// until this actor ends or remove_command. `help` says what it does and what
+    /// to type, for the help command and the editor's list. False (and said in the
+    /// log) if the name isn't one word of letters, digits, _ . or -, or another's
+    /// command has it; one of its own by that name is replaced. Unreal:
+    /// IConsoleManager::RegisterConsoleCommand with an FConsoleCommandWithArgsDelegate.
+    bool add_command(const std::string& name, const std::string& help, std::function<void(const std::vector<std::string>&)> function) {
+        if (!api().console_add_command(ctx(), name.c_str(), help.c_str())) return false;
+        functions_[lower(name)] = std::move(function);
+        return true;
+    }
+    /// Takes away its command `name`; false if it has none by that name. Unreal:
+    /// IConsoleManager::UnregisterConsoleObject.
+    bool remove_command(const std::string& name) {
+        functions_.erase(lower(name));
+        return api().console_remove_command(ctx(), name.c_str());
+    }
+    /// Runs `line` as if typed in the console ("stats fps", "time_scale 0.5"), later this
+    /// frame, after the actors' turns. Unreal: APlayerController::ConsoleCommand.
+    void run(const std::string& line) { api().console_run(ctx(), line.c_str()); }
+
+private:
+    template <class>
+    friend struct detail::Class;
+
+    static std::string lower(std::string name) {
+        for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return name;
+    }
+    /// The engine says the command was typed.
+    void call(const char* name, const char* const* words, uint32_t count) {
+        auto found = functions_.find(lower(name ? name : ""));
+        if (found == functions_.end()) return;
+        std::vector<std::string> given;
+        given.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) given.emplace_back(words[i] ? words[i] : "");
+        // A copy: the function may remove or add commands.
+        auto function = found->second;
+        if (function) function(given);
+    }
+
+    std::map<std::string, std::function<void(const std::vector<std::string>&)>> functions_;
+};
+
 /// `motion` (on nos::Pawn): what the pawn is told to do this frame, and where
 /// it looks. Unreal: APawn's movement input and control rotation.
 class MotionGroup : public detail::Group {
@@ -3353,6 +3405,7 @@ protected:
     SkyGroup sky{link_};
     ScreenGroup screen{link_};
     LogGroup log{link_};
+    ConsoleGroup console{link_};
     RenderingGroup rendering{link_};
     TimersGroup timers{link_};
     RoutinesGroup routines{link_};
@@ -3928,6 +3981,9 @@ struct Class : Values<T> {
         Subtitle told{s->text ? s->text : "", s->seconds, Entity(s->voice), Entity(s->speaker)};
         event(o, c, [&](Actor& a) { a.on_subtitle(told); });
     }
+    static void on_console_command(void* o, NosContext* c, const char* name, const char* const* words, uint32_t count) {
+        event(o, c, [&](Actor& a) { a.console.call(name, words, count); });
+    }
     static void on_perception_changed(void* o, NosContext* c, const NosStimulus* s) {
         if (!s) return;
         Stimulus told{Entity(s->what), static_cast<Sense>(s->sense), s->sensed, cpp(s->at), s->strength, s->age, s->tag ? s->tag : ""};
@@ -3957,7 +4013,7 @@ struct Class : Values<T> {
                 on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
                 on_clicked, on_changed, on_routine_step, on_hit,
                 on_fell_out_of_level, on_noise_heard, on_perception_changed, on_move_reached_link,
-                on_sequence_finished, on_subtitle,
+                on_sequence_finished, on_subtitle, on_console_command,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },
@@ -4003,6 +4059,7 @@ struct Data : Values<T> {
             with_entity,
             with_entity,
             [](void*, NosContext*, const NosSubtitle*) {},
+            [](void*, NosContext*, const char*, const char* const*, uint32_t) {},
             nullptr,
             0,
         };

@@ -259,10 +259,28 @@ pub fn clamp_group_volume(volume: f32) -> f32 {
 /// game code then reads its actions by name, and may still bind, unbind and turn
 /// contexts on and off (`input.bind_key`, `input.add_context`), a players'
 /// options menu rebinding on top of these.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectInput {
     pub contexts: Vec<ProjectInputContext>,
+    /// The key that opens the game's console while playing, by name (`InputKey`'s:
+    /// "Backquote", the key left of 1, at first); "" for no console. Unreal: Input >
+    /// Console Keys.
+    #[serde(skip_serializing_if = "is_default_console_key")]
+    pub console_key: String,
+}
+
+/// The key left of 1, as it's named.
+pub const DEFAULT_CONSOLE_KEY: &str = "Backquote";
+
+fn is_default_console_key(key: &str) -> bool {
+    key == DEFAULT_CONSOLE_KEY
+}
+
+impl Default for ProjectInput {
+    fn default() -> Self {
+        Self { contexts: Vec::new(), console_key: DEFAULT_CONSOLE_KEY.to_owned() }
+    }
 }
 
 /// A mapping context of [`ProjectInput`]: a named set of keys bound to actions
@@ -765,6 +783,7 @@ mod tests {
                     },
                     ProjectInputContext { name: "Menu".into(), on_at_start: false, ..default() },
                 ],
+                console_key: "F10".into(),
             },
             rendering: ProjectRendering {
                 lighting_method: LightingMethod::PerPixel,

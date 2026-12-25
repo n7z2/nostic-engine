@@ -993,7 +993,7 @@ mod tests {
             self.app.init_resource::<EditorLayout>().init_resource::<Thumbnails>().init_resource::<ActiveSequence>();
             self.app.init_resource::<crate::camera::EditorCameraPose>().init_resource::<SoundVolumes>().init_resource::<LevelFolders>();
             self.app.init_resource::<crate::preferences::Preferences>().init_resource::<crate::new_window::KeptWindow>();
-            self.app.init_resource::<bevy_egui::EguiUserTextures>();
+            self.app.init_resource::<bevy_egui::EguiUserTextures>().init_resource::<crate::console_tab::ConsoleView>();
             let world = self.app.world_mut();
             world.resource_mut::<EditorLayout>().close(EditorTab::Viewport);
             let mut context = EguiContext::default();

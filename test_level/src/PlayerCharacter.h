@@ -1,4 +1,6 @@
 #pragma once
+#include <string>
+#include <vector>
 #include <nos/actor.hpp>
 
 /// The player's controls: looking, walking, running, jumping and the first /
@@ -25,6 +27,10 @@
 /// each `noise_stride` metres walked, as loud as `step_noise`, or `run_noise` while
 /// faster than it walks.
 ///
+/// Its console command `walk_speed` (typed in the editor's Console or the game's
+/// console, Project Settings > Input > Console Key) says how fast it walks, or with a
+/// number sets it: `walk_speed 6`, metres a second, as the walk_speed field.
+///
 /// Falling below the level's kill height (Level Settings > World), it's put back
 /// where it began this play, standing still, instead of being removed.
 ///
@@ -37,7 +43,7 @@
 /// motion.control_rotation, movement.set_max_walk_speed, movement.jump,
 /// movement.set_orient_to_movement, camera.set_arm_length,
 /// input.set_mouse_captured, transform.teleport, on_fell_out_of_level,
-/// movement.velocity, hearing.emit): the
+/// movement.velocity, hearing.emit, console.add_command): the
 /// engine reads none of these keys, nor the mouse, itself.
 class PlayerCharacter : public nos::Character {
 public:
@@ -99,6 +105,8 @@ private:
     void make_step_noise(float dt);
     /// Turns the view a step toward `held_by_`'s head.
     void turn_to_holder(float dt);
+    /// The console command walk_speed: says the walking speed, or sets it to the number typed.
+    void walk_speed_command(const std::vector<std::string>& words);
     /// Who holds it, if anyone.
     nos::Entity held_by_;
     /// Metres walked since the last step's noise.

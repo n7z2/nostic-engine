@@ -73,11 +73,14 @@ pub enum EditorTab {
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
+    /// What the engine, the editor and the game said, and the console's command
+    /// line (Unreal's Output Log).
+    Console,
 }
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -91,10 +94,11 @@ impl EditorTab {
         Self::AnimationStates,
         Self::Timeline,
         Self::Messages,
+        Self::Console,
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 15] = [
+    pub const EVERY: [Self; 16] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -108,6 +112,7 @@ impl EditorTab {
         Self::AnimationStates,
         Self::Timeline,
         Self::Messages,
+        Self::Console,
         Self::ProjectSettings,
         Self::Preferences,
     ];
@@ -130,6 +135,7 @@ impl EditorTab {
             Self::Sound => "Sound",
             Self::AnimationStates => "Animation States",
             Self::Messages => "Messages",
+            Self::Console => "Console",
         }
     }
 
@@ -150,6 +156,7 @@ impl EditorTab {
             Self::Sound => icons::WAVEFORM,
             Self::AnimationStates => icons::PERSON_SIMPLE_WALK,
             Self::Messages => icons::LIST_BULLETS,
+            Self::Console => icons::TERMINAL_WINDOW,
         }
     }
 
@@ -295,19 +302,21 @@ impl Default for EditorLayout {
 }
 
 /// Where a tab goes that has never been open and isn't in the default layout:
-/// Assets, the Timeline and Messages in one stack under the viewport (between Scene and
-/// Properties, which stay full height), as Unreal docks them.
+/// Assets, the Timeline, Messages and the Console in one stack under the viewport (between
+/// Scene and Properties, which stay full height), as Unreal docks them.
 fn first_homes(tab: EditorTab) -> Vec<Home> {
     let under_viewport = Home::Beside { tabs: vec![EditorTab::Viewport], side: Side::Below, fraction: 0.7 };
     match tab {
-        EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages]), under_viewport],
-        EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages]), under_viewport],
+        EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages, EditorTab::Console]), under_viewport],
+        EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages, EditorTab::Console]), under_viewport],
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // A picture with its settings beside it needs the room.
         EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates => vec![Home::With(vec![EditorTab::Viewport])],
         // Under the viewport too, as Unreal docks its Message Log.
-        EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline]), under_viewport],
+        EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Console]), under_viewport],
+        // Under the viewport too, as Unreal docks its Output Log.
+        EditorTab::Console => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Messages]), under_viewport],
         _ => Vec::new(),
     }
 }
@@ -852,6 +861,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
             EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),
+            EditorTab::Console => crate::console_tab::console_tab(ui, self.world),
         }
         crate::data_assets::lose_keys_to(ui, &mut self.world.resource_mut::<EditorState>(), *tab);
     }
@@ -1798,10 +1808,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Timeline", "Messages"]);
-        assert_eq!(EditorTab::EVERY[..13], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[13].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[14].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Timeline", "Messages", "Console"]);
+        assert_eq!(EditorTab::EVERY[..14], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[14].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[15].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.
@@ -1832,6 +1842,18 @@ mod tests {
         assert!(layout.is_in_front(EditorTab::Messages) && !layout.is_floating(EditorTab::Messages));
         layout.open(EditorTab::Assets);
         assert!(layout.stack_of(EditorTab::Assets).contains(&EditorTab::Messages), "in one stack");
+    }
+
+    #[test]
+    fn the_console_opens_under_the_viewport_beside_messages() {
+        let mut layout = EditorLayout::default();
+        assert!(!layout.is_open(EditorTab::Console), "not in the default layout: opened from Window");
+        layout.open(EditorTab::Console);
+        assert!(layout.is_in_front(EditorTab::Console) && !layout.is_floating(EditorTab::Console));
+        assert!(!layout.stack_of(EditorTab::Console).contains(&EditorTab::Viewport), "under it, not over it");
+        layout.open(EditorTab::Messages);
+        assert!(layout.stack_of(EditorTab::Messages).contains(&EditorTab::Console), "in one stack");
+        assert_eq!(EditorTab::from_name("console"), Some(EditorTab::Console));
     }
 
     #[test]

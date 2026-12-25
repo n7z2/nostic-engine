@@ -1,6 +1,8 @@
 #include "PlayerCharacter.h"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 void PlayerCharacter::on_begin() {
     // The keys of its actions are the project's ("Player" in Project Settings >
@@ -9,6 +11,34 @@ void PlayerCharacter::on_begin() {
     movement.set_max_walk_speed(walk_speed);
     use_view();
     start_ = transform.get();
+    console.add_command("walk_speed", "Says how fast the player walks, or sets it: walk_speed 6 (metres a second)",
+                        [this](const std::vector<std::string>& words) { walk_speed_command(words); });
+}
+
+namespace {
+/// "walks at 4.5 m/s": the speed as few digits as it needs.
+std::string walks_at(float speed) {
+    char text[32];
+    std::snprintf(text, sizeof text, "walks at %g m/s", speed);
+    return text;
+}
+}  // namespace
+
+void PlayerCharacter::walk_speed_command(const std::vector<std::string>& words) {
+    if (words.empty()) {
+        log.info(walks_at(walk_speed));
+        return;
+    }
+    char* end = nullptr;
+    float speed = std::strtof(words[0].c_str(), &end);
+    if (end == words[0].c_str() || *end != '\0' || !std::isfinite(speed) || speed < 0.0f) {
+        log.warning("walk_speed and a number of metres a second, 0 or more: walk_speed 6");
+        return;
+    }
+    walk_speed = speed;
+    // Running, it's used as Run is let go of.
+    if (!input.is_action_down("Run")) movement.set_max_walk_speed(walk_speed);
+    log.info(walks_at(walk_speed));
 }
 
 void PlayerCharacter::on_fell_out_of_level() {

@@ -259,8 +259,29 @@ const VALUE_WIDTH: f32 = 230.0;
 /// Width of the reset arrow after a key's value.
 const RESET_WIDTH: f32 = 16.0;
 
-/// The Input page: a button adding a context, then each context.
+/// The Console Key's box (no context's).
+pub const CONSOLE_KEY_BOX: KeyBox = KeyBox { context: usize::MAX, binding: 0 };
+
+/// The Input page: the Console Key, a button adding a context, then each context.
 pub fn input_page(ui: &mut egui::Ui, input: &mut ProjectInput, capture: &mut KeyCapture) {
+    theme::menu_heading(ui, "CONSOLE");
+    rows(ui, "project input console", |ui| {
+        let default = ProjectInput::default();
+        setting(
+            ui,
+            "Console Key",
+            "Opens the game's console while playing, for commands such as stats fps (the editor's are in its Console \
+             tab and status bar). None: the game has no console.",
+            &mut input.console_key,
+            &default.console_key,
+            |ui, key| {
+                key_box(ui, CONSOLE_KEY_BOX, key, capture);
+            },
+        );
+    });
+    ui.add_space(6.0);
+    ui.separator();
+    theme::menu_heading(ui, "CONTEXTS");
     let add = egui::Button::new(format!("{}  Add Context", icons::PLUS));
     if ui.add(add).on_hover_text("A new set of keys, which game code turns on and off by its name").clicked() {
         add_context(input);
@@ -548,7 +569,7 @@ mod tests {
         remove_key(&mut player, jump);
         assert_eq!(player.bindings[jump], ProjectKeyBinding::new("Jump", "", PLAIN_PRESS), "its last key: none, still listed");
 
-        let mut input = ProjectInput { contexts: vec![player] };
+        let mut input = ProjectInput { contexts: vec![player], ..default() };
         add_context(&mut input);
         add_context(&mut input);
         let names: Vec<_> = input.contexts.iter().map(|c| c.name.as_str()).collect();
@@ -689,7 +710,7 @@ mod tests {
         ctx.set_fonts(theme::fonts());
         let mut menu = ProjectInputContext { name: "Menu".into(), on_at_start: false, ..default() };
         add_action(&mut menu);
-        let mut input = ProjectInput { contexts: vec![context(), menu] };
+        let mut input = ProjectInput { contexts: vec![context(), menu], ..default() };
         let before = input.clone();
         let texts = page_texts(&ctx, vec![], &mut input);
         for text in ["Add Context", "Priority", "On at Start", "ACTIONS", "W", "Space", "None", "Value", "Add Action"] {
@@ -703,7 +724,7 @@ mod tests {
     fn an_action_is_renamed_on_enter_not_at_each_key() {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
-        let mut input = ProjectInput { contexts: vec![context()] };
+        let mut input = ProjectInput { contexts: vec![context()], ..default() };
         page_texts(&ctx, vec![], &mut input);
         ctx.memory_mut(|m| m.request_focus(action_name_id(0, 0)));
         page_texts(&ctx, vec![], &mut input);

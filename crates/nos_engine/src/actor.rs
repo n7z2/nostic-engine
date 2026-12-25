@@ -883,6 +883,9 @@ pub(crate) enum Call<'a> {
     /// with `widgets.on_check_changed`, `on_value_changed`, `on_text_changed` or
     /// `on_text_committed`: how, with that Rust function (none for C++).
     Changed(Entity, &'a crate::widget::WidgetSays, Option<&'a (dyn std::any::Any + Send + Sync)>),
+    /// A console command it added (`console.add_command`) was typed: its name, the
+    /// words after it, and the Rust function it calls (none for C++).
+    ConsoleCommand(&'a str, &'a [String], Option<&'a (dyn std::any::Any + Send + Sync)>),
     /// A routine of its own is at a step that calls the class or asks it
     /// whether to go on: which routine, the step's number, the Rust class's
     /// `Routine` (none for C++), and where to say whether it goes on.
@@ -955,6 +958,11 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::RoutineStep(_, index, steps, done) => {
             if let Some(steps) = steps {
                 done.set(routines::run_rust_step(actor, ctx, steps, index));
+            }
+        }
+        Call::ConsoleCommand(_, words, function) => {
+            if let Some(function) = function.and_then(|f| f.downcast_ref::<crate::console::ConsoleFunction<T>>()) {
+                function(actor, ctx, words);
             }
         }
         Call::Clicked(button, function) => {
@@ -1095,6 +1103,9 @@ pub(crate) fn end_actor_with(world: &mut World, entity: Entity, driver: &Driver)
     }
     world.resource_mut::<timers::Timers>().clear_for(entity);
     world.resource_mut::<routines::Routines>().clear_for(entity);
+    if let Some(mut commands) = world.get_resource_mut::<crate::console::ConsoleCommands>() {
+        commands.clear_for(entity);
+    }
     if let Some(mut clicks) = world.get_resource_mut::<crate::widget::element::WidgetClicks>() {
         clicks.clear_for(entity);
     }

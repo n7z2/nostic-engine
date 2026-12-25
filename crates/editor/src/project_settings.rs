@@ -107,7 +107,7 @@ impl Section {
         match self {
             Self::Description => &["Game", "Name"],
             Self::Levels => &["Start Levels", "Start Level", "Editor Start Level", "Default Classes", "Rules Class", "Player Class", "HUD Class"],
-            Self::Input => &["Add Context", "Name", "Priority", "On at Start", "Actions", "Add Action", "Value"],
+            Self::Input => &["Console", "Console Key", "Contexts", "Add Context", "Name", "Priority", "On at Start", "Actions", "Add Action", "Value"],
             Self::Collision => &[
                 "Object Kinds", "Add Kind", "Ray Kinds", "Add Ray Kind", "Collision Filters", "Add Filter", "Kind",
                 "Static", "Movable", "Character", "Physics Object", "Sight", "Camera", "Ignore", "Overlap", "Block",

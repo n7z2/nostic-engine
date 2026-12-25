@@ -878,6 +878,7 @@ mod tests {
                 },
                 ProjectInputContext { name: " ".into(), bindings: vec![binding("Use", "F", PLAIN_PRESS)], ..default() },
             ],
+            ..default()
         }
     }
 

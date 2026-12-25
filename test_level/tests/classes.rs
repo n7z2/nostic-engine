@@ -1704,6 +1704,33 @@ fn stalker_sends_the_player_back_to_where_this_play_started() {
     assert_eq!(position(&mut app, "Player"), Vec3::ZERO);
 }
 
+/// The player's console command (PlayerCharacter.cpp's `console.add_command`):
+/// `walk_speed` says how fast it walks, `walk_speed 6` sets it, as typed in the
+/// editor's Console or the game's console; gone as play stops.
+#[test]
+fn the_players_walk_speed_command_sets_how_fast_it_walks() {
+    use nos_engine::console::{ConsoleCommands, ConsoleInput};
+    let mut app = app(&[floor(), player(Vec3::ZERO)]);
+    let speed = |app: &mut App| {
+        let mut query = app.world_mut().query_filtered::<&Character, With<PlayerController>>();
+        query.single(app.world()).unwrap().walk_speed
+    };
+    assert_eq!(speed(&mut app), 4.0);
+    let command = app.world().resource::<ConsoleCommands>().find("Walk_Speed").cloned().expect("the player's command");
+    assert_eq!(command.owner(), Some(object_named(&mut app, "Player")));
+    assert!(command.help.contains("walk_speed 6"), "{}", command.help);
+    for typed in ["walk_speed 6", "walk_speed fast", "walk_speed -1", "walk_speed"] {
+        app.world_mut().resource_mut::<ConsoleInput>().run(typed);
+        app.update();
+    }
+    assert_eq!(speed(&mut app), 6.0, "not changed by what isn't a speed");
+    walk(&mut app, 1.0);
+    let z = position(&mut app, "Player").z;
+    assert!(z < -4.6, "a second at 6 m/s, not 4: {z}");
+    stop(&mut app);
+    assert!(app.world().resource::<ConsoleCommands>().find("walk_speed").is_none());
+}
+
 /// Below the Apartment's kill height (Level Settings > World) the player is put
 /// back where it began this play, by its PlayerCharacter, not removed.
 #[test]

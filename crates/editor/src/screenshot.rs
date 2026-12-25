@@ -81,6 +81,11 @@
 //!   it that size and `--tray-auto-hide` ticks its Auto-hide (for this run).
 //!   C++ Classes is `--folder "C++ Classes"`, a class in it `--asset-menu
 //!   "C++ Classes/Door"`.
+//! * **Console:** `--console-search "door"` types that in its search box,
+//!   `--console-filter "warnings,errors"` leaves only those shown and `--console-type
+//!   "sta"` types that in its command line, which has the keys (open it with
+//!   `--open-tab Console`); the engine's `--run-commands "stats fps,help@90"` runs
+//!   commands at those frames, as typed (`console_tab`).
 //! * **Tabs and the top bar:** `--float-tab "Properties"` floats tabs in windows
 //!   of their own, `--close-tab "Scene"` closes them and `--open-tab "Assets"`
 //!   opens them as the Window menu does (several: "Properties,Timeline");

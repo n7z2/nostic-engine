@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 77
+#define NOS_API_VERSION 78
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1312,6 +1312,18 @@ struct NosApi {
     float (*sequences_length)(void*, NosEntity player);
     bool (*sequences_is_playing)(void*, NosEntity player);
     bool (*sequences_is_paused)(void*, NosEntity player);
+    /* Adds a console command of this actor's, typed in any case until it ends; when
+       typed, its class's on_console_command gets the name and the words after it.
+       False if the name isn't one word (letters, digits, _ . -) or another's command
+       has it (the log says); one of its own by that name is replaced. Unreal:
+       IConsoleManager::RegisterConsoleCommand. */
+    bool (*console_add_command)(void*, const char* name, const char* help);
+    /* Takes away its own command; false if it has none by that name. Unreal:
+       IConsoleManager::UnregisterConsoleObject. */
+    bool (*console_remove_command)(void*, const char* name);
+    /* Runs the line as if typed in the console, later this frame. Unreal:
+       APlayerController::ConsoleCommand. */
+    void (*console_run)(void*, const char* line);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL
@@ -1399,6 +1411,9 @@ typedef struct NosClass {
     /* A line of subtitles to show, told to every class: a voice line's as it gets
        to it, or a sequence's own. Unreal: UAudioComponent::OnQueueSubtitles. */
     void (*on_subtitle)(void* object, NosContext* ctx, const NosSubtitle* subtitle);
+    /* A console command it added (console_add_command) was typed: its name, and the
+       `count` words typed after it (alive through the call). */
+    void (*on_console_command)(void* object, NosContext* ctx, const char* name, const char* const* words, uint32_t count);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;

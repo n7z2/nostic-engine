@@ -81,6 +81,7 @@ fn test_app_of<M>(mut app: App, assets: AssetPlugin, fps: f64, plugins: impl Plu
     .add_plugins((ActorPlugin, PausePlugin, DetachedViewPlugin, GameWindowPlugin, PhysicsPlugin, CharacterPlugin, NavPlugin, PlayerPlugin, InputActionsPlugin))
     .add_plugins(crate::world_rules::WorldRulesPlugin)
     .add_plugins(SoundPlugin { silent: true })
+    .add_plugins(crate::console::ConsolePlugin)
     .add_plugins(plugins);
     app.finish();
     app.cleanup();

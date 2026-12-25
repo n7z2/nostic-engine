@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 77;
+pub const NOS_API_VERSION: u32 = 78;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -794,6 +794,9 @@ pub struct NosClass {
     pub on_sequence_finished: extern "C" fn(*mut c_void, *mut NosContext, u64),
     /// A line of subtitles to show (told to every class).
     pub on_subtitle: extern "C" fn(*mut c_void, *mut NosContext, *const NosSubtitle),
+    /// A console command it added (`console_add_command`) was typed: its name, the
+    /// words typed after it and how many.
+    pub on_console_command: extern "C" fn(*mut c_void, *mut NosContext, *const c_char, *const *const c_char, u32),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -1347,6 +1350,11 @@ pub struct NosApi {
     pub sequences_length: extern "C" fn(Ctx, u64) -> f32,
     pub sequences_is_playing: extern "C" fn(Ctx, u64) -> bool,
     pub sequences_is_paused: extern "C" fn(Ctx, u64) -> bool,
+    /// A command's name and what it does: the class's `on_console_command` gets it
+    /// when typed. False if not added (the log says why).
+    pub console_add_command: extern "C" fn(Ctx, Text, Text) -> bool,
+    pub console_remove_command: extern "C" fn(Ctx, Text) -> bool,
+    pub console_run: extern "C" fn(Ctx, Text),
 }
 
 // --- The API, on top of ActorContext ---
@@ -1707,6 +1715,17 @@ extern "C" fn api_sequences_is_playing(ctx: Ctx, player: u64) -> bool {
 }
 extern "C" fn api_sequences_is_paused(ctx: Ctx, player: u64) -> bool {
     with(ctx, |ctx| entity(player).is_some_and(|p| ctx.sequences().is_paused(p)))
+}
+
+// console
+extern "C" fn api_console_add_command(ctx: Ctx, name: Text, help: Text) -> bool {
+    with(ctx, |ctx| ctx.console().add_command_calling(text(name), text(help), None))
+}
+extern "C" fn api_console_remove_command(ctx: Ctx, name: Text) -> bool {
+    with(ctx, |ctx| ctx.console().remove_command(text(name)))
+}
+extern "C" fn api_console_run(ctx: Ctx, line: Text) {
+    with(ctx, |ctx| ctx.console().run(text(line)))
 }
 
 // widgets
@@ -3134,6 +3153,9 @@ static API: NosApi = NosApi {
     sequences_length: api_sequences_length,
     sequences_is_playing: api_sequences_is_playing,
     sequences_is_paused: api_sequences_is_paused,
+    console_add_command: api_console_add_command,
+    console_remove_command: api_console_remove_command,
+    console_run: api_console_run,
 };
 
 // --- C++ objects in the world ---
@@ -3282,6 +3304,12 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
             (class.on_subtitle)(ptr, ctx, &told);
         }
         Call::Clicked(button, _) => (class.on_clicked)(ptr, ctx, button.to_bits()),
+        Call::ConsoleCommand(name, words, _) => {
+            let name = CString::new(name).unwrap_or_default();
+            let words: Vec<CString> = words.iter().map(|w| CString::new(w.as_str()).unwrap_or_default()).collect();
+            let pointers: Vec<*const c_char> = words.iter().map(|w| w.as_ptr()).collect();
+            (class.on_console_command)(ptr, ctx, name.as_ptr(), pointers.as_ptr(), pointers.len() as u32);
+        }
         Call::RoutineStep(handle, index, _, done) => done.set((class.on_routine_step)(ptr, ctx, handle.0, index as u32)),
         Call::Changed(control, says, _) => {
             let (what, number, words, how) = match says {
@@ -3861,6 +3889,7 @@ mod tests {
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
     extern "C" fn on_noise_heard(_: *mut c_void, _: *mut NosContext, _: *const NosNoise) {}
     extern "C" fn on_subtitle(_: *mut c_void, _: *mut NosContext, _: *const NosSubtitle) {}
+    extern "C" fn on_console_command(_: *mut c_void, _: *mut NosContext, _: *const c_char, _: *const *const c_char, _: u32) {}
     extern "C" fn on_perception_changed(_: *mut c_void, _: *mut NosContext, _: *const NosStimulus) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
     extern "C" fn on_timer(_: *mut c_void, c: *mut NosContext, handle: u64) {
@@ -3901,6 +3930,7 @@ mod tests {
         on_move_reached_link: on_other,
         on_sequence_finished: on_other,
         on_subtitle,
+        on_console_command,
         events: std::ptr::null(),
         event_count: 0,
     };
@@ -4056,6 +4086,70 @@ mod tests {
         app.update();
         let told = TOLD.lock().unwrap().clone();
         assert_eq!(told, [r#"subtitle "Who's there?" 1 0 0"#.to_owned(), r#"subtitle "" 0 0 0"#.to_owned(), format!("finished {p}")]);
+    }
+
+    /// What the commander class's commands were called with.
+    static COMMANDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    extern "C" fn commander_command(_: *mut c_void, _: *mut NosContext, name: *const c_char, words: *const *const c_char, count: u32) {
+        // SAFETY: the engine gives the name and `count` words, alive through the call.
+        let name = unsafe { CStr::from_ptr(name) }.to_str().unwrap();
+        let words: Vec<&str> = (0..count as usize).map(|i| unsafe { CStr::from_ptr(*words.add(i)) }.to_str().unwrap()).collect();
+        COMMANDED.lock().unwrap().push(format!("{name} {words:?}"));
+    }
+    static COMMANDER_CLASS: NosClass = NosClass {
+        name: c"FakeCommander".as_ptr(),
+        base: std::ptr::null(),
+        ticks: false,
+        on_begin: quiet,
+        on_end: quiet,
+        on_event: quiet_event,
+        on_console_command: commander_command,
+        ..CLASS
+    };
+    struct Commanders([*const NosClass; 1]);
+    unsafe impl Sync for Commanders {}
+    static COMMANDERS: Commanders = Commanders([&COMMANDER_CLASS]);
+    unsafe extern "C" fn commander_game(count: *mut u32) -> *const *const NosClass {
+        unsafe { *count = 1 };
+        COMMANDERS.0.as_ptr()
+    }
+
+    #[test]
+    fn console_commands_from_cpp() {
+        use crate::console::{ConsoleCommands, ConsoleInput};
+        let mut app = test_app(10.0);
+        app.add_cpp_game(commander_game);
+        let data = |name: &str| LevelObjectData::new(name, Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("FakeCommander"));
+        let (one, two) = (spawn_object(app.world_mut(), &data("One")), spawn_object(app.world_mut(), &data("Two")));
+        run(&mut app, 0.2);
+        let with_ctx = |app: &mut App, e: Entity, f: &dyn Fn(Ctx)| {
+            let mut actx = ActorContext { ecs: app.world_mut(), entity: e };
+            f(&mut actx as *mut ActorContext as Ctx);
+        };
+        with_ctx(&mut app, one, &|ctx| {
+            assert!((API.console_add_command)(ctx, c"Ring".as_ptr(), c"Rings the bell: ring 3".as_ptr()));
+            assert!(!(API.console_add_command)(ctx, c"two words".as_ptr(), std::ptr::null()), "one word");
+            assert!(!(API.console_add_command)(ctx, std::ptr::null(), std::ptr::null()), "no name");
+            (API.console_run)(ctx, c"RING 3 \"loud bell\"".as_ptr());
+        });
+        with_ctx(&mut app, two, &|ctx| {
+            assert!(!(API.console_add_command)(ctx, c"ring".as_ptr(), c"".as_ptr()), "One's");
+            assert!(!(API.console_remove_command)(ctx, c"ring".as_ptr()), "not Two's to take away");
+        });
+        assert_eq!(app.world().resource::<ConsoleCommands>().find("ring").map(|c| (c.owner(), c.help.as_str())), Some((Some(one), "Rings the bell: ring 3")));
+        app.update();
+        assert_eq!(*COMMANDED.lock().unwrap(), [r#"Ring ["3", "loud bell"]"#.to_owned()]);
+        // Gone with its actor.
+        ActorContext { ecs: app.world_mut(), entity: two }.world().despawn(one);
+        app.update();
+        app.world_mut().resource_mut::<ConsoleInput>().run("ring");
+        app.update();
+        assert!(app.world().resource::<ConsoleCommands>().find("ring").is_none());
+        assert_eq!(COMMANDED.lock().unwrap().len(), 1, "not called once it's gone");
+        with_ctx(&mut app, two, &|ctx| {
+            assert!((API.console_add_command)(ctx, c"ring".as_ptr(), c"".as_ptr()), "free again");
+            assert!((API.console_remove_command)(ctx, c"ring".as_ptr()));
+        });
     }
 
     #[test]
