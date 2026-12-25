@@ -150,6 +150,9 @@ pub struct PlayAnimation {
     pub name: String,
     pub blend: Duration,
     pub repeat: bool,
+    /// Seconds into the clip to start from (a sequence jumped into its middle); 0
+    /// plays it as it comes.
+    pub start: f32,
 }
 
 impl PlayAnimation {
@@ -158,6 +161,7 @@ impl PlayAnimation {
             name: name.into(),
             blend: Duration::from_millis(200),
             repeat: true,
+            start: 0.0,
         }
     }
 }
@@ -255,6 +259,9 @@ fn handle_play_requests(
             let active = transitions.play(&mut player, entry.node, request.blend);
             // (Said either way: one that's played again keeps what it had.)
             active.set_repeat(if request.repeat { RepeatAnimation::Forever } else { RepeatAnimation::Never });
+            if request.start > 0.0 {
+                active.seek_to(request.start);
+            }
         } else {
             warn!("No animation clip named {:?}", request.name);
         }
@@ -300,7 +307,7 @@ impl SkeletonBakeJob {
                 name: format!("{clip_name}_baked"),
                 length: duration,
                 fps,
-                tracks: Vec::new(),
+                ..default()
             },
             track_of: HashMap::new(),
         })

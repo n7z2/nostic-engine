@@ -740,7 +740,7 @@ fn gaps(clicks: &[usize]) -> Vec<usize> {
 #[test]
 fn a_loop_goes_round_its_region_to_the_sample() {
     for decoding in [SoundDecoding::WhenLoaded, SoundDecoding::WhilePlaying] {
-        let settings = SoundImport { decoding, loop_region: region(0.1, 0.2) };
+        let settings = SoundImport { decoding, loop_region: region(0.1, 0.2), ..default() };
         let (left, mut app) = looped(click_then_tone(), settings, 60);
         let clicks = clicks(&left);
         assert!(clicks.len() >= 8, "{decoding:?}: {clicks:?}");

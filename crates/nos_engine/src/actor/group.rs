@@ -136,6 +136,9 @@ groups! {
     /// Unreal's `UAnimInstance` on a `USkeletalMeshComponent` (an Animation
     /// Blueprint's state machine and variables).
     animation -> AnimationGroup;
+    /// Sequences (cutscenes) played, paused, skipped and jumped, like Unreal's
+    /// `ULevelSequencePlayer`.
+    sequences -> SequencesGroup;
 }
 
 impl InputGroup<'_, '_> {

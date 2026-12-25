@@ -67,14 +67,17 @@ placed sound, on a floor, or in a field of a class.
       steps making it, and the monster that listens (rule 13). Hits making it: a game's
       `on_hit` calling `hearing.emit`, when one needs it
 - [ ] Phone, radio and tape player: a "small speaker" filter
-- [ ] Voice lines with subtitles
+- [x] Voice lines with subtitles (item 44 part 1: a sound's subtitle lines in its import
+      settings, told to every class as `on_subtitle` as it plays; shown by the game's
+      own widget; the Sound tab edits them in part 2)
 
 ## 6. Editor
 - [x] Waveform and length in the Content Browser
 - [x] Drag a sound into the viewport
 - [ ] Attenuation presets shared by many sounds
 - [ ] See while playing which sounds are heard, and why not
-- [ ] Sounds on the sequencer's timeline
+- [ ] Sounds on the sequencer's timeline (played by a sequence: item 44 part 1; shown and
+      dragged on the Timeline: part 2)
 
 ## 7. Only if needed
 - [ ] Sound graphs: combine, delay and switch sounds without code

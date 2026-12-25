@@ -15,15 +15,20 @@ quick time events and story choices are game code built from them.
 ## 1. Sequences (like Unreal's Sequencer)
 - [x] Sequence assets: a timeline with tracks for objects and bones, saved as
       `.sequence.ron` (`anim/sequence.rs`); more kinds of tracks below
-- [ ] Tracks: camera cuts, object moves, animations, sounds, subtitles, events
+- [x] Tracks: camera cuts, object moves, animations, sounds, subtitles, events (item 44
+      part 1, in the file; the Timeline shows them in part 2)
 - [x] Sequence editor in the editor: scrub, play, keyframes ([EDITOR.md](EDITOR.md) 12)
 - [ ] Sequencer as Unreal's: tracks added with **+ Track**, keys on a timeline you
       can drag, a curve editor, folders of tracks, a camera cut track
-- [ ] Play from game code and events, skip, wait until done
+- [ ] Play from game code and events, skip, wait until done (from game code: item 44
+      part 1, `sequences.play` / `pause` / `resume` / `stop` / `skip_to_end` / `set_time`,
+      `on_sequence_finished`; from events: a placed sequence player, part 2)
 - [ ] Animations blended in and out where a sequence starts and ends
 ## 2. Cinematic cameras
-- [ ] Camera moves: rails, dolly, follow, look at, smooth blends between cameras
-- [ ] Depth of field, letterbox bars (with [UI.md](UI.md) step 5)
+- [ ] Camera moves: rails, dolly, follow, look at, smooth blends between cameras (the
+      blends done in item 44 part 1: `camera.see_through` with a time and an ease)
+- [ ] Depth of field, letterbox bars (with [UI.md](UI.md) step 5) (the bars done in item
+      44 part 1: a Camera's Letterbox and Aspect ratio)
 - [ ] Gameplay cameras chosen per room or zone (with [CAMERAS.md](CAMERAS.md) step 4)
 ## 3. Several views on screen (split screen is built from these)
 - [ ] Any camera drawn into any rectangle of the screen, several at once, in an
@@ -33,7 +38,9 @@ quick time events and story choices are game code built from them.
 - [ ] Input still goes to the player whichever views are shown
 - [ ] Example in the Apartment: a split-screen moment written in C++ from them
 ## 4. What dialogue is built from
-- [ ] Voice lines played with timed subtitle text, from code and sequences
+- [x] Voice lines played with timed subtitle text, from code and sequences (item 44 part
+      1: a sound's subtitle lines in its import settings, told to every class as
+      `on_subtitle`; a sequence's subtitle track; edited in the Sound tab in part 2)
 - [ ] Heads and eyes turned toward a point or actor, lip sync played with a voice
       line (with [ENEMIES.md](ENEMIES.md) step 1)
 - [ ] Example in the Apartment: lines, choices with a timer and remembered answers
@@ -51,3 +58,44 @@ quick time events and story choices are game code built from them.
 - [ ] Example in the Apartment: switching characters, meters such as sanity and
       scenes that branch on what you did, written in game code from saved values,
       events and sequences
+
+## Roadmap item 44 in parts (planned 2026-12-25)
+Sections 1, 2 and 4 as the item names them, core first (rule 15), three parts, each
+built, tested and checked by eye. What there was before: the `Sequence` file with
+object (and bone) move tracks and the editor's Sequencer tab previewing them
+(`ActiveSequence`), placed Cameras (`SecurityCamera`) shown on TVs, sound groups and
+`sound.play` (item 42).
+- [x] **Part 1: the engine** (done 2026-12-25, Session 191). The sequence's tracks: camera
+      cuts with a blend in, clips on named objects' models, sounds on objects or
+      everywhere (in a sound group), subtitle lines, events sent to objects, a blend out
+      (`CameraCut`, `AnimationKey`, `SoundKey`, `SubtitleKey`, `EventKey`). Playing them
+      from game code (`sequences.play` / `pause` / `resume` / `stop` / `skip_to_end` /
+      `set_time` / `time` / `length` / `is_playing` / `is_paused`, `on_sequence_finished`;
+      Unreal `ULevelSequencePlayer`), Keep State. Seeing through a camera with blends
+      (`camera.see_through`, `seen_through`; Unreal `SetViewTargetWithBlend`), a
+      Camera's Letterbox and Aspect ratio in Properties (Unreal Constrain Aspect Ratio).
+      Voice lines: a sound's subtitle lines in its import settings told to every class
+      as it plays (`on_subtitle`, `Subtitle`; Unreal `FSubtitleCue`, `OnQueueSubtitles`).
+      Rust and C++ (C API 76)
+- [ ] **Part 2: the Timeline tab and a placed sequence player.** The Sequencer tab
+      (our name: Timeline) as Unreal 5.8's: + Track (object moves, Camera Cuts, clips,
+      sounds, subtitles, events), keys dragged on the timeline, a camera cut track, the
+      sequence's files in Assets (opened by a double click; `.sequence.ron`), scrubbing
+      that previews every track; a placed object that plays a sequence (its file, Auto
+      Play), answering `play` / `pause` / `stop` events so an EventZone starts one
+      (Unreal: a Level Sequence Actor); a class field picking a sequence's file
+      (`AssetKind::Sequence`); the Sound tab's subtitle lines (added, timed and typed on
+      its wave)
+- [ ] **Part 3: the Apartment's intro.** A short cutscene as the game starts: camera cuts
+      through a Camera with Letterbox, a voice line with its subtitles (a sound of its
+      own with credits), skippable by a key, written in the game's C++ (its own
+      subtitle widget from `on_subtitle`, the player's input off while it plays, the skip)
+- Later (part 1): a paused sequence's sounds paused with it (they play on now); sounds
+  started from their middle when a sequence jumps or starts into them (Unreal's audio
+  scrub); Restore State (what it moved put back as it ends); a model playing animation
+  states taking a sequence's clip over them (Unreal: a slot); bars of their own from
+  code without a camera
+- Later: playback options per sequence like Unreal's (the player's input off, the player
+  hidden, a play rate, a loop count), for when a second game needs them
+- Later: sequence players cleaned up when the level changes, once game code can load
+  levels (item 48); now they end when play stops

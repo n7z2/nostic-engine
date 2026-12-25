@@ -686,7 +686,7 @@ impl StatesPlay {
 
 /// The model of `object` that animation states go on: its own, else its first model
 /// component. Not a widget's or a tool's.
-fn model_of(world: &World, object: Entity) -> Option<Entity> {
+pub(crate) fn model_of(world: &World, object: Entity) -> Option<Entity> {
     let is_model = |e: Entity| world.get::<AnimatedModel>(e).is_some() && world.get::<Effect>(e).is_none();
     if is_model(object) {
         return Some(object);

@@ -45,8 +45,11 @@ mod overlaps;
 mod perception;
 mod routines;
 mod senses;
+mod sequences;
 pub(crate) mod sky;
+mod subtitles;
 mod timers;
+mod see_through;
 
 pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 /// `#[derive(ClassFields)]`, which every [`Actor`] needs (the trait and the
@@ -69,6 +72,7 @@ pub use attach::{
 pub(crate) use attach::{attach_component, attach_waiting, component_parent, detach_component, promote_components_on, detach_from, level_place, parts_of_model, set_attached_place, set_level_attach, wait_to_attach, Attached};
 pub(crate) use looking::{cast, world_transform};
 pub use routines::{ConditionFunction, Routine, RoutineHandle};
+pub use subtitles::Subtitle;
 pub use timers::{TimerFunction, TimerHandle};
 
 pub use group::LogLevel;
@@ -102,8 +106,11 @@ impl Plugin for ActorPlugin {
         perception::build(app);
         routines::build(app);
         senses::build(app);
+        sequences::build(app);
         sky::build(app);
+        subtitles::build(app);
         timers::build(app);
+        see_through::build(app);
         app.init_resource::<ActorRegistry>()
             .init_resource::<ActorEvents>()
             .configure_sets(
@@ -330,6 +337,17 @@ pub trait Actor:
     /// maker lost once nothing more is heard of it for a while. After the frame's
     /// movement. Unreal: `UAIPerceptionComponent::OnTargetPerceptionUpdated`.
     fn on_perception_changed(&mut self, ctx: &mut ActorContext, stimulus: &Stimulus) {}
+    /// A sequence this actor started (`ctx.sequences().play`) came to its end, or was
+    /// skipped to it (`skip_to_end`); not one stopped (`stop`). `player` is what
+    /// `play` gave, gone by now. Unreal: `UMovieSceneSequencePlayer::OnFinished`.
+    fn on_sequence_finished(&mut self, ctx: &mut ActorContext, player: Entity) {}
+    /// A line of subtitles to show, told to every class: a voice line's (a sound with
+    /// subtitle lines in its import settings, played from anywhere) as it gets to it,
+    /// or a sequence's own; for how many seconds, by which voice and from which object
+    /// ([`Subtitle`]). One with no text takes that voice's line off before its time
+    /// (it was stopped). The engine shows nothing itself: a game's widget does.
+    /// Unreal: `UAudioComponent::OnQueueSubtitles`.
+    fn on_subtitle(&mut self, ctx: &mut ActorContext, subtitle: &Subtitle) {}
 }
 
 /// The class attached to a level object, and the fields that differ from the
@@ -852,6 +870,10 @@ pub(crate) enum Call<'a> {
     NoiseHeard(&'a Noise),
     /// Something it perceives was sensed or lost.
     PerceptionChanged(&'a Stimulus),
+    /// A sequence it started ended: its player.
+    SequenceFinished(Entity),
+    /// A line of subtitles to show.
+    Subtitle(&'a Subtitle),
     /// A timer of its own ran out, with the Rust function it calls (none for C++).
     Timer(TimerHandle, Option<&'a (dyn std::any::Any + Send + Sync)>),
     /// A button it gave a function with `widgets.on_clicked` was clicked, with
@@ -923,6 +945,8 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
         Call::NoiseHeard(noise) => actor.on_noise_heard(ctx, noise),
         Call::PerceptionChanged(stimulus) => actor.on_perception_changed(ctx, stimulus),
+        Call::SequenceFinished(player) => actor.on_sequence_finished(ctx, player),
+        Call::Subtitle(line) => actor.on_subtitle(ctx, line),
         Call::Timer(_, function) => {
             if let Some(function) = function.and_then(|f| f.downcast_ref::<TimerFunction<T>>()) {
                 function(actor, ctx);

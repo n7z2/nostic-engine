@@ -359,6 +359,22 @@ pub struct SoundImport {
     /// AudioStreamWAV's Loop Begin and Loop End.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loop_region: Option<LoopRegion>,
+    /// What it says, as lines of text each from a time into it: a voice line. As it
+    /// plays (from anywhere: a placed sound, game code, a sequence) each line is told
+    /// to every class (`on_subtitle`), shown until the next or the sound's end; a
+    /// game's own widget shows them. Unreal: a Sound Wave's `Subtitles`
+    /// (`FSubtitleCue`), told through `UAudioComponent::OnQueueSubtitles`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<SubtitleLine>,
+}
+
+/// A line of a sound's subtitles: its text, from `time` seconds into the sound.
+/// Unreal: `FSubtitleCue`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubtitleLine {
+    pub time: f32,
+    pub text: String,
 }
 
 /// From where to where in a sound a loop goes round, in seconds from its start.

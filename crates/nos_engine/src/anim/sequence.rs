@@ -1,6 +1,8 @@
 //! Keyframe sequencer data model.
 //!
-//! A [`Sequence`] is a set of [`TransformTrack`]s. A track targets either a
+//! A [`Sequence`] has [`TransformTrack`]s (object moves), and keys of camera cuts,
+//! clips, sounds, subtitle lines and events; game code plays it
+//! (`actor::sequences`, `sequences.play`). A transform track targets either a
 //! named object in the level (`target = ["Door"]`) or a bone of a skinned
 //! model (`target = ["Armature", "Hips", "Spine"]`, plus the exact glTF
 //! `AnimationTargetId` in `target_id`).
@@ -123,12 +125,119 @@ impl TransformTrack {
     }
 }
 
+/// A cut to another view: from `time`, the player sees through the object named
+/// `camera` (a placed Camera, with its field of view and aspect ratio; any other
+/// object as it faces, with the player's field of view), blending from the view
+/// before over `blend` seconds (0: a cut). Unreal: a section of the Camera Cut
+/// track, its blend-in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraCut {
+    pub time: f32,
+    pub camera: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blend: f32,
+}
+
+/// A clip of the model of the object named `object` (its own, or its first model
+/// component) played from `time`, blending in from what it played over `blend`
+/// seconds; held at its end, or round again with `looping`. A model playing
+/// animation states doesn't take it (said in the log). Unreal: a section of a
+/// Skeletal Animation track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimationKey {
+    pub time: f32,
+    pub object: String,
+    pub clip: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub looping: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blend: f32,
+}
+
+/// A sound (a file of `assets/`, or a folder to pick from) played from `time`,
+/// on the object named `object` and following it, or heard everywhere for "".
+/// With `volume` times its own, in the sound group `group` (by its name in
+/// Project Settings > Sound; "" the Default Group). A sound with subtitle lines
+/// (its import settings) tells them as it plays: a voice line. Unreal: a section
+/// of an Audio track (a master one, or on a binding for "attached").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundKey {
+    pub time: f32,
+    pub sound: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub object: String,
+    pub volume: f32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+impl Default for SoundKey {
+    fn default() -> Self {
+        Self { time: 0.0, sound: String::new(), object: String::new(), volume: 1.0, group: String::new() }
+    }
+}
+
+/// A line of text told to the game from `time`, for `seconds`, as a sound's
+/// subtitle lines are (every class's `on_subtitle`): words on screen with no
+/// sound of their own. Unreal has no such track (subtitles come from sounds); a
+/// game would use an Event track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleKey {
+    pub time: f32,
+    pub text: String,
+    pub seconds: f32,
+}
+
+/// The event `event` sent to the object named `object` as play passes `time`,
+/// as `events.send` sends one (its class's `on_event`, or what the engine does
+/// for `show`, `hide`, `play`... on any object), from the sequence's player. Not
+/// told when play jumps over it. Unreal: a trigger of an Event track.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventKey {
+    pub time: f32,
+    pub object: String,
+    pub event: String,
+}
+
+fn is_zero(n: &f32) -> bool {
+    *n == 0.0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A sequence of keys on tracks, played from game code (`sequences.play`): what
+/// moves where (`tracks`), the camera cuts, the clips models play, sounds,
+/// subtitle lines and events, each at its time. Unreal: a Level Sequence.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sequence {
     pub name: String,
     pub length: f32,
     pub fps: f32,
+    /// Object moves: where named objects (or bones) are at each key.
     pub tracks: Vec<TransformTrack>,
+    /// The views it cuts to, by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub camera_cuts: Vec<CameraCut>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<AnimationKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<SoundKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<SubtitleKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<EventKey>,
+    /// Seconds the view takes to blend back to the player's own once it ends
+    /// (with a camera cut in it; 0: a cut). Unreal: the last Camera Cut section's
+    /// blend-out (`EaseOut` with Can Blend).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blend_out: f32,
 }
 
 impl Default for Sequence {
@@ -138,6 +247,12 @@ impl Default for Sequence {
             length: 5.0,
             fps: 30.0,
             tracks: Vec::new(),
+            camera_cuts: Vec::new(),
+            animations: Vec::new(),
+            sounds: Vec::new(),
+            subtitles: Vec::new(),
+            events: Vec::new(),
+            blend_out: 0.0,
         }
     }
 }
@@ -161,6 +276,37 @@ impl Sequence {
         }
     }
 
+    /// The camera cut in effect at `time`: the last at or before it; none before the first.
+    pub fn camera_cut_at(&self, time: f32) -> Option<&CameraCut> {
+        self.camera_cuts.iter().filter(|cut| cut.time <= time).max_by(|a, b| a.time.total_cmp(&b.time))
+    }
+
+    /// Each object's clip in effect at `time`: of each object, its last key at or before it.
+    pub fn animations_at(&self, time: f32) -> Vec<&AnimationKey> {
+        let mut at: Vec<&AnimationKey> = Vec::new();
+        for key in self.animations.iter().filter(|key| key.time <= time) {
+            match at.iter_mut().find(|k| k.object == key.object) {
+                Some(k) if k.time <= key.time => *k = key,
+                Some(_) => {}
+                None => at.push(key),
+            }
+        }
+        at
+    }
+
+    /// The subtitle line shown at `time`, if any, with the seconds of it left: the
+    /// last that started at or before it and hasn't ended.
+    pub fn subtitle_at(&self, time: f32) -> Option<(&SubtitleKey, f32)> {
+        let key = self.subtitles.iter().filter(|key| key.time <= time).max_by(|a, b| a.time.total_cmp(&b.time))?;
+        let left = key.time + key.seconds - time;
+        (left > 0.0).then_some((key, left))
+    }
+
+    /// Reads a sequence's text, as its file holds it.
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
     pub fn save_ron(&self, path: &Path) -> Result<(), String> {
         let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
             .map_err(|e| e.to_string())?;
@@ -169,7 +315,7 @@ impl Sequence {
 
     pub fn load_ron(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        ron::from_str(&text).map_err(|e| e.to_string())
+        Self::from_text(&text)
     }
 
     /// Convert to a Bevy `AnimationClip` (linear interpolation; Step keys are
@@ -292,5 +438,53 @@ pub fn drive_active_sequence(
         if let Some(sample) = index.and_then(|i| tracks[i].sample(t)) {
             *transform = sample;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_in_effect_at_a_time() {
+        let cut = |time: f32, camera: &str| CameraCut { time, camera: camera.into(), blend: 0.0 };
+        let clip = |time: f32, object: &str, clip: &str| AnimationKey { time, object: object.into(), clip: clip.into(), ..default() };
+        let sequence = Sequence {
+            camera_cuts: vec![cut(2.0, "B"), cut(0.0, "A")],
+            animations: vec![clip(0.0, "Man", "Idle"), clip(1.0, "Man", "Walk"), clip(0.5, "Dog", "Sit")],
+            subtitles: vec![SubtitleKey { time: 1.0, text: "Hi.".into(), seconds: 2.0 }],
+            ..default()
+        };
+        assert_eq!(sequence.camera_cut_at(1.0).map(|c| c.camera.as_str()), Some("A"));
+        assert_eq!(sequence.camera_cut_at(2.5).map(|c| c.camera.as_str()), Some("B"), "in any order");
+        assert_eq!(sequence.camera_cut_at(-1.0), None);
+        let clips: Vec<&str> = sequence.animations_at(1.5).iter().map(|k| k.clip.as_str()).collect();
+        assert_eq!(clips, ["Walk", "Sit"]);
+        assert_eq!(sequence.animations_at(0.2).len(), 1);
+        assert_eq!(sequence.subtitle_at(2.5).map(|(k, left)| (k.text.as_str(), left)), Some(("Hi.", 0.5)));
+        assert_eq!(sequence.subtitle_at(3.0), None, "over");
+        assert_eq!(sequence.subtitle_at(0.5), None, "not yet");
+    }
+
+    #[test]
+    fn an_older_file_reads_with_no_other_tracks_and_a_new_one_reads_back() {
+        let old = Sequence::from_text(r#"(name: "Door", length: 2.0, fps: 30.0, tracks: [])"#).unwrap();
+        assert!(old.camera_cuts.is_empty() && old.sounds.is_empty() && old.events.is_empty() && old.blend_out == 0.0);
+        let sequence = Sequence {
+            camera_cuts: vec![CameraCut { time: 0.0, camera: "Shot".into(), blend: 1.0 }],
+            sounds: vec![SoundKey { time: 0.5, sound: "Sounds/line.wav".into(), object: "Man".into(), ..default() }],
+            subtitles: vec![SubtitleKey { time: 0.5, text: "Who's there?".into(), seconds: 1.5 }],
+            events: vec![EventKey { time: 1.0, object: "Lamp".into(), event: "turn_off".into() }],
+            animations: vec![AnimationKey { time: 0.0, object: "Man".into(), clip: "Walk".into(), looping: true, blend: 0.2 }],
+            blend_out: 0.5,
+            ..default()
+        };
+        let text = ron::ser::to_string_pretty(&sequence, ron::ser::PrettyConfig::default()).unwrap();
+        let read = Sequence::from_text(&text).unwrap();
+        assert_eq!(
+            (read.camera_cuts, read.sounds, read.subtitles, read.events, read.animations, read.blend_out),
+            (sequence.camera_cuts, sequence.sounds, sequence.subtitles, sequence.events, sequence.animations, 0.5)
+        );
+        assert!(!text.contains("group") && !text.contains("looping: false"), "what's as usual is left out: {text}");
     }
 }

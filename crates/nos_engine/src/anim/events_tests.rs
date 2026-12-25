@@ -299,14 +299,14 @@ fn a_pause_a_hold_and_starting_again_tell_nothing_twice() {
     // Started while it's paused: told as it goes on, once.
     set_paused(app.world_mut(), true);
     frames(&mut app, 2);
-    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Walk".into(), blend: Duration::ZERO, repeat: false });
+    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Walk".into(), blend: Duration::ZERO, repeat: false, start: 0.0 });
     frames(&mut app, 5);
     assert_eq!(heard(&mut app), [""; 0]);
     set_paused(app.world_mut(), false);
     frames(&mut app, 100);
     assert_eq!(heard(&mut app), ["Man: start", "Man: step", "Man: end"], "played once, then it stands at its end");
     // Again from the start.
-    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Walk".into(), blend: Duration::ZERO, repeat: false });
+    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Walk".into(), blend: Duration::ZERO, repeat: false, start: 0.0 });
     frames(&mut app, 10);
     assert_eq!(heard(&mut app), ["Man: start"]);
     change_player(&mut app, man, |player| {
@@ -331,7 +331,7 @@ fn of_two_clips_that_blend_the_one_that_comes_in_is_heard() {
     let man = model(&mut app, "Man", true);
     give_events(&mut app, "Man", &[event("step", "Walk", 0.5), event("run", "Run", 0.25)]);
     active_at(&mut app, man, 0.25);
-    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Run".into(), blend: Duration::from_millis(600), repeat: true });
+    app.world_mut().entity_mut(man).insert(PlayAnimation { name: "Run".into(), blend: Duration::from_millis(600), repeat: true, start: 0.0 });
     frames(&mut app, 30);
     // Walk went past its step meanwhile, still half there.
     let mut walk = 0;

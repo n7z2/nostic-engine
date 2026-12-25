@@ -344,6 +344,21 @@ struct Noise {
     std::string tag;
 };
 
+/// A line of subtitles, as every class is told it in on_subtitle. Unreal: an
+/// FSubtitleCue with its duration, as UAudioComponent::OnQueueSubtitles gives it.
+struct Subtitle {
+    /// What's said; empty to take the last line of `voice` (or of a sequence, with
+    /// none) off the screen before its time, as it was cut short.
+    std::string text;
+    /// How long to show it, in seconds: until the next line, or its sound's end.
+    float seconds = 0;
+    /// The voice saying it (sound.play gives it); none for a sequence's own line.
+    Entity voice;
+    /// The object it comes from (the voice is on it); none for a voice heard
+    /// everywhere or a sequence's line.
+    Entity speaker;
+};
+
 /// One of the senses of perception (Properties > Perception). Unreal: UAISense_Sight,
 /// UAISense_Hearing.
 enum class Sense : uint32_t {
@@ -2091,6 +2106,19 @@ public:
     void set_view_pitch_limits(float min, float max) { api().camera_set_view_pitch_limits(ctx(), min, max); }
     float view_pitch_min() const { return api().camera_view_pitch_min(ctx()); }
     float view_pitch_max() const { return api().camera_view_pitch_max(ctx()); }
+    /// Has the player see through `object` from now (none: their own view again),
+    /// blending from what they see now over `seconds` with `ease` (0: a cut). A
+    /// placed Camera is seen through with its own field of view and, if it holds its
+    /// aspect ratio (Properties > Camera > Letterbox), black bars where
+    /// the screen is wider or taller; any other object as it faces. If the object
+    /// goes, the player's own view is back. The player's input still moves them.
+    /// Unreal: APlayerController::SetViewTargetWithBlend.
+    void see_through(Entity object, float seconds = 0.0f, Ease ease = Ease::Linear) {
+        api().camera_see_through(ctx(), object.bits(), seconds, static_cast<uint32_t>(ease));
+    }
+    /// The object the player sees through; none for their own view. Unreal:
+    /// APlayerController::GetViewTarget.
+    Entity seen_through() const { return Entity(api().camera_seen_through(ctx())); }
 };
 
 /// `components`: what's on an object: its class, and its own components (its
@@ -3170,6 +3198,44 @@ private:
     }
 };
 
+/// `sequences`: sequences (cutscenes, files of assets/ made on the Timeline) played
+/// from code: camera cuts, object moves, clips, sounds (voice lines with their
+/// subtitles), subtitle lines and events, each at its time, with the game's time.
+/// The actor that plays one gets on_sequence_finished as it ends. Unreal:
+/// ULevelSequencePlayer.
+class SequencesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Plays the sequence of `file` (best a field of the class) from its start, from
+    /// this frame; gives its player, for the others. None (and said in the log) if
+    /// the file can't be read. Unreal: CreateLevelSequencePlayer, then Play.
+    Entity play(const std::string& file) { return Entity(api().sequences_play(ctx(), file.c_str())); }
+    /// Holds it where it is until resume; the sounds it started play on. Unreal: Pause.
+    void pause(Entity player) { api().sequences_pause(ctx(), player.bits()); }
+    /// Has a paused one go on. Unreal: Play on a paused one.
+    void resume(Entity player) { api().sequences_resume(ctx(), player.bits()); }
+    /// Ends it where it got to: its sounds stop, the view is the player's own again
+    /// at once if it cut to a camera; not told as finished. Unreal: Stop.
+    void stop(Entity player) { api().sequences_stop(ctx(), player.bits()); }
+    /// Skips the rest (a cutscene the player skips): moves and clips put as at its
+    /// end at once, its sounds and their lines stopped, the view the player's own,
+    /// and on_sequence_finished told in this frame's sequence step. What it skips
+    /// over isn't done. Unreal: GoToEndAndStop.
+    void skip_to_end(Entity player) { api().sequences_skip_to_end(ctx(), player.bits()); }
+    /// Jumps to `seconds` from its start: moves, the camera cut and clips as there;
+    /// its sounds playing stop, what it jumps over isn't done. Unreal:
+    /// SetPlaybackPosition with Jump.
+    void set_time(Entity player, float seconds) { api().sequences_set_time(ctx(), player.bits(), seconds); }
+    /// Seconds from its start to where it is; 0 once it ended. Unreal: GetCurrentTime.
+    float time(Entity player) const { return api().sequences_time(ctx(), player.bits()); }
+    /// How long it is; 0 once it ended. Unreal: GetDuration.
+    float length(Entity player) const { return api().sequences_length(ctx(), player.bits()); }
+    /// Started, not ended, not paused. Unreal: IsPlaying.
+    bool is_playing(Entity player) const { return api().sequences_is_playing(ctx(), player.bits()); }
+    /// Paused (pause). Unreal: IsPaused.
+    bool is_paused(Entity player) const { return api().sequences_is_paused(ctx(), player.bits()); }
+};
+
 // --- Classes to build on -------------------------------------------------------
 
 /// A class of game object, like Unreal's AActor: override the events it needs
@@ -3248,6 +3314,17 @@ public:
     /// heard of it for a while. After the frame's movement. Unreal:
     /// UAIPerceptionComponent::OnTargetPerceptionUpdated.
     virtual void on_perception_changed(const Stimulus& /*stimulus*/) {}
+    /// A sequence this actor started (sequences.play) came to its end, or was
+    /// skipped to it (skip_to_end); not one stopped. `player` is what play gave, gone
+    /// by now. Unreal: UMovieSceneSequencePlayer::OnFinished.
+    virtual void on_sequence_finished(Entity /*player*/) {}
+    /// A line of subtitles to show, told to every class: a voice line's (a sound with
+    /// subtitle lines in its import settings, played from anywhere) as it gets to it,
+    /// or a sequence's own; for how many seconds, by which voice, from which object.
+    /// One with no text takes that voice's line off before its time. The engine
+    /// shows nothing itself: a widget of the game does. Unreal:
+    /// UAudioComponent::OnQueueSubtitles.
+    virtual void on_subtitle(const Subtitle& /*subtitle*/) {}
 
 private:
     template <class>
@@ -3286,6 +3363,7 @@ protected:
     NavGroup nav{link_};
     HearingGroup hearing{link_};
     PerceptionGroup perception{link_};
+    SequencesGroup sequences{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,
@@ -3839,6 +3917,14 @@ struct Class : Values<T> {
         Noise heard{cpp(noise->at), noise->loudness, Entity(noise->maker), noise->tag ? noise->tag : ""};
         event(o, c, [&](Actor& a) { a.on_noise_heard(heard); });
     }
+    static void on_sequence_finished(void* o, NosContext* c, NosEntity player) {
+        event(o, c, [player](Actor& a) { a.on_sequence_finished(Entity(player)); });
+    }
+    static void on_subtitle(void* o, NosContext* c, const NosSubtitle* s) {
+        if (!s) return;
+        Subtitle told{s->text ? s->text : "", s->seconds, Entity(s->voice), Entity(s->speaker)};
+        event(o, c, [&](Actor& a) { a.on_subtitle(told); });
+    }
     static void on_perception_changed(void* o, NosContext* c, const NosStimulus* s) {
         if (!s) return;
         Stimulus told{Entity(s->what), static_cast<Sense>(s->sense), s->sensed, cpp(s->at), s->strength, s->age, s->tag ? s->tag : ""};
@@ -3868,6 +3954,7 @@ struct Class : Values<T> {
                 on_overlap_begin, on_overlap_end, on_component_overlap_begin, on_component_overlap_end,
                 on_clicked, on_changed, on_routine_step, on_hit,
                 on_fell_out_of_level, on_noise_heard, on_perception_changed, on_move_reached_link,
+                on_sequence_finished, on_subtitle,
                 answered.c().empty() ? nullptr : answered.c().data(),
                 static_cast<uint32_t>(answered.c().size()),
             },
@@ -3911,6 +3998,8 @@ struct Data : Values<T> {
             [](void*, NosContext*, const NosNoise*) {},
             [](void*, NosContext*, const NosStimulus*) {},
             with_entity,
+            with_entity,
+            [](void*, NosContext*, const NosSubtitle*) {},
             nullptr,
             0,
         };

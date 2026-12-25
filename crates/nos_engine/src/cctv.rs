@@ -62,11 +62,33 @@ pub struct SecurityCamera {
     /// `PostProcessSettings.WeightedBlendables`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<ScreenEffect>,
+    /// When the player sees through it (`camera.see_through`, a sequence's camera
+    /// cut), the screen shows its picture at [`aspect_ratio`](Self::aspect_ratio) with
+    /// black bars where the screen is wider or taller: a film's letterbox. Not on a
+    /// TV. Unreal: `UCameraComponent::bConstrainAspectRatio`.
+    #[serde(skip_serializing_if = "is_off")]
+    pub letterbox: bool,
+    /// Width over height, with Letterbox: 2.39 for wide film, 1.78 for 16:9. Left out
+    /// of the file at its default, so a level saved before it reads and saves the same
+    /// (its navigation mesh's fingerprint too). Unreal: `UCameraComponent::AspectRatio`.
+    #[serde(skip_serializing_if = "is_film_ratio")]
+    pub aspect_ratio: f32,
+}
+
+fn is_off(on: &bool) -> bool {
+    !*on
+}
+
+/// The aspect ratio a camera has unless given another: wide film.
+const FILM_RATIO: f32 = 2.39;
+
+fn is_film_ratio(ratio: &f32) -> bool {
+    *ratio == FILM_RATIO
 }
 
 impl Default for SecurityCamera {
     fn default() -> Self {
-        Self { fov: 70.0, width: 192, far: 80.0, effects: Vec::new() }
+        Self { fov: 70.0, width: 192, far: 80.0, effects: Vec::new(), letterbox: false, aspect_ratio: FILM_RATIO }
     }
 }
 
@@ -75,7 +97,14 @@ impl SecurityCamera {
     /// passed to the lens as they change (`pass_effects_to_lenses`), so a lens
     /// isn't built again while one is edited.
     fn lens_settings(&self) -> SecurityCamera {
-        SecurityCamera { effects: Vec::new(), ..self.clone() }
+        SecurityCamera { effects: Vec::new(), letterbox: false, aspect_ratio: 0.0, ..self.clone() }
+    }
+
+    /// The width over height its picture is held to when the player sees through it;
+    /// none if it doesn't hold it ([`letterbox`](Self::letterbox)),
+    /// or for a ratio that isn't one.
+    pub fn held_aspect_ratio(&self) -> Option<f32> {
+        (self.letterbox && self.aspect_ratio.is_finite() && self.aspect_ratio > 0.01).then_some(self.aspect_ratio)
     }
 
     pub fn size(&self) -> UVec2 {
@@ -248,6 +277,17 @@ mod tests {
 
     fn object(name: &str, kind: ObjectKind) -> LevelObjectData {
         LevelObjectData::new(name, Transform::IDENTITY, kind)
+    }
+
+    #[test]
+    fn a_camera_without_a_letterbox_is_written_as_before_it_had_one() {
+        let written = ron::to_string(&SecurityCamera::default()).unwrap();
+        assert!(!written.contains("aspect"), "{written}");
+        let held = SecurityCamera { letterbox: true, aspect_ratio: 1.85, ..default() };
+        let read: SecurityCamera = ron::from_str(&ron::to_string(&held).unwrap()).unwrap();
+        assert_eq!(read.held_aspect_ratio(), Some(1.85));
+        let wide: SecurityCamera = ron::from_str("(letterbox: true)").unwrap();
+        assert_eq!(wide.held_aspect_ratio(), Some(FILM_RATIO), "wide film unless given");
     }
 
     fn screen_of(app: &mut App) -> Option<Entity> {

@@ -4,7 +4,8 @@ Goal: *Alternate Watch* and *DEADCAM*: seeing the world through a lens.
 
 ## 1. Cameras in the world
 - [x] Placed camera, shown live on a monitor
-- [ ] Switching between cameras, full screen
+- [x] Switching between cameras, full screen (item 44 part 1: `camera.see_through`
+      with a blend, a sequence's camera cuts)
 - [ ] Several views on screen at once: any camera drawn into any rectangle (see
       [CINEMATICS.md](CINEMATICS.md) step 3); split screen itself is game code
 - [ ] Mirrors

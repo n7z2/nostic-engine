@@ -507,7 +507,7 @@ pub(crate) fn eye_ray(transform: &Transform, character: &Character, pawn: &Pawn)
     (eye, Dir3::new(look * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z))
 }
 
-fn player_camera(
+pub(crate) fn player_camera(
     mut ray_cast: MeshRayCast,
     players: Query<(Entity, &Transform, &PlayerController, &Character, &Pawn), Without<PlayerCamera>>,
     mut cameras: Query<&mut Transform, (With<PlayerCamera>, Without<PlayerViewArm>)>,

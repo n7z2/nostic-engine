@@ -231,13 +231,13 @@ pub fn window_plugin(title: &str) -> WindowPlugin {
 pub mod prelude {
     pub use crate::actor::{
         Actor, ActorAppExt, ActorContext, ActorData, ActorRegistry, AnyObject, AssetKind, AttachRule, AttachRules, Bounds, ClassFields, DataAppExt, DataAsset,
-        DataRef, EventCall, EventList, FieldInfo, Fields, GameData, Hearing, Hit, Noise, ObjectRef, Routine, RoutineHandle, TimerHandle, Unit,
+        DataRef, EventCall, EventList, FieldInfo, Fields, GameData, Hearing, Hit, Noise, ObjectRef, Routine, RoutineHandle, Subtitle, TimerHandle, Unit,
     };
     pub use crate::actor::cpp::{CppActor, CppAppExt};
     pub use crate::character::{Character, Pawn};
     pub use crate::nav::{MoveEnd, MoveResult, MoveStatus};
     pub use crate::anim::{
-        sequence::{ActiveSequence, Interp, Sequence, TransformKey, TransformTrack},
+        sequence::{ActiveSequence, AnimationKey, CameraCut, EventKey, Interp, Sequence, SoundKey, SubtitleKey, TransformKey, TransformTrack},
         AnimatedModel, AnimationLibrary, PlayAnimation, SkeletonBakeJob,
     };
     pub use crate::cctv::{CameraFeed, SecurityCamera};

@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 75;
+pub const NOS_API_VERSION: u32 = 76;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -205,6 +205,19 @@ pub struct NosNoise {
     /// Who made it; it may be gone.
     pub maker: u64,
     pub tag: *const c_char,
+}
+
+/// A line of subtitles ([`super::Subtitle`]), for `on_subtitle`; the text lives
+/// through the call.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NosSubtitle {
+    pub text: *const c_char,
+    pub seconds: f32,
+    /// The voice saying it; 0 for a sequence's own line.
+    pub voice: u64,
+    /// The object the voice is on; 0 for none.
+    pub speaker: u64,
 }
 
 /// Something sensed or lost ([`super::Stimulus`]), for `on_perception_changed` and
@@ -777,6 +790,10 @@ pub struct NosClass {
     pub on_perception_changed: extern "C" fn(*mut c_void, *mut NosContext, *const NosStimulus),
     /// Its move came to a Navigation Link: that object.
     pub on_move_reached_link: extern "C" fn(*mut c_void, *mut NosContext, u64),
+    /// A sequence it started (`sequences_play`) ended or was skipped to its end: its player.
+    pub on_sequence_finished: extern "C" fn(*mut c_void, *mut NosContext, u64),
+    /// A line of subtitles to show (told to every class).
+    pub on_subtitle: extern "C" fn(*mut c_void, *mut NosContext, *const NosSubtitle),
     /// The events its `on_event` answers, `event_count` of them (null for none),
     /// for an event call's dropdown in Properties.
     pub events: *const NosEvent,
@@ -1316,6 +1333,20 @@ pub struct NosApi {
     pub perception_hearing: extern "C" fn(Ctx) -> NosHearingSense,
     pub perception_forget_all: extern "C" fn(Ctx),
     pub light_brightness_at: extern "C" fn(Ctx, NosVec3) -> f32,
+    /// An object (0: the player's own view), seconds, ease (`NOS_EASE_*`).
+    pub camera_see_through: extern "C" fn(Ctx, u64, f32, u32),
+    pub camera_seen_through: extern "C" fn(Ctx) -> u64,
+    /// A sequence's file: its player, 0 if it can't be read.
+    pub sequences_play: extern "C" fn(Ctx, Text) -> u64,
+    pub sequences_pause: extern "C" fn(Ctx, u64),
+    pub sequences_resume: extern "C" fn(Ctx, u64),
+    pub sequences_stop: extern "C" fn(Ctx, u64),
+    pub sequences_skip_to_end: extern "C" fn(Ctx, u64),
+    pub sequences_set_time: extern "C" fn(Ctx, u64, f32),
+    pub sequences_time: extern "C" fn(Ctx, u64) -> f32,
+    pub sequences_length: extern "C" fn(Ctx, u64) -> f32,
+    pub sequences_is_playing: extern "C" fn(Ctx, u64) -> bool,
+    pub sequences_is_paused: extern "C" fn(Ctx, u64) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1634,6 +1665,48 @@ extern "C" fn api_perception_forget_all(ctx: Ctx) {
 }
 extern "C" fn api_light_brightness_at(ctx: Ctx, at: NosVec3) -> f32 {
     with(ctx, |ctx| ctx.light().brightness_at(at.into()))
+}
+
+// seeing through objects, and sequences
+extern "C" fn api_camera_see_through(ctx: Ctx, object: u64, seconds: f32, how: u32) {
+    let how = Ease::from_index(how).unwrap_or_else(|| {
+        warn!("camera: no ease {how}; linear instead");
+        Ease::Linear
+    });
+    with(ctx, |ctx| ctx.camera().see_through(entity(object), seconds, how))
+}
+extern "C" fn api_camera_seen_through(ctx: Ctx) -> u64 {
+    with(ctx, |ctx| bits(ctx.camera().seen_through()))
+}
+extern "C" fn api_sequences_play(ctx: Ctx, file: Text) -> u64 {
+    with(ctx, |ctx| bits(ctx.sequences().play(text(file))))
+}
+extern "C" fn api_sequences_pause(ctx: Ctx, player: u64) {
+    with(ctx, |ctx| entity(player).map(|p| ctx.sequences().pause(p)));
+}
+extern "C" fn api_sequences_resume(ctx: Ctx, player: u64) {
+    with(ctx, |ctx| entity(player).map(|p| ctx.sequences().resume(p)));
+}
+extern "C" fn api_sequences_stop(ctx: Ctx, player: u64) {
+    with(ctx, |ctx| entity(player).map(|p| ctx.sequences().stop(p)));
+}
+extern "C" fn api_sequences_skip_to_end(ctx: Ctx, player: u64) {
+    with(ctx, |ctx| entity(player).map(|p| ctx.sequences().skip_to_end(p)));
+}
+extern "C" fn api_sequences_set_time(ctx: Ctx, player: u64, seconds: f32) {
+    with(ctx, |ctx| entity(player).map(|p| ctx.sequences().set_time(p, seconds)));
+}
+extern "C" fn api_sequences_time(ctx: Ctx, player: u64) -> f32 {
+    with(ctx, |ctx| entity(player).map_or(0.0, |p| ctx.sequences().time(p)))
+}
+extern "C" fn api_sequences_length(ctx: Ctx, player: u64) -> f32 {
+    with(ctx, |ctx| entity(player).map_or(0.0, |p| ctx.sequences().length(p)))
+}
+extern "C" fn api_sequences_is_playing(ctx: Ctx, player: u64) -> bool {
+    with(ctx, |ctx| entity(player).is_some_and(|p| ctx.sequences().is_playing(p)))
+}
+extern "C" fn api_sequences_is_paused(ctx: Ctx, player: u64) -> bool {
+    with(ctx, |ctx| entity(player).is_some_and(|p| ctx.sequences().is_paused(p)))
 }
 
 // widgets
@@ -3049,6 +3122,18 @@ static API: NosApi = NosApi {
     perception_hearing: api_perception_hearing,
     perception_forget_all: api_perception_forget_all,
     light_brightness_at: api_light_brightness_at,
+    camera_see_through: api_camera_see_through,
+    camera_seen_through: api_camera_seen_through,
+    sequences_play: api_sequences_play,
+    sequences_pause: api_sequences_pause,
+    sequences_resume: api_sequences_resume,
+    sequences_stop: api_sequences_stop,
+    sequences_skip_to_end: api_sequences_skip_to_end,
+    sequences_set_time: api_sequences_set_time,
+    sequences_time: api_sequences_time,
+    sequences_length: api_sequences_length,
+    sequences_is_playing: api_sequences_is_playing,
+    sequences_is_paused: api_sequences_is_paused,
 };
 
 // --- C++ objects in the world ---
@@ -3189,6 +3274,12 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
         Call::PerceptionChanged(stimulus) => {
             let tag = CString::new(stimulus.tag.as_str()).unwrap_or_default();
             (class.on_perception_changed)(ptr, ctx, &NosStimulus::of(stimulus, tag.as_ptr()));
+        }
+        Call::SequenceFinished(player) => (class.on_sequence_finished)(ptr, ctx, player.to_bits()),
+        Call::Subtitle(line) => {
+            let words = CString::new(line.text.as_str()).unwrap_or_default();
+            let told = NosSubtitle { text: words.as_ptr(), seconds: line.seconds, voice: bits(line.voice), speaker: bits(line.speaker) };
+            (class.on_subtitle)(ptr, ctx, &told);
         }
         Call::Clicked(button, _) => (class.on_clicked)(ptr, ctx, button.to_bits()),
         Call::RoutineStep(handle, index, _, done) => done.set((class.on_routine_step)(ptr, ctx, handle.0, index as u32)),
@@ -3769,6 +3860,7 @@ mod tests {
     extern "C" fn on_two(_: *mut c_void, _: *mut NosContext, _: u64, _: u64) {}
     extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
     extern "C" fn on_noise_heard(_: *mut c_void, _: *mut NosContext, _: *const NosNoise) {}
+    extern "C" fn on_subtitle(_: *mut c_void, _: *mut NosContext, _: *const NosSubtitle) {}
     extern "C" fn on_perception_changed(_: *mut c_void, _: *mut NosContext, _: *const NosStimulus) {}
     extern "C" fn on_changed(_: *mut c_void, _: *mut NosContext, _: u64, _: u32, _: f32, _: *const c_char, _: u32) {}
     extern "C" fn on_timer(_: *mut c_void, c: *mut NosContext, handle: u64) {
@@ -3807,6 +3899,8 @@ mod tests {
         on_noise_heard,
         on_perception_changed,
         on_move_reached_link: on_other,
+        on_sequence_finished: on_other,
+        on_subtitle,
         events: std::ptr::null(),
         event_count: 0,
     };
@@ -3882,6 +3976,86 @@ mod tests {
         assert!(insert(&mut app.world_mut().entity_mut(e), &wrong).is_ok(), "made");
         let made = fake(app.world().get::<CppActor>(e).expect("made").0.ptr);
         assert_eq!((made.count, made.on), (7, false), "count set, on its default");
+    }
+
+    /// What the watcher class was told.
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    extern "C" fn quiet(_: *mut c_void, _: *mut NosContext) {}
+    extern "C" fn quiet_event(_: *mut c_void, _: *mut NosContext, _: *const c_char, _: u64) {}
+    extern "C" fn watcher_finished(_: *mut c_void, _: *mut NosContext, player: u64) {
+        TOLD.lock().unwrap().push(format!("finished {player}"));
+    }
+    extern "C" fn watcher_subtitle(_: *mut c_void, _: *mut NosContext, line: *const NosSubtitle) {
+        // SAFETY: the engine gives a subtitle and its text, alive through the call.
+        let line = unsafe { &*line };
+        let words = unsafe { CStr::from_ptr(line.text) }.to_str().unwrap();
+        TOLD.lock().unwrap().push(format!("subtitle {words:?} {} {} {}", line.seconds, line.voice, line.speaker));
+    }
+    /// Writes down the sequences it played that ended, and the subtitles it's told.
+    static WATCHER_CLASS: NosClass = NosClass {
+        name: c"FakeWatcher".as_ptr(),
+        base: std::ptr::null(),
+        ticks: false,
+        on_begin: quiet,
+        on_end: quiet,
+        on_event: quiet_event,
+        on_sequence_finished: watcher_finished,
+        on_subtitle: watcher_subtitle,
+        ..CLASS
+    };
+    struct Watchers([*const NosClass; 1]);
+    unsafe impl Sync for Watchers {}
+    static WATCHERS: Watchers = Watchers([&WATCHER_CLASS]);
+    unsafe extern "C" fn watcher_game(count: *mut u32) -> *const *const NosClass {
+        unsafe { *count = 1 };
+        WATCHERS.0.as_ptr()
+    }
+
+    #[test]
+    fn seeing_through_sequences_and_subtitles_from_cpp() {
+        use crate::{anim::sequence::{Sequence, SubtitleKey}, cctv::SecurityCamera, testing::{floor, player_camera}};
+        let mut app = test_app(10.0);
+        app.add_cpp_game(watcher_game);
+        spawn_object(app.world_mut(), &floor());
+        spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::IDENTITY, ObjectKind::Player));
+        app.world_mut().spawn(player_camera());
+        let shot = LevelObjectData::new("Shot", Transform::from_xyz(0.0, 2.0, 5.0), ObjectKind::Camera(SecurityCamera::default()));
+        let shot = spawn_object(app.world_mut(), &shot);
+        let watcher = LevelObjectData::new("Watcher", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("FakeWatcher"));
+        let watcher = spawn_object(app.world_mut(), &watcher);
+        run(&mut app, 0.2);
+        let player = {
+            let mut actx = ActorContext { ecs: app.world_mut(), entity: watcher };
+            let ctx = &mut actx as *mut ActorContext as Ctx;
+            (API.camera_see_through)(ctx, shot.to_bits(), 0.0, 3);
+            assert_eq!((API.camera_seen_through)(ctx), shot.to_bits());
+            (API.camera_see_through)(ctx, 0, 1.0, 99);
+            assert_eq!((API.camera_seen_through)(ctx), 0, "the player's own; no such ease: linear");
+            assert_eq!((API.sequences_play)(ctx, c"sequences/no such sequence.ron".as_ptr()), 0, "no file");
+            assert_eq!((API.sequences_play)(ctx, std::ptr::null()), 0);
+            assert!(!(API.sequences_is_playing)(ctx, 0) && (API.sequences_time)(ctx, 0) == 0.0, "no player");
+            let line = SubtitleKey { time: 0.0, text: "Who's there?".into(), seconds: 1.0 };
+            let sequence = Sequence { length: 0.5, subtitles: vec![line], ..default() };
+            super::super::sequences::play(app.world_mut(), sequence, watcher, "test")
+        };
+        app.update();
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: watcher };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let p = player.to_bits();
+        assert!((API.sequences_is_playing)(ctx, p) && !(API.sequences_is_paused)(ctx, p));
+        assert_eq!(((API.sequences_time)(ctx, p), (API.sequences_length)(ctx, p)), (0.0, 0.5));
+        (API.sequences_pause)(ctx, p);
+        assert!((API.sequences_is_paused)(ctx, p) && !(API.sequences_is_playing)(ctx, p));
+        (API.sequences_set_time)(ctx, p, 0.25);
+        assert_eq!((API.sequences_time)(ctx, p), 0.25);
+        (API.sequences_resume)(ctx, p);
+        assert!((API.sequences_is_playing)(ctx, p));
+        (API.sequences_skip_to_end)(ctx, p);
+        assert!(!(API.sequences_is_playing)(ctx, p) && (API.sequences_length)(ctx, p) == 0.0, "ended");
+        (API.sequences_stop)(ctx, p);
+        app.update();
+        let told = TOLD.lock().unwrap().clone();
+        assert_eq!(told, [r#"subtitle "Who's there?" 1 0 0"#.to_owned(), r#"subtitle "" 0 0 0"#.to_owned(), format!("finished {p}")]);
     }
 
     #[test]

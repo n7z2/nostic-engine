@@ -5,6 +5,50 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 191, cutscenes and voice lines, part 1: the engine (item 44)
+
+**Done**
+- Item 44 split in 3 parts (CINEMATICS.md, "Roadmap item 44 in parts"); this is part 1, the engine side
+- Sequences (`anim/sequence.rs`): besides object tracks, keys for camera cuts (with a blend), animation clips, sounds
+  (on an object, its group and volume), subtitle lines and events, and a blend out; older files read as before
+- `sequences` group (`actor/sequences.rs`, Unreal `ULevelSequencePlayer`): `play(file)` gives a player, `pause`,
+  `resume`, `stop` (Keep State: things stay where it got to), `skip_to_end` (as at its end, its keys done),
+  `set_time` (a jump, no keys done), `time`, `length`, `is_playing`, `is_paused`; `on_sequence_finished(player)` to
+  the actor that played it; held while the game is paused
+- `camera.see_through(object, seconds, ease)` / `seen_through()` (`actor/see_through.rs`, Unreal
+  `SetViewTargetWithBlend`): the player sees through a Camera, cut or blended, and back; a Camera's Properties >
+  Camera > Letterbox and Aspect ratio (level fields `letterbox`, `aspect_ratio`; Unreal `bConstrainAspectRatio`) give
+  black bars that come in with the blend. After review: named `see_through` / `seen_through`, not Unreal's "view
+  target" (rule 16), and the field `letterbox` as Properties calls it
+- Voice lines (`actor/subtitles.rs`, Unreal: a sound wave's subtitles): a sound's import settings take timed
+  `subtitles`; as any voice of it plays, every class is told `on_subtitle(Subtitle)` (text, seconds to show, voice,
+  object), and an empty line when it's stopped before its line ends; a sequence's subtitle keys are told the same
+- C API 76 (`NosSubtitle`, `on_sequence_finished`, `on_subtitle`, `camera_see_through` / `_seen_through`, 10
+  `sequences_*`), `actor.hpp` (`SequencesGroup`, `Subtitle`, the two virtuals), the pin updated; `PlayAnimation::start`
+- A Camera's aspect ratio is left out of the file at its default, so the Apartment's navigation mesh fingerprint
+  (of the objects as written) is unchanged (the full run caught it)
+- 8 DOCS_TODO lines. Tests: `anim::sequence` (2), `actor::sequences` (4), `actor::see_through` (3),
+  `actor::subtitles` (2), `cctv` (1), `actor::cpp` (`seeing_through_sequences_and_subtitles_from_cpp`)
+
+**Tests**: `cargo.exe build` without warnings, the Apartment's C++ fine; workspace tests on the final code, after the
+review's renames (07:44 to 08:04, awake: no Kernel-Power 506 after 507 at 05:52) 1576 passed, 0 failed, 1 ignored
+(nos_engine lib 770, editor lib 512, apartment classes 155, editor_speed 2 in 35.3 s, cpp_parity 3); the same
+before them (06:51 to 07:09). The run before failed only
+`apartment_plays_with_its_navigation_mesh...` (the aspect ratio written into every camera, fixed above)
+
+**Checked by eye** (`target/s128/i44p1`, a copy of the Apartment with the committed `project.ron`, its own
+`last_level`, a check class `CutsceneCheck` and a `Check Camera` with Letterbox 2.39; not in `test_level`):
+`game_150.png` (and `game_150_renamed.png`, the level's field named `letterbox`) the cut to the camera with bars top and bottom and the sequence's subtitle written by the C++ class;
+`game_600.png` after the blend out, the player's own view, no bars, the class told "finished";
+`editor_camera.png` Properties > Camera with Letterbox and Aspect ratio
+
+**Unverified**
+- A blend seen moving (pictures are of single frames); voices of a sequence heard (screenshot runs are silent)
+- Pause / skip from keys (game code's choice, part 3)
+
+**Next**: item 44 part 2, the Timeline tab as Unreal's Sequencer, a placed sequence player answering events, the
+Sound tab's subtitle lines; then part 3, the Apartment's intro
+
 ## 2026-12-24: Session 190, a saved level reads back the same (item 43b)
 
 **Done**

@@ -1824,7 +1824,7 @@ impl Panel<'_, '_> {
 
     fn camera(&mut self, object: &mut LevelObjectData) {
         let ObjectKind::Camera(camera) = &mut object.kind else { return };
-        self.section("Camera", "security cctv lens fov field of view resolution", |ui, _| {
+        self.section("Camera", "security cctv lens fov field of view resolution letterbox aspect ratio cinematic", |ui, _| {
             let normal = SecurityCamera::default();
             grid(ui, "camera", |ui| {
                 field(ui, "Field of view", "Degrees from top to bottom; more sees more of the room", &mut camera.fov, &normal.fov, |ui, v| {
@@ -1835,6 +1835,16 @@ impl Panel<'_, '_> {
                 });
                 field(ui, "Distance", "How far it sees", &mut camera.far, &normal.far, |ui, v| {
                     ui.add(number(ui, v, 0.2, 1.0..=500.0, " m"));
+                });
+                let hint = "When the player sees through it (a cutscene's camera cut, camera.see_through), \
+                            black bars hold the screen to its aspect ratio";
+                field(ui, "Letterbox", hint, &mut camera.letterbox, &normal.letterbox, |ui, v| {
+                    drop(ui.checkbox(v, ""))
+                });
+                let held = camera.letterbox;
+                let hint = "Width over height with Letterbox: 2.39 for wide film, 1.78 for 16:9";
+                field(ui, "Aspect ratio", hint, &mut camera.aspect_ratio, &normal.aspect_ratio, |ui, v| {
+                    ui.add_enabled(held, number(ui, v, 0.01, 0.5..=4.0, ""));
                 });
             });
             if details_view::shows_extras(ui) {

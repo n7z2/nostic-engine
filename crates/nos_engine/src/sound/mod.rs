@@ -35,7 +35,7 @@ use crate::{
     asset_root,
     character::{Character, CharacterMotion},
     detached_view::DetachedView,
-    import::{self, ImportSettings, LoopRegion, SoundDecoding, SoundImport},
+    import::{self, ImportSettings, LoopRegion, SoundDecoding, SoundImport, SubtitleLine},
     pause::{not_paused, FrameClock},
     physics::ColliderOwner,
     player::PlayerCamera,
@@ -93,6 +93,8 @@ pub struct SoundFile {
     pub data: SoundData,
     /// Its import settings' loop region as it's used ([`LoopRegion::within`] its length).
     loop_region: Option<LoopRegion>,
+    /// Its import settings' subtitle lines, by time.
+    subtitles: Arc<[SubtitleLine]>,
 }
 
 /// A sound file's sound.
@@ -112,7 +114,7 @@ pub(crate) type Streamed = StreamingSoundData<FromFileError>;
 impl From<SoundData> for SoundFile {
     /// One that loops whole.
     fn from(data: SoundData) -> Self {
-        Self { data, loop_region: None }
+        Self { data, loop_region: None, subtitles: Arc::new([]) }
     }
 }
 
@@ -143,6 +145,24 @@ impl SoundFile {
         self.loop_region
     }
 
+    /// What it says, as its import settings have it: lines by time, the first first.
+    pub fn subtitles(&self) -> &[SubtitleLine] {
+        &self.subtitles
+    }
+
+    /// Its subtitle lines, shared.
+    pub(crate) fn subtitle_lines(&self) -> Arc<[SubtitleLine]> {
+        self.subtitles.clone()
+    }
+
+    /// The same with these subtitle lines (sorted by time), for tools and tests.
+    pub fn with_subtitles(mut self, mut lines: Vec<SubtitleLine>) -> Self {
+        lines.retain(|line| line.time.is_finite());
+        lines.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.subtitles = lines.into();
+        self
+    }
+
     /// A file's bytes as its import `settings` say, as the engine loads it (for tools and
     /// tests). What can't be streamed (its length isn't known from its start,
     /// [`says_how_long`]) is unpacked whole.
@@ -150,7 +170,7 @@ impl SoundFile {
         let data = SoundData::read(bytes, settings.decoding)?;
         let mut file = Self::from(data);
         file.loop_region = settings.loop_region.and_then(|region| region.within(file.length(), file.rate()));
-        Ok(file)
+        Ok(file.with_subtitles(settings.subtitles.clone()))
     }
 
     /// The loudest sample in each of `count` equal parts, 0 to 1, for a picture. It
@@ -761,6 +781,16 @@ impl Voice {
     /// `UAudioComponent::OnAudioPlaybackPercent` tells.
     pub fn time(&self) -> f32 {
         self.age
+    }
+
+    /// Its file, loaded or not.
+    pub(crate) fn file(&self) -> &Handle<SoundFile> {
+        &self.file
+    }
+
+    /// Seconds of its file heard each second: its pitch and variation.
+    pub(crate) fn file_speed(&self) -> f32 {
+        self.speed()
     }
 }
 

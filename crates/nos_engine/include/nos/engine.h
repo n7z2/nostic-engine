@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 75
+#define NOS_API_VERSION 76
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -51,6 +51,17 @@ typedef struct NosNoise {
     NosEntity maker;
     const char* tag;
 } NosNoise;
+
+/* A line of subtitles, for on_subtitle: what's said (alive through the call; empty
+   to take that voice's line off before its time), for how many seconds, the voice
+   saying it (0 for a sequence's own line) and the object it's on (0 for none).
+   Unreal: an FSubtitleCue as UAudioComponent::OnQueueSubtitles gives it. */
+typedef struct NosSubtitle {
+    const char* text;
+    float seconds;
+    NosEntity voice;
+    NosEntity speaker;
+} NosSubtitle;
 
 /* A sense of perception (Properties > Perception). Unreal: UAISense_Sight,
    UAISense_Hearing. */
@@ -1275,6 +1286,32 @@ struct NosApi {
        Directional Light and Ambient Light, stopped by what blocks Sight but
        characters). Unreal: none; Unity: LightProbes.GetInterpolatedProbe. */
     float (*light_brightness_at)(void*, NosVec3 at);
+
+    /* Has the player see through `object` (0: their own view again), blending from
+       what they see over `seconds` (0: a cut) with `ease` (NOS_EASE_*): a placed
+       Camera with its field of view and, if it holds its aspect ratio, black bars.
+       Unreal: APlayerController::SetViewTargetWithBlend. */
+    void (*camera_see_through)(void*, NosEntity object, float seconds, uint32_t ease);
+    /* The object the player sees through; 0 for their own view. */
+    NosEntity (*camera_seen_through)(void*);
+    /* Plays the sequence of a file of assets/ from its start: its player, 0 if the
+       file can't be read; this actor gets on_sequence_finished as it ends. Unreal:
+       ULevelSequencePlayer::CreateLevelSequencePlayer, Play. */
+    NosEntity (*sequences_play)(void*, const char* file);
+    /* Holds it where it is / has it go on. Unreal: Pause, Play. */
+    void (*sequences_pause)(void*, NosEntity player);
+    void (*sequences_resume)(void*, NosEntity player);
+    /* Ends it where it got to, untold. Unreal: Stop. */
+    void (*sequences_stop)(void*, NosEntity player);
+    /* Puts all as at its end at once and ends it, told. Unreal: GoToEndAndStop. */
+    void (*sequences_skip_to_end)(void*, NosEntity player);
+    /* Jumps to `seconds` from its start. Unreal: SetPlaybackPosition (Jump). */
+    void (*sequences_set_time)(void*, NosEntity player, float seconds);
+    /* Where it is and how long it is, in seconds; 0 once it ended. */
+    float (*sequences_time)(void*, NosEntity player);
+    float (*sequences_length)(void*, NosEntity player);
+    bool (*sequences_is_playing)(void*, NosEntity player);
+    bool (*sequences_is_paused)(void*, NosEntity player);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL
@@ -1356,6 +1393,12 @@ typedef struct NosClass {
        move goes on unless this pauses it (nav_pause). Unreal:
        ANavLinkProxy::OnSmartLinkReached. */
     void (*on_move_reached_link)(void* object, NosContext* ctx, NosEntity link);
+    /* A sequence it started (sequences_play) came to its end, or was skipped to it;
+       not one stopped. `player` is gone by now. Unreal: OnFinished. */
+    void (*on_sequence_finished)(void* object, NosContext* ctx, NosEntity player);
+    /* A line of subtitles to show, told to every class: a voice line's as it gets
+       to it, or a sequence's own. Unreal: UAudioComponent::OnQueueSubtitles. */
+    void (*on_subtitle)(void* object, NosContext* ctx, const NosSubtitle* subtitle);
     /* The events its on_event answers, event_count of them (NULL for none), offered
        in an event call's dropdown in Properties. */
     const struct NosEvent* events;
