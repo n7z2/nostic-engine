@@ -646,7 +646,7 @@ pub fn ui_viewport(
     // Where the mouse went down to drag a box.
     mut box_start: Local<Option<egui::Pos2>>,
     mut picture_cursor: ResMut<nos_engine::widget::PictureCursor>,
-    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at, unbaked, components): (
+    (pause, detached, own, windows, before, preferences, keys, mut right_pressed_at, unbaked, components, mut timeline_view): (
         Option<Res<GamePause>>,
         Option<Res<ViewDetached>>,
         Option<Res<OwnWindow>>,
@@ -659,6 +659,8 @@ pub fn ui_viewport(
         Option<Res<nos_engine::lightmap::UnbakedLighting>>,
         // Objects' components, for the one chosen in Properties.
         Query<(Entity, &nos_engine::level::ObjectComponent)>,
+        // What the Timeline shows over the picture: a camera cut's bars and sign, a line.
+        Option<ResMut<crate::timeline_view::TimelineView>>,
     ),
 ) {
     let editing = *mode.get() == EngineMode::Editing;
@@ -711,9 +713,9 @@ pub fn ui_viewport(
             if let Some(pause) = pause.as_deref().filter(|_| !editing) {
                 signs.extend(crate::play_pause::pause_sign(ui, image_rect, &signs, pause));
             }
-            if let Some(unbaked) = unbaked.as_deref().filter(|_| editing && !state.game_view) {
-                crate::play_pause::unbaked_sign(ui, image_rect, unbaked);
-            }
+            let unbaked_at = unbaked.as_deref().filter(|_| editing && !state.game_view).and_then(|unbaked| crate::play_pause::unbaked_sign(ui, image_rect, unbaked));
+            // The Timeline's camera cut and line (only while editing), and its x back to the viewport's own view.
+            let cut_back = timeline_view.as_deref().filter(|_| editing).and_then(|view| crate::timeline_view::overlay(ui, image_rect, view, unbaked_at.as_slice()));
             if detached {
                 let keymap = preferences.as_ref().map(|p| p.shortcuts.clone()).unwrap_or_default();
                 crate::detach::detached_sign(ui, image_rect, &signs, &keymap, is_simulating(before));
@@ -850,8 +852,14 @@ pub fn ui_viewport(
 
             // Click to select, or drag a box (queued, resolved by
             // `process_viewport_pick` and `process_viewport_box`).
+            let on_cut_back = pointer.is_some_and(|p| over_viewport && cut_back.is_some_and(|back| back.contains(p)));
+            if pressed && on_cut_back {
+                if let Some(view) = timeline_view.as_mut() {
+                    view.look_through = false;
+                }
+            }
             if pressed {
-                let start = pointer.filter(|p| over_viewport && !over_gizmo && image_rect.contains(*p));
+                let start = pointer.filter(|p| over_viewport && !over_gizmo && !on_cut_back && image_rect.contains(*p));
                 *box_start = start;
             }
             if !down && !released {

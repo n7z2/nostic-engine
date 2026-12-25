@@ -802,6 +802,9 @@ pub enum ObjectKind {
     },
     /// A security camera, shown on TVs tuned to it.
     Camera(SecurityCamera),
+    /// Plays a sequence: as play starts, or when it's sent `play`
+    /// ([`crate::anim::sequence::PlacedSequence`]; Unreal: a Level Sequence Actor).
+    SequencePlayer(crate::anim::sequence::PlacedSequence),
     /// A flat panel that shows widgets: a sign, a screen, a keypad. Game code
     /// fills it (`widgets.create_on_panel`). Called `Widget` in older level files.
     #[serde(alias = "Widget")]
@@ -851,11 +854,12 @@ impl ObjectKind {
         }
     }
 
-    /// Every file in `assets/` it names: the one it's made from, and a
-    /// Camera's or Post Process Volume's Post Process Materials' shaders.
-    /// What moving or renaming one of those files changes.
+    /// Every file in `assets/` it names: the one it's made from, a Camera's or
+    /// Post Process Volume's Post Process Materials' shaders, a Sequence Player's
+    /// sequence. What moving or renaming one of those files changes.
     pub fn asset_paths_mut(&mut self) -> Vec<&mut String> {
         match self {
+            Self::SequencePlayer(placed) => vec![&mut placed.sequence],
             Self::Camera(SecurityCamera { effects, .. }) | Self::PostProcessVolume(PostProcessVolume { effects, .. }) => {
                 effects.iter_mut().map(|e| &mut e.shader).collect()
             }
@@ -1088,14 +1092,16 @@ impl LevelObjectData {
         paths
     }
 
-    /// Every name of another object of the level it keeps: a TV's Camera, and
-    /// its class's fields that name an object, and its components' classes'
+    /// Every name of another object of the level it keeps: a TV's Camera, a
+    /// Sequence Player's When Finished objects, its class's fields that name an object, and its components' classes'
     /// (`classes` says which). What
     /// renaming that object changes.
     pub fn object_names_mut<'a>(&'a mut self, classes: &'a ActorRegistry) -> Vec<&'a mut String> {
         let mut names: Vec<&mut String> = Vec::new();
-        if let ObjectKind::Tv { camera: Some(camera), .. } = &mut self.kind {
-            names.push(camera);
+        match &mut self.kind {
+            ObjectKind::Tv { camera: Some(camera), .. } => names.push(camera),
+            ObjectKind::SequencePlayer(placed) => names.extend(placed.when_finished.iter_mut().map(|call| call.object.name_mut())),
+            _ => {}
         }
         if let Some(attach) = &mut self.attach {
             names.push(&mut attach.to);
@@ -1577,7 +1583,8 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
         }
         // `render::sky`, `render::world_light`, `particles`, `sound::zone`, `render::post_process_volume` and `nav::build` look at the kind.
         // `widget::world` builds its panel.
-        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::BakeBounds(_) | ObjectKind::NavigationBounds(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
+        // `actor::sequences` plays a Sequence Player's.
+        ObjectKind::Empty | ObjectKind::Camera(_) | ObjectKind::SequencePlayer(_) | ObjectKind::Panel(_) | ObjectKind::SoundZone(_) | ObjectKind::PostProcessVolume(_) | ObjectKind::BakeBounds(_) | ObjectKind::NavigationBounds(_) | ObjectKind::Sky(_) | ObjectKind::Clouds(_) | ObjectKind::Particles(_) => {}
         ObjectKind::DirectionalLight(_) | ObjectKind::AmbientLight(_) | ObjectKind::HeightFog(_) => {}
     }
 
@@ -1903,6 +1910,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
             | (ObjectKind::Clouds(_), ObjectKind::Clouds(_))
             | (ObjectKind::Particles(_), ObjectKind::Particles(_))
             | (ObjectKind::Camera(_), ObjectKind::Camera(_))
+            | (ObjectKind::SequencePlayer(_), ObjectKind::SequencePlayer(_))
             | (ObjectKind::Panel(_), ObjectKind::Panel(_))
     );
     let both_tvs = matches!((&current.kind, &data.kind), (ObjectKind::Tv { .. }, ObjectKind::Tv { .. }));

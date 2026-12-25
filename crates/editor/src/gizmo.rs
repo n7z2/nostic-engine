@@ -553,6 +553,7 @@ fn only_lines(kind: &ObjectKind) -> bool {
             | ObjectKind::NavigationBounds(_)
             | ObjectKind::Particles(_)
             | ObjectKind::Camera(_)
+            | ObjectKind::SequencePlayer(_)
             | ObjectKind::DirectionalLight(_)
             | ObjectKind::AmbientLight(_)
             | ObjectKind::HeightFog(_)
@@ -637,7 +638,7 @@ pub fn draw_markers(
                 gizmos.cuboid(global.mul_transform(size), color);
                 (color, None)
             }
-            ObjectKind::Empty if show.helpers => (theme::shape::EMPTY.with_alpha(alpha), None),
+            ObjectKind::Empty | ObjectKind::SequencePlayer(_) if show.helpers => (theme::shape::EMPTY.with_alpha(alpha), None),
             ObjectKind::DirectionalLight(sun) if show.lights => {
                 draw_sun(&mut gizmos, global, hue_of(sun.color).with_alpha(alpha), selected);
                 continue;

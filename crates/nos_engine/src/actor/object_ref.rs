@@ -64,6 +64,11 @@ impl<T: 'static> ObjectRef<T> {
         &self.name
     }
 
+    /// Its name, to follow the object being renamed (as the level saves it).
+    pub(crate) fn name_mut(&mut self) -> &mut String {
+        &mut self.name
+    }
+
     /// The class it takes ("" for any): `T`'s name.
     pub(crate) fn class() -> String {
         if TypeId::of::<T>() == TypeId::of::<AnyObject>() {

@@ -49,7 +49,7 @@ mod sequences;
 pub(crate) mod sky;
 mod subtitles;
 mod timers;
-mod see_through;
+pub(crate) mod see_through;
 
 pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 /// `#[derive(ClassFields)]`, which every [`Actor`] needs (the trait and the

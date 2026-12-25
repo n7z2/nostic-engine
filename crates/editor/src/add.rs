@@ -62,6 +62,12 @@ fn groups() -> Vec<Group> {
         ball,
         item("TV", 0.0, ObjectKind::Tv { video: None, camera: None }, "Choose its video under Properties"),
         item("Security Camera", 2.4, ObjectKind::Camera(SecurityCamera::default()), "Show what it sees on a TV: choose it under the TV's Properties"),
+        item(
+            "Sequence Player",
+            1.0,
+            ObjectKind::SequencePlayer(Default::default()),
+            "Plays a sequence (a cutscene) as play starts, or when it's sent play: choose it under Properties",
+        ),
         item("Panel", 1.0, ObjectKind::Panel(PlacedWidget::default()), "A sign, a screen or a keypad, that game code fills with widgets"),
     ];
 

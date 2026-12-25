@@ -1825,6 +1825,10 @@ by freezing the editor.
       sequence opens or Play starts, and what it found while playing is forgotten at Stop;
       as in Unreal, a posed object moved by hand and not keyed is saved where it was
       before the pose)
+- [x] Every track previewed (item 44 part 2b): the viewport through the camera cut with its
+      letterbox (the eye on the Camera Cuts track, an x on the viewport's sign, flying lets
+      go), models posed in their clips, the subtitle line over the picture; a placed
+      Sequence Player with its Properties
 - [ ] Curve editor, choosing bones in the viewport
 - [ ] The rest is in [Cutscenes](CINEMATICS.md)
 
@@ -1866,6 +1870,12 @@ a game needs them:
       no keys kept in the file (only a Move track is), its file read again when changed
       outside, a change still held when a clip is baked in Properties kept (it's dropped),
       older plain `.ron` sequences' sounds followed when moved (only `.sequence.ron` are)
+- [ ] Timeline preview (item 44 part 2b): sounds heard while it plays in the editor (silent
+      now: the Sound tab plays one), a clip's blend in shown (it cuts to the clip), a voice
+      line's own subtitles over the viewport (only the Subtitles track's are), piloting the
+      cut's Camera from the viewport (flying lets go of the cut); a Sequence Player's own
+      Letterbox and Skippable (the Camera has the Letterbox; skipping is the game's key
+      sending `skip`), its play rate and loop count
 - [ ] The editor closed or crashed in the middle of a Replace leaves the old file beside
       its place as `.replaced-<number>-<name>`; nothing puts it back at the next start
 - [ ] Import settings (item 36 part 1): a model's parts merged into one (its parts have

@@ -5,6 +5,54 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 193, cutscenes and voice lines, part 2b: the preview and a Sequence Player (item 44)
+
+**Done**
+- Part 2 split in three (CINEMATICS.md): 2b, items 1 and 2 of what was left, done here; 2c (a class field for a
+  sequence, `AssetKind::Sequence`, C API 77; the Sound tab's subtitle lines) left
+- Every track previewed as the Timeline scrubs or plays (Unreal: Lock Viewport to Camera Cuts, Restore State): the
+  viewport looks through the camera cut at the playhead (the Camera's field of view and Letterbox bars, blended from
+  the cut before as in the game: engine `anim::sequence::cut_view`, `CameraView`, `see_through::view_from`), with a
+  sign naming the camera and an x back to the viewport's own view; the eye on the Camera Cuts track turns it off and
+  on; flying (right mouse) lets go of it and flies on from the cut; the own view is put back as the tab closes and
+  Play starts (`crates/editor/src/timeline_view.rs`). Models are posed in the clip at the playhead (held, a looping
+  one round its loop; `drive_active_sequence` now exclusive, `pose_clips`), and what they played before comes back
+  as they leave their clips and at Restore State (`ActiveSequence::clips_before`). The Subtitles track's line is
+  written over the picture. Sounds stay silent
+- A Sequence Player object (Create > Things; Unreal's Level Sequence Actor; `ObjectKind::SequencePlayer(PlacedSequence)`):
+  Properties > Sequence Player with Sequence (an asset picker of sequences), Play on Start, Loop, When Finished (event
+  calls, following renames) and Open in Timeline. Playing, it starts with Play on Start, answers `play` / `pause` /
+  `stop` / `skip` (listed in event pickers through `answered_by`), goes round with Loop, and as it finishes tells its
+  class `on_sequence_finished` and sends When Finished on. Its sequence follows moves and counts in Where It's Used.
+  No API change (C API stays 76): the events reach it from C++ by `events.send` as from Rust
+- 2 DOCS_TODO lines; EDITOR.md section 12 ticked for 2b, extras under Later (sounds heard, clip blends, voice lines'
+  own subtitles, piloting the cut's Camera, a player's own Letterbox / Skippable / play rate)
+- Tests: `anim::sequence` (`a_scrub_poses_models_in_their_clips...`, `the_view_through_the_cut_blends...`),
+  `actor::sequences` (`a_placed_sequence_player_plays_on_start...`, `..._answers_play_pause_stop_and_skip_and_loops`),
+  `timeline_view` (2), `details` (`a_sequence_players_properties...`)
+
+**Tests**: on the final code: `cargo.exe build` without warnings, the Apartment's C++ fine; workspace tests
+12:20 to 12:41: 1597 passed, 0 failed, 1 ignored (nos_engine lib 776, editor lib 527, apartment classes 155,
+editor_speed 2 in 34.5 s, cpp_parity 3; C API still 76)
+
+**Checked by eye** (`target/s128/i44p2b`, a copy of the Apartment with the committed `project.ron`, its own
+`last_level`, `Cutscenes/Intro.sequence.ron` with a cut to the Storage Camera (Letterbox on in the copy), a line and
+Stalker clips, and an "Intro Cutscene" Sequence Player; not in `test_level`): `timeline_cut.png` (the viewport through
+the Storage Camera at 2.5 s, its letterbox bars, the sign with its x, "Who's there?" over the picture, the eye lit on
+Camera Cuts; the Sequence Player's Properties beside), `sequence_player.png` (When Finished's event dropdown with the
+Ceiling Tube Light's events as radio buttons; Open in Timeline under the rows). Fixed after looking: Open in Timeline
+moved out of the Sequence row, where it squeezed the picker
+
+**Unverified**: by hand: clicking the eye and the sign's x, flying off a cut with the right mouse (tested on the
+functions only; a hover over the x showed no tooltip in a hidden run), scrubbing with the mouse while the viewport
+looks through; the Stalker's pose in the clip seen by eye (its clip is tested, the picture is from too far away to
+tell); a placed Sequence Player in the game window (tested on the functions)
+
+**Next**: item 44 part 2c (`AssetKind::Sequence` for class fields, C API 77; the Sound tab's subtitle lines), then
+part 3 (the Apartment's intro)
+
+---
+
 ## 2026-12-25: Session 192, cutscenes and voice lines, part 2a: the Timeline tab (item 44)
 
 **Done**

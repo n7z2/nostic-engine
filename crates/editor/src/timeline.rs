@@ -14,7 +14,9 @@
 //!   The chosen key's settings are under Key on the right, the sequence's own (Length,
 //!   Frame Rate, Blend Out) under Sequence.
 //! - The playhead is dragged on the ruler; To Start, Play (Space), Stop, To End and Loop
-//!   preview its moves in the viewport (`ActiveSequence`).
+//!   preview it in the viewport: its moves, models posed in their clips (`ActiveSequence`),
+//!   the view through its camera cut with the eye on the Camera Cuts track on, and its
+//!   subtitle line (`timeline_view`). Its sounds stay silent.
 //! - A change counts at once and is written to its file once it's let go of, as the
 //!   Animation States tab's; Undo and Redo are its own while it has the keys. A sequence
 //!   with no file yet (a clip baked from Properties) is written with Save As.
@@ -812,6 +814,8 @@ pub fn closed(world: &mut World) {
         active.playing = false;
     }
     nos_engine::anim::sequence::restore_state(world);
+    // The viewport's own view too, if it looked through a cut.
+    crate::timeline_view::put_back(world);
 }
 
 /// Play starts: the game starts with the level as it is, without the sequence's moves.
@@ -867,9 +871,16 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
     side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| {
         settings(ui, &mut timeline, &mut active.sequence, &scene, world, &mut queue);
     });
+    let mut look_through = world.get_resource::<crate::timeline_view::TimelineView>().is_none_or(|view| view.look_through);
+    let looked_through = look_through;
     egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
-        act = lanes(ui, &mut timeline, &mut active).or(act.take());
+        act = lanes(ui, &mut timeline, &mut active, &mut look_through).or(act.take());
     });
+    if look_through != looked_through {
+        if let Some(mut view) = world.get_resource_mut::<crate::timeline_view::TimelineView>() {
+            view.look_through = look_through;
+        }
+    }
     if active.sequence != before {
         // A Move key's time typed: its track in order again (a drag sorts it once let go of).
         if timeline.drag.is_none() {
@@ -1101,7 +1112,7 @@ fn seconds_text(seconds: f32) -> String {
 
 /// The ruler with the playhead, then the tracks: their names on the left, their keys
 /// along the timeline on the right.
-fn lanes(ui: &mut egui::Ui, timeline: &mut Timeline, active: &mut ActiveSequence) -> Option<Act> {
+fn lanes(ui: &mut egui::Ui, timeline: &mut Timeline, active: &mut ActiveSequence, look_through: &mut bool) -> Option<Act> {
     let mut act = None;
     let area = ui.available_rect_before_wrap();
     let names = NAMES.min(area.width() * 0.45);
@@ -1224,6 +1235,20 @@ fn lanes(ui: &mut egui::Ui, timeline: &mut Timeline, active: &mut ActiveSequence
                     if child.add(key).on_hover_text(shortcuts_hint("Add a key at the playhead", "Enter")).clicked() {
                         act = Some(Act::AddKey(track.clone()));
                     }
+                }
+            }
+            // The Camera Cuts' eye: the viewport looks through them (Unreal: Lock Viewport to Camera Cuts).
+            if *track == Track::CameraCuts {
+                let eye = button.translate(egui::vec2(-24.0, 0.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(eye).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                let (icon, colour) = if *look_through { (icons::EYE, theme::ACCENT) } else { (icons::EYE_SLASH, theme::TEXT_DIM) };
+                let hint = if *look_through {
+                    "The viewport looks through the cut at the playhead. Click for its own view"
+                } else {
+                    "Look through the cut at the playhead in the viewport"
+                };
+                if child.add(egui::Button::new(egui::RichText::new(icon).size(13.0).color(colour)).frame(false)).on_hover_text(hint).clicked() {
+                    *look_through ^= true;
                 }
             }
             // Its keys.

@@ -65,6 +65,7 @@ mod texture_tab;
 mod theme;
 mod thumbs;
 mod timeline;
+mod timeline_view;
 mod toast;
 mod toolbar;
 mod ui;
@@ -179,6 +180,7 @@ pub fn run<M>(game: impl Plugins<M>) {
         .init_resource::<EditorCameraPose>()
         .init_resource::<SavedEditorCamera>()
         .init_resource::<viewport::ShownView>()
+        .init_resource::<timeline_view::TimelineView>()
         .init_resource::<gizmo::GizmoSettings>()
         .init_gizmo_group::<gizmo::LightShapes>()
         .init_gizmo_group::<viewport::GridLines>()
@@ -248,6 +250,14 @@ pub fn run<M>(game: impl Plugins<M>) {
                 .run_if(detach::view_is_the_editors),
         )
         .add_systems(Update, (gizmo::drop_to_floor, content::place_assets).run_if(in_state(EngineMode::Editing)))
+        // The viewport through the Timeline's camera cut, once the sequence and the camera have moved.
+        .add_systems(
+            Update,
+            timeline_view::show_timeline_view
+                .after(camera::editor_fly_camera)
+                .after(nos_engine::anim::sequence::drive_active_sequence)
+                .run_if(in_state(EngineMode::Editing)),
+        )
         .add_plugins((camera::play_in_editor_keys, play_pause::build, detach::build, details::build, keep::build, live_move::build, start_here::build, own_program::build, new_window::build, data_assets::build, import::build))
         .add_systems(OnExit(EngineMode::Editing), timeline::as_play_starts.before(history::look_as_play_starts))
         .add_systems(OnEnter(EngineMode::Playing), (camera::save_editor_camera, viewport::game_projection, ui::close_save_as, layout::viewport_to_front))

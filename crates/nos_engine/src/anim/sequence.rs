@@ -10,21 +10,27 @@
 //! Sequences are plain data: files of `assets/` ending in [`SEQUENCE_EXTENSION`]
 //! (anywhere, as Unreal's Level Sequences in the Content Browser; older ones are
 //! plain `.ron`), made and edited in the editor's Timeline tab, previewed there by
-//! [`drive_active_sequence`], and converted to a Bevy `AnimationClip` with
+//! [`drive_active_sequence`] (moves, and models posed in their clips) and [`cut_view`]
+//! (the view through its camera cut), placed in a level as a Sequence Player
+//! ([`PlacedSequence`]), and converted to a Bevy `AnimationClip` with
 //! [`Sequence::to_animation_clip`] for gameplay use.
 //!
 //! Values are stored as plain arrays so the file format doesn't depend on
 //! Bevy's serde features.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use bevy::{
-    animation::{animated_field, animation_curves::AnimatableCurve, AnimationTarget, AnimationTargetId},
+    animation::{animated_field, animation_curves::AnimatableCurve, AnimationTarget, AnimationTargetId, RepeatAnimation},
     math::curve::UnevenSampleAutoCurve,
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+pub use crate::actor::see_through::CameraView;
+use super::{states, AnimationLibrary, GoingOn};
+use crate::{actor::EventCall, level::LevelObject, widget::Ease};
 
 /// The ending of a sequence's file: `Intro.sequence.ron`. Unreal: a Level Sequence asset.
 pub const SEQUENCE_EXTENSION: &str = "sequence.ron";
@@ -375,6 +381,31 @@ impl Sequence {
     }
 }
 
+/// A placed object that plays a sequence (Properties > Sequence Player; Unreal: a Level
+/// Sequence Actor with its Level Sequence, Auto Play and Loop). As play starts it plays
+/// `sequence` (a file of `assets/`) if `play_on_start`; at any time, sent `play` (from its
+/// start, or on from where it was paused), `pause`, `stop` or `skip` (to its end), by an
+/// event of the level or `events.send`. With `looping` it goes round from its start again
+/// at its end, and never finishes. As it finishes (or is skipped) its class is told
+/// (`on_sequence_finished`) and `when_finished`'s events are sent, from it, as an event
+/// call is (Unreal: `OnFinished`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlacedSequence {
+    pub sequence: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub play_on_start: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub looping: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub when_finished: Vec<EventCall>,
+}
+
+/// What a model played before the active sequence first posed it in one of its clips
+/// (none: nothing), put back by [`restore_state`].
+#[derive(Clone, Debug)]
+pub struct PlayedBefore(Option<GoingOn>);
+
 /// The sequence open in the editor's Sequencer / being played back.
 #[derive(Resource, Debug, Default)]
 pub struct ActiveSequence {
@@ -393,12 +424,20 @@ pub struct ActiveSequence {
     /// pre-animated state), put back by [`restore_state`] and seen by
     /// [`crate::level::collect_level`], so a level saved while it's posed is saved as it was.
     pub before: HashMap<Entity, Transform>,
+    /// What each model it posed in a clip played before (by the model), put back by
+    /// [`restore_state`], and as the playhead goes before the model's first clip.
+    pub clips_before: HashMap<Entity, PlayedBefore>,
 }
 
 /// Puts every object the active sequence moved back where it was before it first moved it,
 /// and forgets those places (Unreal: Sequencer's Restore State, as it closes or Play starts).
 /// Scrubbed again, it moves them again.
 pub fn restore_state(world: &mut World) {
+    let Some(mut active) = world.get_resource_mut::<ActiveSequence>() else { return };
+    let clips = std::mem::take(&mut active.clips_before);
+    for (model, before) in clips {
+        play_again(world, model, before.0);
+    }
     let Some(mut active) = world.get_resource_mut::<ActiveSequence>() else { return };
     if active.before.is_empty() {
         return;
@@ -425,6 +464,9 @@ pub(crate) fn build(app: &mut App) {
 pub fn forget_play_poses(mut active: ResMut<ActiveSequence>) {
     if !active.before.is_empty() {
         active.before.clear();
+    }
+    if !active.clips_before.is_empty() {
+        active.clips_before.clear();
     }
     if active.playing {
         active.playing = false;
@@ -455,15 +497,15 @@ pub fn with_state_restored<T>(world: &mut World, look: impl FnOnce(&mut World) -
     seen
 }
 
-/// Applies the active sequence to named objects / bones.
-pub fn drive_active_sequence(
-    time: Res<Time>,
-    mut active: ResMut<ActiveSequence>,
-    mut targets: Query<(Entity, Option<&Name>, Option<&AnimationTarget>, &mut Transform)>,
-) {
+/// Applies the active sequence as it is at its playhead, when it plays or the playhead was
+/// moved: named objects and bones put where its move tracks say, and the models of its
+/// clips posed in them (held there, as a scrub; Unreal: Sequencer evaluating its tracks).
+pub fn drive_active_sequence(world: &mut World) {
+    let dt = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
+    let Some(mut active) = world.get_resource_mut::<ActiveSequence>() else { return };
     let length = active.sequence.length.max(0.001);
     if active.playing {
-        active.time += time.delta_secs();
+        active.time += dt;
         if active.time > length {
             if active.looping {
                 active.time %= length;
@@ -476,44 +518,154 @@ pub fn drive_active_sequence(
         return;
     }
     active.scrubbed = false;
-    if active.sequence.tracks.is_empty() {
-        return;
+    let time = active.time;
+    if !active.sequence.tracks.is_empty() {
+        pose_moves(world, time);
     }
+    let active = world.resource::<ActiveSequence>();
+    if !active.sequence.animations.is_empty() || !active.clips_before.is_empty() {
+        pose_clips(world, time);
+    }
+}
 
-    active.poses = active.poses.wrapping_add(1);
-    let t = active.time;
-    let binding = active.binding;
-    let ActiveSequence { sequence, before, .. } = &mut *active;
-    let tracks = &sequence.tracks;
-    let mut by_id: HashMap<u128, usize> = HashMap::new();
-    let mut by_name: HashMap<&str, usize> = HashMap::new();
-    for (i, track) in tracks.iter().enumerate() {
-        match track.target_id {
-            Some(id) => {
-                by_id.insert(id, i);
-            }
-            None => {
-                if let Some(name) = track.target.last() {
-                    by_name.insert(name.as_str(), i);
+/// Puts the objects and bones of the active sequence's move tracks where they are at `t`.
+fn pose_moves(world: &mut World, t: f32) {
+    world.resource_scope(|world, mut active: Mut<ActiveSequence>| {
+        active.poses = active.poses.wrapping_add(1);
+        let binding = active.binding;
+        let ActiveSequence { sequence, before, .. } = &mut *active;
+        let tracks = &sequence.tracks;
+        let mut by_id: HashMap<u128, usize> = HashMap::new();
+        let mut by_name: HashMap<&str, usize> = HashMap::new();
+        for (i, track) in tracks.iter().enumerate() {
+            match track.target_id {
+                Some(id) => {
+                    by_id.insert(id, i);
+                }
+                None => {
+                    if let Some(name) = track.target.last() {
+                        by_name.insert(name.as_str(), i);
+                    }
                 }
             }
         }
-    }
 
-    for (entity, name, target, mut transform) in &mut targets {
-        let index = match target {
-            Some(target) if binding.is_none_or(|b| b == target.player) => {
-                by_id.get(&target.id.0.as_u128()).copied()
+        let mut targets = world.query::<(Entity, Option<&Name>, Option<&AnimationTarget>, &mut Transform)>();
+        for (entity, name, target, mut transform) in targets.iter_mut(world) {
+            let index = match target {
+                Some(target) if binding.is_none_or(|b| b == target.player) => {
+                    by_id.get(&target.id.0.as_u128()).copied()
+                }
+                _ => None,
             }
-            _ => None,
-        }
-        .or_else(|| name.and_then(|n| by_name.get(n.as_str()).copied()));
+            .or_else(|| name.and_then(|n| by_name.get(n.as_str()).copied()));
 
-        if let Some(sample) = index.and_then(|i| tracks[i].sample(t)) {
-            before.entry(entity).or_insert(*transform);
-            *transform = sample;
+            if let Some(sample) = index.and_then(|i| tracks[i].sample(t)) {
+                before.entry(entity).or_insert(*transform);
+                *transform = sample;
+            }
         }
+    });
+}
+
+/// The first object of the level called `name`.
+fn named(world: &mut World, name: &str) -> Option<Entity> {
+    if name.is_empty() {
+        return None;
     }
+    let mut objects = world.query_filtered::<(Entity, &Name), With<LevelObject>>();
+    objects.iter(world).find(|(_, n)| n.as_str() == name).map(|(e, _)| e)
+}
+
+/// Poses the model of each object with a clip of the active sequence at `t` in it, where it
+/// is in it then (held there: its playhead moves it); one with no clip there any more plays
+/// what it played before again. A model playing animation states isn't posed.
+fn pose_clips(world: &mut World, t: f32) {
+    let keys: Vec<AnimationKey> = world.resource::<ActiveSequence>().sequence.animations_at(t).into_iter().cloned().collect();
+    let mut posed = Vec::new();
+    for key in keys {
+        let Some(model) = named(world, &key.object).and_then(|object| states::model_of(world, object)) else { continue };
+        if world.get::<states::StatesPlay>(model).is_some() {
+            continue;
+        }
+        let Some(library) = world.get::<AnimationLibrary>(model) else { continue };
+        let (Some(player), Some(entry)) = (library.player, library.clips.get(&key.clip)) else { continue };
+        let (node, clip) = (entry.node, entry.clip.clone());
+        if !world.resource::<ActiveSequence>().clips_before.contains_key(&model) {
+            let before = world.get::<AnimationPlayer>(player).and_then(|p| library.playing_on(p));
+            world.resource_mut::<ActiveSequence>().clips_before.insert(model, PlayedBefore(before));
+        }
+        let length = world.get_resource::<Assets<AnimationClip>>().and_then(|clips| clips.get(&clip)).map_or(0.0, AnimationClip::duration);
+        let into = (t - key.time).max(0.0);
+        let at = if key.looping && length > 0.0 { into % length } else { into.min(length) };
+        let mut players = world.query::<(&mut AnimationPlayer, &mut AnimationTransitions)>();
+        let Ok((mut player, mut transitions)) = players.get_mut(world, player) else { continue };
+        let playing = transitions.get_main_animation() == Some(node) && player.animation(node).is_some();
+        if !playing {
+            // A cut to it: nothing else plays (a paused clip would stay mixed in).
+            player.stop_all();
+        }
+        let active = if playing { player.animation_mut(node).expect("looked at") } else { transitions.play(&mut player, node, Duration::ZERO) };
+        active.set_repeat(if key.looping { RepeatAnimation::Forever } else { RepeatAnimation::Never }).seek_to(at).pause();
+        posed.push(model);
+    }
+    let mut active = world.resource_mut::<ActiveSequence>();
+    let gone: Vec<Entity> = active.clips_before.keys().filter(|model| !posed.contains(model)).copied().collect();
+    let again: Vec<(Entity, PlayedBefore)> = gone.into_iter().filter_map(|model| Some((model, active.clips_before.remove(&model)?))).collect();
+    for (model, before) in again {
+        play_again(world, model, before.0);
+    }
+}
+
+/// Has `model` play what it played before (none: nothing).
+fn play_again(world: &mut World, model: Entity, before: Option<GoingOn>) {
+    let Some(library) = world.get::<AnimationLibrary>(model) else { return };
+    let Some(player) = library.player else { return };
+    let entry = before.as_ref().and_then(|going_on| Some((going_on, library.clips.get(&going_on.name)?.node)));
+    let mut players = world.query::<(&mut AnimationPlayer, &mut AnimationTransitions)>();
+    let Ok((mut player, mut transitions)) = players.get_mut(world, player) else { return };
+    player.stop_all();
+    match entry {
+        Some((going_on, node)) => {
+            let active = transitions.play(&mut player, node, Duration::ZERO);
+            active.set_repeat(going_on.repeat).set_speed(going_on.speed).seek_to(going_on.at);
+            if going_on.paused {
+                active.pause();
+            } else {
+                active.resume();
+            }
+        }
+        None => {}
+    }
+}
+
+/// What the camera cuts of the active sequence show at its playhead, as playing it does:
+/// the view through the object cut to (a placed Camera's with its field of view and the
+/// aspect ratio it holds, any other as it faces with `own`'s field of view), blending in
+/// from the cut before it over its blend (from `own`, the view without a cut, before the
+/// first), on a screen `screen` wide over its height; with the name of the object. None
+/// before the first cut, or when the object cut to isn't in the level. For tools: the
+/// editor's Timeline shows it in the viewport (Unreal: Sequencer's Lock Viewport to Camera
+/// Cuts).
+pub fn cut_view(world: &mut World, own: CameraView, screen: f32) -> Option<(String, CameraView)> {
+    let active = world.get_resource::<ActiveSequence>()?;
+    let time = active.time;
+    let mut cuts: Vec<CameraCut> = active.sequence.camera_cuts.iter().filter(|cut| cut.time <= time).cloned().collect();
+    cuts.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let cut = cuts.pop()?;
+    let mut view = |name: &str| {
+        let object = named(world, name)?;
+        crate::actor::see_through::view_from(world, object, own.fov, screen)
+    };
+    let to = view(&cut.camera)?;
+    let along = if cut.blend > 0.0 { (time - cut.time) / cut.blend } else { 1.0 };
+    let shown = if along < 1.0 {
+        let from = cuts.last().and_then(|before| view(&before.camera)).unwrap_or(own);
+        from.mix(to, Ease::InOut.apply(along))
+    } else {
+        to
+    };
+    Some((cut.camera, shown))
 }
 
 #[cfg(test)]
@@ -578,6 +730,103 @@ mod tests {
         restore_state(app.world_mut());
         let door = app.world_mut().query::<(Entity, &Name)>().iter(app.world()).find(|(_, n)| n.as_str() == "Door").unwrap().0;
         assert_eq!(app.world().get::<Transform>(door).unwrap().translation, Vec3::new(5.0, 0.0, 0.0), "and stays there");
+    }
+
+    /// An app with a model called "Man" that plays Idle (its bone at x 0); Walk puts it at
+    /// x 2 (1 s), Run at x 4 (0.5 s): the app, the model and its player.
+    fn man() -> (App, Entity, Entity, Entity) {
+        use bevy::{animation::animated_field, gltf::Gltf, math::curve::{ConstantCurve, Interval}};
+        use crate::{anim::{AnimPlugin, ClipEntry}, import::ModelImports, level::{spawn_object, LevelObjectData, ObjectKind}, testing::test_app_with};
+        let mut app = test_app_with(60.0, (bevy::animation::AnimationPlugin, AnimPlugin));
+        app.init_asset::<Gltf>().init_resource::<ModelImports>();
+        let kind = ObjectKind::Model { path: "Man.glb".into(), animated: true, autoplay: Some("Idle".into()) };
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Man", Transform::IDENTITY, kind));
+        let world = app.world_mut();
+        let bone_id = AnimationTargetId::from_name(&Name::new("Bone"));
+        let mut graph = AnimationGraph::new();
+        let mut clips = HashMap::new();
+        for (name, seconds, x) in [("Idle", 1.0, 0.0), ("Walk", 1.0, 2.0), ("Run", 0.5, 4.0)] {
+            let mut clip = AnimationClip::default();
+            let curve = ConstantCurve::new(Interval::new(0.0, seconds).unwrap(), Vec3::X * x);
+            clip.add_curve_to_target(bone_id, AnimatableCurve::new(animated_field!(Transform::translation), curve));
+            clip.set_duration(seconds);
+            let clip = world.resource_mut::<Assets<AnimationClip>>().add(clip);
+            clips.insert(name.to_owned(), ClipEntry { node: graph.add_clip(clip.clone(), 1.0, graph.root), clip });
+        }
+        let graph = world.resource_mut::<Assets<AnimationGraph>>().add(graph);
+        world.entity_mut(object).insert(AnimationLibrary { graph, clips, player: None });
+        let armature = world.spawn((Name::new("Armature"), AnimationPlayer::default(), Transform::default(), ChildOf(object))).id();
+        let bone = world.spawn((Name::new("Bone"), Transform::default(), AnimationTarget { id: bone_id, player: armature }, ChildOf(armature))).id();
+        app.update();
+        app.update();
+        (app, object, armature, bone)
+    }
+
+    /// The playhead at `time`, as a scrub, and a frame more for the pose to settle.
+    fn scrub(app: &mut App, time: f32) {
+        let mut active = app.world_mut().resource_mut::<ActiveSequence>();
+        (active.time, active.scrubbed) = (time, true);
+        app.update();
+        app.update();
+    }
+
+    #[test]
+    fn a_scrub_poses_models_in_their_clips_and_what_they_played_comes_back() {
+        let (mut app, man, armature, bone) = man();
+        let x = |app: &App| app.world().get::<Transform>(bone).unwrap().translation.x;
+        assert_eq!(x(&app), 0.0, "Idle");
+        let clip = |time: f32, clip: &str, looping: bool| AnimationKey { time, object: "Man".into(), clip: clip.into(), looping, blend: 0.0 };
+        let sequence = Sequence { length: 4.0, animations: vec![clip(1.0, "Walk", false), clip(2.0, "Run", true)], ..default() };
+        app.world_mut().insert_resource(ActiveSequence { sequence, ..default() });
+        let node = |app: &App, name: &str| app.world().get::<AnimationLibrary>(man).unwrap().clips[name].node;
+        let at = |app: &App, name: &str| {
+            let player = app.world().get::<AnimationPlayer>(armature).unwrap();
+            player.animation(node(app, name)).map(|clip| (clip.seek_time(), clip.is_paused()))
+        };
+
+        scrub(&mut app, 1.5);
+        assert_eq!(x(&app), 2.0, "in Walk");
+        assert_eq!(at(&app, "Walk"), Some((0.5, true)), "held half a second in");
+        assert_eq!(at(&app, "Idle"), None, "nothing else mixed in");
+        scrub(&mut app, 2.7);
+        assert_eq!(x(&app), 4.0, "in Run");
+        let (seek, _) = at(&app, "Run").unwrap();
+        assert!((seek - 0.2).abs() < 1e-4, "round its loop: {seek}");
+        scrub(&mut app, 0.5);
+        assert_eq!(x(&app), 0.0, "before its first clip: Idle again");
+        assert_eq!(at(&app, "Idle").map(|(_, paused)| paused), Some(false), "playing as it was");
+        assert!(app.world().resource::<ActiveSequence>().clips_before.is_empty());
+
+        scrub(&mut app, 1.2);
+        assert_eq!(x(&app), 2.0);
+        restore_state(app.world_mut());
+        app.update();
+        assert_eq!(x(&app), 0.0, "Restore State: Idle again");
+        assert!(app.world().resource::<ActiveSequence>().clips_before.is_empty());
+    }
+
+    #[test]
+    fn the_view_through_the_cut_blends_from_the_one_before() {
+        use crate::{cctv::SecurityCamera, level::{spawn_object, LevelObjectData, ObjectKind}, testing::test_app};
+        let mut app = test_app(60.0);
+        let camera = |held: bool| ObjectKind::Camera(SecurityCamera { fov: 50.0, letterbox: held, aspect_ratio: 2.0, ..default() });
+        spawn_object(app.world_mut(), &LevelObjectData::new("A", Transform::from_xyz(2.0, 0.0, 0.0), camera(false)));
+        spawn_object(app.world_mut(), &LevelObjectData::new("B", Transform::from_xyz(4.0, 0.0, 0.0), camera(true)));
+        app.update();
+        let cut = |time: f32, camera: &str, blend: f32| CameraCut { time, camera: camera.into(), blend };
+        let sequence = Sequence { camera_cuts: vec![cut(2.0, "B", 1.0), cut(1.0, "A", 0.0)], ..default() };
+        app.world_mut().insert_resource(ActiveSequence { sequence, ..default() });
+        let own = CameraView { at: Transform::IDENTITY, fov: 1.0, frame: Vec2::ONE };
+        let mut view_at = |time: f32| {
+            app.world_mut().resource_mut::<ActiveSequence>().time = time;
+            cut_view(app.world_mut(), own, 1.0).map(|(name, view)| (name, view.at.translation.x, view.frame))
+        };
+        assert_eq!(view_at(0.5), None, "before the first cut");
+        assert_eq!(view_at(1.5), Some(("A".into(), 2.0, Vec2::ONE)), "a cut, in any order of keys");
+        let (name, x, frame) = view_at(2.5).unwrap();
+        assert_eq!(name, "B");
+        assert!((x - 3.0).abs() < 1e-4 && (frame.y - 0.75).abs() < 1e-4, "halfway from A, eased: {x}, {frame}");
+        assert_eq!(view_at(3.5), Some(("B".into(), 4.0, Vec2::new(1.0, 0.5))), "through B, its bars on a square screen");
     }
 
     #[test]

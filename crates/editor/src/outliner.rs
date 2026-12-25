@@ -124,6 +124,7 @@ pub fn look_of(kind: &ObjectKind, has_actor: bool) -> (&'static str, egui::Color
         ObjectKind::Mannequin => (icons::PERSON, kind::CHARACTER),
         ObjectKind::Tv { .. } => (icons::TELEVISION, kind::MODEL),
         ObjectKind::Camera(_) => (icons::SECURITY_CAMERA, kind::MODEL),
+        ObjectKind::SequencePlayer(_) => (icons::FILM_STRIP, kind::LEVEL),
         ObjectKind::Panel(_) => (icons::LAYOUT, kind::MODEL),
         ObjectKind::Empty => (icons::LIGHTNING, kind::EVENT),
         _ if has_actor => (icons::LIGHTNING, kind::EVENT),
@@ -141,7 +142,7 @@ pub fn group_of(data: &LevelObjectData) -> &'static str {
             "Sky and effects"
         }
         ObjectKind::Player | ObjectKind::Mannequin | ObjectKind::NavigationBounds(_) => "Characters",
-        ObjectKind::Empty => "Events",
+        ObjectKind::Empty | ObjectKind::SequencePlayer(_) => "Events",
         _ if data.actor.is_some() => "Events",
         ObjectKind::Model { .. } | ObjectKind::Tv { .. } | ObjectKind::Camera(_) | ObjectKind::Panel(_) => "Props",
         ObjectKind::Primitive { .. } if data.physics.is_some() => "Props",

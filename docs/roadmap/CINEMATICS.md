@@ -22,9 +22,10 @@ quick time events and story choices are game code built from them.
       can drag, a curve editor, folders of tracks, a camera cut track (the Timeline tab
       with + Track, keys dragged and a Camera Cuts track done in item 44 part 2a; a curve
       editor and folders: Later)
-- [ ] Play from game code and events, skip, wait until done (from game code: item 44
+- [x] Play from game code and events, skip, wait until done (from game code: item 44
       part 1, `sequences.play` / `pause` / `resume` / `stop` / `skip_to_end` / `set_time`,
-      `on_sequence_finished`; from events: a placed sequence player, part 2)
+      `on_sequence_finished`; from events: a placed Sequence Player, part 2b, its When
+      Finished events sent on)
 - [ ] Animations blended in and out where a sequence starts and ends
 ## 2. Cinematic cameras
 - [ ] Camera moves: rails, dolly, follow, look at, smooth blends between cameras (the
@@ -79,7 +80,7 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
       Voice lines: a sound's subtitle lines in its import settings told to every class
       as it plays (`on_subtitle`, `Subtitle`; Unreal `FSubtitleCue`, `OnQueueSubtitles`).
       Rust and C++ (C API 76)
-- [ ] **Part 2: the Timeline tab and a placed sequence player**, in two:
+- [ ] **Part 2: the Timeline tab and a placed sequence player**, in three:
   - [x] **2a: the Timeline tab and sequences in Assets** (done 2026-12-25, Session 192). The
         Sequencer tab (our name: Timeline, `crates/editor/src/timeline.rs`) as Unreal 5.8's:
         + Track (Camera Cuts, Subtitles, Sounds, an object of the level with its Move track;
@@ -94,12 +95,20 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
         made with + New > Sequence, opened by a double click, followed when moved or deleted,
         their sounds corrected when those move or are replaced; Restore State (what a scrub
         moved is saved where it was, and goes back as the tab closes or Play starts)
-  - [ ] **2b: what's left of part 2.** Scrubbing that previews the other tracks (the
-        viewport through the camera cut to, models posed in their clips, the line shown); a
-        placed object that plays a sequence (its file, Auto Play, Loop), answering `play` /
-        `pause` / `stop` events so an EventZone starts one (Unreal: a Level Sequence Actor); a
-        class field picking a sequence's file (`AssetKind::Sequence`, C API); the Sound tab's
-        subtitle lines (added, timed and typed on its wave)
+  - [x] **2b: the preview and a placed Sequence Player** (done 2026-12-25, Session 193).
+        Scrubbing or playing previews every track: the viewport through the camera cut at
+        the playhead with its letterbox, blended as the game does (the eye on the Camera
+        Cuts track, an x on the viewport's sign or flying the viewport go back to its own
+        view; Unreal: Lock Viewport to Camera Cuts), models posed in their clips (and put
+        back by Restore State), the Subtitles track's line over the picture; sounds stay
+        silent. A Sequence Player object (Create > Things; Unreal: a Level Sequence Actor)
+        with Sequence, Play on Start, Loop and When Finished in Properties, answering `play`,
+        `pause`, `stop` and `skip` so a level starts a cutscene from a trigger with no code.
+        Letterbox and Skippable left to the Camera and the game (EDITOR.md, Later)
+  - [ ] **2c: what's left of part 2.** A class field picking a sequence's file
+        (`AssetKind::Sequence`, C API 77, C++ `nos::AssetKind::Sequence`); the Sound tab's
+        subtitle lines (added, removed, their text, time and seconds, on its wave or in the
+        import settings; `SubtitleLine` gets its seconds)
 - [ ] **Part 3: the Apartment's intro.** A short cutscene as the game starts: camera cuts
       through a Camera with Letterbox, a voice line with its subtitles (a sound of its
       own with credits), skippable by a key, written in the game's C++ (its own

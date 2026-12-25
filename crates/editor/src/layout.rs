@@ -355,7 +355,7 @@ impl EditorLayout {
         matches!(&self.dock[surface][node], Node::Leaf { active, .. } if *active != at)
     }
 
-    #[cfg(test)]
+    /// Whether `tab` is in the layout (behind another tab too).
     pub fn is_open(&self, tab: EditorTab) -> bool {
         self.dock.find_tab(&tab).is_some()
     }

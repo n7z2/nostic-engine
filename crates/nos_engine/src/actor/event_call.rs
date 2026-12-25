@@ -1,7 +1,7 @@
 //! Events sent from what's set in the level, without code: a class field naming an
 //! object and one of its events ([`EventCall`]), the events a class says it answers
-//! ([`EventList`]), the ones the engine answers by itself on any object, light and
-//! sound, and [`answered_by`], which lists them for the editor's dropdown and for
+//! ([`EventList`]), the ones the engine answers by itself on any object, light,
+//! sound and Sequence Player, and [`answered_by`], which lists them for the editor's dropdown and for
 //! game code. Unity: a `UnityEvent`'s persistent calls, each a target and one of its
 //! functions picked in the Inspector; Godot: a signal connected to a node's method.
 //! Unreal does it in a Level Blueprint, which this engine leaves out.
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     attach::is_there,
     class_fields::{FieldType, FieldValue},
-    due_events, light, senses, ActorData, ActorRegistry, FieldKind, ObjectRef, PlaySet,
+    due_events, light, senses, sequences, ActorData, ActorRegistry, FieldKind, ObjectRef, PlaySet,
 };
 use crate::{level::LevelObject, sound::SoundSource};
 
@@ -139,7 +139,7 @@ fn is_object(world: &World, of: Entity) -> bool {
 }
 
 /// The engine's own events, in the order the dropdown lists them after a class's.
-const BUILT_IN: [BuiltIn; 7] = [
+const BUILT_IN: [BuiltIn; 11] = [
     BuiltIn {
         name: "turn_on",
         tooltip: "Switches the light on, until play stops (light.set_visible)",
@@ -158,6 +158,22 @@ const BUILT_IN: [BuiltIn; 7] = [
     BuiltIn { name: "play", tooltip: "Plays the sound from its start (sound.start)", answers: is_sound },
     BuiltIn { name: "stop", tooltip: "Stops the sound", answers: is_sound },
     BuiltIn {
+        name: "play",
+        tooltip: "Plays its sequence from the start, or on from where it was paused",
+        answers: sequences::is_placed,
+    },
+    BuiltIn { name: "pause", tooltip: "Holds its sequence where it is, until it's sent play", answers: sequences::is_placed },
+    BuiltIn {
+        name: "stop",
+        tooltip: "Ends its sequence where it got to: what it moved stays there, When Finished isn't sent",
+        answers: sequences::is_placed,
+    },
+    BuiltIn {
+        name: "skip",
+        tooltip: "Skips to its sequence's end: everything as it is there at once, and When Finished sent",
+        answers: sequences::is_placed,
+    },
+    BuiltIn {
         name: "show",
         tooltip: "Shows it and what's attached to it, until play stops (rendering.set_visible)",
         answers: is_object,
@@ -171,7 +187,8 @@ const BUILT_IN: [BuiltIn; 7] = [
 
 /// The events `of` answers: those its class says ([`EventList`]), then the
 /// engine's own ones it answers, for what it is: `turn_on`, `turn_off`, `toggle`
-/// for a light, `play`, `stop` for a sound, `show`, `hide` for any object (one its
+/// for a light, `play`, `stop` for a sound, `play`, `pause`, `stop`, `skip` for a
+/// Sequence Player, `show`, `hide` for any object (one its
 /// class lists is the class's, in place of the engine's: [`engine_answers`]). None if
 /// it's gone. What Properties offers for an event call; `ctx.events().answered_by`
 /// for game code. Unreal: a class's functions (`UClass::FindFunctionByName`); Godot:

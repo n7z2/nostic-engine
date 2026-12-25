@@ -17,7 +17,7 @@ use nos_engine::{
         answered_by, attach_points_of, component_place_kept, display_name, mobility_warning, place_kept_attached, set_part_transform, EventCall, EventInfo,
         FieldKind, FieldList, StopSet,
     },
-    anim::{states::StatesPlay, SkeletonBakeJob},
+    anim::{sequence::PlacedSequence, states::StatesPlay, SkeletonBakeJob},
     level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     nav::NavigationBounds,
@@ -77,6 +77,8 @@ pub(crate) struct Files<'w> {
     prefabs: Vec<String>,
     /// Animation States files (`.states.ron`), for a model's and class fields.
     states: Vec<String>,
+    /// Sequences (`.sequence.ron`), for a Sequence Player.
+    sequences: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -131,6 +133,7 @@ impl Files<'_> {
             shaders: content.files_of(ContentKind::Shader),
             prefabs: content.files_of(ContentKind::Prefab),
             states: content.files_of(ContentKind::AnimationStates),
+            sequences: content.files_of(ContentKind::Sequence),
             data: content.data_assets(),
             ..default()
         }
@@ -145,6 +148,7 @@ impl Files<'_> {
             ContentKind::Shader => &self.shaders,
             ContentKind::Prefab => &self.prefabs,
             ContentKind::AnimationStates => &self.states,
+            ContentKind::Sequence => &self.sequences,
             _ => &self.sounds,
         }
     }
@@ -1071,6 +1075,9 @@ fn has_volumetric_fog(world: &mut World) -> bool {
 /// Whether the class of `object` has a field that's an event call (or an array of
 /// them), so Properties needs the events of the level's objects.
 fn has_event_calls(world: &World, object: Entity) -> bool {
+    if matches!(world.get::<LevelObject>(object), Some(LevelObject(ObjectKind::SequencePlayer(_)))) {
+        return true; // its When Finished
+    }
     let Some(actor) = world.get::<ActorData>(object) else { return false };
     world.get_resource::<ActorRegistry>().and_then(|classes| classes.0.get(&actor.class)).is_some_and(|class| !class.calls.is_empty())
 }
@@ -1194,6 +1201,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.sound_zone(object);
     panel.tv(object, commands);
     panel.camera(object);
+    panel.sequence_player(object, entity, commands);
     panel.post_process(object, entity, commands);
     panel.post_process_volume(object);
     panel.bake_bounds(object);
@@ -1849,6 +1857,62 @@ impl Panel<'_, '_> {
             });
             if details_view::shows_extras(ui) {
                 ui.small("It looks along the blue arrow. Show it on a TV: TV > Camera.");
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    /// A Sequence Player's sequence and how it plays (Unreal: a Level Sequence Actor's
+    /// Level Sequence, Auto Play, Loop), and the events it sends as it finishes
+    /// (Unreal: its `OnFinished`, here as an object's event calls).
+    fn sequence_player(&mut self, object: &mut LevelObjectData, entity: Entity, commands: &mut Commands) {
+        let ObjectKind::SequencePlayer(placed) = &mut object.kind else { return };
+        let words = "sequence player cutscene cinematic play on start auto play loop finished events timeline";
+        self.section("Sequence Player", words, |ui, files| {
+            let normal = PlacedSequence::default();
+            grid(ui, "sequence_player", |ui| {
+                let hint = "The sequence it plays: its camera cuts, moves, clips, sounds, subtitle lines and events";
+                field(ui, "Sequence", hint, &mut placed.sequence, &normal.sequence, |ui, v| {
+                    let choice = Choice { kind: ContentKind::Sequence, none: "None", files: files.of_kind(ContentKind::Sequence), required: false, data_kind: "" };
+                    asset_picker_text(ui, "sequence player", v, choice, &files.library, commands);
+                });
+                let hint = "Plays it as play starts. Else it waits to be sent play (by a zone, a switch, events.send)";
+                field(ui, "Play on Start", hint, &mut placed.play_on_start, &normal.play_on_start, |ui, v| drop(ui.checkbox(v, "")));
+                let hint = "At its end it goes round from its start again, and never finishes";
+                field(ui, "Loop", hint, &mut placed.looping, &normal.looping, |ui, v| drop(ui.checkbox(v, "")));
+                if details_view::shows_row(ui, "When Finished", !placed.when_finished.is_empty()) {
+                    let mut items: Vec<CallValue> = placed.when_finished.iter().map(CallValue::of_call).collect();
+                    let hint = "Events it sends as its sequence finishes (or is skipped), each to an object of the level, \
+                                as an event call does: not when it's stopped, nor while it loops";
+                    let calls = Array { id: "when_finished", of: egui::Id::new(entity), label: "When Finished", hint, enabled: true, default: &[], new: CallValue::default(), within: None };
+                    let mut index = 0;
+                    let changed = array_field::array_with_children(
+                        ui,
+                        calls,
+                        &mut items,
+                        |ui, id, call| {
+                            ui.push_id(id, |ui| beside_resets(ui, |ui| call_object_picker(ui, &format!("when_finished {id:?}"), call, files, commands)));
+                        },
+                        |ui, id, call| {
+                            event_row(ui, id, &format!("event when_finished,{index}"), call, files, true);
+                            index += 1;
+                        },
+                    );
+                    if changed {
+                        placed.when_finished = items.into_iter().map(CallValue::call).collect();
+                    }
+                }
+            });
+            // Unreal: a Level Sequence Actor's Open Level Sequence.
+            if !placed.sequence.is_empty() {
+                let file = placed.sequence.clone();
+                let open = ui.button(format!("{}  Open in Timeline", icons::FILM_STRIP)).on_hover_text("Opens its sequence in the Timeline tab");
+                if open.clicked() {
+                    commands.queue(move |world: &mut World| crate::timeline::open(world, &file));
+                }
+            }
+            if details_view::shows_extras(ui) {
+                ui.small("Send it play, pause, stop or skip from an event call.");
                 ui.add_space(4.0);
             }
         });
@@ -3544,6 +3608,18 @@ fn class_array(ui: &mut egui::Ui, field: ClassArray, value: &Value, default: &Va
 struct CallValue {
     object: Option<String>,
     event: String,
+}
+
+impl CallValue {
+    /// As a placed object keeps one (a Sequence Player's When Finished).
+    fn of_call(call: &EventCall) -> Self {
+        let object = call.object.name();
+        CallValue { object: (!object.is_empty()).then(|| object.to_owned()), event: call.event.clone() }
+    }
+
+    fn call(self) -> EventCall {
+        self.value().into_rust().unwrap_or_default()
+    }
 }
 
 impl ElementValue for CallValue {
@@ -5658,6 +5734,37 @@ mod tests {
         let texts = open("event class.one");
         assert!(has(&texts, "None") && !has(&texts, "Hide") && !has(&texts, "Turn On"), "{texts:?}");
         assert!(object.borrow().actor.as_ref().unwrap().fields.get("one").is_none(), "only what differs is kept");
+    }
+
+    #[test]
+    fn a_sequence_players_properties_choose_its_sequence_how_it_plays_and_what_it_tells() {
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let candidate = |name: &str| {
+            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new())
+        };
+        let info = |name: &str| EventInfo { name: name.into(), tooltip: String::new() };
+        let events = BTreeMap::from([("Lamp".to_owned(), vec![info("turn_on"), info("turn_off"), info("show"), info("hide")])]);
+        let files = Files { objects: vec![candidate("Lamp")], events, sequences: vec!["Cutscenes/Intro.sequence.ron".into()], ..default() };
+        let call = CallValue { object: Some("Lamp".into()), event: "turn_off".into() }.call();
+        assert_eq!((call.object.name(), call.event.as_str()), ("Lamp", "turn_off"), "kept as the level saves it");
+        assert_eq!(CallValue::of_call(&call), CallValue { object: Some("Lamp".into()), event: "turn_off".into() });
+        let placed = PlacedSequence { sequence: "Cutscenes/Intro.sequence.ron".into(), when_finished: vec![call], ..default() };
+        let object = RefCell::new(LevelObjectData::new("Cutscene", Transform::IDENTITY, ObjectKind::SequencePlayer(placed)));
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.sequence_player(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands);
+        let has = |texts: &[(String, egui::Rect)], text: &str| texts.iter().any(|(t, _)| t == text);
+        let shown = panel_frame_input(&ctx, "", default(), &files, draw).2;
+        for row in ["SEQUENCE PLAYER", "Sequence", "Intro.sequence.ron", "Play on Start", "Loop", "When Finished", "Event", "Turn Off"] {
+            assert!(has(&shown, row), "{row}: {shown:?}");
+        }
+        crate::asset_picker::open_picker_of(&ctx, "event when_finished,0");
+        panel_frame_input(&ctx, "", default(), &files, draw);
+        let texts = panel_frame_input(&ctx, "", default(), &files, draw).2;
+        let at = texts.iter().find(|(t, _)| t == "Turn On").unwrap_or_else(|| panic!("{texts:?}")).1.center();
+        click_in_panel(&ctx, &files, "", at, draw);
+        let ObjectKind::SequencePlayer(placed) = &object.borrow().kind else { unreachable!() };
+        assert_eq!(placed.when_finished.iter().map(|c| (c.object.name().to_owned(), c.event.clone())).collect::<Vec<_>>(), [("Lamp".to_owned(), "turn_on".to_owned())]);
     }
 
     #[test]

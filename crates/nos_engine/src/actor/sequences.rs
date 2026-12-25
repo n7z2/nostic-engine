@@ -25,17 +25,23 @@
 //!   there; the sounds, lines and events it jumps over aren't done, and its sounds
 //!   playing stop (Unreal's jump, `EUpdatePositionMethod::Jump`).
 //! - All of it is over when play stops; the level comes back as it was.
+//! - A placed Sequence Player ([`PlacedSequence`], Unreal's Level Sequence Actor) plays
+//!   its sequence as play starts (Play on Start), and answers the events `play`,
+//!   `pause`, `stop` and `skip`, so a level starts one from a trigger with no code; with
+//!   Loop it goes round from its start at its end. It's the actor told it finished, and
+//!   then sends its When Finished events on, as an event call does.
 
 use std::{sync::Arc, time::Duration};
 
 use bevy::{animation::AnimationTarget, prelude::*};
 
 use super::{
-    call_actor, group::SequencesGroup, see_through, subtitles::{self, Subtitle}, ActorEvents, Call, PlaySet, StopSet,
+    call_actor, due_events, event_call::engine_answers, group::SequencesGroup, see_through, subtitles::{self, Subtitle}, ActorEvents, Call,
+    PlaySet, StopSet,
 };
 use crate::{
-    anim::{sequence::Sequence, states, PlayAnimation},
-    level::LevelObject,
+    anim::{sequence::{PlacedSequence, Sequence}, states, PlayAnimation},
+    level::{LevelObject, ObjectKind},
     pause::not_held,
     sound::{self, SoundPlace, SoundSource, Voice},
     widget::Ease,
@@ -44,6 +50,8 @@ use crate::{
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<Finished>()
+        .init_resource::<Placed>()
+        .add_systems(Update, answer_placed.in_set(PlaySet::Actors))
         .add_systems(
             Update,
             run_sequences
@@ -75,11 +83,21 @@ pub(crate) struct SequencePlayer {
     cut_to: Option<Entity>,
     /// It told a line of its own that's still shown.
     line_shown: bool,
+    /// At its end it goes round from its start again (a Sequence Player's Loop).
+    looping: bool,
 }
 
 /// Sequences that ended, for their actors to be told: the actor and the player.
 #[derive(Resource, Default)]
 struct Finished(Vec<(Entity, Entity)>);
+
+/// The placed Sequence Players that play, each with its player, and those that started
+/// as play began (Play on Start), not to start so again.
+#[derive(Resource, Default)]
+struct Placed {
+    playing: Vec<(Entity, Entity)>,
+    started: Vec<Entity>,
+}
 
 /// Reads a sequence's file of `assets/`.
 fn read(file: &str) -> Result<Sequence, String> {
@@ -101,8 +119,108 @@ pub(crate) fn play(world: &mut World, sequence: Sequence, owner: Entity, name: &
         voices: Vec::new(),
         cut_to: None,
         line_shown: false,
+        looping: false,
     };
     world.spawn((Name::new(format!("Sequence: {name}")), player)).id()
+}
+
+/// The Sequence Player's settings, if `object` is one.
+fn placed_of(world: &World, object: Entity) -> Option<&PlacedSequence> {
+    match world.get::<LevelObject>(object) {
+        Some(LevelObject(ObjectKind::SequencePlayer(placed))) => Some(placed),
+        _ => None,
+    }
+}
+
+/// Whether `object` is a placed Sequence Player: the events it answers.
+pub(super) fn is_placed(world: &World, object: Entity) -> bool {
+    placed_of(world, object).is_some()
+}
+
+/// The player of the placed Sequence Player `object`, while it plays.
+fn placed_player(world: &World, object: Entity) -> Option<Entity> {
+    let placed = world.resource::<Placed>();
+    let player = placed.playing.iter().find(|(of, _)| *of == object).map(|(_, player)| *player)?;
+    world.get::<SequencePlayer>(player).is_some().then_some(player)
+}
+
+/// Has the placed Sequence Player `object` play its sequence from its start.
+fn start_placed(world: &mut World, object: Entity) {
+    let Some(placed) = placed_of(world, object).cloned() else { return };
+    let sequence = match read(&placed.sequence) {
+        Ok(sequence) => sequence,
+        Err(why) => {
+            let name = world.get::<Name>(object).map_or_else(String::new, |n| n.as_str().to_owned());
+            warn!("Sequence Player {name:?}: {why}");
+            return;
+        }
+    };
+    let player = play(world, sequence, object, &placed.sequence);
+    if let Some(mut p) = player_mut(world, player) {
+        p.looping = placed.looping;
+    }
+    let mut playing = world.resource_mut::<Placed>();
+    playing.playing.retain(|(of, _)| *of != object);
+    playing.playing.push((object, player));
+}
+
+/// Placed Sequence Players: each with Play on Start plays as play starts (or as it's
+/// added while playing), and the events sent to them this frame are answered: `play`
+/// (from its start, or on if paused), `pause`, `stop`, `skip`. Not when the object's class
+/// answers that event itself (`engine_answers`).
+fn answer_placed(world: &mut World) {
+    let mut objects = world.query::<(Entity, &LevelObject)>();
+    let on_start: Vec<Entity> = objects
+        .iter(world)
+        .filter(|(_, object)| matches!(&object.0, ObjectKind::SequencePlayer(placed) if placed.play_on_start))
+        .map(|(entity, _)| entity)
+        .collect();
+    for object in on_start {
+        if !world.resource::<Placed>().started.contains(&object) {
+            world.resource_mut::<Placed>().started.push(object);
+            start_placed(world, object);
+        }
+    }
+    for (to, event) in due_events(world) {
+        if !is_placed(world, to) || !engine_answers(world, to, &event) {
+            continue;
+        }
+        let playing = placed_player(world, to);
+        match (event.as_str(), playing) {
+            ("play", Some(player)) => {
+                if let Some(mut p) = player_mut(world, player) {
+                    p.paused = false;
+                }
+            }
+            ("play", None) => start_placed(world, to),
+            ("pause", Some(player)) => {
+                if let Some(mut p) = player_mut(world, player) {
+                    p.paused = true;
+                }
+            }
+            ("stop", Some(player)) => {
+                end(world, player, 0.0, false);
+                world.resource_mut::<Placed>().playing.retain(|(of, _)| *of != to);
+            }
+            ("skip", Some(player)) => skip(world, player),
+            _ => {}
+        }
+    }
+}
+
+/// A placed Sequence Player's sequence finished: its When Finished events are sent on,
+/// from it.
+fn placed_finished(world: &mut World, object: Entity, player: Entity) {
+    let mut placed = world.resource_mut::<Placed>();
+    let Some(at) = placed.playing.iter().position(|playing| *playing == (object, player)) else { return };
+    placed.playing.remove(at);
+    let Some(calls) = placed_of(world, object).map(|placed| placed.when_finished.clone()) else { return };
+    for call in calls.iter().filter(|call| !call.event.is_empty()) {
+        match find(world, call.object.name()) {
+            Some(to) => world.resource_mut::<ActorEvents>().send(to, object, &call.event),
+            None => warn!("Sequence Player: no object {:?} to send {:?} to", call.object.name(), call.event),
+        }
+    }
 }
 
 /// The first object of the level with this name.
@@ -285,14 +403,26 @@ fn run_sequences(world: &mut World) {
         let Some(mut p) = player_mut(world, player) else { continue };
         p.time = to;
         let blend = p.sequence.blend_out;
-        if to >= length {
+        if to >= length && p.looping && length > 0.0 {
+            // Round again: from its start, its keys done again from there.
+            (p.time, p.done_to) = (0.0, None);
+        } else if to >= length {
             end(world, player, blend, true);
         }
     }
     let finished = std::mem::take(&mut world.resource_mut::<Finished>().0);
     for (owner, player) in finished {
         call_actor(world, owner, Call::SequenceFinished(player));
+        placed_finished(world, owner, player);
     }
+}
+
+/// Skips the rest of a sequence: everything as it is at its end, at once, and its actor
+/// told it finished.
+fn skip(world: &mut World, player: Entity) {
+    let Some(length) = world.get::<SequencePlayer>(player).map(|p| p.sequence.length.max(0.0)) else { return };
+    put_as_at(world, player, length);
+    end(world, player, 0.0, true);
 }
 
 fn end_all(world: &mut World) {
@@ -302,6 +432,7 @@ fn end_all(world: &mut World) {
         world.despawn(player);
     }
     world.resource_mut::<Finished>().0.clear();
+    *world.resource_mut::<Placed>() = Placed::default();
 }
 
 impl SequencesGroup<'_, '_> {
@@ -352,10 +483,7 @@ impl SequencesGroup<'_, '_> {
     /// The sounds, lines and events it skips over aren't done. Unreal:
     /// `UMovieSceneSequencePlayer::GoToEndAndStop`.
     pub fn skip_to_end(self, player: Entity) {
-        let world = &mut *self.ctx.ecs;
-        let Some(length) = world.get::<SequencePlayer>(player).map(|p| p.sequence.length.max(0.0)) else { return };
-        put_as_at(world, player, length);
-        end(world, player, 0.0, true);
+        skip(self.ctx.ecs, player);
     }
 
     /// Jumps a sequence to `seconds` from its start (within its length): moves, the
@@ -599,4 +727,99 @@ mod tests {
 
     #[derive(Component)]
     struct Keep(#[allow(dead_code)] Handle<SoundFile>);
+
+    /// `sequence` written to a file of its own (out of the source tree: a path from the
+    /// root, as `assets/` joined with it gives): its path.
+    fn file_of(test: &str, sequence: &Sequence) -> String {
+        let path = std::env::temp_dir().join(format!("nos_placed_{test}_{}.sequence.ron", std::process::id()));
+        sequence.save_ron(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// A Sequence Player playing the cutscene, telling the lamp `lit` as it finishes.
+    fn placed(scene: &mut Scene, test: &str, play_on_start: bool) -> (Entity, String) {
+        let file = file_of(test, &cutscene());
+        let when_finished = vec![crate::actor::EventCall { object: crate::actor::ObjectRef::named("Lamp"), event: "lit".into() }];
+        let placed = PlacedSequence { sequence: file.clone(), play_on_start, when_finished, ..default() };
+        let data = LevelObjectData::new("Cutscene", Transform::IDENTITY, ObjectKind::SequencePlayer(placed));
+        (spawn_object(scene.app.world_mut(), &data), file)
+    }
+
+    fn told(scene: &mut Scene) -> Vec<(String, Entity)> {
+        std::mem::take(&mut director(&mut scene.app, scene.lamp).events).into_iter().filter(|(name, _)| name != "ping").collect()
+    }
+
+    #[test]
+    fn a_placed_sequence_player_plays_on_start_and_sends_its_events_on_as_it_finishes() {
+        let mut scene = scene();
+        let (object, file) = placed(&mut scene, "on_start", true);
+        tenths(&mut scene.app, 0.2);
+        assert_eq!(see_through::seen_through(scene.app.world()), Some(scene.shot), "played as play started");
+        assert!(x_of(&scene, scene.boxed) > 0.0);
+        tenths(&mut scene.app, 1.2);
+        assert!((x_of(&scene, scene.boxed) - 2.0).abs() < 1e-4, "to its end");
+        assert_eq!(told(&mut scene), vec![("lit".to_owned(), object)], "When Finished sent on, from it");
+        tenths(&mut scene.app, 1.2);
+        assert!(told(&mut scene).is_empty(), "played once");
+        let events: Vec<String> = crate::actor::answered_by(scene.app.world(), object).into_iter().map(|e| e.name).collect();
+        assert_eq!(events, ["play", "pause", "stop", "skip", "show", "hide"]);
+        let mut data = scene.app.world().get_entity(object).ok().and_then(crate::level::object_data).unwrap();
+        let classes = scene.app.world().resource::<crate::actor::ActorRegistry>();
+        let names: Vec<String> = data.object_names_mut(classes).into_iter().map(|name| name.clone()).collect();
+        assert_eq!(names, ["Lamp"], "what it tells follows the lamp's renames");
+        std::fs::remove_file(file).ok();
+    }
+
+    #[test]
+    fn a_placed_sequence_player_answers_play_pause_stop_and_skip_and_loops() {
+        let mut scene = scene();
+        let (object, file) = placed(&mut scene, "events", false);
+        tenths(&mut scene.app, 0.3);
+        assert_eq!((see_through::seen_through(scene.app.world()), x_of(&scene, scene.boxed)), (None, 0.0), "waits to be sent play");
+        let send = |scene: &mut Scene, event: &str| crate::actor::send_event(scene.app.world_mut(), object, event);
+        send(&mut scene, "play");
+        tenths(&mut scene.app, 0.3);
+        assert_eq!(see_through::seen_through(scene.app.world()), Some(scene.shot));
+        send(&mut scene, "pause");
+        tenths(&mut scene.app, 0.1);
+        let held = x_of(&scene, scene.boxed);
+        tenths(&mut scene.app, 0.3);
+        assert!(held > 0.0 && x_of(&scene, scene.boxed) == held, "held by pause");
+        send(&mut scene, "play");
+        tenths(&mut scene.app, 0.2);
+        assert!(x_of(&scene, scene.boxed) > held, "on from where it was");
+        send(&mut scene, "skip");
+        tenths(&mut scene.app, 0.2);
+        assert!((x_of(&scene, scene.boxed) - 2.0).abs() < 1e-4, "skipped to its end");
+        assert_eq!(told(&mut scene), vec![("lit".to_owned(), object)], "and finished");
+
+        send(&mut scene, "play");
+        tenths(&mut scene.app, 0.3);
+        send(&mut scene, "stop");
+        tenths(&mut scene.app, 0.1);
+        let stopped = x_of(&scene, scene.boxed);
+        tenths(&mut scene.app, 1.2);
+        assert!(stopped < 2.0 && x_of(&scene, scene.boxed) == stopped, "stopped where it got to");
+        assert!(told(&mut scene).is_empty(), "a stopped one sends nothing");
+
+        if let Some(mut kind) = scene.app.world_mut().get_mut::<LevelObject>(object) {
+            if let ObjectKind::SequencePlayer(placed) = &mut kind.0 {
+                placed.looping = true;
+            }
+        }
+        send(&mut scene, "play");
+        let mut least_after_its_end = f32::MAX;
+        for nth in 0..25 {
+            scene.app.update();
+            if nth > 12 {
+                least_after_its_end = least_after_its_end.min(x_of(&scene, scene.boxed));
+            }
+        }
+        assert!(least_after_its_end < 1.0, "round again from its start: {least_after_its_end}");
+        assert!(told(&mut scene).is_empty(), "a looping one never finishes");
+        assert_eq!(see_through::seen_through(scene.app.world()), Some(scene.shot));
+        stop(&mut scene.app);
+        assert!(scene.app.world().resource::<Placed>().playing.is_empty(), "over with play");
+        std::fs::remove_file(file).ok();
+    }
 }

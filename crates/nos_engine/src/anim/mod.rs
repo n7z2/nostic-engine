@@ -126,7 +126,11 @@ impl AnimationLibrary {
 
     /// The clip it plays now and where it is in it, for the model built anew.
     pub(crate) fn playing(&self, players: &Query<&AnimationPlayer>) -> Option<GoingOn> {
-        let player = players.get(self.player?).ok()?;
+        self.playing_on(players.get(self.player?).ok()?)
+    }
+
+    /// The clip `player` (its player) plays now and where it is in it.
+    pub(crate) fn playing_on(&self, player: &AnimationPlayer) -> Option<GoingOn> {
         // (Two while one fades into the other: the one that started last.)
         let newest = player.playing_animations().min_by(|(_, a), (_, b)| a.elapsed().total_cmp(&b.elapsed()));
         let (node, active) = newest?;

@@ -46,24 +46,27 @@ pub(crate) struct SeenThrough {
 
 /// A blend from the view shown as it began to the object seen through.
 struct Blend {
-    from: View,
+    from: CameraView,
     seconds: f32,
     elapsed: f32,
     ease: Ease,
 }
 
-/// A view: where from, its field of view (radians, top to bottom), and how much
-/// of the screen its picture takes, across and down (1, 1: all of it).
+/// A view of the level: where from, its field of view (radians, top to bottom), and
+/// how much of the screen its picture takes, across and down (1, 1: all of it; less:
+/// a letterbox's black bars round it). What the player sees through, and what a tool
+/// shows of a sequence's camera cut ([`crate::anim::sequence::cut_view`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct View {
-    at: Transform,
-    fov: f32,
-    frame: Vec2,
+pub struct CameraView {
+    pub at: Transform,
+    pub fov: f32,
+    pub frame: Vec2,
 }
 
-impl View {
-    fn mix(self, to: View, t: f32) -> View {
-        View {
+impl CameraView {
+    /// The view `t` of the way (0 to 1) from this one to `to`.
+    pub fn mix(self, to: CameraView, t: f32) -> CameraView {
+        CameraView {
             at: Transform {
                 translation: self.at.translation.lerp(to.at.translation, t),
                 rotation: self.at.rotation.slerp(to.at.rotation, t),
@@ -105,7 +108,7 @@ fn screen_aspect(world: &World) -> f32 {
 
 /// The view from `object`, if it's there: a placed Camera's with its own field of
 /// view and aspect ratio, any other with `fov` and the whole screen.
-fn view_from(world: &World, object: Entity, fov: f32, screen: f32) -> Option<View> {
+pub(crate) fn view_from(world: &World, object: Entity, fov: f32, screen: f32) -> Option<CameraView> {
     let there = world.get_entity(object).is_ok_and(|e| !e.contains::<Disabled>());
     if !there {
         return None;
@@ -117,7 +120,7 @@ fn view_from(world: &World, object: Entity, fov: f32, screen: f32) -> Option<Vie
     };
     let fov = camera.map_or(fov, |camera: &SecurityCamera| camera.fov.clamp(1.0, 170.0).to_radians());
     let aspect = camera.and_then(SecurityCamera::held_aspect_ratio);
-    Some(View { at, fov, frame: frame_of(aspect, screen) })
+    Some(CameraView { at, fov, frame: frame_of(aspect, screen) })
 }
 
 fn player_camera(world: &mut World) -> Option<Entity> {
@@ -151,7 +154,7 @@ pub(crate) fn see_through(world: &mut World, target: Option<Entity>, seconds: f3
     }
     let shown = player_camera(world).and_then(|camera| {
         let at = *world.get::<Transform>(camera)?;
-        Some(View { at, fov: fov_of(world, camera)?, frame: world.resource::<Letterbox>().visible })
+        Some(CameraView { at, fov: fov_of(world, camera)?, frame: world.resource::<Letterbox>().visible })
     });
     let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
     let mut view = world.resource_mut::<SeenThrough>();
@@ -178,7 +181,7 @@ fn show_seen_through(world: &mut World) {
     let screen = screen_aspect(world);
     let Some(fov_now) = fov_of(world, camera) else { return };
     let own_fov = *world.resource_mut::<SeenThrough>().own_fov.get_or_insert(fov_now);
-    let own = View { at: world.get::<Transform>(camera).copied().unwrap_or_default(), fov: own_fov, frame: Vec2::ONE };
+    let own = CameraView { at: world.get::<Transform>(camera).copied().unwrap_or_default(), fov: own_fov, frame: Vec2::ONE };
     let target = world.resource::<SeenThrough>().target;
     let to = match target.map(|target| view_from(world, target, own_fov, screen)) {
         Some(Some(view)) => view,
