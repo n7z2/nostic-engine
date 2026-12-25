@@ -1,0 +1,26 @@
+(
+    name: "Intro",
+    length: 9.0,
+    fps: 30.0,
+    tracks: [],
+    camera_cuts: [
+        (
+            time: 0.0,
+            camera: "Intro Camera: Room",
+        ),
+        (
+            time: 4.5,
+            camera: "Intro Camera: TV",
+            blend: 2.0,
+        ),
+    ],
+    sounds: [
+        (
+            time: 1.0,
+            sound: "Sounds/Voice/tv_on_again.wav",
+            volume: 1.0,
+            group: "Voice",
+        ),
+    ],
+    blend_out: 1.5,
+)

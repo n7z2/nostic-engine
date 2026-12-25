@@ -1,7 +1,9 @@
 # Sounds
 
-All of these are [CC0](https://creativecommons.org/publicdomain/zero/1.0/): free
-to use and sell, without naming anyone. All were converted to mono WAV and evened
+All of these but the voice line are [CC0](https://creativecommons.org/publicdomain/zero/1.0/): free
+to use and sell, without naming anyone. The voice line is Windows' speech synthesis,
+written to a file: whether its output may be sold in a game isn't settled here, so
+it's to be replaced by a recorded line before the game is. All were converted to mono WAV and evened
 out in loudness.
 
 | Files | Made by | Original |
@@ -18,5 +20,6 @@ out in loudness.
 | Clock/tick, tock | made for this project (`tools/make_clock.py`) | |
 | Music/apartment_calm, apartment_tense, apartment_chase, stinger_wake | made for this project (`tools/make_music.py`) | |
 | Electric/neon_buzz | bonder | https://opengameart.org/content/electric-buzz |
+| Voice/tv_on_again | made for this project with Windows' own speech synthesis (Microsoft David Desktop, `tools/make_voice.py`), a stand-in until a recorded line | |
 
 Add a line here for every sound you download.

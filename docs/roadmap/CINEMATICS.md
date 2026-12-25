@@ -80,7 +80,7 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
       Voice lines: a sound's subtitle lines in its import settings told to every class
       as it plays (`on_subtitle`, `Subtitle`; Unreal `FSubtitleCue`, `OnQueueSubtitles`).
       Rust and C++ (C API 76)
-- [ ] **Part 2: the Timeline tab and a placed sequence player**, in three:
+- [x] **Part 2: the Timeline tab and a placed sequence player**, in three:
   - [x] **2a: the Timeline tab and sequences in Assets** (done 2026-12-25, Session 192). The
         Sequencer tab (our name: Timeline, `crates/editor/src/timeline.rs`) as Unreal 5.8's:
         + Track (Camera Cuts, Subtitles, Sounds, an object of the level with its Move track;
@@ -112,10 +112,16 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
         wave; `SubtitleLine::seconds`, older files read as before). After 2b's review: a
         Sequence Player's When Finished found as play reaches it and within a prefab spawned
         from code, as a class's event calls; F lets go of the camera cut as flying does
-- [ ] **Part 3: the Apartment's intro.** A short cutscene as the game starts: camera cuts
-      through a Camera with Letterbox, a voice line with its subtitles (a sound of its
-      own with credits), skippable by a key, written in the game's C++ (its own
-      subtitle widget from `on_subtitle`, the player's input off while it plays, the skip)
+- [x] **Part 3: the Apartment's intro** (done 2026-12-25, Session 195). A 9 s cutscene as
+      the game starts (`Cutscenes/Intro.sequence.ron`): a cut to "Intro Camera: Room" and a
+      2 s blend to "Intro Camera: TV", both with Letterbox, a 1.5 s blend back; the
+      player's thought "Somebody left the TV on again." / "I live alone." (`Sounds/Voice/
+      tv_on_again.wav`, Windows' speech synthesis by `tools/make_voice.py`, a stand-in, its
+      subtitle lines in its import settings). Game C++: `Cutscene` (plays its sequence on
+      start or "play", turns `contexts_off` off and back on, the action "Skip" bound to
+      `skip_key` in a context of its own, a "[Space] Skip" hint), `Subtitles` (the game's
+      subtitle widget from `on_subtitle`), `Hands` hiding its crosshair while
+      `camera.seen_through()`. No engine change
 - Later (part 1): a paused sequence's sounds paused with it (they play on now); sounds
   started from their middle when a sequence jumps or starts into them (Unreal's audio
   scrub); Restore State (what it moved put back as it ends); a model playing animation
@@ -125,5 +131,11 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
   hidden, a play rate, a loop count), for when a second game needs them
 - Later: sequence players cleaned up when the level changes, once game code can load
   levels (item 48); now they end when play stops
+- Later (part 3): the Apartment's Skip key in Project Settings > Input with its other
+  actions (now `Cutscene`'s `skip_key`, bound from code, as `project.ron` held the user's
+  own changes); the contexts it turns off put back at the priority they had (all 0 in the
+  Apartment; the engine can't say a context's priority yet: Unreal's `HasMappingContext`
+  with `OutFoundPriority`); a recorded voice line instead of the speech synthesis; the
+  intro not played again after a saved game is continued (item 48)
 - Later (item 47): a `run_if` on `drive_active_sequence`, so the editor's Timeline preview
   doesn't stop every other system each frame (an exclusive system) while nothing is open

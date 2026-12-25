@@ -245,7 +245,7 @@ fn a_save_slot_keeps_the_flags_for_the_next_play() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// The Apartment as saved, with the player at `at` turned by `yaw` and saves in
+/// The Apartment as saved (without its intro), with the player at `at` turned by `yaw` and saves in
 /// `folder`. The models can't be read here: the tape and the key are boxes of their size,
 /// where they lie.
 fn the_apartment(at: Vec3, yaw: f32, folder: &Path) -> App {
@@ -255,6 +255,7 @@ fn the_apartment(at: Vec3, yaw: f32, folder: &Path) -> App {
 /// The Apartment as [`the_apartment`], each object changed by `change` first.
 fn the_apartment_with(at: Vec3, yaw: f32, folder: &Path, mut change: impl FnMut(&mut LevelObjectData)) -> App {
     let mut level = Level::load(&level_path("Apartment")).unwrap();
+    without_intro(&mut level);
     for object in &mut level.objects {
         change(object);
         match object.name.as_str() {

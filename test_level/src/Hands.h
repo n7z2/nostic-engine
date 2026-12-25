@@ -9,7 +9,9 @@
 /// works for whoever world.player_pawn() is, while the player's class is
 /// PlayerCharacter. Makes its own widget over the view from code:
 /// a crosshair in the middle and "[E] ..." under it (the text element "Prompt"), all
-/// hidden while a screen has the game paused.
+/// hidden while a screen has the game paused, and while the player sees through
+/// another camera (camera.seen_through, as a cutscene cuts to one), when
+/// it does nothing either.
 ///
 /// - "Pickup": picked up and held in front of the view, attached to it, until E
 ///   puts it down on a surface facing up with room for it. With the class Pickup the

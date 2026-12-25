@@ -38,8 +38,9 @@ void Hands::make_widget() {
 }
 
 void Hands::on_tick(float) {
-    // Nothing over a screen that has the game paused, and nothing done.
-    bool waits = world.is_paused();
+    // Nothing over a screen that has the game paused, nor while the player sees
+    // through another camera (a cutscene's), and nothing done.
+    bool waits = world.is_paused() || camera.seen_through();
     widgets.set_visible(shown_root, !waits);
     if (waits) return;
     if (held && !transform.get_of(held)) held = nos::Entity();  // removed by something else

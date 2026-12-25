@@ -1,0 +1,14 @@
+(
+    subtitles: [
+        (
+            time: 0.12,
+            text: "Somebody left the TV on again.",
+            seconds: 2.62,
+        ),
+        (
+            time: 4.16,
+            text: "I live alone.",
+            seconds: 1.54,
+        ),
+    ],
+)

@@ -12,6 +12,7 @@ use nos_engine::{
 
 mod clips;
 mod conditions;
+mod cutscene;
 mod items;
 
 /// A test app with the Apartment's classes and its project settings (its keys:
@@ -30,6 +31,12 @@ fn app(objects: &[LevelObjectData]) -> App {
     }
     run(&mut app, 0.3);
     app
+}
+
+/// The Apartment's level without its intro (the object "Intro", tests/cutscene.rs),
+/// which would take the player's controls for its first seconds.
+fn without_intro(level: &mut Level) {
+    level.objects.retain(|o| o.name != "Intro");
 }
 
 /// The player, with the Apartment's PlayerCharacter class that walks it with
@@ -1313,6 +1320,8 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
     app.update();
     let kept = app.world().resource::<nos_engine::nav::Navigation>().shown();
     assert!(kept.is_some_and(|mesh| mesh.polygon_count() > 10), "ready as play starts, not built again");
+    // Its intro skipped, as a player would.
+    tap(&mut app, KeyCode::Space);
     run(&mut app, 0.5);
     let start = position(&mut app, "Player");
     let door = position(&mut app, "Storage Door");

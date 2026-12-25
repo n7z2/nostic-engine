@@ -5,6 +5,63 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 195, cutscenes and voice lines, part 3: the Apartment's intro (item 44)
+
+**Done**
+- All game code and content in `test_level/` (no engine change, C API stays 77, no engine DOCS_TODO line)
+- `Cutscenes/Intro.sequence.ron` (9 s): a cut to "Intro Camera: Room" (wide, the living room and its TV), a 2 s blend
+  from 4.5 s to "Intro Camera: TV", both placed Cameras with Letterbox; the voice line from 1 s in the Voice group; a
+  1.5 s blend back to the player's view. Played as the level starts by "Intro", an Empty with the new class `Cutscene`
+- The voice line `Sounds/Voice/tv_on_again.wav`: "Somebody left the TV on again." ... "I live alone.", made by
+  `tools/make_voice.py` with Windows' speech synthesis written to a file (Microsoft David; nothing played aloud), its
+  two subtitle lines with their times and seconds measured from the words and written to its import settings; a
+  stand-in, credited as such in `Sounds/CREDITS.md`
+- C++ `Cutscene` (Unreal: a Level Sequence Actor's Auto Play with Disable Movement Input and Hide Player, a skip bound
+  with Enhanced Input calling `GoToEndAndStop`): plays its `sequence` on start or on "play"; turns off the mapping
+  contexts in `contexts_off` (Player, Hands, Flashlight) and back on as it ends; hides the player's body
+  (`hide_player`); the action "Skip" bound to `skip_key` (Space) from code in its own context "Cutscene" above the
+  others, skipping with `sequences.skip_to_end` (also on "skip"); "[Space] Skip" in the bottom right of the
+  letterbox bar, with the key bound now
+- C++ `Subtitles` (on "Subtitles", an Empty): the game's subtitle widget, every `on_subtitle` line at the bottom of
+  the screen for its seconds, pale yellow on a black edge, faded in, taken off when its voice is stopped
+- `Hands` hides its crosshair and prompt and does nothing while `camera.seen_through()` is a camera
+- The Apartment's `.navmesh` written again by the editor (a hidden run on a copy, its level saved: the same file as
+  written by hand, the mesh the same, only the fingerprint's bytes differ)
+- Tests (`test_level/tests/cutscene.rs`): the intro plays as the level starts (its first camera, no crosshair, the
+  body hidden, the hint, the player can't walk, both subtitle lines at their times and off between, the second
+  camera), and gives the controls, crosshair and body back at its end; Space skips it at once (no jump). Tests that
+  play the Apartment for something else leave the intro out (`without_intro`, conditions) or skip it with Space (the
+  navigation mesh test)
+- 3 DOCS_TODO lines (the two new classes, Hands' change); CINEMATICS.md part 3 ticked with Later lines (the Skip key
+  into Project Settings > Input, contexts put back at their own priority, a recorded line, not replayed after a
+  continued save)
+
+**Tests**: on the final code: `cargo.exe build` without warnings, the Apartment's C++ fine; workspace tests 15:10 to
+15:13 (UTC, awake: Kernel-Power 507 at 14:53:18, no 506 since): 1603 passed, 0 failed, 1 ignored (nos_engine lib
+778, editor lib 529, apartment classes 157, game_library 11, editor_speed 2 in 33.0 s, cpp_parity 3; C API still
+77). The full run before (14:58 to 15:10) failed only `the_apartment_is_a_library_of_its_own`, which lists the
+game's classes (Cutscene and Subtitles added to it)
+
+**Checked by eye** (`target/s128/i44p3`, a copy of the Apartment with the committed `project.ron`, so lit per
+vertex, and its own `last_level`; game runs at 1280x720): `3_game_150.png` (the cut to the room camera, letterbox
+bars, "Somebody left the TV on again." in the bottom bar, "[Space] Skip" bottom right, no body in the shot),
+`3_game_480.png` (the TV camera, "I live alone."), `3_game_900.png` (the blend back, thin bars, the crosshair back),
+`3_game_1200.png` (the player's own view, no bars, the crosshair: `_centre.png` zoomed), `1_saved.png` (the editor
+with the Cutscene folder, 127 objects, 0 to save). Fixed after looking: the player's yellow capsule stood in the
+first shot (`2_game_150.png`): `Cutscene` hides the player's body now
+
+**Unverified**: the voice line heard (runs are silent: its words were only seen in its loudness); Space pressed by
+hand in the game window (tested on the test desk); the TV's screen stays dark in the shots (the TV being on is its
+flickering light and hiss, as before)
+
+**Decided for you**: the line ("Somebody left the TV on again." / "I live alone."), the cameras' framing, Space as
+the skip key; the Skip key bound in the level's Cutscene object, not Project Settings > Input, as `project.ron`
+holds your own changes
+
+**Next**: item 45 (Editor, logs and performance)
+
+---
+
 ## 2026-12-25: Session 194, cutscenes and voice lines, part 2c: a sequence field and a sound's subtitle lines (item 44)
 
 **Done**

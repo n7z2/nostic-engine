@@ -3,6 +3,7 @@
 #include "Camcorder.h"
 #include "CctvOverlay.h"
 #include "Clock.h"
+#include "Cutscene.h"
 #include "Door.h"
 #include "EventZone.h"
 #include "Flashlight.h"
@@ -23,6 +24,7 @@
 #include "ScreenOptions.h"
 #include "Spin.h"
 #include "Stalker.h"
+#include "Subtitles.h"
 // The /// comments above their fields, read by the engine's header tool when
 // building: the fields' tooltips in Details.
 #include "nos_field_comments.h"
@@ -31,6 +33,7 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Camcorder),
     NOS_CLASS(CctvOverlay),
     NOS_CLASS(Clock),
+    NOS_CLASS(Cutscene),
     NOS_CLASS(Door),
     NOS_CLASS(EventZone),
     NOS_CLASS(Flashlight),
@@ -50,5 +53,6 @@ NOS_GAME_CLASSES(
     NOS_CLASS(ScreenOptions),
     NOS_CLASS(Spin),
     NOS_CLASS(Stalker),
+    NOS_CLASS(Subtitles),
     NOS_DATA(Item)
 )
