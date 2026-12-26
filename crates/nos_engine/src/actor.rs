@@ -782,7 +782,8 @@ fn restore_level(
     }
     let before: Vec<_> = before.iter(world).map(|(e, b)| (e, b.0.clone())).collect();
     for (e, data) in before {
-        world.entity_mut(e).remove::<BeforePlay>();
+        // (A material asked for in every slot of a model that never came: forgotten too.)
+        world.entity_mut(e).remove::<(BeforePlay, crate::material::EverySlot)>();
         if object_data(world.entity(e)).as_ref() != Some(&data) {
             apply_object(world, e, &data);
         } else if !data.components.is_empty() {
@@ -1784,7 +1785,8 @@ mod tests {
         assert_eq!((Unit::from_c(1), Unit::from_c(9), Unit::from_c(0), Unit::from_c(10)), (Some(Unit::Metres), Some(Unit::Pixels), None, None));
         let kinds = (AssetKind::from_c(1), AssetKind::from_c(4), AssetKind::from_c(5), AssetKind::from_c(6), AssetKind::from_c(7), AssetKind::from_c(8));
         assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), Some(AssetKind::Sequence)));
-        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(9)), (None, None));
+        assert_eq!(AssetKind::from_c(9), Some(AssetKind::Material));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(10)), (None, None));
     }
 
     #[test]

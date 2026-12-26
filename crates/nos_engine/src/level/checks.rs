@@ -307,7 +307,7 @@ pub fn check_level(level: &Level, classes: &ActorRegistry, assets: &Path) -> Vec
 /// [`check_level`], and the files of `assets/` the level uses that are there.
 fn check_level_and_files(level: &Level, classes: &ActorRegistry, assets: &Path) -> (Vec<LevelProblem>, BTreeSet<String>) {
     let mut problems = Vec::new();
-    let mut files = FileCheck { assets, there: BTreeMap::new() };
+    let mut files = FileCheck { assets, there: BTreeMap::new(), materials: BTreeMap::new() };
     let named = Names::of(&level.objects);
     for (i, object) in level.objects.iter().enumerate() {
         let before = problems.len();
@@ -338,9 +338,17 @@ fn check_level_and_files(level: &Level, classes: &ActorRegistry, assets: &Path) 
 struct FileCheck<'a> {
     assets: &'a Path,
     there: BTreeMap<String, bool>,
+    /// Material files read, each once: what they say, or why they can't be read.
+    materials: BTreeMap<String, Result<crate::material::MaterialAsset, String>>,
 }
 
 impl FileCheck<'_> {
+    /// A material file of `assets/` that's there, as it reads.
+    fn material(&mut self, path: &str) -> &Result<crate::material::MaterialAsset, String> {
+        let assets = self.assets;
+        self.materials.entry(path.to_owned()).or_insert_with(|| crate::material::MaterialAsset::load(&assets.join(path)))
+    }
+
     /// Whether `path` names a file or folder that isn't there (an empty one and the
     /// engine's own, `builtin:`, are fine).
     fn missing(&mut self, path: &str) -> bool {
@@ -388,6 +396,33 @@ fn check_files(object: &LevelObjectData, files: &mut FileCheck, problems: &mut V
     paths.dedup();
     for path in paths.into_iter().filter(|p| files.missing(p)) {
         problems.push(LevelProblem::on(Severity::Error, &object.name, format!("uses {path}, which isn't in the game's assets")));
+    }
+    let mut read = BTreeSet::new();
+    for (slot, path) in &object.materials {
+        if !crate::material::is_material_file(path) {
+            let text = format!("shows {path} in its slot \"{slot}\", which isn't a material's file (.{}): it shows its own", crate::material::MATERIAL_EXTENSION);
+            problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+            continue;
+        }
+        // What the file uses, once for all the slots that show it (one that isn't there
+        // is said above).
+        if files.missing(path) || !read.insert(path) {
+            continue;
+        }
+        let texture = match files.material(path) {
+            Ok(material) => material.texture.clone(),
+            Err(why) => {
+                let text = format!("shows {path} in its slot \"{slot}\", which can't be read ({why}): it shows its own");
+                problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+                continue;
+            }
+        };
+        // (One that's there is then the level's: if it can't be read, the asset server's
+        // failure is on its page.)
+        if let Some(texture) = texture.filter(|texture| files.missing(texture)) {
+            let text = format!("shows {path}, whose texture {texture} isn't in the game's assets: it shows that material's colour alone");
+            problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+        }
     }
 }
 
@@ -625,6 +660,62 @@ mod tests {
             ]
         );
         assert_eq!(found[0].object.as_deref(), Some("Lamp"));
+    }
+
+    /// A material slot naming a file that's gone, or one that isn't a material's.
+    #[test]
+    fn material_slots_name_material_files_that_are_there() {
+        let dir = assets();
+        std::fs::create_dir_all(dir.join("Materials")).unwrap();
+        std::fs::write(dir.join("Materials/Wall.material.ron"), b"()").unwrap();
+        let mut chair = model("Chair", "Meshes/chair.glb", Vec3::ZERO);
+        chair.materials.insert("Seat".into(), "Materials/Wall.material.ron".into());
+        assert!(check_level(&level(vec![chair.clone()]), &ActorRegistry::default(), &dir).is_empty());
+        chair.materials.insert("Legs".into(), "Materials/Gone.material.ron".into());
+        chair.materials.insert("Seat".into(), "Meshes/chair.glb".into());
+        assert_eq!(
+            lines(&check_level(&level(vec![chair]), &ActorRegistry::default(), &dir)),
+            [
+                "Error: \"Chair\" uses Materials/Gone.material.ron, which isn't in the game's assets",
+                "Error: \"Chair\" shows Meshes/chair.glb in its slot \"Seat\", which isn't a material's file (.material.ron): it shows its own"
+            ]
+        );
+    }
+
+    /// What a material file a slot shows uses: its texture there, the file readable; said
+    /// once for all the slots that show it, of the object that shows it.
+    #[test]
+    fn material_files_slots_show_have_their_textures() {
+        // A folder of its own: its texture comes and goes.
+        let dir = std::env::temp_dir().join(format!("nos_level_checks_material_textures_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Meshes")).unwrap();
+        std::fs::write(dir.join("Meshes/chair.glb"), b"").unwrap();
+        std::fs::create_dir_all(dir.join("Materials")).unwrap();
+        let brick = crate::material::MaterialAsset { texture: Some("Textures/brick.png".into()), ..default() };
+        std::fs::write(dir.join("Materials/Brick.material.ron"), brick.to_text()).unwrap();
+        std::fs::write(dir.join("Materials/Broken.material.ron"), b"(colour: 3)").unwrap();
+        let mut chair = model("Chair", "Meshes/chair.glb", Vec3::ZERO);
+        chair.materials.insert("Seat".into(), "Materials/Brick.material.ron".into());
+        chair.materials.insert("Legs".into(), "Materials/Brick.material.ron".into());
+        let found = check_level(&level(vec![chair.clone()]), &ActorRegistry::default(), &dir);
+        assert_eq!(
+            lines(&found),
+            ["Error: \"Chair\" shows Materials/Brick.material.ron, whose texture Textures/brick.png isn't in the game's assets: it shows that material's colour alone"]
+        );
+        assert_eq!(found[0].object.as_deref(), Some("Chair"));
+        // Its texture there: nothing to say, and the texture is a file the level uses (a
+        // failure reading it is the level's).
+        std::fs::create_dir_all(dir.join("Textures")).unwrap();
+        std::fs::write(dir.join("Textures/brick.png"), b"not a picture").unwrap();
+        let (found, used) = check_level_and_files(&level(vec![chair.clone()]), &ActorRegistry::default(), &dir);
+        assert!(found.is_empty(), "{:?}", lines(&found));
+        assert!(used.contains("Textures/brick.png") && used.contains("Materials/Brick.material.ron"));
+        chair.materials.insert("Seat".into(), "Materials/Broken.material.ron".into());
+        let found = check_level(&level(vec![chair]), &ActorRegistry::default(), &dir);
+        assert_eq!(found.len(), 1);
+        assert!(lines(&found)[0].starts_with("Error: \"Chair\" shows Materials/Broken.material.ron in its slot \"Seat\", which can't be read ("), "{:?}", lines(&found));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

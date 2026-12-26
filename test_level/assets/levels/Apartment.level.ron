@@ -134,6 +134,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Plaster.material.ron",
+            },
         ),
         (
             name: "Ceiling Right",
@@ -159,6 +162,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Plaster.material.ron",
+            },
         ),
         (
             name: "Wall: Living Left",
@@ -184,6 +190,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Kitchen Left",
@@ -209,6 +218,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Tile Wall.material.ron",
+            },
         ),
         (
             name: "Wall: Kitchen Back",
@@ -234,6 +246,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Tile Wall.material.ron",
+            },
         ),
         (
             name: "Wall: Storage Back",
@@ -259,6 +274,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Storage Right",
@@ -284,6 +302,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Bedroom Right",
@@ -309,6 +330,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Bedroom Front",
@@ -334,6 +358,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Window Left",
@@ -359,6 +386,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Window Right",
@@ -384,6 +414,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Window Below",
@@ -409,6 +442,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Window Above",
@@ -434,6 +470,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Window Bar",
@@ -459,6 +498,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
             collision: (
                 filter: "Custom",
                 custom: Some((
@@ -494,6 +536,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 1 (left)",
@@ -519,6 +564,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Tile Wall.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 1 (right)",
@@ -544,6 +592,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Over Storage Door (left)",
@@ -569,6 +620,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Tile Wall.material.ron",
+            },
         ),
         (
             name: "Wall: Over Storage Door (right)",
@@ -594,6 +648,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 2 (left)",
@@ -619,6 +676,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Tile Wall.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 2 (right)",
@@ -644,6 +704,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 3 (left)",
@@ -669,6 +732,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 3 (right)",
@@ -694,6 +760,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 4 (left)",
@@ -719,6 +788,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 4 (right)",
@@ -744,6 +816,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Over Bedroom Door (left)",
@@ -769,6 +844,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Over Bedroom Door (right)",
@@ -794,6 +872,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 5 (left)",
@@ -819,6 +900,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Green.material.ron",
+            },
         ),
         (
             name: "Wall: Middle 5 (right)",
@@ -844,6 +928,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Bedroom Back",
@@ -869,6 +956,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wallpaper Red.material.ron",
+            },
         ),
         (
             name: "Wall: Storage Front",
@@ -894,6 +984,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Concrete.material.ron",
+            },
         ),
         (
             name: "Bedroom Door",
@@ -998,6 +1091,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Plaster.material.ron",
+            },
         ),
         (
             name: "Breakfast Bar Top",
@@ -1023,6 +1119,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
         ),
         (
             name: "Counter",
@@ -1841,6 +1940,9 @@
             )),
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
         ),
         (
             name: "Crate 2",
@@ -1879,6 +1981,9 @@
             )),
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
         ),
         (
             name: "Crate 3",
@@ -1917,6 +2022,9 @@
             )),
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Wood Dark.material.ron",
+            },
         ),
         (
             name: "Barrel",

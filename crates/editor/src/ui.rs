@@ -81,6 +81,8 @@ pub struct EditorState {
     pub sounds: crate::sound_tab::OpenSounds,
     /// The Animation States files open in their tab.
     pub anim_states: crate::states_tab::OpenStates,
+    /// The materials open in the Material tab.
+    pub materials: crate::material_tab::OpenMaterials,
     /// The Timeline tab: the sequence open in it (`ActiveSequence`), its keys chosen.
     pub timeline: crate::timeline::Timeline,
     /// Files being imported into `assets/`.
@@ -151,6 +153,7 @@ impl EditorState {
         self.textures.lose_keys();
         self.sounds.lose_keys();
         self.anim_states.lose_keys();
+        self.materials.lose_keys();
         self.timeline.lose_keys();
     }
 
@@ -161,6 +164,7 @@ impl EditorState {
             || self.textures.with_keys().is_some()
             || self.sounds.with_keys().is_some()
             || self.anim_states.with_keys().is_some()
+            || self.materials.with_keys().is_some()
             || self.timeline.has_keys()
     }
 
@@ -179,13 +183,14 @@ impl EditorState {
     /// Sound, Animation States, Timeline; not the Data File tab's, which has its own Save
     /// too): Undo and Redo are its.
     pub fn tab_steps_have_keys(&self) -> bool {
-        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some() || self.timeline.has_keys()
+        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some() || self.materials.with_keys().is_some() || self.timeline.has_keys()
     }
 
     /// What Undo and Redo would do in that tab.
     pub fn tab_steps(&self) -> (Option<String>, Option<String>) {
         match () {
             _ if self.anim_states.with_keys().is_some() => self.anim_states.steps(),
+            _ if self.materials.with_keys().is_some() => self.materials.steps(),
             _ if self.timeline.has_keys() => self.timeline.steps(),
             _ => self.settings_steps(),
         }
@@ -251,6 +256,7 @@ pub fn leave_level(
         commands.queue(crate::texture_tab::keep_typed);
         commands.queue(crate::sound_tab::keep_typed);
         commands.queue(crate::states_tab::keep_typed);
+        commands.queue(crate::material_tab::keep_typed);
         commands.queue(crate::timeline::keep_typed);
     }
     if !(leaving.saving && naming) {

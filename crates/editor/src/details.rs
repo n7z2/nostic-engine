@@ -22,6 +22,7 @@ use nos_engine::{
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     nav::NavigationBounds,
     look::{SwayProblem, TextureLayersProblem},
+    material::{Blend, MaterialAsset, MaterialFilter, VertexColours, SHAPE_SLOT},
     prelude::*,
     project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
     render::{
@@ -48,7 +49,7 @@ use crate::{
     asset_picker::{asset_picker, asset_picker_text, dropdown_button, dropdown_menu, open_if_asked, Choice, Library, MISSING},
     colour_picker,
     object_picker::{object_picker, Candidate, ObjectChoice, PickerScene},
-    content::{Content, ContentKind},
+    content::{shown_name, Content, ContentKind},
     details_view,
     history::rebuild_object,
     live_move,
@@ -79,6 +80,8 @@ pub(crate) struct Files<'w> {
     states: Vec<String>,
     /// Sequences (`.sequence.ron`), for a Sequence Player.
     sequences: Vec<String>,
+    /// Materials (`.material.ron`), for a model's slots.
+    materials: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -134,6 +137,7 @@ impl Files<'_> {
             prefabs: content.files_of(ContentKind::Prefab),
             states: content.files_of(ContentKind::AnimationStates),
             sequences: content.files_of(ContentKind::Sequence),
+            materials: content.files_of(ContentKind::Material),
             data: content.data_assets(),
             ..default()
         }
@@ -149,6 +153,7 @@ impl Files<'_> {
             ContentKind::Prefab => &self.prefabs,
             ContentKind::AnimationStates => &self.states,
             ContentKind::Sequence => &self.sequences,
+            ContentKind::Material => &self.materials,
             _ => &self.sounds,
         }
     }
@@ -191,6 +196,7 @@ impl Files<'_> {
             AssetKind::Prefab => ContentKind::Prefab,
             AssetKind::AnimationStates => ContentKind::AnimationStates,
             AssetKind::Sequence => ContentKind::Sequence,
+            AssetKind::Material => ContentKind::Material,
         };
         let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
@@ -1201,6 +1207,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     let in_proportion = panel.transform(object);
     panel.shape(object);
     panel.model(object, commands);
+    panel.material_slots(object, &nos_engine::material::own_slots(world, entity), commands);
     panel.material(object, commands);
     panel.texture_layers(object, world.get::<TextureLayersProblem>(entity), commands);
     panel.leaves(object);
@@ -1456,6 +1463,88 @@ impl Panel<'_, '_> {
         });
     }
 
+    /// The material files a shape's or model's slots show in place of their own, one row
+    /// for each material its model has from Blender (`own`, with what each has of its own;
+    /// Unreal: the Materials section of a Static Mesh Actor, its Override Materials). What
+    /// a slot showing its own has can be made into a file shown there (Make a Material from
+    /// This): it looks as it did.
+    fn material_slots(&mut self, object: &mut LevelObjectData, own: &[(String, MaterialAsset)], commands: &mut Commands) {
+        let shape = matches!(object.kind, ObjectKind::Primitive { .. });
+        if !shape && !matches!(object.kind, ObjectKind::Model { .. }) {
+            return;
+        }
+        // A model's are known once it's there; those set stay listed meanwhile.
+        let mut slots: Vec<String> = own.iter().map(|(slot, _)| slot.clone()).collect();
+        if shape && slots.is_empty() {
+            slots.push(SHAPE_SLOT.to_owned());
+        }
+        for set in object.materials.keys() {
+            if !slots.contains(set) {
+                slots.push(set.clone());
+            }
+        }
+        let name = object.name.clone();
+        // Those showing their own: a shape's settings with its look's, a model's part's own
+        // (its look stays on top).
+        let made: Vec<(String, MaterialAsset)> = match shape {
+            true => MaterialAsset::of_shape(&object.kind, &object.look).map(|made| (SHAPE_SLOT.to_owned(), made)).into_iter().collect(),
+            false => own.to_vec(),
+        };
+        let made: Vec<_> = made.into_iter().filter(|(slot, _)| !object.materials.contains_key(slot)).collect();
+        let mut make = None;
+        self.section("Materials", "material slots override materials element file", |ui, files| {
+            if slots.is_empty() {
+                note(ui, "Its slots are listed once its model is there.");
+            }
+            grid(ui, "material slots", |ui| {
+                for slot in &slots {
+                    let mut chosen = object.materials.get(slot).cloned();
+                    let before = chosen.clone();
+                    let hint = if shape {
+                        "The material file it shows, in place of its own settings (Material below)".to_owned()
+                    } else {
+                        format!("The material file its parts with Blender's material \"{slot}\" show in place of that one")
+                    };
+                    let own = if shape { "Its own settings" } else { "Its own (from Blender)" };
+                    field(ui, slot, &hint, &mut chosen, &None, |ui, v| files.picker(ui, &format!("slot {slot}"), v, ContentKind::Material, own, commands));
+                    if chosen != before {
+                        match chosen {
+                            Some(path) => drop(object.materials.insert(slot.clone(), path)),
+                            None => drop(object.materials.remove(slot)),
+                        }
+                    }
+                }
+            });
+            let hint = "Writes its colour, texture, tiling, movement and glow into a new material file in Materials/, shown in its \
+                slot: other objects can use it too, and a change to the file changes them all";
+            // One slot: this; a model's several, a button for each that shows its own.
+            for (nth, (slot, _)) in made.iter().enumerate() {
+                let label = if shape || own.len() < 2 { "Make a Material from This".to_owned() } else { format!("Make a Material from {slot}") };
+                if ui.button(format!("{}  {label}", icons::SPARKLE)).on_hover_text(hint).clicked() {
+                    make = Some(nth);
+                }
+            }
+        });
+        let Some((slot, material)) = make.map(|nth| made[nth].clone()) else { return };
+        let file_name = if shape || own.len() < 2 { name } else { format!("{name} {slot}") };
+        match crate::material_tab::write_new(&crate::ui::assets_root(), "Materials", &file_name, &material) {
+            Ok(path) => {
+                object.materials.insert(slot, path.clone());
+                if shape {
+                    object.look = MaterialAsset::left_of(&object.look);
+                }
+                commands.queue(move |world: &mut World| {
+                    let state = &mut world.resource_mut::<EditorState>().into_inner();
+                    state.content.look_again();
+                    state.toasts.info(format!("Made {path}"));
+                });
+            }
+            Err(why) => commands.queue(move |world: &mut World| {
+                world.resource_mut::<EditorState>().toasts.fail(why);
+            }),
+        }
+    }
+
     fn material(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
         let look = &mut object.look;
         let normal = Look::default();
@@ -1466,7 +1555,27 @@ impl Panel<'_, '_> {
             ObjectKind::Model { .. } => (&mut look.tint, &mut look.texture, (&mut look.glow, &mut look.glow_brightness), "Its own"),
             _ => return,
         };
+        // A shape showing a material file: its colour, texture and glow are the file's.
+        let file = object.materials.get(SHAPE_SLOT).filter(|_| !model).cloned();
         self.section("Material", "colour color texture tint tiling glow brightness transparent see-through scroll", |ui, files| {
+            if let Some(file) = &file {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(format!("Its colour, texture and glow are those of {}.", shown_name(file, Some(ContentKind::Material)))).color(theme::TEXT_DIM));
+                    if ui.button(format!("{}  Open", ContentKind::Material.icon())).on_hover_text(format!("{file}, in the Material tab")).clicked() {
+                        let file = file.clone();
+                        commands.queue(move |world: &mut World| crate::content::open_asset(world, &file));
+                    }
+                });
+                grid(ui, "material", |ui| {
+                    field(ui, "Tiling", "How often its material's texture repeats, times what the file says", &mut look.tiling, &normal.tiling, |ui, t| {
+                        xyz(ui, t, 0.02, 0.01..=200.0, "");
+                    });
+                    field(ui, "Moves", "Textures per second, added to how its material moves", &mut look.scroll, &normal.scroll, |ui, s| {
+                        xyz(ui, s, 0.01, -20.0..=20.0, " /s");
+                    });
+                });
+                return;
+            }
             grid(ui, "material", |ui| {
                 field(ui, "Colour", "Multiplied with the texture", color, &normal.tint, |ui, c| rgb(ui, "material_colour", c));
                 // As shown, in per cent (copied and pasted so too).
@@ -2783,6 +2892,81 @@ fn is_solid(kind: &ObjectKind) -> bool {
 /// Also people and the player.
 fn has_surface(kind: &ObjectKind) -> bool {
     is_solid(kind) || matches!(kind, ObjectKind::Player | ObjectKind::Mannequin)
+}
+
+/// Every setting of a material's file, in groups (the Material tab; Unreal: a Material's
+/// Details and the inputs of its main node).
+pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
+    let normal = MaterialAsset::default();
+    use crate::import_settings::list;
+    panel.section("Colour and Texture", "colour color texture tint base albedo image", |ui, files| {
+        grid(ui, "material colour", |ui| {
+            field(ui, "Colour", "Times its texture: white shows the texture as it is", &mut material.colour, &normal.colour, |ui, c| rgb(ui, "material file colour", &mut c[..3]));
+            field(ui, "Texture", "An image in assets/; None for its colour alone", &mut material.texture, &None, |ui, t| {
+                files.picker(ui, "material file texture", t, ContentKind::Image, "None", commands);
+            });
+        });
+    });
+    panel.section("Tiling and Movement", "tiling repeat scale uv moves scroll panner water conveyor", |ui, _| {
+        grid(ui, "material tiling", |ui| {
+            field(ui, "Tiling", "How often the texture repeats on the mesh", &mut material.tiling, &normal.tiling, |ui, t| xyz(ui, t, 0.02, 0.01..=200.0, ""));
+            field(ui, "Moves", "Textures per second: water, a conveyor belt, static on a screen", &mut material.scroll, &normal.scroll, |ui, v| {
+                xyz(ui, v, 0.01, -20.0..=20.0, " /s");
+            });
+        });
+    });
+    panel.section("Glow", "glow glows emissive unlit bright brightness bloom neon screen", |ui, _| {
+        grid(ui, "material glow", |ui| {
+            let hint = "Full brightness in the dark: neon, screens, lamp shades. Place a light next to it to light the room";
+            field(ui, "Glows", hint, &mut material.glow, &normal.glow, |ui, v| drop(ui.checkbox(v, "")));
+            if material.glow {
+                let hint = "Lit per pixel: above 1 it's brighter than the screen shows, with a glow around it (Bloom). Lit per vertex it's as \
+                    bright as its colour";
+                field(ui, "Glow brightness", hint, &mut material.glow_brightness, &normal.glow_brightness, |ui, v| {
+                    ui.add(number(ui, v, 0.02, 0.0..=MOST_GLOW_BRIGHTNESS, ""));
+                });
+            }
+        });
+    });
+    panel.section("See-Through and Cut-Out", "blend mode opaque solid see-through transparent translucent glass cut-out masked alpha additive opacity", |ui, _| {
+        grid(ui, "material blend", |ui| {
+            let hint = "Solid; See-through as its opacity and its texture's alpha say (glass, smoke: needs no baked light, so Movable); \
+                Cut-out where its texture's alpha is under a half (leaves, a fence); Added: its colour added to what's behind (light, sparks)";
+            let choices = [(Blend::Solid, "Solid"), (Blend::SeeThrough, "See-through"), (Blend::CutOut, "Cut-out"), (Blend::Added, "Added")];
+            list(ui, "Blend", hint, &mut material.blend, &choices);
+            if material.blend == Blend::SeeThrough {
+                // Shown in per cent.
+                let mut opacity = material.colour[3] * 100.0;
+                let old = opacity;
+                field(ui, "Opacity", "How solid it is: times its texture's alpha", &mut opacity, &100.0, |ui, v| {
+                    ui.add(number_field::slider(ui, v, 0.0..=100.0, "%").fixed_decimals(0));
+                });
+                if opacity != old {
+                    material.colour[3] = opacity.clamp(0.0, 100.0) / 100.0;
+                }
+            }
+        });
+    });
+    panel.section("PS2 Look", "filtering blocky smooth nearest linear up close vertex colours baked light tint two sided both sides back faces", |ui, _| {
+        grid(ui, "material look", |ui| {
+            let hint = "How its texture looks up close: as the texture's own settings say, its pixels as blocks (the PS2's), or blurred \
+                together. Blocky or Smooth here keeps a copy of the texture for this material";
+            let choices = [(MaterialFilter::Texture, "As Its Texture"), (MaterialFilter::Blocky, "Blocky"), (MaterialFilter::Smooth, "Smooth")];
+            list(ui, "Up Close", hint, &mut material.filter, &choices);
+            let hint = "What a mesh's vertex colours are: the light baked into them (the PS2 way; what Bake Lighting writes), or colours it's \
+                tinted with, lit by the level's lights";
+            list(ui, "Vertex Colours", hint, &mut material.vertex_colours, &[(VertexColours::Light, "Baked Light"), (VertexColours::Tint, "Tint")]);
+            let hint = "The backs of its faces are drawn too: a curtain, paper, leaves. Otherwise only their fronts";
+            field(ui, "Both sides", hint, &mut material.both_sides, &normal.both_sides, |ui, v| drop(ui.checkbox(v, "")));
+        });
+    });
+    panel.section("Lit Per Pixel", "per pixel roughness metal metallic shine highlights pbr", |ui, _| {
+        grid(ui, "material surface", |ui| {
+            let hint = "Lit per pixel: 0 a mirror's sharp highlights, 1 none (matte). Lit per vertex there are no highlights";
+            field(ui, "Roughness", hint, &mut material.roughness, &normal.roughness, |ui, v| part(ui, v));
+            field(ui, "Metal", "Lit per pixel: how much like metal it is", &mut material.metallic, &normal.metallic, |ui, v| part(ui, v));
+        });
+    });
 }
 
 /// One of each shape, in their usual size.
@@ -4881,6 +5065,35 @@ mod tests {
         assert_eq!(object.borrow().kind, kind("Meshes/chair.glb"));
     }
 
+    /// Make a Material from This for each slot showing its own: a shape's one, a model's by
+    /// the name of its material from Blender (those showing a file have none).
+    #[test]
+    fn each_slot_showing_its_own_can_be_made_a_material() {
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let files = Files::default();
+        let kind = ObjectKind::Model { path: "Meshes/shelf.glb".into(), animated: false, autoplay: None };
+        let object = RefCell::new(LevelObjectData::new("Shelf", Transform::default(), kind));
+        let own = [("Wood".to_owned(), MaterialAsset::default()), ("Glass".to_owned(), MaterialAsset::default())];
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.material_slots(&mut object.borrow_mut(), &own, commands);
+        let buttons = || {
+            panel_frame_input(&ctx, "", default(), &files, draw);
+            let texts = panel_frame_input(&ctx, "", default(), &files, draw).2;
+            texts.into_iter().filter(|(text, _)| text.contains("Make a Material")).map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let made = |slot: &str| format!("{}  Make a Material from {slot}", icons::SPARKLE);
+        assert_eq!(buttons(), [made("Wood"), made("Glass")]);
+        object.borrow_mut().materials.insert("Wood".into(), "Materials/Oak.material.ron".into());
+        assert_eq!(buttons(), [made("Glass")], "one showing a file has none");
+        let one = [own[1].clone()];
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.material_slots(&mut object.borrow_mut(), &one, commands);
+        object.borrow_mut().materials.clear();
+        panel_frame_input(&ctx, "", default(), &files, draw);
+        let texts = panel_frame_input(&ctx, "", default(), &files, draw).2;
+        assert!(texts.iter().any(|(text, _)| *text == made("This")), "one slot: this");
+    }
+
     /// Chooses `action` in the right-click menu of the row (or the section,
     /// `section`) called `name` with these files, then draws the frame that does
     /// it; gives what was copied and the "Can't paste" toast, if any.
@@ -5164,7 +5377,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let draw = |world: &mut World, events: Vec<egui::Event>| {
-            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 1700.0)));
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 1900.0)));
             let input = egui::RawInput { events, screen_rect, ..default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| details_tab(ui, world));

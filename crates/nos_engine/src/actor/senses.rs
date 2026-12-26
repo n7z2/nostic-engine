@@ -18,7 +18,14 @@ use super::{
     group::{RenderingGroup, SightGroup},
     looking, remember_part, ActorContext, StopSet,
 };
-use crate::{actor::attach::is_there, character::Character, level::{set_marker, set_shown, LevelObject}, render::{lighting::CastsNoShadow, LightGroups}, EngineMode};
+use crate::{
+    actor::attach::is_there,
+    character::Character,
+    level::{set_marker, set_material_slots, set_shown, LevelObject},
+    material::{is_material_file, slots_of, EverySlot, MaterialSlots, MATERIAL_EXTENSION},
+    render::{lighting::CastsNoShadow, LightGroups},
+    EngineMode,
+};
 
 pub(super) fn build(app: &mut App) {
     // Only while playing: the editor's view is the same camera, and what it
@@ -230,6 +237,86 @@ impl RenderingGroup<'_, '_> {
             }
         }
     }
+}
+
+impl RenderingGroup<'_, '_> {
+    /// Shows the material file `material` (a path in `assets/`, `.material.ron`) in a slot
+    /// of an object, in place of what the slot had: until play stops, or until it's set
+    /// again. `slot` is the name of a material its model has from Blender, or "Material"
+    /// for a shape's one ([`RenderingGroup::material_slots`]); "" for every slot it has.
+    /// `material` "" gives the slot its own back: Blender's, or the shape's own settings.
+    /// Its Material settings in Properties change the file's as they did its own. Lit per
+    /// vertex, a static object's baked light follows with the next bake. A part of an
+    /// object stands for its object. False if `of` is gone, or `material` isn't a
+    /// material's file (said in the log); a slot it hasn't counts once its model has it.
+    /// With no slot before its model is there (play's first frames), it goes in every slot
+    /// as the model comes, and [`RenderingGroup::material_of`] says it meanwhile.
+    /// Unreal: `UPrimitiveComponent::SetMaterialByName` (`SetMaterial` for one element).
+    pub fn set_material(self, of: Entity, slot: &str, material: &str) -> bool {
+        let Some(object) = object_of_part(self.ctx.ecs, of) else { return false };
+        let material = material.trim().replace('\\', "/");
+        if !material.is_empty() && !is_material_file(&material) {
+            self.ctx.log().warning(&format!("rendering.set_material: \"{material}\" isn't a material's file (.{MATERIAL_EXTENSION})"));
+            return false;
+        }
+        let world = &mut *self.ctx.ecs;
+        let mut now = world.get::<MaterialSlots>(object).map(|slots| slots.0.clone()).unwrap_or_default();
+        let every = world.get::<EverySlot>(object).cloned();
+        let slots = match slot.is_empty() {
+            // Every slot its own again: those it doesn't have yet too.
+            true if material.is_empty() => now.keys().cloned().collect(),
+            true => slots_of(world, object),
+            false => vec![slot.to_owned()],
+        };
+        // No model there yet: put in each of its slots as it comes, over all it showed; a
+        // slot set meanwhile keeps what it's set to.
+        let waits = slot.is_empty() && !material.is_empty() && slots.is_empty();
+        if waits {
+            now.clear();
+        }
+        for slot in slots {
+            match material.is_empty() {
+                true => drop(now.remove(&slot)),
+                false => drop(now.insert(slot, material.clone())),
+            }
+        }
+        let mut entity = world.entity_mut(object);
+        set_material_slots(&mut entity, &now);
+        match (waits, every) {
+            (true, _) => drop(entity.insert(EverySlot(material))),
+            (false, Some(every)) if !slot.is_empty() => drop(entity.insert(every)),
+            _ => {}
+        }
+        true
+    }
+
+    /// The material file shown in a slot of an object (or of the object a part is of): ""
+    /// where it shows its own, or it's gone. Unreal: `UPrimitiveComponent::GetMaterialByName`.
+    pub fn material_of(self, of: Entity, slot: &str) -> String {
+        let world = &*self.ctx.ecs;
+        let Some(object) = object_of_part(world, of) else { return String::new() };
+        let set = world.get::<MaterialSlots>(object).and_then(|slots| slots.0.get(slot).cloned());
+        // Asked for in every slot, and its model not there yet.
+        set.or_else(|| world.get::<EverySlot>(object).map(|every| every.0.clone())).unwrap_or_default()
+    }
+
+    /// The slots of an object's model (or of the object a part is of): the names of the
+    /// materials its parts have from Blender, each once, in the order of its parts;
+    /// "Material" for a shape's one. None until its model is there, or if it's gone.
+    /// Unreal: `UPrimitiveComponent::GetMaterialSlotNames`.
+    pub fn material_slots(self, of: Entity) -> Vec<String> {
+        let world = &*self.ctx.ecs;
+        object_of_part(world, of).map(|object| slots_of(world, object)).unwrap_or_default()
+    }
+}
+
+/// The object `of` is, or is a part of; none if it's gone.
+fn object_of_part(world: &World, of: Entity) -> Option<Entity> {
+    if !is_there(world, of) {
+        return None;
+    }
+    let up = |e: Entity| world.get::<ChildOf>(e).map(ChildOf::parent);
+    Some(crate::physics::object_of(of, up, |e| world.get::<LevelObject>(e).is_some()))
 }
 
 impl SightGroup<'_, '_> {

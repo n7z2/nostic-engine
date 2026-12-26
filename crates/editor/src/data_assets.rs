@@ -616,6 +616,9 @@ pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
         if keeps != EditorTab::AnimationStates {
             state.anim_states.lose_keys();
         }
+        if keeps != EditorTab::Material {
+            state.materials.lose_keys();
+        }
         if keeps != EditorTab::Timeline {
             state.timeline.lose_keys();
         }

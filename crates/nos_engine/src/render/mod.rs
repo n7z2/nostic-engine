@@ -757,6 +757,9 @@ pub struct OwnLight {
     pub colour: Vec3,
     /// From all around: linear, times its strength.
     pub ambient: Vec3,
+    /// Lit this way whatever the picture is lit with: a tool's preview that compares the
+    /// two. `None`: as the Lighting Method in use.
+    pub method: Option<lighting::LightingMethod>,
 }
 
 /// What makes one [`NosMaterial`]'s shader differ from another's.
@@ -1070,15 +1073,21 @@ fn sync_material_uniforms(
     // asset as modified and triggers a GPU re-upload).
     let stale: Vec<AssetId<NosMaterial>> = materials
         .iter()
-        .filter(|(_, m)| m.uniform != build_uniform(&frame, m) || m.per_pixel != per_pixel)
+        .filter(|(_, m)| m.uniform != build_uniform(&frame, m) || m.per_pixel != lit_per_pixel(m, per_pixel))
         .map(|(id, _)| id)
         .collect();
     for id in stale {
         if let Some(mat) = materials.get_mut(id) {
             mat.uniform = build_uniform(&frame, mat);
-            mat.per_pixel = per_pixel;
+            mat.per_pixel = lit_per_pixel(mat, per_pixel);
         }
     }
+}
+
+/// Whether a material is lit per pixel, the picture being lit so if `per_pixel`: as its own
+/// light says, if it has one that says ([`OwnLight::method`]).
+fn lit_per_pixel(material: &NosMaterial, per_pixel: bool) -> bool {
+    material.own_light.and_then(|light| light.method).map_or(per_pixel, |method| method == lighting::LightingMethod::PerPixel)
 }
 
 /// Add to an entity to stop its `StandardMaterial` being converted.

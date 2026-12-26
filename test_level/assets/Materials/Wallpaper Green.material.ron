@@ -1,0 +1,13 @@
+(
+    colour: (1.0, 1.0, 1.0, 1.0),
+    texture: Some("Textures/Bedroom/wallpaper_green.png"),
+    tiling: (1.0, 1.0),
+    scroll: (0.0, 0.0),
+    glow: false,
+    blend: Solid,
+    filter: Texture,
+    both_sides: false,
+    vertex_colours: Light,
+    roughness: 1.0,
+    metallic: 0.0,
+)

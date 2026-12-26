@@ -2311,3 +2311,11 @@ a game needs them:
       Navigation Link tick on components (Properties' component Collision); for now a link is
       only its tick in the object's Collision section, nothing drawn (left out of roadmap item 43
       part 3)
+- [ ] Materials (left out of roadmap item 46 parts 1 and 2): a material file edited
+      doesn't bake the light again by itself (a slot changed does); a cut-out's threshold
+      and fog per material; Make a Material from This on a model writing its packed
+      textures out as files (now named inside the model, `chair.glb#Texture0`) and keeping
+      its normal and roughness maps (a material file has none yet); the Level check of a slot name a model
+      doesn't have; the Material tab's preview on any model chosen from Assets (now
+      shapes and the level's models that show it), with its own light and background; a
+      material dragged from Assets onto an object in the viewport (now chosen in Properties)

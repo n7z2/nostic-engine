@@ -10,6 +10,9 @@ use drawing::Drawing;
 use nos_engine::{
     actor::{place_of_part, place_of_point},
     anim::ClipPlay,
+    bake::BakeCountdown,
+    look::LookPlugin,
+    material::MaterialAsset,
     import::{ModelCollision, ModelImport, ModelPoint},
     prelude::*,
     render::lighting::LightingMethodOverride,
@@ -121,14 +124,25 @@ struct Table {
 
 /// The model looked at from the front, on black, with nothing else shown.
 fn table(model: &str, method: LightingMethod) -> Table {
+    table_with(
+        model,
+        method,
+        |app| {
+            app.add_plugins(WidgetPlugin);
+        },
+        &[],
+    )
+}
+
+/// [`table`] with these plugins, and these files beside the model's.
+fn table_with(model: &str, method: LightingMethod, plugins: impl FnOnce(&mut App), more: &[(&str, String)]) -> Table {
     let environment = NosEnvironment { color_levels: 0.0, dither: false, ..default() };
-    let mut view = Drawing::with(environment, |app| {
-        app.add_plugins(WidgetPlugin);
-    });
+    let mut view = Drawing::with(environment, plugins);
     let app = &mut view.app;
     let files = app.world().resource::<EmbeddedAssetRegistry>();
     let bones = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Root","children":[1]},{"name":"Tip","translation":[0,2,0]}]}"#;
-    for (name, text) in [("rig.gltf", rig()), ("bones.gltf", bones.to_owned())] {
+    let all = [("rig.gltf", rig()), ("bones.gltf", bones.to_owned())].into_iter().chain(more.iter().map(|(name, text)| (*name, text.clone())));
+    for (name, text) in all {
         files.insert_asset(PathBuf::from(name), &Path::new("things").join(name), text.into_bytes());
     }
     app.insert_resource(LightingMethodOverride(Some(method)));
@@ -453,3 +467,28 @@ fn only_bones_are_shown_as_they_are() {
     assert!(Table::count(&image, |c| c.z > 0.5) > 100);
     assert!(!table.at().failed);
 }
+
+/// A tool shows material files in its model's slots, by the names of its materials from
+/// Blender, each lit by the model's own light; its own again where it asks for none.
+#[test]
+fn material_files_are_shown_in_its_slots() {
+    let green = MaterialAsset { colour: [0.0, 0.8, 0.0, 1.0], ..default() }.to_text();
+    let plugins = |app: &mut App| {
+        app.add_plugins((WidgetPlugin, LookPlugin)).init_resource::<BakeCountdown>();
+    };
+    let mut table = table_with(RIG, LightingMethod::PerPixel, plugins, &[("Green.material.ron", green)]);
+    let (post, block) = (Vec3::new(0.0, 0.5, 0.2), Vec3::new(2.0, 0.5, 0.5));
+    let image = table.picture();
+    assert!(table.colour_of(&image, post).z > 0.3, "its own blue");
+    let green = |c: Vec3| c.y > 0.3 && c.x < 0.05 && c.z < 0.05;
+    table.change(|look| drop(look.materials.insert("Wood".into(), "embedded://things/Green.material.ron".into())));
+    table.settle();
+    let image = table.picture();
+    assert!(green(table.colour_of(&image, post)), "the file's, on the post: {}", table.colour_of(&image, post));
+    assert!(table.colour_of(&image, block).x > 0.3, "the block keeps its own red");
+    table.change(|look| look.materials.clear());
+    table.settle();
+    let image = table.picture();
+    assert!(table.colour_of(&image, post).z > 0.3, "its own again: {}", table.colour_of(&image, post));
+}
+

@@ -36,12 +36,13 @@ pub(crate) struct LooksApplied;
 
 impl Plugin for LookPlugin {
     fn build(&self, app: &mut App) {
+        crate::material::build(app);
         // A model's parts get their look the frame their materials are made, and
         // a changed look has its layers the same frame: else they'd be gone for
         // a frame at each step of a drag.
         app.add_systems(
             Update,
-            (rebuild_shapes, apply_looks.in_set(LooksApplied))
+            (rebuild_shapes, crate::material::fill_every_slot, crate::material::fill_slots, apply_looks.in_set(LooksApplied))
                 .chain()
                 .after(convert_gltf_materials)
                 .before(texture_layers::build_layers)
@@ -60,7 +61,8 @@ pub struct Look {
     pub texture: Option<String>,
     /// How often the texture repeats, times what it already does.
     pub tiling: [f32; 2],
-    /// Texture moves by itself, in textures per second: water, static, conveyor.
+    /// Texture moves by itself, in textures per second: water, static, conveyor. Added to
+    /// how its material moves.
     pub scroll: [f32; 2],
     /// Full brightness whatever the light.
     pub glow: bool,
@@ -193,7 +195,7 @@ impl Look {
             material.texture = Some(server.load(texture.clone()));
         }
         material.tiling *= Vec2::from(self.tiling);
-        material.scroll = self.scroll.into();
+        material.scroll += Vec2::from(self.scroll);
         material.unlit |= self.glow;
         material.glow_brightness *= self.glow_brightness;
     }
@@ -201,7 +203,7 @@ impl Look {
 
 /// What a mesh looked like before its object got a [`Look`].
 #[derive(Component)]
-struct OwnMaterial(Handle<NosMaterial>);
+pub(crate) struct OwnMaterial(pub(crate) Handle<NosMaterial>);
 
 /// What's other about the mesh a part shows than about its [`OwnMesh`], besides
 /// light baked into it. Not there: nothing.
@@ -475,7 +477,7 @@ fn apply_looks(
             material.sway = sway.map(|sway| SurfaceSway::new(sway, held_as.is_some()));
             set_swaying(&mut commands, part, sway, root, held_as, now.sways);
             let crown = in_crown.is_some();
-            material.leaves = SurfaceLeaves { both_sides: leaves.both_sides, other_normals: normals.is_some() || crown, crown };
+            material.leaves = SurfaceLeaves { both_sides: leaves.both_sides || material.leaves.both_sides, other_normals: normals.is_some() || crown, crown };
             if leaves.full_far_away && matches!(material.alpha_mode, AlphaMode::Mask(_)) {
                 material.full_texture_of.clone_from(&material.texture);
             }

@@ -30,6 +30,7 @@ use nos_engine::{
     import::{asset_of_settings, settings_file, ImportSettings},
     lightmap::{level_of_lightmap_file, lightmap_file},
     level::{apply_object, object_data, write_safely},
+    material::{MaterialAsset, MATERIAL_EXTENSION},
     nav::{level_of_navigation_file, navigation_file},
     prelude::*,
     sound::is_sound_file,
@@ -71,6 +72,8 @@ pub enum ContentKind {
     Data,
     /// A model's animation states (`.states.ron`). Unreal: an Animation Blueprint.
     AnimationStates,
+    /// How a surface looks (`.material.ron`), shown by many objects. Unreal: a Material.
+    Material,
     /// One of the game's C++ classes, in C++ Classes (not a file of `assets/`).
     CppClass,
     Other,
@@ -89,6 +92,7 @@ impl ContentKind {
             Self::Shader => icons::CIRCLE_HALF,
             Self::Data => icons::IDENTIFICATION_CARD,
             Self::AnimationStates => icons::PERSON_SIMPLE_WALK,
+            Self::Material => icons::PALETTE,
             Self::CppClass => icons::CODE,
             Self::Other => icons::FILE,
         }
@@ -100,7 +104,7 @@ impl ContentKind {
             Self::Prefab => theme::kind::PREFAB,
             Self::Model | Self::Video | Self::AnimationStates => theme::kind::MODEL,
             Self::Sound => theme::kind::SOUND,
-            Self::Image => theme::kind::IMAGE,
+            Self::Image | Self::Material => theme::kind::IMAGE,
             Self::Shader => theme::kind::SHADER,
             Self::Data => theme::kind::DATA,
             Self::CppClass => theme::kind::EVENT,
@@ -120,6 +124,7 @@ impl ContentKind {
             Self::Shader => "Shader",
             Self::Data => "Data File",
             Self::AnimationStates => "Animation States",
+            Self::Material => "Material",
             Self::CppClass => "C++ Class",
             Self::Other => "File",
         }
@@ -255,6 +260,8 @@ enum Action {
     NewStates(String),
     /// Make a sequence in this folder, its name typed next.
     NewSequence(String),
+    /// Make a material in this folder, its name typed next.
+    NewMaterial(String),
     /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
     Open(String),
     /// Choose files to copy into this folder (`import`).
@@ -325,6 +332,9 @@ pub fn kind_of(name: &str) -> ContentKind {
     }
     if name.ends_with(&format!(".{SEQUENCE_EXTENSION}")) {
         return ContentKind::Sequence;
+    }
+    if name.ends_with(&format!(".{MATERIAL_EXTENSION}")) {
+        return ContentKind::Material;
     }
     if asset_of_settings(&name).is_some() {
         return ContentKind::Other; // import settings whose asset is gone
@@ -518,10 +528,12 @@ impl Content {
     }
 }
 
-/// What `path` is called after `from` became `to`, if that affects it.
+/// What `path` is called after `from` became `to`, if that affects it: `from` itself,
+/// something in it (`from/...`), or something of its file (`from#Texture0`, a texture
+/// packed in a model).
 pub fn after_move(path: &str, from: &str, to: &str) -> Option<String> {
     let rest = path.strip_prefix(from)?;
-    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+    (rest.is_empty() || rest.starts_with('/') || rest.starts_with('#')).then(|| format!("{to}{rest}"))
 }
 
 pub(crate) fn check_name(name: &str) -> Result<(), String> {
@@ -662,7 +674,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
 pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION] {
+    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION] {
         let ending = format!(".{ending}");
         if lower.ends_with(&ending) && lower.len() > ending.len() {
             return name.split_at(name.len() - ending.len());
@@ -760,6 +772,15 @@ pub(crate) fn new_sequence_asset(root: &Path, folder: &str) -> Result<String, St
     Ok(path)
 }
 
+/// Makes a material at its defaults (plain white, solid) in `folder`, as Unreal's new
+/// Material is.
+pub(crate) fn new_material_asset(root: &Path, folder: &str) -> Result<String, String> {
+    if is_fixed(folder) {
+        return Err("Levels and C++ classes have folders of their own".into());
+    }
+    crate::material_tab::write_new(root, folder, "New Material", &MaterialAsset::default())
+}
+
 /// The whole path of something in `assets/` on the disk, as Windows writes it.
 fn disk_path(root: &Path, path: &str) -> String {
     let full = root.join(path);
@@ -811,6 +832,7 @@ pub fn open_asset(world: &mut World, path: &str) {
         ContentKind::Sound => crate::sound_tab::open(world, path),
         ContentKind::AnimationStates => crate::states_tab::open(world, path),
         ContentKind::Sequence => crate::timeline::open(world, path),
+        ContentKind::Material => crate::material_tab::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -829,6 +851,7 @@ pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &st
         crate::sound_tab::follow_move(world, from, to);
         crate::states_tab::follow_move(world, from, to);
         crate::timeline::follow_move(world, from, to);
+        crate::material_tab::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -955,6 +978,7 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
         crate::sound_tab::close_deleted(world, path);
         crate::states_tab::close_deleted(world, path);
         crate::timeline::close_deleted(world, path);
+        crate::material_tab::close_deleted(world, path);
         let files = world.resource::<EditorState>().content.files_in(path);
         crate::import::follow_delete(world, path, &files);
     }
@@ -1000,6 +1024,7 @@ pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
         Some(ContentKind::Data) => name.strip_suffix(&format!(".{DATA_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::AnimationStates) => name.strip_suffix(&format!(".{STATES_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Sequence) => name.strip_suffix(&format!(".{SEQUENCE_EXTENSION}")).or_else(|| name.strip_suffix(".ron")).unwrap_or(name),
+        Some(ContentKind::Material) => name.strip_suffix(&format!(".{MATERIAL_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Level) => name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name),
         Some(_) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         None => name,
@@ -1120,7 +1145,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
-            ContentKind::Data | ContentKind::AnimationStates => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material => Some((kind.icon(), "Open", Action::Open(own()))),
             ContentKind::Model | ContentKind::Image | ContentKind::Sound if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
@@ -1166,6 +1191,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             }
             if entry(ui, ContentKind::Sequence.icon(), "New Sequence", "", true) {
                 action = Some(Action::NewSequence(own()));
+            }
+            if entry(ui, ContentKind::Material.icon(), "New Material", "", true) {
+                action = Some(Action::NewMaterial(own()));
             }
         }
         if entry(ui, icons::DOWNLOAD_SIMPLE, "Import Here...", "", !fixed) {
@@ -1361,7 +1389,7 @@ fn tile(
             ui.label(egui::RichText::new(&name).strong());
             ui.weak(about.map_or_else(|| format!("{} · {path}", kind.label()), str::to_owned));
             match kind {
-                ContentKind::Level | ContentKind::Sequence | ContentKind::Data | ContentKind::AnimationStates => ui.weak("Double-click to open"),
+                ContentKind::Level | ContentKind::Sequence | ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material => ui.weak("Double-click to open"),
                 ContentKind::Model => ui.weak("Drag into the level; double-click to open"),
                 ContentKind::CppClass => ui.weak("Drag into the level; double-click to open its code"),
                 _ if kind.can_place() => ui.weak("Drag into the level, or double-click"),
@@ -1648,6 +1676,10 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                 if theme::menu_row(ui, sequence.icon(), sequence.label(), "", true).on_hover_text("A cutscene: camera cuts, moves, clips, sounds, subtitle lines and events on a timeline, edited in the Timeline tab").clicked() {
                     action = Some(Action::NewSequence(folder.clone()));
                 }
+                let material = ContentKind::Material;
+                if theme::menu_row(ui, material.icon(), material.label(), "", true).on_hover_text("How a surface looks, shown by as many objects as use it: chosen in their Materials, edited in the Material tab").clicked() {
+                    action = Some(Action::NewMaterial(folder.clone()));
+                }
             });
             new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
             let import = ui.button(format!("{}  Import", icons::DOWNLOAD_SIMPLE));
@@ -1763,7 +1795,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             None => Some(Action::Show(path.clone())),
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
-                            Some(ContentKind::Data | ContentKind::AnimationStates) => Some(Action::Open(path.clone())),
+                            Some(ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material) => Some(Action::Open(path.clone())),
                             Some(ContentKind::Model | ContentKind::Image | ContentKind::Sound) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
@@ -1850,6 +1882,7 @@ pub fn content_browser(
         | Action::NewData { .. }
         | Action::NewStates(_)
         | Action::NewSequence(_)
+        | Action::NewMaterial(_)
         | Action::Import(_)
             if !editing =>
         {
@@ -1887,6 +1920,11 @@ pub fn content_browser(
             format!("Created {path}")
         }),
         Action::NewSequence(folder) => new_sequence_asset(&root, &folder).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}")
+        }),
+        Action::NewMaterial(folder) => new_material_asset(&root, &folder).map(|path| {
             state.content.reveal(&path);
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")

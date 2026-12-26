@@ -1,8 +1,8 @@
 //! Where assets are used: Unreal's referencers (the "used by" check when
 //! deleting, Replace References, the Reference Viewer).
 //!
-//! Files refer to each other by path in quotes. Levels, prefabs, data assets and
-//! Animation States files (only their Preview Model) use
+//! Files refer to each other by path in quotes. Levels, prefabs, data assets, materials
+//! (their texture) and Animation States files (only their Preview Model) use
 //! the path in `assets/` (`"Meshes/sofa.glb"`, or a folder of sounds,
 //! `"Sounds/Doors/Open"`); a `.gltf` uses the path from its own folder
 //! (`"plaster.png"`, `"../Shared/wood.png"`). The open level and the defaults
@@ -23,6 +23,7 @@ use nos_engine::{
     actor::{DataRegistry, FieldList, DATA_EXTENSION},
     anim::{sequence::SEQUENCE_EXTENSION, states::STATES_EXTENSION},
     level::{apply_object, collect_level, object_data, CurrentLevel},
+    material::MATERIAL_EXTENSION,
     prelude::*,
 };
 
@@ -59,7 +60,7 @@ fn is_gltf(file: &str) -> bool {
 /// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
-    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION]
+    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION]
         .iter()
         .any(|ending| name.ends_with(&format!(".{ending}")))
         || is_gltf(&name)
@@ -625,6 +626,33 @@ mod tests {
         assert_eq!(uses_in("A.level.ron", level, "Characters/Man.states.ron", &not), 2);
         let moved = retarget("A.level.ron", level, "Characters/Man.states.ron", "Characters/Walker.states.ron", &not);
         assert_eq!(moved.matches("Characters/Walker.states.ron").count(), 2);
+    }
+
+    /// A material made from a model's own names a texture packed in it
+    /// (`chair.glb#Texture0`): it uses the model, and follows it moved or renamed.
+    #[test]
+    fn a_texture_packed_in_a_model_goes_with_it() {
+        use nos_engine::material::MaterialAsset;
+        let material = MaterialAsset { texture: Some("Meshes/chair.glb#Texture0".into()), ..default() }.to_text();
+        let (file, not) = ("Materials/Chair Wood.material.ron", NotPaths::default());
+        assert_eq!(uses_in(file, &material, "Meshes/chair.glb", &not), 1);
+        assert_eq!(uses_in(file, &material, "Meshes", &not), 1, "and its folder");
+        assert_eq!(uses_in(file, &material, "Meshes/chair.gl", &not), 0);
+        let renamed = retarget(file, &material, "Meshes/chair.glb", "Meshes/stool.glb", &not);
+        assert_eq!(MaterialAsset::from_text(&renamed).unwrap().texture.as_deref(), Some("Meshes/stool.glb#Texture0"));
+        let moved = retarget(file, &material, "Meshes", "Models", &not);
+        assert_eq!(MaterialAsset::from_text(&moved).unwrap().texture.as_deref(), Some("Models/chair.glb#Texture0"));
+        assert_eq!(crate::content::after_move("Meshes/chair.glb#Texture0", "Meshes/chair.glb", "Meshes/stool.glb").as_deref(), Some("Meshes/stool.glb#Texture0"));
+        assert!(is_in("Meshes/chair.glb#Texture0", "Meshes/chair.glb") && !is_in("Meshes/chair.glb2#Texture0", "Meshes/chair.glb"));
+        // Deleting the model lists the material as using it.
+        let root = std::env::temp_dir().join(format!("nos_packed_texture_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Materials")).unwrap();
+        std::fs::create_dir_all(root.join("Meshes")).unwrap();
+        std::fs::write(root.join("Meshes/chair.glb"), b"").unwrap();
+        std::fs::write(root.join(file), &material).unwrap();
+        assert_eq!(referencers_on_disk(&root, "Meshes/chair.glb", &not), [(file.to_owned(), 1)]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

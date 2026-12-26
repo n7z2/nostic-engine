@@ -171,7 +171,7 @@ fn fingerprint(text: &str) -> u64 {
 fn what_a_game_library_shares_is_pinned_to_the_api_version() {
     let shared = fingerprint(&shared_text(&read("include/nos/engine.h")));
     let version = nos_engine::actor::cpp::NOS_API_VERSION;
-    let pinned = (78, 0x1023_f41d_548c_ed18);
+    let pinned = (79, 0xaabf_fd6c_0ea1_e22b);
     // The fingerprint takes in the version's own line, so it's read after the
     // version went up.
     assert!(

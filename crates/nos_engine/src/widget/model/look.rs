@@ -31,7 +31,9 @@ use crate::{
     },
     import::{files_of_gltf, reimport::Reimports, ModelCollision},
     models::text_of_model,
+    level::Shape,
     physics::{own_parts, simple_triangles, triangles_of, CollisionPart},
+    render::lighting::LightingMethod,
 };
 
 /// Degrees the picture sees from its bottom to its top.
@@ -75,6 +77,19 @@ pub struct ModelLook {
     pub part: Option<Entity>,
     /// Another model shown with it, at this place: a hat tried on a point.
     pub tried: Option<(String, PlaceOnPart)>,
+    /// A shape shown in place of a model's file, where the [`ModelView`] names none: a
+    /// material's preview.
+    pub shape: Option<Shape>,
+    /// The material files shown in its slots in place of their own, by slot, as an
+    /// object's ([`crate::material::MaterialSlots`]).
+    pub materials: std::collections::BTreeMap<String, String>,
+    /// Lit this way whatever the picture is lit with; `None`: as the Lighting Method in use.
+    pub lighting: Option<LightingMethod>,
+}
+
+/// What a stage showing `shape` is made for: a shape of another size is made anew.
+pub(super) fn shape_key(shape: &Shape) -> String {
+    format!("shape {shape:?}")
 }
 
 /// A place that moves with a part of the model.
@@ -113,6 +128,9 @@ impl Default for ModelLook {
             point: None,
             part: None,
             tried: None,
+            shape: None,
+            materials: default(),
+            lighting: None,
         }
     }
 }

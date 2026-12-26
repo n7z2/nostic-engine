@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 78;
+pub const NOS_API_VERSION: u32 = 79;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1209,6 +1209,12 @@ pub struct NosApi {
     pub rendering_is_visible: extern "C" fn(Ctx, u64) -> bool,
     pub rendering_set_light_groups: extern "C" fn(Ctx, u64, bool, bool, bool) -> bool,
     pub rendering_in_light_group: extern "C" fn(Ctx, u64, i32) -> bool,
+    /// Object, slot ("" every one), material file ("" its own).
+    pub rendering_set_material: extern "C" fn(Ctx, u64, Text, Text) -> bool,
+    /// Object, slot: the material file shown there, written into `out`.
+    pub rendering_material_of: extern "C" fn(Ctx, u64, Text, *mut c_char, u32) -> u32,
+    /// Object, index: the name of one of its slots, written into `out`; 0 past the last.
+    pub rendering_material_slot_at: extern "C" fn(Ctx, u64, u32, *mut c_char, u32) -> u32,
     /// Seconds; gives the handle, which the class's `on_timer` gets then, or 0.
     pub timers_after: extern "C" fn(Ctx, f32) -> u64,
     /// Seconds between calls; 0 for 0 or less.
@@ -2526,7 +2532,18 @@ extern "C" fn api_rendering_set_light_groups(ctx: Ctx, of: u64, one: bool, two: 
 extern "C" fn api_rendering_in_light_group(ctx: Ctx, of: u64, group: i32) -> bool {
     with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().in_light_group(of, group)))
 }
-
+extern "C" fn api_rendering_set_material(ctx: Ctx, of: u64, slot: Text, material: Text) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().set_material(of, &text(slot), &text(material))))
+}
+extern "C" fn api_rendering_material_of(ctx: Ctx, of: u64, slot: Text, out: *mut c_char, size: u32) -> u32 {
+    let material = with(ctx, |ctx| entity(of).map(|of| ctx.rendering().material_of(of, &text(slot))).unwrap_or_default());
+    put_text(&material, out, size)
+}
+extern "C" fn api_rendering_material_slot_at(ctx: Ctx, of: u64, index: u32, out: *mut c_char, size: u32) -> u32 {
+    let slot = with(ctx, |ctx| entity(of).and_then(|of| ctx.rendering().material_slots(of).into_iter().nth(index as usize)));
+    let Some(slot) = slot else { return 0 };
+    put_text(&slot, out, size)
+}
 
 // timers: the C++ header keeps each timer's function and is told its handle
 // in the class's `on_timer`.
@@ -3057,6 +3074,9 @@ static API: NosApi = NosApi {
     rendering_is_visible: api_rendering_is_visible,
     rendering_set_light_groups: api_rendering_set_light_groups,
     rendering_in_light_group: api_rendering_in_light_group,
+    rendering_set_material: api_rendering_set_material,
+    rendering_material_of: api_rendering_material_of,
+    rendering_material_slot_at: api_rendering_material_slot_at,
     timers_after: api_timers_after,
     timers_every: api_timers_every,
     timers_cancel: api_timers_cancel,
@@ -5381,6 +5401,53 @@ mod tests {
         assert!(!(API.sight_has_line_to)(ctx, 0));
         let above = NosVec3 { x: 0.0, y: 20.0, z: 4.0 };
         assert!((API.sight_has_line_from)(ctx, above, far.to_bits()), "over the wall");
+    }
+
+    #[test]
+    fn materials_from_cpp() {
+        let mut app = test_app(60.0);
+        let shape = crate::testing::solid(crate::level::Shape::Cuboid { size: [1.0; 3] }, Transform::IDENTITY);
+        let wall = spawn_object(app.world_mut(), &shape);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: wall };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let t = |s: &str| CString::new(s).unwrap();
+        let read = |ask: &dyn Fn(*mut c_char, u32) -> u32| {
+            let mut out = [0 as c_char; 64];
+            let length = ask(out.as_mut_ptr(), 64);
+            let words = unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap().to_owned();
+            assert_eq!(length as usize, words.len());
+            words
+        };
+        let of = wall.to_bits();
+        assert_eq!(read(&|out, size| (API.rendering_material_slot_at)(ctx, of, 0, out, size)), "Material", "a shape's one slot");
+        assert_eq!((API.rendering_material_slot_at)(ctx, of, 1, std::ptr::null_mut(), 0), 0, "no second");
+        let file = t("Materials/Brick.material.ron");
+        assert!((API.rendering_set_material)(ctx, of, t("Material").as_ptr(), file.as_ptr()));
+        assert_eq!(read(&|out, size| (API.rendering_material_of)(ctx, of, t("Material").as_ptr(), out, size)), "Materials/Brick.material.ron");
+        assert!(!(API.rendering_set_material)(ctx, of, t("").as_ptr(), t("brick.png").as_ptr()), "not a material's file");
+        assert!(!(API.rendering_set_material)(ctx, 0, t("").as_ptr(), file.as_ptr()), "no object");
+        // Every slot at once, then its own again.
+        assert!((API.rendering_set_material)(ctx, of, t("").as_ptr(), t("Materials/Tile.material.ron").as_ptr()));
+        assert_eq!(read(&|out, size| (API.rendering_material_of)(ctx, of, t("Material").as_ptr(), out, size)), "Materials/Tile.material.ron");
+        assert!((API.rendering_set_material)(ctx, of, t("Material").as_ptr(), t("").as_ptr()));
+        assert_eq!((API.rendering_material_of)(ctx, of, t("Material").as_ptr(), std::ptr::null_mut(), 0), 0, "its own");
+        assert!(app.world().get::<crate::material::MaterialSlots>(wall).is_none_or(|slots| slots.0.is_empty()));
+
+        // Every slot of a model not there yet: said meanwhile, put in each as it comes.
+        let later = spawn_object(app.world_mut(), &crate::level::LevelObjectData::new("Later", Transform::IDENTITY, crate::level::ObjectKind::Empty));
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: later };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let of = later.to_bits();
+        assert!((API.rendering_set_material)(ctx, of, t("").as_ptr(), t("Materials/Tile.material.ron").as_ptr()));
+        assert_eq!(read(&|out, size| (API.rendering_material_of)(ctx, of, t("Wood").as_ptr(), out, size)), "Materials/Tile.material.ron");
+        let own = app.world_mut().resource_mut::<Assets<crate::render::NosMaterial>>().add(crate::render::NosMaterial::default());
+        app.world_mut().spawn((MeshMaterial3d(own), ChildOf(later), bevy::gltf::GltfMaterialName("Wood".into())));
+        // (What the look plugin does each frame.)
+        bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), crate::material::fill_every_slot).unwrap();
+        let slots = app.world().get::<crate::material::MaterialSlots>(later).map(|slots| slots.0.clone()).unwrap_or_default();
+        assert_eq!(slots.get("Wood").map(String::as_str), Some("Materials/Tile.material.ron"), "{slots:?}");
+        assert!(app.world().get::<crate::material::EverySlot>(later).is_none());
     }
 
     #[test]

@@ -31,6 +31,7 @@ use crate::{
     asset_root,
     bake::{clear_static, BakeCountdown, LightingBuild, StaticGeometry},
     look::{Look, MadeOf},
+    material::MaterialSlots,
     nav::{AffectsNoNavigation, NavigationLink},
     particles::Particles,
     render::{picture::PictureSettings, post_process_volume::PostProcessVolume, sky::{Clouds, Sky}, wind::Wind, world_light::{NosAmbientLight, NosDirectionalLight, NosHeightFog}},
@@ -1017,6 +1018,13 @@ pub struct LevelObjectData {
     /// Changes to its materials.
     #[serde(default, skip_serializing_if = "Look::is_default")]
     pub look: Look,
+    /// The material files shown in its slots in place of their own, by slot: the name of a
+    /// part's material from Blender, or [`crate::material::SHAPE_SLOT`] for a shape's one
+    /// ([`crate::material`]). Its look changes them as it did its own. Not written when
+    /// there are none (older levels read as before). Unreal: a mesh component's Override
+    /// Materials.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub materials: std::collections::BTreeMap<String, String>,
     /// Not shown while playing, but it's still there: invisible walls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden_in_game: bool,
@@ -1090,6 +1098,7 @@ impl LevelObjectData {
         paths.push(&mut self.animation_states);
         paths.extend(self.look.texture.as_mut());
         paths.extend(self.look.layers.files_mut());
+        paths.extend(self.materials.values_mut());
         paths.extend(self.physics.as_mut().map(|prop| &mut prop.hit_sound));
         if let Some(actor) = &mut self.actor {
             paths.extend(actor.texts_mut());
@@ -1146,6 +1155,7 @@ impl LevelObjectData {
             hidden_in_editor: false,
             hidden_in_game: false,
             look: Look::default(),
+            materials: default(),
             collision: ObjectCollision::default(),
             no_collision: false,
             affects_navigation: true,
@@ -1631,6 +1641,7 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     } else if entity.get::<Look>() != Some(&data.look) {
         entity.insert(data.look.clone());
     }
+    set_material_slots(&mut entity, &data.materials);
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);
@@ -1675,6 +1686,17 @@ pub fn despawn_object(world: &mut World, entity: Entity, let_go: bool) {
     }
     if let Ok(entity) = world.get_entity_mut(entity) {
         entity.despawn();
+    }
+}
+
+/// Gives an object the material files its slots show ([`MaterialSlots`]), changed only
+/// where they differ; one asked for in every slot before its model came is forgotten.
+pub(crate) fn set_material_slots(entity: &mut EntityWorldMut, slots: &std::collections::BTreeMap<String, String>) {
+    entity.remove::<crate::material::EverySlot>();
+    if slots.is_empty() {
+        entity.remove::<MaterialSlots>();
+    } else if entity.get::<MaterialSlots>().is_none_or(|now| now.0 != *slots) {
+        entity.insert(MaterialSlots(slots.clone()));
     }
 }
 
@@ -1879,6 +1901,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         hidden_in_editor: entity.contains::<HiddenInEditor>(),
         hidden_in_game: entity.contains::<HiddenInGame>(),
         look: entity.get::<Look>().cloned().unwrap_or_default(),
+        materials: entity.get::<MaterialSlots>().map(|slots| slots.0.clone()).unwrap_or_default(),
         collision: entity.get::<ObjectCollision>().cloned().unwrap_or_default(),
         no_collision: false,
         affects_navigation: !entity.contains::<AffectsNoNavigation>(),
@@ -2008,6 +2031,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     } else if entity.get::<Look>() != Some(&data.look) {
         entity.insert(data.look.clone());
     }
+    set_material_slots(&mut entity, &data.materials);
     set_marker(&mut entity, HiddenInEditor, data.hidden_in_editor);
     set_marker(&mut entity, HiddenInGame, data.hidden_in_game);
     set_collision(&mut entity, data);

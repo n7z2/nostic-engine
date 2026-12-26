@@ -458,7 +458,7 @@ impl MenuContext {
             import_keys,
             model_keys: state.models.with_keys().is_some(),
             point: state.models.point_with_keys(),
-            picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || state.anim_states.with_keys().is_some(),
+            picture_or_sound_keys: state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || state.anim_states.with_keys().is_some() || state.materials.with_keys().is_some(),
             timeline_keys: state.timeline.has_keys(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
@@ -760,6 +760,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
     let state = world.resource::<EditorState>();
     let (data_keys, import_keys) = (state.data.has_keys(), state.tab_steps_have_keys());
     let states_keys = state.anim_states.with_keys().is_some();
+    let material_keys = state.materials.with_keys().is_some();
     let timeline_keys = state.timeline.has_keys();
     if let Some(end) = crate::colour_picker::ends_before(command).filter(|_| !((data_keys || import_keys) && matches!(command, Undo | Redo))) {
         let mut state = world.resource_mut::<EditorState>();
@@ -775,8 +776,8 @@ pub fn run(world: &mut World, command: MenuCommand) {
         return crate::timeline::delete_chosen(world); // its keys or track
     }
     let state = world.resource::<EditorState>();
-    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || states_keys || timeline_keys) {
-        return; // not for the level behind the Texture, Sound, Animation States or Timeline tab
+    if matches!(command, Duplicate | Delete | Rename | HideSelected | DropToFloor | KeepChanges) && (state.textures.with_keys().is_some() || state.sounds.with_keys().is_some() || states_keys || material_keys || timeline_keys) {
+        return; // not for the level behind the Texture, Sound, Animation States, Material or Timeline tab
     }
     // Run from a menu while the Data File tab has the keys: the level's from here on, so
     // the next Undo takes this back, not the data file's last change.
@@ -811,6 +812,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
         Exit => leave(world, Leave::Exit),
         Undo | Redo if data_keys => data_assets::undo_or_redo(world, command == Redo),
         Undo | Redo if states_keys => crate::states_tab::undo_or_redo(world, command == Redo),
+        Undo | Redo if material_keys => crate::material_tab::undo_or_redo(world, command == Redo),
         Undo | Redo if timeline_keys => crate::timeline::undo_or_redo(world, command == Redo),
         Undo | Redo if import_keys => crate::import_settings::undo_or_redo(world, command == Redo),
         Undo => world.resource_mut::<EditorHistory>().request = Some(HistoryRequest::Undo),

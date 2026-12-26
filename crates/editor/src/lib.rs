@@ -39,6 +39,7 @@ mod model_tab;
 mod keep;
 mod layout;
 mod live_move;
+mod material_tab;
 mod menu;
 mod messages_tab;
 mod new_window;

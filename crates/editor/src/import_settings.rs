@@ -743,7 +743,7 @@ fn loop_rows(ui: &mut egui::Ui, region: &mut Option<LoopRegion>, length: Option<
 }
 
 /// A row with a dropdown of `choices`, its first what's usual.
-fn list<T: Copy + PartialEq + Serialize + DeserializeOwned>(ui: &mut egui::Ui, name: &str, hint: &str, value: &mut T, choices: &[(T, &str)]) {
+pub(crate) fn list<T: Copy + PartialEq + Serialize + DeserializeOwned>(ui: &mut egui::Ui, name: &str, hint: &str, value: &mut T, choices: &[(T, &str)]) {
     let Some((usual, _)) = choices.first() else { return };
     field(ui, name, hint, value, usual, |ui, value| dropdown(ui, name, value, choices));
 }

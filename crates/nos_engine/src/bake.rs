@@ -223,7 +223,12 @@ fn bake_countdown(
     materials: Query<&MeshMaterial3d<NosMaterial>, With<StaticGeometry>>,
     assets: Res<Assets<NosMaterial>>,
     server: Res<AssetServer>,
+    material_files: Option<Res<crate::material::MaterialFiles>>,
 ) {
+    // Objects' material files: what they show.
+    if countdown.0.is_some() && material_files.is_some_and(|files| files.is_loading(&server)) {
+        return;
+    }
     let failed = |model: &SceneRoot| {
         server.get_load_state(&model.0).is_some_and(|s| s.is_failed())
     };

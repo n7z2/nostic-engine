@@ -5,6 +5,59 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-26: Session 200, materials as files and the Material tab (item 46 parts 1 and 2)
+
+**Done**
+- Engine `material` (Unreal: a Material asset, material slots, Override Materials): `<name>.material.ron`
+  (`MaterialAsset`: colour, texture, tiling, moves, glow, Blend Solid / See-through / Cut-out / Added, Up Close,
+  vertex colours as baked light or tint, both sides, roughness, metal), read by the asset server; an object's
+  `materials` (slot → file; a model's slots are its Blender material names, a shape's "Material") shown in
+  place of its own, one shared material per file changed in place as the file is, Properties > Material on top;
+  older levels load unchanged; bake waits for material files and bakes again when a baked static part's slot
+  changes; Check Level: a slot's file gone or not a material's. `rendering.set_material` / `material_of` /
+  `material_slots` in Rust, C (API 79) and C++; `AssetKind::Material`.
+- Editor: Assets' New Material (right click, + New), materials open by double click or Open; Properties >
+  Materials (a picker per slot, Make a Material from This for a shape; a shape showing a file has only its
+  Tiling and Moves left, with Open); references follow a material's texture. The Material tab: open ones in a
+  strip, a preview (Sphere / Cube / Plane / a model of the level showing it, Per-vertex / Per-pixel lighting)
+  turned with the mouse, every setting in groups, the texture's memory, Used By; a change seen at once in the
+  level, written once let go of, its own Undo / Redo, read again when changed outside.
+- The Apartment: six material files (`Materials/`), shown by 36 walls, ceilings, crates and the bar top; their
+  own settings kept beside. Tests: engine (file, surface, made from a shape, slots shared and followed, C API,
+  Check Level), editor (tab, undo, move / delete, names), Apartment (files shared, all levels round-trip).
+
+**Checked by eye** (`target/s128/i46`, a copy with the committed `project.ron` and its own `last_level`):
+`1_new_material_menu.png` (a folder's menu: New Material), `2_material_tab_vertex.png` (Wallpaper Green on the
+sphere, per-vertex; the six materials in the tray), `3_material_tab_pixel.png` (Wood Dark on the cube, per-pixel;
+every group, Texture Memory), `4_made_from_this.png` (Floor: Storage's Make a Material from This: the file
+written as the floor was, its slot set, its Material section only Tiling, Moves and Open, the toast, a new bake).
+Before / after the Apartment's materials (the committed level against this one): the game's intro (per-vertex)
+the same but for the TV's static, the clock's pendulum and the grain; the editor per-pixel (ceiling and bar top)
+the same; the editor per-vertex from outside the same but for the rain and one line under the window, where the
+sill's faces are coplanar with the wall below's (z-fighting, whose winner moves with the order things are drawn).
+The navigation mesh beside the Apartment written again by the editor (its objects' fingerprint; the mesh the same).
+After review: `5_model_slots.png` (the Stove's two slots from Blender, a Make a Material from each), and its Metal made
+into `Stove Metal.material.ron` on the copy (written, shown in its slot, toast; removed again).
+
+**Fixed after review**: a material follows only its own texture (not every image changed, a video's each frame), also
+in a tool's preview; a texture that isn't there or can't be read leaves the material its colour alone (it vanished),
+not read again and again, and taken again when its file comes; Check Level reads each slot's material file and says
+one that can't be read or whose texture isn't there (a broken texture's read failure is then the level's); Texture
+Memory says "(missing)"; `set_material` with no slot before the model is there is remembered and put in each slot as
+it comes; Make a Material from This for each slot of a model (`own_slots`, `MaterialAsset::of_surface`); tests for a
+model's slots (named twice and unnamed), for a tool's slots drawn, for both texture cases and for the pending slots.
+Then: a texture packed in a model (`chair.glb#Texture0`) follows the model moved or renamed, and the material is
+listed as using it when it's deleted (`content::after_move` takes `#` as the end of a file's path).
+
+**Unverified**: dragging in the preview and the colour picker by hand; a model made into materials looking the same
+by eye (by test: its own material read back the same, normal and roughness maps left out); the preview on "a model
+of the level that shows it" (none in the Apartment); a texture's file coming back while the editor watches (by test,
+with the asset server asked to read it again, as its watcher does).
+
+**Next**: item 46 part 3, material instances (the kitchen tube's glow from code).
+
+---
+
 ## 2026-12-25: Session 199, the level's problems in Messages (item 45 part 3)
 
 **Done**

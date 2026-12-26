@@ -55,7 +55,7 @@ pub(crate) fn test_app_watched<M>(fps: f64, plugins: impl Plugins<M>) -> App {
     test_app_of(app, assets, fps, plugins)
 }
 
-fn test_app_of<M>(mut app: App, assets: AssetPlugin, fps: f64, plugins: impl Plugins<M>) -> App {
+pub(crate) fn test_app_of<M>(mut app: App, assets: AssetPlugin, fps: f64, plugins: impl Plugins<M>) -> App {
     app.add_plugins((
         MinimalPlugins,
         TransformPlugin,

@@ -10,14 +10,14 @@ see-through, texture, tiling, glow, moving textures; [Objects](OBJECTS.md) 3), a
 screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md) 5).
 
 ## Parts (each its own review; split further where one is too big)
-- [ ] **1. Materials as files.** A material is an asset (`<name>.material.ron`) made
+- [x] **1. Materials as files.** *(Done: `material.rs`, slots by Blender material name, Properties > Materials, Make a Material from This for shapes and each slot of a model, `rendering.set_material` in Rust and C++, Check Level; Later lines in EDITOR.md.)* A material is an asset (`<name>.material.ron`) made
       in the Content Browser (right click > New Material) and used by many objects. A
       model has one material slot for each of its parts, filled from Blender's
       materials as it is imported and changed per object in Properties (Unreal:
       material slots, Override Materials). An object's own settings stay working: older
       levels load unchanged, and "Make a material from this" turns them into a file.
       Rename, move and delete keep their users (the Content Browser's "used by" checks).
-- [ ] **2. The Material tab.** A double click or Open on a material opens its own tab,
+- [x] **2. The Material tab.** *(Done: `material_tab.rs`, preview through `ModelLook`, live into the level, its own undo.)* A double click or Open on a material opens its own tab,
       like the Model, Texture and Sound tabs: a live preview (sphere, cube, plane or the
       model it's on, turned with the mouse, in either lighting method), every setting
       in groups (colour and texture, tiling and movement, glow, see-through and cut-out,
@@ -51,3 +51,6 @@ screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md)
 Its materials as files shared by its objects, the kitchen tube's glow turned off from
 code, and at least one material made from blocks (for example the TV's flicker or the
 neon's buzz in light). Pictures in both lighting methods; tests for each part.
+
+Later (Apartment touch-ups): the Window Sill moved out 1 mm from the wall below it, whose
+faces it shares (z-fighting: a line under the window whose winner flips with draw order).

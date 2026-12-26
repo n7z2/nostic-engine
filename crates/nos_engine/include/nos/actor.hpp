@@ -2954,6 +2954,50 @@ public:
     /// the object it's a part of is; only in 1 unless set; false if it's gone.
     /// Unreal: LightingChannels.
     bool in_light_group(Entity of, int32_t group) const { return api().rendering_in_light_group(ctx(), of.bits(), group); }
+    /// Shows the material file `material` (a path in assets/, .material.ron) in a slot
+    /// of an object, in place of what the slot had, until play stops or it's set again.
+    /// `slot` is the name of a material its model has from Blender, or "Material" for a
+    /// shape's one (material_slots); "" for every slot it has. `material` "" gives the
+    /// slot its own back. Its Material settings in Properties change the file's as they
+    /// did its own; lit per vertex, a static object's baked light follows with the next
+    /// bake. A part stands for its object. False if it's gone, or `material` isn't a
+    /// material's file (said in the log). With "" for every slot before its model is
+    /// there (play's first frames), it's put in each slot as the model comes, and
+    /// material_of says it meanwhile. Unreal: UPrimitiveComponent::SetMaterialByName.
+    bool set_material(Entity of, const std::string& slot, const std::string& material) {
+        return api().rendering_set_material(ctx(), of.bits(), slot.c_str(), material.c_str());
+    }
+    /// The material file shown in a slot, "" where it shows its own (Blender's, or the
+    /// shape's settings) or it's gone.
+    /// Unreal: UPrimitiveComponent::GetMaterialByName.
+    std::string material_of(Entity of, const std::string& slot) const {
+        std::string material(64, '\0');
+        uint32_t length = api().rendering_material_of(ctx(), of.bits(), slot.c_str(), material.data(), static_cast<uint32_t>(material.size()));
+        if (length >= material.size()) {
+            material.assign(length + 1, '\0');
+            api().rendering_material_of(ctx(), of.bits(), slot.c_str(), material.data(), static_cast<uint32_t>(material.size()));
+        }
+        material.resize(length);
+        return material;
+    }
+    /// The slots of an object's model: the names of the materials its parts have from
+    /// Blender, each once, in the order of its parts; "Material" for a shape's one.
+    /// None until its model is there. Unreal: UPrimitiveComponent::GetMaterialSlotNames.
+    std::vector<std::string> material_slots(Entity of) const {
+        std::vector<std::string> slots;
+        for (uint32_t i = 0;; ++i) {
+            std::string slot(32, '\0');
+            uint32_t length = api().rendering_material_slot_at(ctx(), of.bits(), i, slot.data(), static_cast<uint32_t>(slot.size()));
+            if (length == 0) break;
+            if (length >= slot.size()) {
+                slot.assign(length + 1, '\0');
+                api().rendering_material_slot_at(ctx(), of.bits(), i, slot.data(), static_cast<uint32_t>(slot.size()));
+            }
+            slot.resize(length);
+            slots.push_back(slot);
+        }
+        return slots;
+    }
 };
 
 /// `timers`: this actor's functions called later, once or again and again:
@@ -3504,6 +3548,9 @@ enum class AssetKind : uint32_t {
     /// A sequence (.sequence.ron, a cutscene), for sequences.play. Unreal: a
     /// TSoftObjectPtr<ULevelSequence>.
     Sequence = NOS_ASSET_SEQUENCE,
+    /// A material (.material.ron), for rendering.set_material. Unreal: a
+    /// TSoftObjectPtr<UMaterialInterface>.
+    Material = NOS_ASSET_MATERIAL,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

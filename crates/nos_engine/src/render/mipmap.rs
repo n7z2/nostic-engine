@@ -153,7 +153,7 @@ fn is_prepared(image: &Image) -> bool {
 /// Whether a picture from a file is still to be prepared ([`prepare_textures`]), as it is
 /// for a frame after it's loaded. What's made of it waits: how it's made is said by its
 /// file's import settings, which are in it then.
-pub(super) fn is_waiting(id: AssetId<Image>, image: &Image, server: &AssetServer) -> bool {
+pub(crate) fn is_waiting(id: AssetId<Image>, image: &Image, server: &AssetServer) -> bool {
     !is_prepared(image) && server.get_path(id).is_some()
 }
 

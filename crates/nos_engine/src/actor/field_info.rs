@@ -97,11 +97,14 @@ pub enum AssetKind {
     /// A sequence (`.sequence.ron`, a cutscene), for `sequences.play`. Unreal: a
     /// `TSoftObjectPtr<ULevelSequence>` property.
     Sequence,
+    /// A material (`.material.ron`), for `rendering.set_material`. Unreal: a
+    /// `TSoftObjectPtr<UMaterialInterface>` property.
+    Material,
 }
 
 impl AssetKind {
     /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
-    pub const ALL: [AssetKind; 8] = [
+    pub const ALL: [AssetKind; 9] = [
         AssetKind::Sound,
         AssetKind::Texture,
         AssetKind::Video,
@@ -110,6 +113,7 @@ impl AssetKind {
         AssetKind::Prefab,
         AssetKind::AnimationStates,
         AssetKind::Sequence,
+        AssetKind::Material,
     ];
 
     pub(crate) fn from_c(number: u32) -> Option<AssetKind> {

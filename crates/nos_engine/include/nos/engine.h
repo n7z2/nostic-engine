@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 78
+#define NOS_API_VERSION 79
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -336,7 +336,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */
@@ -1048,6 +1048,21 @@ struct NosApi {
     bool (*rendering_set_light_groups)(void*, NosEntity of, bool one, bool two, bool three);
     /* In group 1, 2 or 3; false for any other number. Unreal: LightingChannels. */
     bool (*rendering_in_light_group)(void*, NosEntity of, int32_t group);
+    /* Shows the material file `material` (.material.ron in assets/; "" its own
+       again) in a slot of the object (a part stands for its object), until play
+       stops: `slot` the name of a material its model has from Blender, "Material"
+       for a shape's, "" every slot it has (before its model is there: each as it
+       comes). False if it's gone or `material` isn't a material's file. Unreal:
+       UPrimitiveComponent::SetMaterialByName. */
+    bool (*rendering_set_material)(void*, NosEntity of, const char* slot, const char* material);
+    /* Copies the material file shown in a slot ("" for its own) into `out` (`size`
+       bytes with the NUL), cut if it doesn't fit; returns its whole length without
+       the NUL. Unreal: GetMaterialByName. */
+    uint32_t (*rendering_material_of)(void*, NosEntity of, const char* slot, char* out, uint32_t size);
+    /* Copies the name of slot `index` (in the order of its parts) into `out` as
+       above; 0 past the last, or until its model is there. Unreal:
+       GetMaterialSlotNames. */
+    uint32_t (*rendering_material_slot_at)(void*, NosEntity of, uint32_t index, char* out, uint32_t size);
 
     /* A timer of this actor: the class's on_timer gets the handle returned here
        once, `seconds` from now (0 or less: next frame). 0 if none was set.

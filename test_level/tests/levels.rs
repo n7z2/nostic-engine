@@ -108,3 +108,33 @@ fn a_broken_apartment_says_what_is_broken() {
     );
     assert_eq!(sofa.as_deref(), Some("Sofa"));
 }
+
+/// The Apartment's shared looks are material files: each reads as the Material tab writes
+/// it, names a texture that's there, and is shown by more than one of its objects, which
+/// keep the same texture of their own (so they look the same where it's left out).
+#[test]
+fn the_apartments_materials_are_files_its_objects_share() {
+    use nos_engine::{
+        level::ObjectKind,
+        material::{MaterialAsset, SHAPE_SLOT},
+    };
+    let level = nos_engine::level::Level::from_ron(&apartment_text()).unwrap();
+    let folder = asset_root().join("Materials");
+    let mut files: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    files.sort();
+    assert!(files.len() >= 6, "{files:?}");
+    for name in files {
+        let text = std::fs::read_to_string(folder.join(&name)).unwrap();
+        let material = MaterialAsset::from_text(&text).unwrap();
+        assert_eq!(material.to_text(), text, "{name}: as the Material tab writes it");
+        let texture = material.texture.clone().unwrap();
+        assert!(asset_root().join(&texture).is_file(), "{name}: {texture}");
+        let path = format!("Materials/{name}");
+        let users: Vec<_> = level.objects.iter().filter(|object| object.materials.get(SHAPE_SLOT) == Some(&path)).collect();
+        assert!(users.len() > 1, "{name}: shown by {}", users.len());
+        for user in users {
+            let ObjectKind::Primitive { texture: own, color, .. } = &user.kind else { panic!("{}: a shape", user.name) };
+            assert_eq!((own.as_ref(), *color), (Some(&texture), material.colour), "{}: as its own", user.name);
+        }
+    }
+}

@@ -44,6 +44,7 @@ pub mod input_actions;
 pub mod level;
 pub mod lightmap;
 pub mod look;
+pub mod material;
 pub mod models;
 pub mod nav;
 pub mod object_light;

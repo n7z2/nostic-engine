@@ -21,7 +21,7 @@
 pub mod look;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -29,9 +29,9 @@ use std::{
 };
 
 use bevy::{
-    asset::{load_internal_asset, weak_handle, LoadState, UntypedAssetLoadFailedEvent},
+    asset::{load_internal_asset, weak_handle, AssetLoadFailedEvent, LoadState, UntypedAssetLoadFailedEvent},
     core_pipeline::tonemapping::Tonemapping,
-    gltf::{Gltf, GltfAssetLabel},
+    gltf::{Gltf, GltfAssetLabel, GltfMaterialName},
     log::warn_once,
     math::{Affine3A, Vec3A},
     pbr::{check_entities_needing_specialization, wireframe::NoWireframe, ClusterConfig, NotShadowCaster, NotShadowReceiver},
@@ -54,6 +54,7 @@ use super::{
 };
 use crate::{
     anim::{AnimatedModel, AnimationLibrary},
+    material::{MaterialAsset, MaterialFiles},
     pause::FrameClock,
     render::{
         add_tangents, camera_picture, from_standard, linear_rgb, post_process_volume::IgnorePostProcessVolumes, NosMaterial, NosRenderTarget,
@@ -65,7 +66,7 @@ use crate::{
 pub(super) fn build(app: &mut App) {
     app.init_resource::<PipelinesWaiting>().add_systems(PostUpdate, look::pose_looks.before(bevy::app::Animation)).add_systems(
         PostUpdate,
-        (move_on, build_stages, change_clips, dress_stages, look::look_at_models.run_if(look::looks_to_do), draw_stages)
+        (move_on, build_stages, change_clips, dress_stages, dress_slots.run_if(resource_exists::<Assets<MaterialAsset>>), look::look_at_models.run_if(look::looks_to_do), draw_stages)
             .chain()
             .run_if(any_with_component::<ModelView>)
             .after(UiSystem::Layout)
@@ -241,7 +242,7 @@ impl ModelView {
 
     fn own_light(&self) -> OwnLight {
         let colour = linear_rgb(self.light_colour);
-        OwnLight { direction: self.camera_turn() * self.light_direction, colour: colour * self.light_strength, ambient: colour * self.ambient }
+        OwnLight { direction: self.camera_turn() * self.light_direction, colour: colour * self.light_strength, ambient: colour * self.ambient, method: None }
     }
 }
 
@@ -309,6 +310,9 @@ pub(crate) struct Stage {
     posing: look::Posing,
     /// Its own copies of the file's materials.
     materials: HashMap<AssetId<StandardMaterial>, Handle<NosMaterial>>,
+    /// The material files a tool shows in its slots ([`look::ModelLook::materials`]), by
+    /// path.
+    files: HashMap<String, StageFile>,
     /// The ball its parts at rest fit in, once all of it is there.
     ball: Option<(Vec3, f32)>,
     /// It can't be shown as it is, which the log was told.
@@ -392,14 +396,18 @@ fn move_on(
 fn build_stages(
     mut commands: Commands,
     server: Res<AssetServer>,
-    views: Query<(Entity, &ModelView, Option<&StagesOf>)>,
+    views: Query<(Entity, &ModelView, Option<&StagesOf>, Option<&look::ModelLook>)>,
     stages: Query<&Stage>,
+    (mut meshes, mut standards): (ResMut<Assets<Mesh>>, Option<ResMut<Assets<StandardMaterial>>>),
 ) {
     let mut taken: HashSet<usize> = stages.iter().map(|s| s.layer).collect();
-    for (element, view, staged) in &views {
+    for (element, view, staged, looked) in &views {
         let now = staged.and_then(|s| s.0.first().copied());
         let made_for = now.and_then(|s| stages.get(s).ok()).map(|s| s.model.as_str());
-        let wanted = Some(view.model.as_str()).filter(|model| !model.is_empty());
+        // A tool's shape, where it shows no model's file.
+        let shape = looked.and_then(|look| look.shape.as_ref()).filter(|_| view.model.is_empty());
+        let shape_key = shape.map(look::shape_key);
+        let wanted = Some(view.model.as_str()).filter(|model| !model.is_empty()).or(shape_key.as_deref());
         if made_for == wanted {
             continue;
         }
@@ -413,7 +421,17 @@ fn build_stages(
         // As the level loads it, so a file that's in both is read once.
         let file;
         let holder = commands.spawn((Name::new("Model"), Effect, ChildOf(stage), Transform::default(), Visibility::default())).id();
-        if animation.is_empty() {
+        if let Some(shape) = shape {
+            // Plain white, as a shape placed in a level.
+            file = UntypedHandle::from(Handle::<Scene>::default());
+            if let Some(standards) = standards.as_mut() {
+                let mesh = shape.mesh();
+                // Its bounds, which Bevy leaves to the file's loader for a stage's parts.
+                let bounds = bevy::render::mesh::MeshAabb::compute_aabb(&mesh).unwrap_or_default();
+                let part = (Name::new("Shape"), Mesh3d(meshes.add(mesh)), MeshMaterial3d(standards.add(StandardMaterial::default())), bounds);
+                commands.spawn((part, ChildOf(holder), Transform::default(), Visibility::default()));
+            }
+        } else if animation.is_empty() {
             let scene: Handle<Scene> = server.load(GltfAssetLabel::Scene(0).from_asset(model.to_owned()));
             file = scene.clone().untyped();
             commands.entity(holder).insert(SceneRoot(scene));
@@ -455,6 +473,7 @@ fn build_stages(
             tried: None,
             posing: default(),
             materials: HashMap::new(),
+            files: HashMap::new(),
             ball: None,
             failed: false,
             anew: false,
@@ -551,6 +570,93 @@ fn dress_stages(
             if standard_look.normal_map_texture.is_some() {
                 add_tangents(&mut meshes, &mesh.0);
             }
+        }
+    }
+}
+
+/// A material file a stage shows in its model's slots.
+struct StageFile {
+    file: Handle<MaterialAsset>,
+    /// What it's drawn with once read.
+    made: Option<Handle<NosMaterial>>,
+    /// The texture it's made again as that's read, fails or changes.
+    follows: Option<Handle<Image>>,
+}
+
+/// A part of a stage's model showing a material file in place of its own: its own.
+#[derive(Component)]
+struct StageOwn(Handle<NosMaterial>);
+
+/// Shows the material files a tool asks for in the slots of its model
+/// ([`look::ModelLook::materials`]), each lit by the model's own light, and its own again
+/// where it asks for none; made again as a file changes, so its preview follows.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn dress_slots(
+    mut commands: Commands,
+    mut stages: Query<(&mut Stage, &StageFor)>,
+    (views, looks): (Query<&ModelView>, Query<&look::ModelLook>),
+    children: Query<&Children>,
+    parts: Query<(&MeshMaterial3d<NosMaterial>, Option<&StageOwn>, Option<&GltfMaterialName>), With<OnStage>>,
+    (files_read, mut files): (Option<Res<Assets<MaterialAsset>>>, Option<ResMut<MaterialFiles>>),
+    (mut events, mut image_events, mut image_failures): (EventReader<AssetEvent<MaterialAsset>>, EventReader<AssetEvent<Image>>, EventReader<AssetLoadFailedEvent<Image>>),
+    server: Res<AssetServer>,
+    (mut materials, mut images): (ResMut<Assets<NosMaterial>>, ResMut<Assets<Image>>),
+) {
+    let changed: HashSet<AssetId<MaterialAsset>> = events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::LoadedWithDependencies { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    // Only their own textures: a video's frames are no one's here.
+    let images_changed = crate::material::images_changed(&mut image_events, &mut image_failures);
+    let (Some(files_read), Some(files)) = (files_read, files.as_mut()) else { return };
+    let none = BTreeMap::new();
+    for (mut stage, of) in &mut stages {
+        let stage = &mut *stage;
+        let wanted = looks.get(of.0).map_or(&none, |look| &look.materials);
+        if wanted.is_empty() && stage.files.is_empty() {
+            continue;
+        }
+        let Ok(view) = views.get(of.0) else { continue };
+        stage.files.retain(|path, _| wanted.values().any(|one| one == path));
+        for path in wanted.values() {
+            stage.files.entry(path.clone()).or_insert_with(|| StageFile { file: server.load(path.clone()), made: None, follows: None });
+        }
+        for one in stage.files.values_mut() {
+            let Some(read) = files_read.get(one.file.id()) else { continue };
+            let texture_changed = one.follows.as_ref().is_some_and(|texture| {
+                images_changed.contains(&texture.id()) || crate::material::shows_unreadable(one.made.as_ref().and_then(|m| materials.get(m)), texture, &images, &server)
+            });
+            if one.made.is_some() && !changed.contains(&one.file.id()) && !texture_changed {
+                continue;
+            }
+            let (surface, follows) = files.surface_of(read, &server, &mut images);
+            let surface = NosMaterial { own_light: Some(view.own_light()), vertex_color_is_lighting: false, ..surface };
+            match &one.made {
+                Some(made) => drop(materials.insert(made.id(), surface)),
+                None => one.made = Some(materials.add(surface)),
+            }
+            one.follows = follows;
+            stage.drawn = None;
+        }
+        for part in children.iter_descendants(stage.holder) {
+            let Ok((shown, own, name)) = parts.get(part) else { continue };
+            let own_material = own.map_or(&shown.0, |own| &own.0);
+            let file = wanted.get(crate::material::slot_name(name)).and_then(|path| stage.files.get(path)?.made.clone());
+            let target = file.unwrap_or_else(|| own_material.clone());
+            if target == shown.0 {
+                continue;
+            }
+            let mut entity = commands.entity(part);
+            if target == *own_material {
+                entity.remove::<StageOwn>();
+            } else if own.is_none() {
+                entity.insert(StageOwn(shown.0.clone()));
+            }
+            entity.insert(MeshMaterial3d(target));
+            stage.drawn = None;
         }
     }
 }
@@ -751,7 +857,7 @@ fn draw_stages(
             }
             let size = stage.next.as_ref().or(stage.shown.as_ref()).map_or(size, |p| p.size);
             let now = (view.clone(), looked.as_ref().map(|(look, _)| (*look).clone()), size);
-            let touched = stage.materials.values().any(|m| {
+            let touched = stage.materials.values().chain(stage.files.values().filter_map(|one| one.made.as_ref())).any(|m| {
                 changed_materials.contains(&m.id()) || (!changed_images.is_empty() && materials.get(m).is_some_and(|m| textures(m).any(|t| changed_images.contains(&t))))
             });
             if stage.drawn.as_ref() != Some(&now) {
@@ -773,8 +879,9 @@ fn draw_stages(
                 if let Ok(mut projection) = projections.get_mut(stage.camera) {
                     *projection = Projection::from(lens);
                 }
-                let light = Some(view.own_light());
-                for material in stage.materials.values() {
+                let method = looked.as_ref().and_then(|(look, _)| look.lighting);
+                let light = Some(OwnLight { method, ..view.own_light() });
+                for material in stage.materials.values().chain(stage.files.values().filter_map(|one| one.made.as_ref())) {
                     if materials.get(material).is_some_and(|m| m.own_light != light) {
                         if let Some(material) = materials.get_mut(material) {
                             material.own_light = light;
