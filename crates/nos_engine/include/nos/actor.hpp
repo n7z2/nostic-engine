@@ -2998,6 +2998,52 @@ public:
         }
         return slots;
     }
+    /// Sets the number parameter `name` (a Glow, Roughness or Metal its material names)
+    /// of the material file a slot of an object shows, for that object alone: it's given
+    /// its own copy of the material, the other objects showing the file untouched, until
+    /// play stops or the slot is given another material. `slot` as in set_material, ""
+    /// for every slot whose material has the parameter. A Glow of 0 is no glow. False if
+    /// it's gone, the slot shows its own material (that has no parameters), or its
+    /// material has no parameter of that name for a number; a file still being read
+    /// takes it as it comes. Unreal: UMaterialInstanceDynamic::SetScalarParameterValue.
+    bool set_material_number(Entity of, const std::string& slot, const std::string& name, float value) {
+        return api().rendering_set_material_number(ctx(), of.bits(), slot.c_str(), name.c_str(), value);
+    }
+    /// The number parameter `name` as it is for that object (its own value, else its
+    /// material's); 0 if it hasn't one, or its file isn't read yet. `slot` "" for the
+    /// first slot whose material has it. Unreal: GetScalarParameterValue.
+    float material_number(Entity of, const std::string& slot, const std::string& name) const {
+        return api().rendering_material_number(ctx(), of.bits(), slot.c_str(), name.c_str());
+    }
+    /// Sets the colour parameter `name` as set_material_number does: a Colour (with how
+    /// solid it is), or a Tiling or Moves its r and g. Unreal: SetVectorParameterValue.
+    bool set_material_colour(Entity of, const std::string& slot, const std::string& name, Colour colour) {
+        NosColour c{colour.r, colour.g, colour.b, colour.a};
+        return api().rendering_set_material_colour(ctx(), of.bits(), slot.c_str(), name.c_str(), c);
+    }
+    /// The colour parameter `name` as material_number gives a number (a pair's two
+    /// numbers in r and g); all 0 if it hasn't one. Unreal: GetVectorParameterValue.
+    Colour material_colour(Entity of, const std::string& slot, const std::string& name) const {
+        NosColour c = api().rendering_material_colour(ctx(), of.bits(), slot.c_str(), name.c_str());
+        return {c.r, c.g, c.b, c.a};
+    }
+    /// Sets the texture parameter `name` as set_material_number does: an image in
+    /// assets/, "" for none. Unreal: SetTextureParameterValue.
+    bool set_material_texture(Entity of, const std::string& slot, const std::string& name, const std::string& texture) {
+        return api().rendering_set_material_texture(ctx(), of.bits(), slot.c_str(), name.c_str(), texture.c_str());
+    }
+    /// The texture parameter `name` as material_number gives a number: its image's path,
+    /// "" for none or if it hasn't one. Unreal: GetTextureParameterValue.
+    std::string material_texture(Entity of, const std::string& slot, const std::string& name) const {
+        std::string texture(64, '\0');
+        uint32_t length = api().rendering_material_texture(ctx(), of.bits(), slot.c_str(), name.c_str(), texture.data(), static_cast<uint32_t>(texture.size()));
+        if (length >= texture.size()) {
+            texture.assign(length + 1, '\0');
+            api().rendering_material_texture(ctx(), of.bits(), slot.c_str(), name.c_str(), texture.data(), static_cast<uint32_t>(texture.size()));
+        }
+        texture.resize(length);
+        return texture;
+    }
 };
 
 /// `timers`: this actor's functions called later, once or again and again:

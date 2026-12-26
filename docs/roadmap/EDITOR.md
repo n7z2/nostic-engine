@@ -2319,3 +2319,10 @@ a game needs them:
       doesn't have; the Material tab's preview on any model chosen from Assets (now
       shapes and the level's models that show it), with its own light and background; a
       material dragged from Assets onto an object in the viewport (now chosen in Properties)
+- [ ] Material instances (left out of roadmap item 46 part 3): Unreal's parameter groups and
+      their order (ours are listed in the settings' own order), a parameter's slider range and
+      description, "Show only overridden", the instance's own Parent History list, the
+      Content Browser's thumbnails of instances, a right-click Copy / Paste of a parameter's
+      value, reparenting many instances at once, the values game code set shown in Properties
+      while playing (Unreal's dynamic instances aren't shown either), and Glow lit per vertex
+      taking its brightness (it's full brightness or none, as a material's Glows is)

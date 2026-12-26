@@ -655,6 +655,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An instance names its parent and its values' textures: it follows them renamed or
+    /// moved, and is listed as using its parent when that's deleted.
+    #[test]
+    fn an_instance_follows_its_parent() {
+        use nos_engine::material::{MaterialAsset, MaterialValue};
+        let mut instance = MaterialAsset::instance_of("Materials/Neon.material.ron");
+        instance.values.insert("Picture".into(), MaterialValue::Texture("Textures/sign.png".into()));
+        let (file, not) = ("Materials/Neon Red.material.ron", NotPaths::default());
+        let text = instance.to_text();
+        assert_eq!(uses_in(file, &text, "Materials/Neon.material.ron", &not), 1);
+        let renamed = retarget(file, &text, "Materials/Neon.material.ron", "Materials/Tube.material.ron", &not);
+        assert_eq!(MaterialAsset::from_text(&renamed).unwrap().parent.as_deref(), Some("Materials/Tube.material.ron"));
+        let moved = retarget(file, &text, "Textures", "Pictures", &not);
+        assert_eq!(MaterialAsset::from_text(&moved).unwrap().values["Picture"], MaterialValue::Texture("Pictures/sign.png".into()));
+        let root = std::env::temp_dir().join(format!("nos_instance_parent_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Materials")).unwrap();
+        std::fs::write(root.join("Materials/Neon.material.ron"), MaterialAsset::default().to_text()).unwrap();
+        std::fs::write(root.join(file), &text).unwrap();
+        assert_eq!(referencers_on_disk(&root, "Materials/Neon.material.ron", &not), [(file.to_owned(), 1)]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn counts_and_retargets_each_way_of_writing() {
         let level = r#"a: "Meshes/sofa.glb", b: "Meshes/sofa.glb2", c: "Sounds/Doors/Open", d: "Sounds/Doors""#;

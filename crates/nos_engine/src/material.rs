@@ -13,6 +13,13 @@
 //!   as they were on its own.
 //! - Every object showing one file shares one material on the graphics card: changing the
 //!   file changes them all.
+//! - **Instances**: a file with a parent (another material file) is drawn as its parent
+//!   is, with only the values it changes of those its parent names ([`MaterialAsset::
+//!   parameters`]); chains are allowed, loops aren't. Unreal: a Material Instance
+//!   Constant and a material's parameters.
+//! - **From game code** ([`MaterialValues`]): an object's own values for a slot's
+//!   parameters make that object's own copy of the material, the others untouched,
+//!   until play stops. Unreal: `UMaterialInstanceDynamic`.
 
 use std::collections::BTreeMap;
 
@@ -81,6 +88,101 @@ pub struct MaterialAsset {
     pub roughness: f32,
     /// Lit per pixel: how much like metal it is, 0 to 1. Unreal: Metallic.
     pub metallic: f32,
+    /// The settings its instances and game code may change, each under a name of its own
+    /// (one name per setting). An instance has its parent's. Unreal: a material's
+    /// parameters.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<MaterialSetting, String>,
+    /// An instance's parent: a material file in `assets/` it's drawn as, with
+    /// [`MaterialAsset::values`] changed; its other settings are then its parent's.
+    /// Unreal: a Material Instance's Parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// An instance's values for its parent's parameters, by their names: only those it
+    /// changes. Unreal: a Material Instance's overridden parameters.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, MaterialValue>,
+}
+
+/// A setting of a material that can be a parameter ([`MaterialAsset::parameters`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MaterialSetting {
+    /// Its colour, with how solid it is (a colour).
+    Colour,
+    /// Its texture (a texture; "" for none).
+    Texture,
+    /// How often its texture repeats (two numbers).
+    Tiling,
+    /// How fast its texture moves (two numbers).
+    Moves,
+    /// How brightly it glows: 0 not at all, lit as anything else (a number). Unreal: an
+    /// emissive strength.
+    Glow,
+    /// Its roughness, lit per pixel (a number).
+    Roughness,
+    /// How much like metal it is, lit per pixel (a number).
+    Metal,
+}
+
+impl MaterialSetting {
+    /// Every one, in the order the Material tab lists them.
+    pub const ALL: [Self; 7] = [Self::Colour, Self::Texture, Self::Tiling, Self::Moves, Self::Glow, Self::Roughness, Self::Metal];
+
+    /// Its name in the editor, and a parameter's name at first.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Colour => "Colour",
+            Self::Texture => "Texture",
+            Self::Tiling => "Tiling",
+            Self::Moves => "Moves",
+            Self::Glow => "Glow",
+            Self::Roughness => "Roughness",
+            Self::Metal => "Metal",
+        }
+    }
+}
+
+/// A parameter's value. Unreal: a scalar, vector or texture parameter's value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MaterialValue {
+    /// Glow, Roughness, Metal.
+    Number(f32),
+    /// Colour: sRGB and how solid it is.
+    Colour([f32; 4]),
+    /// Tiling, Moves.
+    Pair([f32; 2]),
+    /// Texture: a path in `assets/`, "" for none.
+    Texture(String),
+}
+
+/// A material file asked for by its path, as [`MaterialAsset::resolve`] finds its parents.
+pub enum Found {
+    Read(MaterialAsset),
+    /// Still being read: the instance waits.
+    Reading,
+    /// Not there, not a material's file, or it can't be read.
+    Missing,
+}
+
+/// What's wrong with a material's parents. Check Level says it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParentTrouble {
+    /// This parent isn't there or can't be read.
+    Missing(String),
+    /// Its parents come round again: the files in that order, the first last again.
+    Loop(Vec<String>),
+}
+
+/// An instance as it's drawn ([`MaterialAsset::resolve`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    /// Its parents' settings with its values over them, and the parameters they name.
+    pub material: MaterialAsset,
+    /// Its parents' paths, nearest first.
+    pub parents: Vec<String>,
+    /// A parent missing or a loop: it's then drawn as a new material is, with no
+    /// parameters (Unreal: the default material).
+    pub trouble: Option<ParentTrouble>,
 }
 
 /// How a material is laid over what's behind it. Unreal: Blend Mode.
@@ -137,20 +239,153 @@ impl Default for MaterialAsset {
             // Matte, as a shape's (`NosMaterial`'s default).
             roughness: 1.0,
             metallic: 0.0,
+            parameters: BTreeMap::new(),
+            parent: None,
+            values: BTreeMap::new(),
         }
     }
 }
 
 impl MaterialAsset {
-    /// Reads a material's file's text.
+    /// Reads a material's file's text. An instance's settings other than its parent and
+    /// values are its parent's: any written in it are left out.
     pub fn from_text(text: &str) -> Result<Self, String> {
-        ron::from_str(text).map_err(|e| e.to_string())
+        let read: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        Ok(match read.parent {
+            Some(_) => Self::instance_of_with(read.parent, read.values),
+            None => read,
+        })
     }
 
-    /// As its file has it.
+    /// As its file has it: an instance only its parent and the values it changes.
     pub fn to_text(&self) -> String {
+        /// What an instance's file has.
+        #[derive(Serialize)]
+        struct Instance<'a> {
+            parent: Option<&'a str>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            values: &'a BTreeMap<String, MaterialValue>,
+        }
         let pretty = ron::ser::PrettyConfig::new().struct_names(false).indentor("    ".to_owned()).new_line("\n".to_owned());
-        ron::ser::to_string_pretty(self, pretty).unwrap_or_default() + "\n"
+        let text = match &self.parent {
+            Some(parent) => ron::ser::to_string_pretty(&Instance { parent: Some(parent), values: &self.values }, pretty),
+            None => ron::ser::to_string_pretty(self, pretty),
+        };
+        text.unwrap_or_default() + "\n"
+    }
+
+    /// A new instance of the material file `parent`, changing nothing of it yet. Unreal:
+    /// Create Material Instance.
+    pub fn instance_of(parent: &str) -> Self {
+        Self::instance_of_with(Some(parent.to_owned()), BTreeMap::new())
+    }
+
+    fn instance_of_with(parent: Option<String>, values: BTreeMap<String, MaterialValue>) -> Self {
+        Self { parent, values, ..default() }
+    }
+
+    /// Whether it's an instance of another material file.
+    pub fn is_instance(&self) -> bool {
+        self.parent.is_some()
+    }
+
+    /// It as it's drawn: with no parent, itself; an instance, its parent as that's drawn
+    /// (and so on up), with its values for the parameters there. `own` is its own path
+    /// ("" if it has none), `find` gives each parent's file by its path. None while a
+    /// parent is still being read. A parent that's missing, or one that comes round again,
+    /// is said in [`Resolved::trouble`], and what's above it left out.
+    pub fn resolve(&self, own: &str, mut find: impl FnMut(&str) -> Found) -> Option<Resolved> {
+        let mut chain: Vec<Self> = vec![self.clone()];
+        let mut paths: Vec<String> = vec![own.to_owned()];
+        let mut trouble = None;
+        while let Some(parent) = chain.last().and_then(|last| last.parent.clone()) {
+            if paths.iter().any(|path| *path == parent) {
+                let mut round: Vec<String> = paths.iter().filter(|path| !path.is_empty()).cloned().collect();
+                round.push(parent);
+                trouble = Some(ParentTrouble::Loop(round));
+                break;
+            }
+            match is_material_file(&parent).then(|| find(&parent)).unwrap_or(Found::Missing) {
+                Found::Read(file) => {
+                    chain.push(file);
+                    paths.push(parent);
+                }
+                Found::Reading => return None,
+                Found::Missing => {
+                    trouble = Some(ParentTrouble::Missing(parent));
+                    break;
+                }
+            }
+        }
+        // The top of the chain, or a new material where it's broken off.
+        let mut material = match chain.last().is_some_and(|top| top.parent.is_none()) {
+            true => chain.pop().unwrap_or_default(),
+            false => Self::default(),
+        };
+        for instance in chain.iter().rev() {
+            for (name, value) in &instance.values {
+                material.set_value(name, value);
+            }
+        }
+        (material.parent, material.values) = (None, BTreeMap::new());
+        Some(Resolved { material, parents: paths.into_iter().skip(1).collect(), trouble })
+    }
+
+    /// The setting its parameter `name` changes, if it has one of that name.
+    pub fn setting_named(&self, name: &str) -> Option<MaterialSetting> {
+        self.parameters.iter().find(|(_, named)| *named == name).map(|(setting, _)| *setting)
+    }
+
+    /// What a setting is now, as a parameter's value.
+    pub fn value_of_setting(&self, setting: MaterialSetting) -> MaterialValue {
+        match setting {
+            MaterialSetting::Colour => MaterialValue::Colour(self.colour),
+            MaterialSetting::Texture => MaterialValue::Texture(self.texture.clone().unwrap_or_default()),
+            MaterialSetting::Tiling => MaterialValue::Pair(self.tiling),
+            MaterialSetting::Moves => MaterialValue::Pair(self.scroll),
+            MaterialSetting::Glow => MaterialValue::Number(if self.glow { self.glow_brightness } else { 0.0 }),
+            MaterialSetting::Roughness => MaterialValue::Number(self.roughness),
+            MaterialSetting::Metal => MaterialValue::Number(self.metallic),
+        }
+    }
+
+    /// What its parameter `name` is now; none if it has no parameter of that name.
+    pub fn value_of(&self, name: &str) -> Option<MaterialValue> {
+        self.setting_named(name).map(|setting| self.value_of_setting(setting))
+    }
+
+    /// Sets its parameter `name` to `value`: false if it has none of that name, or the
+    /// value isn't of the kind its setting takes. A colour's first two numbers stand
+    /// for a pair (as Unreal's vector parameters do); a Glow of 0 or less is no glow.
+    pub fn set_value(&mut self, name: &str, value: &MaterialValue) -> bool {
+        let Some(setting) = self.setting_named(name) else { return false };
+        self.set_setting(setting, value)
+    }
+
+    /// Sets a setting to a parameter's value: false if it isn't of the kind it takes.
+    pub fn set_setting(&mut self, setting: MaterialSetting, value: &MaterialValue) -> bool {
+        use MaterialValue as V;
+        let pair = match value {
+            V::Pair(pair) => Some(*pair),
+            V::Colour([x, y, ..]) => Some([*x, *y]),
+            _ => None,
+        };
+        match (setting, value) {
+            (MaterialSetting::Colour, V::Colour(colour)) => self.colour = *colour,
+            (MaterialSetting::Texture, V::Texture(texture)) => self.texture = Some(texture.trim().replace('\\', "/")).filter(|t| !t.is_empty()),
+            (MaterialSetting::Tiling, _) if pair.is_some() => self.tiling = pair.unwrap_or_default(),
+            (MaterialSetting::Moves, _) if pair.is_some() => self.scroll = pair.unwrap_or_default(),
+            (MaterialSetting::Glow, V::Number(glow)) => {
+                self.glow = *glow > 0.0;
+                if self.glow {
+                    self.glow_brightness = *glow;
+                }
+            }
+            (MaterialSetting::Roughness, V::Number(number)) => self.roughness = *number,
+            (MaterialSetting::Metal, V::Number(number)) => self.metallic = *number,
+            _ => return false,
+        }
+        true
     }
 
     /// Reads a material's file.
@@ -164,9 +399,13 @@ impl MaterialAsset {
         std::fs::write(path, self.to_text()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The files it uses.
+    /// The files it uses: its texture, its parent, the textures of its values.
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut String> {
-        self.texture.as_mut().into_iter()
+        let textures = self.values.values_mut().filter_map(|value| match value {
+            MaterialValue::Texture(texture) if !texture.is_empty() => Some(texture),
+            _ => None,
+        });
+        self.texture.as_mut().into_iter().chain(self.parent.as_mut()).chain(textures)
     }
 
     /// The material the engine draws it with, showing `texture`.
@@ -239,6 +478,7 @@ impl MaterialAsset {
             vertex_colours: if surface.vertex_color_is_lighting { VertexColours::Light } else { VertexColours::Tint },
             roughness: surface.roughness,
             metallic: surface.metallic,
+            ..default()
         }
     }
 
@@ -290,13 +530,25 @@ pub(crate) struct SlotFilled {
 /// The material files objects use, each read once and drawn with one material.
 #[derive(Resource, Default)]
 pub struct MaterialFiles {
-    /// By the path they were asked for by.
+    /// By the path they were asked for by: those objects show and their parents.
     held: HashMap<String, Handle<MaterialAsset>>,
-    /// What each is drawn with once read, and the texture it's made again as that's read,
-    /// fails or changes, if any ([`texture_of`]).
-    made: HashMap<AssetId<MaterialAsset>, (Handle<NosMaterial>, Option<Handle<Image>>)>,
+    /// What each is drawn with once read (an instance once its parents are).
+    made: HashMap<AssetId<MaterialAsset>, Made>,
     /// Copies of textures filtered otherwise than their own ([`MaterialFilter`]).
     filtered: HashMap<(AssetId<Image>, MaterialFilter), Handle<Image>>,
+    /// How often every object with slots was looked through (tests: not each frame).
+    #[cfg(test)]
+    scans: usize,
+}
+
+/// What a material file is drawn with.
+struct Made {
+    material: Handle<NosMaterial>,
+    /// The texture it's made again as that's read, fails or changes, if any
+    /// ([`texture_of`]).
+    follows: Option<Handle<Image>>,
+    /// Its parents' files: it's made again as one changes.
+    parents: Vec<AssetId<MaterialAsset>>,
 }
 
 impl MaterialFiles {
@@ -309,20 +561,80 @@ impl MaterialFiles {
         self.held.entry(path.to_owned()).or_insert_with(|| server.load(path.to_owned())).clone()
     }
 
-    /// The material a tool draws `file` with apart from the level's (a preview): its
-    /// texture filtered as it says, once the texture is there; its colour alone while the
-    /// texture can't be read. With the texture to make it again as that's read, fails or
-    /// changes (kept, so the texture is read again when its file comes), if any.
-    pub fn surface_of(&mut self, file: &MaterialAsset, server: &AssetServer, images: &mut Assets<Image>) -> (NosMaterial, Option<Handle<Image>>) {
-        let (texture, follows) = texture_of(file, server, images, &mut self.filtered);
-        (file.surface(texture), follows)
+    /// `file` (at `path`, "" if none) as it's drawn ([`MaterialAsset::resolve`]), its
+    /// parents read as they're asked for, with their files; none while one is read.
+    pub fn resolve(&mut self, file: &MaterialAsset, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer) -> Option<(Resolved, Vec<AssetId<MaterialAsset>>)> {
+        let mut ids = Vec::new();
+        let resolved = file.resolve(path, |parent| {
+            let handle = self.handle(parent, server);
+            ids.push(handle.id());
+            match files_read.get(&handle) {
+                Some(read) => Found::Read(read.clone()),
+                None if matches!(server.get_load_state(&handle), Some(LoadState::Failed(_))) => Found::Missing,
+                None => Found::Reading,
+            }
+        })?;
+        Some((resolved, ids))
+    }
+
+    /// The material file at `path` as it's drawn now, if it and its parents have been
+    /// read; nothing is asked for.
+    pub fn resolved_now(&self, path: &str, files_read: &Assets<MaterialAsset>) -> Option<MaterialAsset> {
+        let file = files_read.get(self.held.get(path)?)?;
+        let resolved = file.resolve(path, |parent| match self.held.get(parent).and_then(|held| files_read.get(held)) {
+            Some(read) => Found::Read(read.clone()),
+            None => Found::Reading,
+        })?;
+        Some(resolved.material)
+    }
+
+    /// The material a tool draws `file` with apart from the level's (a preview): an
+    /// instance as its parents and values make it, its texture filtered as it says once
+    /// the texture is there, its colour alone while the texture can't be read. With the
+    /// texture to make it again as that's read, fails or changes (kept, so the texture is
+    /// read again when its file comes), if any, and its parents' files, to make it again
+    /// as one changes. None while a parent is being read.
+    pub fn surface_of(&mut self, file: &MaterialAsset, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer, images: &mut Assets<Image>) -> Option<(NosMaterial, Option<Handle<Image>>, Vec<AssetId<MaterialAsset>>)> {
+        let (resolved, parents) = self.resolve(file, path, files_read, server)?;
+        let (texture, follows) = texture_of(&resolved.material, server, images, &mut self.filtered);
+        Some((resolved.material.surface(texture), follows, parents))
     }
 
     /// The material `file` is drawn with, once it's read.
     fn made(&self, file: AssetId<MaterialAsset>) -> Option<&Handle<NosMaterial>> {
-        self.made.get(&file).map(|(made, _)| made)
+        self.made.get(&file).map(|made| &made.material)
+    }
+
+    /// The path a file held was asked for by.
+    fn path_of(&self, file: AssetId<MaterialAsset>) -> &str {
+        self.held.iter().find(|(_, held)| held.id() == file).map_or("", |(path, _)| path.as_str())
     }
 }
+
+#[cfg(test)]
+impl MaterialFiles {
+    /// A file as if read from `path`, for a test with no files.
+    pub(crate) fn insert_read(world: &mut World, path: &str, material: MaterialAsset) {
+        if !world.contains_resource::<Assets<MaterialAsset>>() {
+            world.insert_resource(Assets::<MaterialAsset>::default());
+        }
+        let handle = world.resource_mut::<Assets<MaterialAsset>>().add(material);
+        world.get_resource_or_init::<MaterialFiles>().held.insert(path.to_owned(), handle);
+    }
+}
+
+/// On an object, while playing: its own values for the parameters of the materials its
+/// slots show, by slot, then by parameter, set by game code
+/// ([`crate::actor::RenderingGroup::set_material_number`]). Each slot with some shows its
+/// own copy of its material, the other objects showing the file untouched. Gone at Stop.
+/// Unreal: a `UMaterialInstanceDynamic` made for a component's slot.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub struct MaterialValues(pub BTreeMap<String, BTreeMap<String, MaterialValue>>);
+
+/// On an object with [`MaterialValues`]: its own copy of each slot's material, and the
+/// texture it's made again as that changes.
+#[derive(Component, Default)]
+pub(crate) struct ValueCopies(BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)>);
 
 /// A material's texture as it's to be shown: itself, or a copy filtered as it says once the
 /// texture is there (itself meanwhile); none while it can't be read (not in `assets/`, or
@@ -455,9 +767,11 @@ type SlotPart<'a> = (
 
 /// Shows in each slot of each object the material file its [`MaterialSlots`] says, or its
 /// own again: as an object's slots change, as its parts come, as their own materials are
-/// made anew (a shape's settings edited), and as a file is read or changed. A file being
-/// read leaves the slot as it was until it's there; one that can't be read, its own. A
-/// part with a look ([`Look`]) has it made again from the file's material.
+/// made anew (a shape's settings edited), and as a file (or an instance's parent) is read
+/// or changed. A file being read leaves the slot as it was until it's there; one that
+/// can't be read, its own. A slot with values of its object's own ([`MaterialValues`])
+/// shows its own copy of the file's material with them. A part with a look ([`Look`])
+/// has it made again from the file's material.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn fill_slots(
     mut commands: Commands,
@@ -466,12 +780,18 @@ pub(crate) fn fill_slots(
     (children, parents, objects): (Query<&Children>, Query<&ChildOf>, Query<(), With<LevelObject>>),
     (parts, statics): (Query<SlotPart>, Query<(), With<StaticGeometry>>),
     mut looks: Query<&mut Look>,
-    (mut events, mut image_events, mut image_failures): (EventReader<AssetEvent<MaterialAsset>>, EventReader<AssetEvent<Image>>, EventReader<AssetLoadFailedEvent<Image>>),
+    (mut events, mut failures, mut image_events, mut image_failures): (
+        EventReader<AssetEvent<MaterialAsset>>,
+        EventReader<AssetLoadFailedEvent<MaterialAsset>>,
+        EventReader<AssetEvent<Image>>,
+        EventReader<AssetLoadFailedEvent<Image>>,
+    ),
     files_read: Res<Assets<MaterialAsset>>,
     (mut materials, mut images): (ResMut<Assets<NosMaterial>>, ResMut<Assets<Image>>),
     server: Res<AssetServer>,
     mut files: ResMut<MaterialFiles>,
     mut bake: ResMut<BakeCountdown>,
+    (values_changed, mut values_removed, mut own_values): (Query<Entity, Changed<MaterialValues>>, RemovedComponents<MaterialValues>, Query<(Entity, Option<&MaterialValues>, Option<&mut ValueCopies>), Or<(With<MaterialValues>, With<ValueCopies>)>>),
 ) {
     let files = &mut *files;
     // Files read or changed: their materials made, or made again in their place, so all
@@ -483,43 +803,69 @@ pub(crate) fn fill_slots(
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => drop(files.made.remove(id)),
         }
     }
+    // (A parent that can't be read: its instances are made without it.)
+    read.extend(failures.read().map(|failure| failure.id));
     // Their textures read, failed or changed (only their own: a video's frames, or a
     // filtered copy just made, are no one's here).
     let textures = images_changed(&mut image_events, &mut image_failures);
     if !textures.is_empty() {
         files.filtered.retain(|(of, _), _| !textures.contains(of));
     }
-    let following = files.made.iter().filter(|(_, (made, follows))| {
-        follows.as_ref().is_some_and(|t| textures.contains(&t.id()) || shows_unreadable(materials.get(made), t, &images, &server))
+    let following = files.made.iter().filter(|(_, made)| {
+        made.follows.as_ref().is_some_and(|t| textures.contains(&t.id()) || shows_unreadable(materials.get(&made.material), t, &images, &server))
     });
-    read.extend(following.map(|(id, _)| *id).collect::<Vec<_>>());
+    let following: Vec<AssetId<MaterialAsset>> = following.map(|(id, _)| *id).collect();
+    if !read.is_empty() {
+        // The instances of those, and those still waiting for a parent.
+        let instances = files.made.iter().filter(|(_, made)| made.parents.iter().any(|parent| read.contains(parent))).map(|(id, _)| *id);
+        let waiting = files.held.values().map(Handle::id).filter(|id| !files.made.contains_key(id) && files_read.contains(*id));
+        let more: Vec<_> = instances.chain(waiting).collect();
+        read.extend(more);
+    }
+    read.extend(following);
     let fresh = read;
     for id in &fresh {
         let id = *id;
         let Some(file) = files_read.get(id) else { continue };
-        let (texture, follows) = texture_of(file, &server, &mut images, &mut files.filtered);
-        let mut surface = file.surface(texture);
+        let path = files.path_of(id).to_owned();
+        // A parent still being read: as it is until then.
+        let Some((resolved, parents)) = files.resolve(file, &path, &files_read, &server) else { continue };
+        let (texture, follows) = texture_of(&resolved.material, &server, &mut images, &mut files.filtered);
+        let mut surface = resolved.material.surface(texture);
         match files.made.get_mut(&id) {
-            Some((made, waits_for)) => {
+            Some(made) => {
                 // What the engine keeps in it stays.
-                if let Some(old) = materials.get(&*made) {
+                if let Some(old) = materials.get(&made.material) {
                     (surface.lightmaps, surface.wind) = (old.lightmaps.clone(), old.wind.clone());
                 }
-                if materials.get(&*made).is_none_or(|old| !same_surface(old, &surface)) {
-                    materials.insert(made.id(), surface);
+                if materials.get(&made.material).is_none_or(|old| !same_surface(old, &surface)) {
+                    materials.insert(made.material.id(), surface);
                 }
-                *waits_for = follows;
+                (made.follows, made.parents) = (follows, parents);
             }
-            None => drop(files.made.insert(id, (materials.add(surface), follows))),
+            None => drop(files.made.insert(id, Made { material: materials.add(surface), follows, parents })),
         }
     }
 
     let of = |part: Entity| object_of(part, |e| parents.get(e).ok().map(ChildOf::parent), |e| objects.contains(e));
-    let mut roots: HashSet<Entity> = changed.iter().chain(removed.read()).collect();
+    let mut roots: HashSet<Entity> = changed.iter().chain(removed.read()).chain(values_changed.iter()).chain(values_removed.read()).collect();
     roots.extend(new_parts.iter().map(of).filter(|root| all_slots.contains(*root)));
     // Those that show a file read just now: until then they showed what they had.
-    let fresh: HashSet<AssetId<NosMaterial>> = fresh.iter().filter_map(|id| files.made(*id)).map(Handle::id).collect();
+    let mut fresh: HashSet<AssetId<NosMaterial>> = fresh.iter().filter_map(|id| files.made(*id)).map(Handle::id).collect();
+    // Objects' own copies: made again as any file changes (it may be a parent of theirs),
+    // or their own textures do (only theirs: not another image, a video's each frame).
+    for (root, values, copies) in own_values.iter().filter(|_| !fresh.is_empty() || !textures.is_empty()) {
+        let follows_texture = || copies.is_some_and(|copies| copies.0.values().any(|(_, t)| t.as_ref().is_some_and(|t| textures.contains(&t.id()))));
+        if values.is_some() && (!fresh.is_empty() || follows_texture()) {
+            roots.insert(root);
+        }
+    }
+    // Those that show a file made again.
     if !fresh.is_empty() {
+        #[cfg(test)]
+        {
+            files.scans += 1;
+        }
         for (root, slots) in &all_slots {
             let made = |path: &String| files.held.get(path).and_then(|file| files.made(file.id()));
             if slots.0.values().any(|path| made(path).is_some_and(|made| fresh.contains(&made.id()))) {
@@ -530,6 +876,24 @@ pub(crate) fn fill_slots(
 
     for root in roots {
         let slots = all_slots.get(root).ok().map(|(_, slots)| slots);
+        // Its own copies, for the slots it has values for.
+        let copies = match own_values.get_mut(root) {
+            Ok((_, Some(values), copies)) => {
+                let kept = copies.map(|mut copies| std::mem::take(&mut copies.0)).unwrap_or_default();
+                let made = copy_with_values(&values.0, kept, slots, files, (&files_read, &server), (&mut materials, &mut images), &mut fresh);
+                if let Ok(mut root) = commands.get_entity(root) {
+                    root.insert(ValueCopies(made.clone()));
+                }
+                made
+            }
+            Ok((_, None, Some(_))) => {
+                if let Ok(mut root) = commands.get_entity(root) {
+                    root.remove::<ValueCopies>();
+                }
+                BTreeMap::new()
+            }
+            _ => BTreeMap::new(),
+        };
         let own = parts_of(root, |e| children.get(e).map(|c| c.to_vec()).unwrap_or_default(), |e| objects.contains(e));
         let mut looked_again = false;
         for part in own {
@@ -542,8 +906,9 @@ pub(crate) fn fill_slots(
             };
             // (One that isn't a material's file is said by the level's checks.)
             let path = slots.and_then(|slots| slots.0.get(slot_name(name))).filter(|path| is_material_file(path));
+            let copy = path.and(copies.get(slot_name(name))).map(|(copy, _)| copy.clone());
             let wanted = path.map(|path| files.handle(path, &server)).map(|file| match files.made(file.id()) {
-                Some(made) => made.clone(),
+                Some(made) => copy.clone().unwrap_or_else(|| made.clone()),
                 // Not read yet: as it is until then. Can't be read: its own.
                 None if matches!(server.get_load_state(&file), Some(LoadState::Failed(_))) => own_now.clone(),
                 None => base.clone(),
@@ -575,6 +940,56 @@ pub(crate) fn fill_slots(
             }
         }
     }
+}
+
+/// An object's own copy of each slot's material that it has values for: the file the slot
+/// shows as it's drawn, with them over it. A copy it had is made again in its place (and
+/// said in `remade` if it changed); one whose file or parents are still being read is kept
+/// as it was. With the texture each is made again as that's read or changes.
+#[allow(clippy::type_complexity)]
+fn copy_with_values(
+    values: &BTreeMap<String, BTreeMap<String, MaterialValue>>,
+    mut kept: BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)>,
+    slots: Option<&MaterialSlots>,
+    files: &mut MaterialFiles,
+    (files_read, server): (&Assets<MaterialAsset>, &AssetServer),
+    (materials, images): (&mut Assets<NosMaterial>, &mut Assets<Image>),
+    remade: &mut HashSet<AssetId<NosMaterial>>,
+) -> BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)> {
+    let mut made = BTreeMap::new();
+    for (slot, values) in values.iter().filter(|(_, values)| !values.is_empty()) {
+        let Some(path) = slots.and_then(|slots| slots.0.get(slot)).filter(|path| is_material_file(path)) else { continue };
+        let file = files.handle(path, server);
+        let resolved = files_read.get(&file).cloned().and_then(|read| files.resolve(&read, path, files_read, server));
+        let Some((resolved, _)) = resolved else {
+            if let Some(old) = kept.remove(slot) {
+                made.insert(slot.clone(), old);
+            }
+            continue;
+        };
+        let mut material = resolved.material;
+        for (name, value) in values {
+            material.set_value(name, value);
+        }
+        let (texture, follows) = texture_of(&material, server, images, &mut files.filtered);
+        let mut surface = material.surface(texture);
+        // What the engine keeps in the file's own.
+        if let Some(shared) = files.made(file.id()).and_then(|shared| materials.get(shared)) {
+            (surface.lightmaps, surface.wind) = (shared.lightmaps.clone(), shared.wind.clone());
+        }
+        let copy = match kept.remove(slot) {
+            Some((copy, _)) => {
+                if materials.get(&copy).is_none_or(|old| !same_surface(old, &surface)) {
+                    materials.insert(copy.id(), surface);
+                    remade.insert(copy.id());
+                }
+                copy
+            }
+            None => materials.add(surface),
+        };
+        made.insert(slot.clone(), (copy, follows));
+    }
+    made
 }
 
 /// Puts the material file asked for in every slot of an object before its model was there
@@ -612,6 +1027,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        actor::ActorContext,
         level::{apply_object, object_data, primitive_material, spawn_object, LevelObjectData, Shape},
         look::LookPlugin,
         testing::{solid, test_app_of},
@@ -878,9 +1294,10 @@ mod tests {
         for _ in 0..20 {
             app.update();
         }
-        let made = app.world().resource::<MaterialFiles>().made.values().next().unwrap().0.id();
+        let made = app.world().resource::<MaterialFiles>().made.values().next().unwrap().material.id();
         let video = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
         let looked = app.world().entity(wall).get_ref::<Look>().unwrap().last_changed();
+        let scans = app.world().resource::<MaterialFiles>().scans;
         let mut cursor = app.world().resource::<Events<AssetEvent<NosMaterial>>>().get_cursor();
         let mut remade = 0;
         for _ in 0..30 {
@@ -890,6 +1307,7 @@ mod tests {
             remade += cursor.read(events).filter(|event| matches!(event, AssetEvent::Modified { id } if *id == made)).count();
         }
         assert_eq!(remade, 0, "not made again for another image");
+        assert_eq!(app.world().resource::<MaterialFiles>().scans, scans, "nor the objects with slots looked through");
         assert_eq!(app.world().entity(wall).get_ref::<Look>().unwrap().last_changed(), looked, "nor its users' looks");
 
         // Its own texture changed: made again, its users' looks with it.
@@ -932,6 +1350,173 @@ mod tests {
         assert!(until(&mut app, |app| texture(app, wall).is_some()), "its texture once it's there");
         let late = app.world().resource::<AssetServer>().get_handle::<Image>("late.png").unwrap();
         assert_eq!(texture(&app, wall), Some(late.id()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A neon parent naming its glow, colour, tiling and texture as parameters.
+    fn neon() -> MaterialAsset {
+        let names = [(MaterialSetting::Glow, "Glow"), (MaterialSetting::Colour, "Tint"), (MaterialSetting::Tiling, "Repeat"), (MaterialSetting::Texture, "Picture")];
+        MaterialAsset {
+            colour: [1.0, 0.0, 0.0, 1.0],
+            glow: true,
+            glow_brightness: 2.0,
+            parameters: names.into_iter().map(|(setting, name)| (setting, name.to_owned())).collect(),
+            ..default()
+        }
+    }
+
+    fn instance(parent: &str, values: &[(&str, MaterialValue)]) -> MaterialAsset {
+        let mut instance = MaterialAsset::instance_of(parent);
+        instance.values = values.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+        instance
+    }
+
+    /// An instance is drawn as its parent with its values for the parameters there, in a
+    /// chain; its file has only its parent and values; a missing parent or a loop is said.
+    #[test]
+    fn an_instance_is_its_parent_with_its_values() {
+        let green = instance("Neon.material.ron", &[("Tint", MaterialValue::Colour([0.0, 1.0, 0.0, 1.0])), ("Shine", MaterialValue::Number(0.2))]);
+        let text = green.to_text();
+        assert!(text.contains("parent: Some(\"Neon.material.ron\")") && text.contains("Tint") && !text.contains("colour:") && !text.contains("glow"), "{text}");
+        assert_eq!(MaterialAsset::from_text(&text).unwrap(), green);
+        // Settings written beside a parent are its parent's.
+        let beside = MaterialAsset::from_text("(colour: (0.0, 0.0, 1.0, 1.0), parent: Some(\"Neon.material.ron\"))").unwrap();
+        assert_eq!(beside, MaterialAsset::instance_of("Neon.material.ron"));
+        assert!(beside.is_instance() && !neon().is_instance());
+        assert_eq!(MaterialAsset::from_text(&neon().to_text()).unwrap(), neon(), "a parent's parameters written and read");
+
+        let dark = instance("Green.material.ron", &[("Glow", MaterialValue::Number(0.0))]);
+        let files = BTreeMap::from([("Neon.material.ron", neon()), ("Green.material.ron", green.clone())]);
+        let find = |path: &str| files.get(path).cloned().map_or(Found::Missing, Found::Read);
+        let resolved = dark.resolve("Dark.material.ron", find).unwrap();
+        assert_eq!((resolved.material.colour, resolved.material.glow, resolved.material.glow_brightness), ([0.0, 1.0, 0.0, 1.0], false, 2.0));
+        assert_eq!(resolved.material.parameters, neon().parameters, "its parent's parameters");
+        assert_eq!(resolved.material.roughness, 1.0, "not a parameter: left as the parent's");
+        assert_eq!(resolved.parents, ["Green.material.ron", "Neon.material.ron"]);
+        assert!(resolved.trouble.is_none() && !resolved.material.is_instance() && resolved.material.values.is_empty());
+        assert_eq!(neon().resolve("Neon.material.ron", find).unwrap().material, neon(), "a plain one is itself");
+        assert!(dark.resolve("", |_| Found::Reading).is_none(), "waits for a parent being read");
+
+        let gone = instance("Gone.material.ron", &[("Tint", MaterialValue::Colour([0.0; 4]))]).resolve("A.material.ron", find).unwrap();
+        assert_eq!((gone.material, gone.trouble), (MaterialAsset::default(), Some(ParentTrouble::Missing("Gone.material.ron".into()))));
+        let not_one = MaterialAsset::instance_of("brick.png").resolve("", find).unwrap();
+        assert_eq!(not_one.trouble, Some(ParentTrouble::Missing("brick.png".into())), "not a material's file");
+        let round = BTreeMap::from([("A.material.ron", MaterialAsset::instance_of("B.material.ron")), ("B.material.ron", MaterialAsset::instance_of("A.material.ron"))]);
+        let looped = round["A.material.ron"].resolve("A.material.ron", |path| round.get(path).cloned().map_or(Found::Missing, Found::Read)).unwrap();
+        assert_eq!(looped.trouble, Some(ParentTrouble::Loop(vec!["A.material.ron".into(), "B.material.ron".into(), "A.material.ron".into()])));
+        assert_eq!(looped.material, MaterialAsset::default());
+
+        // Values of the kind each setting takes.
+        let mut lamp = neon();
+        assert_eq!(lamp.value_of("Glow"), Some(MaterialValue::Number(2.0)));
+        assert!(!lamp.set_value("Tint", &MaterialValue::Number(1.0)) && !lamp.set_value("Nope", &MaterialValue::Number(1.0)));
+        assert!(lamp.set_value("Repeat", &MaterialValue::Colour([3.0, 4.0, 0.0, 0.0])) && lamp.tiling == [3.0, 4.0], "a colour's first two");
+        assert!(lamp.set_value("Picture", &MaterialValue::Texture("Textures\\a.png".into())) && lamp.texture.as_deref() == Some("Textures/a.png"));
+        assert!(lamp.set_value("Picture", &MaterialValue::Texture(String::new())) && lamp.texture.is_none(), "\"\" for none");
+        assert!(lamp.set_value("Glow", &MaterialValue::Number(0.0)) && !lamp.glow && lamp.value_of("Glow") == Some(MaterialValue::Number(0.0)));
+        // Its files: a parent and a texture value too, renamed with them.
+        let mut moved = instance("Neon.material.ron", &[("Picture", MaterialValue::Texture("Textures/b.png".into()))]);
+        moved.files_mut().for_each(|file| *file = format!("Moved/{file}"));
+        assert_eq!(moved.parent.as_deref(), Some("Moved/Neon.material.ron"));
+        assert_eq!(moved.values["Picture"], MaterialValue::Texture("Moved/Textures/b.png".into()));
+    }
+
+    /// The material `object`'s shape is drawn with.
+    fn surface_of(app: &App, object: Entity) -> NosMaterial {
+        let handle = &app.world().get::<MeshMaterial3d<NosMaterial>>(object).unwrap().0;
+        app.world().resource::<Assets<NosMaterial>>().get(handle).unwrap().clone()
+    }
+
+    /// Objects showing an instance follow its parent as that's edited; one given values of
+    /// its own by game code shows its own copy, the others untouched, until Stop.
+    #[test]
+    fn instances_follow_their_parents_and_game_code_changes_one_object() {
+        let dir = folder("instances");
+        std::fs::write(dir.join("Neon.material.ron"), neon().to_text()).unwrap();
+        std::fs::write(dir.join("Green.material.ron"), instance("Neon.material.ron", &[("Tint", MaterialValue::Colour([0.0, 1.0, 0.0, 1.0]))]).to_text()).unwrap();
+        std::fs::write(dir.join("A.material.ron"), MaterialAsset::instance_of("B.material.ron").to_text()).unwrap();
+        std::fs::write(dir.join("B.material.ron"), MaterialAsset::instance_of("A.material.ron").to_text()).unwrap();
+        let mut app = app_in(&dir);
+        let shape = |file: &str, x: f32| {
+            let mut data = solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(x, 0.0, 0.0));
+            data.materials.insert(SHAPE_SLOT.into(), file.into());
+            data
+        };
+        let a = spawn_object(app.world_mut(), &shape("Green.material.ron", 0.0));
+        let b = spawn_object(app.world_mut(), &shape("Green.material.ron", 2.0));
+        let red = spawn_object(app.world_mut(), &shape("Neon.material.ron", 4.0));
+        spawn_object(app.world_mut(), &shape("A.material.ron", 6.0));
+        let plain = spawn_object(app.world_mut(), &solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(8.0, 0.0, 0.0)));
+        assert!(until(&mut app, |app| near(shown(app, a).1, [0.0, 1.0, 0.0]) && near(shown(app, red).1, [1.0, 0.0, 0.0])));
+        assert!(surface_of(&app, a).unlit, "the parent's glow");
+        assert_eq!(shown(&app, a).0, shown(&app, b).0, "one material for all that show the instance");
+        assert!(until(&mut app, |app| app.world().resource::<MaterialFiles>().held.get("A.material.ron").is_some_and(|file| app.world().resource::<MaterialFiles>().made.contains_key(&file.id()))), "a loop is made, and ends");
+
+        // The parent edited, as the Material tab does: its instances follow.
+        let parent = app.world().resource::<MaterialFiles>().held["Neon.material.ron"].clone();
+        app.world_mut().resource_mut::<Assets<MaterialAsset>>().insert(parent.id(), MaterialAsset { tiling: [3.0, 3.0], ..neon() });
+        assert!(until(&mut app, |app| surface_of(app, a).tiling == Vec2::splat(3.0)));
+        assert!(near(shown(&app, a).1, [0.0, 1.0, 0.0]), "its own value stays");
+
+        // Game code: one object's glow off and its colour changed; the other as it was.
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: a };
+        assert!(ctx.rendering().set_material_number(a, "", "Glow", 0.0));
+        assert!(ctx.rendering().set_material_colour(a, SHAPE_SLOT, "Tint", Color::srgb(0.0, 0.0, 1.0)));
+        assert!(!ctx.rendering().set_material_number(a, "", "Nope", 1.0), "no such parameter");
+        assert!(!ctx.rendering().set_material_texture(a, "", "Glow", "a.png"), "not a texture's");
+        assert!(!ctx.rendering().set_material_number(plain, "", "Glow", 0.0), "its own material has no parameters");
+        assert!(!ctx.rendering().set_material_number(a, "Seat", "Glow", 0.0), "no such slot");
+        assert_eq!((ctx.rendering().material_number(a, "", "Glow"), ctx.rendering().material_number(b, "", "Glow")), (0.0, 2.0));
+        assert_eq!(ctx.rendering().material_colour(a, "", "Tint"), Color::srgba(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(ctx.rendering().material_colour(a, "", "Repeat"), Color::srgba(3.0, 3.0, 0.0, 0.0), "a pair in its first two");
+        assert_eq!((ctx.rendering().material_number(a, "", "Nope"), ctx.rendering().material_texture(a, "", "Picture")), (0.0, String::new()));
+        assert!(until(&mut app, |app| !surface_of(app, a).unlit && near(shown(app, a).1, [0.0, 0.0, 1.0])));
+        assert!(surface_of(&app, b).unlit && near(shown(&app, b).1, [0.0, 1.0, 0.0]), "the other untouched");
+        assert_ne!(shown(&app, a).0, shown(&app, b).0, "its own copy");
+        let shared = shown(&app, b).0;
+        // Its copy follows the file too.
+        app.world_mut().resource_mut::<Assets<MaterialAsset>>().insert(parent.id(), MaterialAsset { tiling: [5.0, 5.0], ..neon() });
+        assert!(until(&mut app, |app| surface_of(app, a).tiling == Vec2::splat(5.0) && surface_of(app, b).tiling == Vec2::splat(5.0)));
+        assert!(!surface_of(&app, a).unlit, "with its own values still");
+        // Nothing done each frame while nothing changes.
+        let copy = shown(&app, a).0;
+        let mut cursor = app.world().resource::<Events<AssetEvent<NosMaterial>>>().get_cursor();
+        for _ in 0..10 {
+            app.update();
+        }
+        let events = app.world().resource::<Events<AssetEvent<NosMaterial>>>();
+        assert_eq!(cursor.read(events).filter(|event| matches!(event, AssetEvent::Modified { id } if *id == copy || *id == shared)).count(), 0);
+        // Nor as another image changes each frame (a video's).
+        let video = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+        app.update();
+        let (scans, mut cursor) = (app.world().resource::<MaterialFiles>().scans, app.world().resource::<Events<AssetEvent<NosMaterial>>>().get_cursor());
+        let copied = app.world().entity(a).get_ref::<ValueCopies>().unwrap().last_changed();
+        for _ in 0..30 {
+            app.world_mut().resource_mut::<Assets<Image>>().get_mut(&video).unwrap().data = Some(vec![0; 4]);
+            app.update();
+        }
+        let events = app.world().resource::<Events<AssetEvent<NosMaterial>>>();
+        assert_eq!(cursor.read(events).filter(|event| matches!(event, AssetEvent::Modified { id } if *id == copy || *id == shared)).count(), 0);
+        assert_eq!(app.world().resource::<MaterialFiles>().scans, scans, "the objects with slots not looked through");
+        assert_eq!(app.world().entity(a).get_ref::<ValueCopies>().unwrap().last_changed(), copied, "its copies not made again");
+
+        // A value set before its file is read: taken as it comes, then drawn with it. The
+        // slot given its file again: shared again (Unreal: SetMaterial over a dynamic instance).
+        std::fs::write(dir.join("Late.material.ron"), neon().to_text()).unwrap();
+        let late = spawn_object(app.world_mut(), &shape("Late.material.ron", 10.0));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: late };
+        assert!(ctx.rendering().set_material_number(late, "", "Glow", 0.0), "not read yet: as it comes");
+        assert!(until(&mut app, |app| app.world().get::<MeshMaterial3d<NosMaterial>>(late).is_some_and(|m| app.world().resource::<Assets<NosMaterial>>().get(&m.0).is_some_and(|m| m.base_color.to_srgba().green < 0.1))));
+        assert!(!surface_of(&app, late).unlit, "its glow off once read");
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: late };
+        assert!(ctx.rendering().set_material(late, "", "Late.material.ron"));
+        assert!(until(&mut app, |app| surface_of(app, late).unlit), "the file's glow again");
+        assert!(app.world().get::<MaterialValues>(late).is_none_or(|values| values.0.is_empty()));
+
+        // Stop: shared again.
+        crate::testing::stop(&mut app);
+        assert!(until(&mut app, |app| shown(app, a).0 == shared));
+        assert!(app.world().get::<MaterialValues>(a).is_none() && app.world().get::<ValueCopies>(a).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

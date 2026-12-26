@@ -111,12 +111,14 @@ fn a_broken_apartment_says_what_is_broken() {
 
 /// The Apartment's shared looks are material files: each reads as the Material tab writes
 /// it, names a texture that's there, and is shown by more than one of its objects, which
-/// keep the same texture of their own (so they look the same where it's left out).
+/// keep the same texture of their own (so they look the same where it's left out). Its
+/// Neon names the parameters its instance (the kitchen tube's) changes and its GlowSwitch
+/// sets.
 #[test]
 fn the_apartments_materials_are_files_its_objects_share() {
     use nos_engine::{
         level::ObjectKind,
-        material::{MaterialAsset, SHAPE_SLOT},
+        material::{Found, MaterialAsset, MaterialSetting, SHAPE_SLOT},
     };
     let level = nos_engine::level::Level::from_ron(&apartment_text()).unwrap();
     let folder = asset_root().join("Materials");
@@ -127,10 +129,20 @@ fn the_apartments_materials_are_files_its_objects_share() {
         let text = std::fs::read_to_string(folder.join(&name)).unwrap();
         let material = MaterialAsset::from_text(&text).unwrap();
         assert_eq!(material.to_text(), text, "{name}: as the Material tab writes it");
-        let texture = material.texture.clone().unwrap();
-        assert!(asset_root().join(&texture).is_file(), "{name}: {texture}");
         let path = format!("Materials/{name}");
         let users: Vec<_> = level.objects.iter().filter(|object| object.materials.get(SHAPE_SLOT) == Some(&path)).collect();
+        if name.starts_with("Neon") {
+            let drawn = material.resolve(&path, |parent| MaterialAsset::load(&asset_root().join(parent)).map_or(Found::Missing, Found::Read)).unwrap();
+            assert!(drawn.trouble.is_none(), "{name}: its parent there");
+            assert!(drawn.material.glow && drawn.material.setting_named("Glow") == Some(MaterialSetting::Glow) && drawn.material.setting_named("Colour") == Some(MaterialSetting::Colour));
+            if material.is_instance() {
+                assert_eq!(users.iter().map(|user| user.name.as_str()).collect::<Vec<_>>(), ["Ceiling Tube"], "{name}");
+                assert_eq!(users[0].actor.as_ref().map(|actor| actor.class.as_str()), Some("GlowSwitch"));
+            }
+            continue;
+        }
+        let texture = material.texture.clone().unwrap();
+        assert!(asset_root().join(&texture).is_file(), "{name}: {texture}");
         assert!(users.len() > 1, "{name}: shown by {}", users.len());
         for user in users {
             let ObjectKind::Primitive { texture: own, color, .. } = &user.kind else { panic!("{}: a shape", user.name) };

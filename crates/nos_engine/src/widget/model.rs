@@ -581,6 +581,8 @@ struct StageFile {
     made: Option<Handle<NosMaterial>>,
     /// The texture it's made again as that's read, fails or changes.
     follows: Option<Handle<Image>>,
+    /// An instance's parents' files: it's made again as one changes.
+    parents: Vec<AssetId<MaterialAsset>>,
 }
 
 /// A part of a stage's model showing a material file in place of its own: its own.
@@ -622,17 +624,20 @@ fn dress_slots(
         let Ok(view) = views.get(of.0) else { continue };
         stage.files.retain(|path, _| wanted.values().any(|one| one == path));
         for path in wanted.values() {
-            stage.files.entry(path.clone()).or_insert_with(|| StageFile { file: server.load(path.clone()), made: None, follows: None });
+            stage.files.entry(path.clone()).or_insert_with(|| StageFile { file: server.load(path.clone()), made: None, follows: None, parents: Vec::new() });
         }
-        for one in stage.files.values_mut() {
+        for (path, one) in stage.files.iter_mut() {
             let Some(read) = files_read.get(one.file.id()) else { continue };
             let texture_changed = one.follows.as_ref().is_some_and(|texture| {
                 images_changed.contains(&texture.id()) || crate::material::shows_unreadable(one.made.as_ref().and_then(|m| materials.get(m)), texture, &images, &server)
             });
-            if one.made.is_some() && !changed.contains(&one.file.id()) && !texture_changed {
+            let parent_changed = one.parents.iter().any(|parent| changed.contains(parent));
+            if one.made.is_some() && !changed.contains(&one.file.id()) && !texture_changed && !parent_changed {
                 continue;
             }
-            let (surface, follows) = files.surface_of(read, &server, &mut images);
+            // (An instance whose parent is still being read: as it was until then.)
+            let Some((surface, follows, parents)) = files.surface_of(read, path, &files_read, &server, &mut images) else { continue };
+            one.parents = parents;
             let surface = NosMaterial { own_light: Some(view.own_light()), vertex_color_is_lighting: false, ..surface };
             match &one.made {
                 Some(made) => drop(materials.insert(made.id(), surface)),

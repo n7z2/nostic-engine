@@ -616,13 +616,22 @@ fn a_zone_entered_again_and_again_leaves_no_screens_behind() {
     assert_eq!(screens(&mut app), 0, "and on Stop");
 }
 
+/// The material the shape `object` is drawn with.
+fn drawn_material(app: &mut App, object: Entity) -> (AssetId<nos_engine::render::NosMaterial>, nos_engine::render::NosMaterial) {
+    let handle = app.world().get::<MeshMaterial3d<nos_engine::render::NosMaterial>>(object).expect("a shape").0.clone();
+    (handle.id(), app.world().resource::<Assets<nos_engine::render::NosMaterial>>().get(&handle).expect("made").clone())
+}
+
 /// The Apartment's kitchen as saved: walking in once the tape has been picked up
-/// turns its ceiling light off (its baked neon stays), the buzz stops, the tube looks
-/// dark, a stool slides behind the player, a line says so.
+/// turns its ceiling light off (its baked neon stays), the buzz stops, the tube goes
+/// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch), a
+/// stool slides behind the player, a line says so; at Stop the tube glows again.
 #[test]
 fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     let mut level = Level::load(&level_path("Apartment")).unwrap();
-    let mut app = app(&[]);
+    // With materials drawn from their files.
+    let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin));
+    app.world_mut().spawn(player_camera());
     app.init_asset::<bevy::gltf::Gltf>();
     for object in &mut level.objects {
         if object.name == "Player" {
@@ -636,7 +645,11 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     let light = object_named(&mut app, "Ceiling Tube Light");
     let stool = transform_of(&mut app, "Stool 2");
     assert!(app.world().get::<LightHidden>(light).is_none(), "on while the player isn't in the kitchen");
-    assert!(hidden(&mut app, "Ceiling Tube (Off)"));
+    let tube = object_named(&mut app, "Ceiling Tube");
+    let (shared, lit) = drawn_material(&mut app, tube);
+    assert!(lit.unlit, "the tube glows: its material, an instance of Neon");
+    let lit_colour = lit.base_color.to_srgba();
+    assert!((lit_colour.red - 0.9).abs() < 0.01 && (lit_colour.green - 1.0).abs() < 0.01, "the instance's colour: {lit_colour:?}");
     // In.
     let player = object_named(&mut app, "Player");
     app.world_mut().get_mut::<Transform>(player).unwrap().translation = Vec3::new(-2.0, 0.0, -3.0);
@@ -648,14 +661,92 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(app.world().get::<LightHidden>(light).is_none(), "waits its delay");
     run(&mut app, 1.0);
     assert!(app.world().get::<LightHidden>(light).is_some(), "the ceiling light is off");
-    assert!(hidden(&mut app, "Ceiling Tube"), "the glowing tube hidden");
-    assert!(!hidden(&mut app, "Ceiling Tube (Off)"), "a dark one shown");
+    run(&mut app, 0.1);
+    let (own, dark) = drawn_material(&mut app, tube);
+    assert!(!dark.unlit && own != shared, "the tube dark, its own copy of its material");
+    assert!((dark.base_color.to_srgba().red - 0.9 * 0.6).abs() < 0.01, "dimmed: {:?}", dark.base_color);
+    assert!(!hidden(&mut app, "Ceiling Tube"), "still there, dark: no copy of it to swap to");
     assert_eq!(text_of(&mut app, "Zone Text"), "Something moved behind you.");
     let moved = transform_of(&mut app, "Stool 2");
     let place = transform_of(&mut app, "Stool 2 Moved Here");
     assert!(moved.translation.distance(stool.translation) > 0.5 && moved.translation.abs_diff_eq(place.translation, 0.01), "{moved:?}");
     run(&mut app, 3.0);
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
+    stop(&mut app);
+    run(&mut app, 0.1);
+    let (again, glows) = drawn_material(&mut app, tube);
+    assert!(glows.unlit && again == shared, "at Stop it glows again, sharing its material");
+}
+
+/// The kitchen's GlowSwitch set to start dark goes dark once its material file is read
+/// (not before, when it couldn't know its lit glow), and a "toggle" lights it again
+/// as its file has it: the scare's Tell changed to toggle it.
+#[test]
+fn apartment_glow_switch_started_dark_lights_again() {
+    // As saved, with the tube's start_off ticked and the scare's Tell toggling it.
+    let text = std::fs::read_to_string(level_path("Apartment")).unwrap();
+    let (dark_field, tell) = (
+        ("class: \"GlowSwitch\",\n                fields: {}", "class: \"GlowSwitch\",\n                fields: {\"start_off\": true}"),
+        ("\"event\": \"turn_off\",\n                            \"object\": \"Ceiling Tube\",", "\"event\": \"toggle\",\n                            \"object\": \"Ceiling Tube\","),
+    );
+    assert!(text.matches(dark_field.0).count() == 1 && text.matches(tell.0).count() == 1, "the level as this test knows it");
+    let mut level = Level::from_ron(&text.replace(dark_field.0, dark_field.1).replace(tell.0, tell.1)).unwrap();
+    let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin));
+    app.world_mut().spawn(player_camera());
+    app.init_asset::<bevy::gltf::Gltf>();
+    for object in &mut level.objects {
+        if object.name == "Player" {
+            object.transform = (&Transform::from_xyz(-2.0, 0.0, -3.0)).into();
+        }
+    }
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    run(&mut app, 1.0);
+    let tube = object_named(&mut app, "Ceiling Tube");
+    let (_, dark) = drawn_material(&mut app, tube);
+    assert!(!dark.unlit && (dark.base_color.to_srgba().red - 0.9 * 0.6).abs() < 0.01, "dark from the start: {:?}", dark.base_color);
+    app.world_mut().resource_mut::<nos_engine::saves::GameValues>().set_flag("tape taken", true);
+    run(&mut app, 1.5);
+    let (_, lit) = drawn_material(&mut app, tube);
+    let colour = lit.base_color.to_srgba();
+    assert!(lit.unlit && (colour.red - 0.9).abs() < 0.01 && (colour.green - 1.0).abs() < 0.01, "lit again, as its file: {colour:?}");
+}
+
+/// The kitchen's GlowSwitch turned off and on again as play starts, while its material
+/// file may still be being read: it glows as its file has it (on, its slot is given its
+/// file again; nothing it remembered). The scare's zone set to fire at once.
+#[test]
+fn apartment_glow_switch_turned_off_early_lights_again() {
+    let text = std::fs::read_to_string(level_path("Apartment")).unwrap();
+    let call = "\"event\": \"turn_off\",\n                            \"object\": \"Ceiling Tube\",\n                        },";
+    let changes = [
+        ("\"delay\": 0.8,", "\"delay\": 0.0,".to_owned()),
+        ("\"needs_flag\": \"tape taken\",", String::new()),
+        ("\"unless_seen\": \"Ceiling Tube\",", String::new()),
+        (call, format!("{call}\n                        {{\"event\": \"turn_on\", \"object\": \"Ceiling Tube\"}},")),
+    ];
+    let mut changed = text.clone();
+    for (old, new) in &changes {
+        assert_eq!(text.matches(old).count(), 1, "the level as this test knows it: {old}");
+        changed = changed.replace(old, new);
+    }
+    let mut level = Level::from_ron(&changed).unwrap();
+    let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin));
+    app.world_mut().spawn(player_camera());
+    app.init_asset::<bevy::gltf::Gltf>();
+    for object in level.objects.iter_mut().filter(|object| object.name == "Player") {
+        // In the zone as play starts.
+        object.transform = (&Transform::from_xyz(-2.0, 0.0, -3.0)).into();
+    }
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    run(&mut app, 0.5);
+    assert_eq!(text_of(&mut app, "Zone Text"), "Something moved behind you.", "the zone fired");
+    run(&mut app, 0.5);
+    let tube = object_named(&mut app, "Ceiling Tube");
+    let (_, lit) = drawn_material(&mut app, tube);
+    let colour = lit.base_color.to_srgba();
+    assert!(lit.unlit && (colour.red - 0.9).abs() < 0.01 && (colour.green - 1.0).abs() < 0.01, "lit, as its file: {colour:?}");
 }
 
 /// No Baked or Both light in the Apartment is attached to something Movable, where its
@@ -3741,7 +3832,7 @@ fn apartment_keypad_and_zones_name_objects_of_the_level() {
             let text = |call: &serde_json::Value, key: &str| call[key].as_str().unwrap_or_default().to_owned();
             calls.as_array().unwrap().iter().map(|call| (text(call, "object"), text(call, "event"))).collect::<Vec<_>>()
         }).collect();
-    assert_eq!(calls.len(), 11, "{calls:?}");
+    assert_eq!(calls.len(), 10, "{calls:?}");
     // (The Stalker is an animated model.)
     let mut app = app(&[]);
     app.init_asset::<bevy::gltf::Gltf>();

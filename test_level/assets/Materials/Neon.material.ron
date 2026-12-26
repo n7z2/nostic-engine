@@ -1,0 +1,16 @@
+(
+    colour: (1.0, 1.0, 1.0, 1.0),
+    tiling: (1.0, 1.0),
+    scroll: (0.0, 0.0),
+    glow: true,
+    blend: Solid,
+    filter: Texture,
+    both_sides: false,
+    vertex_colours: Light,
+    roughness: 1.0,
+    metallic: 0.0,
+    parameters: {
+        Colour: "Colour",
+        Glow: "Glow",
+    },
+)

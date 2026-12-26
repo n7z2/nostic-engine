@@ -22,7 +22,7 @@ use nos_engine::{
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     nav::NavigationBounds,
     look::{SwayProblem, TextureLayersProblem},
-    material::{Blend, MaterialAsset, MaterialFilter, VertexColours, SHAPE_SLOT},
+    material::{Blend, MaterialAsset, MaterialFilter, MaterialSetting, MaterialValue, Resolved, VertexColours, SHAPE_SLOT},
     prelude::*,
     project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
     render::{
@@ -164,6 +164,12 @@ impl Files<'_> {
         // A model always has a file.
         let required = kind == ContentKind::Model;
         asset_picker(ui, id, chosen, Choice { kind, none, files, required, data_kind: "" }, &self.library, commands);
+    }
+
+    /// A picker of a material instance's parent: always one.
+    pub(crate) fn parent_picker(&self, ui: &mut egui::Ui, chosen: &mut Option<String>, commands: &mut Commands) {
+        let choice = Choice { kind: ContentKind::Material, none: "None", files: &self.materials, required: true, data_kind: "" };
+        asset_picker(ui, "material parent", chosen, choice, &self.library, commands);
     }
 
     /// A picker of a model that needn't be there.
@@ -2967,6 +2973,137 @@ pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset
             field(ui, "Metal", "Lit per pixel: how much like metal it is", &mut material.metallic, &normal.metallic, |ui, v| part(ui, v));
         });
     });
+}
+
+/// The settings a material lets its instances and game code change, each under a name of
+/// its own (the Material tab; Unreal: a material's parameters, named on their nodes).
+pub(crate) fn material_parameter_rows(panel: &mut Panel, material: &mut MaterialAsset) {
+    panel.section("Parameters", "parameters instance instances game code names values change", |ui, _| {
+        note(ui, "What its instances, and game code while playing, may change of it, each under a name");
+        let mut gone = None;
+        grid(ui, "material parameters", |ui| {
+            for (setting, name) in material.parameters.iter_mut() {
+                ui.label(setting.label()).on_hover_text(about_setting(*setting));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(name).desired_width(140.0).hint_text("Its name"))
+                        .on_hover_text("The name its instances show and game code sets it by (rendering.set_material_number, _colour, _texture)");
+                    if theme::icon_button(ui, icons::X, "Remove this parameter").clicked() {
+                        gone = Some(*setting);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        if let Some(setting) = gone {
+            material.parameters.remove(&setting);
+        }
+        let names: Vec<&String> = material.parameters.values().collect();
+        if names.iter().any(|name| name.trim().is_empty()) {
+            ui.colored_label(theme::WARNING, format!("{}  A parameter with no name can't be changed", icons::WARNING));
+        } else if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
+            ui.colored_label(theme::WARNING, format!("{}  Two parameters of one name: only the first is changed", icons::WARNING));
+        }
+        let left: Vec<MaterialSetting> = MaterialSetting::ALL.into_iter().filter(|setting| !material.parameters.contains_key(setting)).collect();
+        if !left.is_empty() {
+            let popup = ui.id().with("add parameter");
+            let button = crate::asset_picker::dropdown_button(ui, popup, &format!("{}  Add Parameter", icons::PLUS), theme::TEXT, 190.0);
+            crate::asset_picker::dropdown_menu(ui, popup, &button, |ui| {
+                ui.set_min_width(150.0);
+                for setting in left {
+                    if ui.button(setting.label()).on_hover_text(about_setting(setting)).clicked() {
+                        material.parameters.insert(setting, setting.label().to_owned());
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// What a setting is, as a parameter.
+fn about_setting(setting: MaterialSetting) -> &'static str {
+    match setting {
+        MaterialSetting::Colour => "Its colour and how solid it is (from code: a colour)",
+        MaterialSetting::Texture => "Its texture (from code: an image's path)",
+        MaterialSetting::Tiling => "How often its texture repeats (from code: a colour's first two numbers)",
+        MaterialSetting::Moves => "How fast its texture moves (from code: a colour's first two numbers)",
+        MaterialSetting::Glow => "How brightly it glows; 0 not at all (from code: a number)",
+        MaterialSetting::Roughness => "Its roughness, lit per pixel (from code: a number)",
+        MaterialSetting::Metal => "How much like metal it is, lit per pixel (from code: a number)",
+    }
+}
+
+/// A material instance's rows (the Material tab; Unreal: a Material Instance's Details): its
+/// parent, with Open, and each parameter its parent names with a tick box; unticked, the
+/// parent's value shown greyed. `parent` is the parent as it's drawn, if it's there. Gives
+/// true if Open was clicked.
+pub(crate) fn material_instance_rows(panel: &mut Panel, material: &mut MaterialAsset, parent: Option<&Resolved>, commands: &mut Commands) -> bool {
+    let mut open = false;
+    panel.section("Parent", "parent instance base", |ui, files| {
+        grid(ui, "material parent", |ui| {
+            ui.label("Parent").on_hover_text("The material it's drawn as, with the values ticked below changed");
+            ui.horizontal(|ui| {
+                files.parent_picker(ui, &mut material.parent, commands);
+                if theme::icon_button(ui, icons::ARROW_SQUARE_OUT, "Open its parent in the Material tab").clicked() {
+                    open = true;
+                }
+            });
+            ui.end_row();
+        });
+        let trouble = match parent.and_then(|parent| parent.trouble.as_ref()) {
+            Some(nos_engine::material::ParentTrouble::Missing(path)) => Some(format!("{path} isn't there or can't be read: it's drawn plain white")),
+            Some(nos_engine::material::ParentTrouble::Loop(round)) => Some(format!("Its parents go round in a loop ({}): it's drawn plain white", round.join(" → "))),
+            None => None,
+        };
+        if let Some(trouble) = trouble {
+            ui.add(egui::Label::new(egui::RichText::new(format!("{}  {trouble}", icons::WARNING)).color(theme::WARNING)).wrap());
+        }
+    });
+    panel.section("Parameters", "parameters values instance override change ticked", |ui, files| {
+        let Some(parent) = parent.map(|parent| &parent.material) else { return drop(ui.weak("Reading its parent…")) };
+        if parent.parameters.is_empty() {
+            ui.weak("Its parent names no parameters: add some in its Parameters, in the Material tab");
+            return;
+        }
+        grid(ui, "material values", |ui| {
+            for (setting, name) in &parent.parameters {
+                let own = material.values.get(name).cloned();
+                let mut ticked = own.is_some();
+                let hint = format!("{}. Ticked, this instance's own; unticked, its parent's", about_setting(*setting));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut ticked, "").on_hover_text("Changed in this instance");
+                    ui.label(name.as_str()).on_hover_text(&hint);
+                });
+                let mut value = own.clone().unwrap_or_else(|| parent.value_of_setting(*setting));
+                ui.add_enabled_ui(ticked, |ui| ui.horizontal(|ui| value_widget(ui, *setting, &mut value, name, files, commands)));
+                ui.end_row();
+                match (ticked, own) {
+                    (false, Some(_)) => drop(material.values.remove(name)),
+                    (true, Some(own)) if own == value => {}
+                    (true, _) => drop(material.values.insert(name.clone(), value)),
+                    (false, None) => {}
+                }
+            }
+        });
+    });
+    open
+}
+
+/// The box for a parameter's value, as the setting's own row has it.
+fn value_widget(ui: &mut egui::Ui, setting: MaterialSetting, value: &mut MaterialValue, name: &str, files: &Files, commands: &mut Commands) {
+    let id = format!("material value {name}");
+    match value {
+        MaterialValue::Colour(colour) => rgba(ui, &id, colour),
+        MaterialValue::Texture(texture) => {
+            let mut chosen = Some(texture.clone()).filter(|t| !t.is_empty());
+            files.picker(ui, &id, &mut chosen, ContentKind::Image, "None", commands);
+            *texture = chosen.unwrap_or_default();
+        }
+        MaterialValue::Pair(pair) if setting == MaterialSetting::Moves => xyz(ui, pair, 0.01, -20.0..=20.0, " /s"),
+        MaterialValue::Pair(pair) => xyz(ui, pair, 0.02, 0.01..=200.0, ""),
+        MaterialValue::Number(v) if setting == MaterialSetting::Glow => drop(ui.add(number(ui, v, 0.02, 0.0..=MOST_GLOW_BRIGHTNESS, ""))),
+        MaterialValue::Number(v) => part(ui, v),
+    }
 }
 
 /// One of each shape, in their usual size.

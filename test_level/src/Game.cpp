@@ -8,6 +8,7 @@
 #include "EventZone.h"
 #include "Flashlight.h"
 #include "FloatUpDown.h"
+#include "GlowSwitch.h"
 #include "Hands.h"
 #include "Inventory.h"
 #include "Item.h"
@@ -38,6 +39,7 @@ NOS_GAME_CLASSES(
     NOS_CLASS(EventZone),
     NOS_CLASS(Flashlight),
     NOS_CLASS(FloatUpDown),
+    NOS_CLASS(GlowSwitch),
     NOS_CLASS(Hands),
     NOS_CLASS(Inventory),
     NOS_CLASS(Keypad),

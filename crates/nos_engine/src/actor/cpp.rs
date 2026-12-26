@@ -51,7 +51,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 79;
+pub const NOS_API_VERSION: u32 = 80;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1215,6 +1215,18 @@ pub struct NosApi {
     pub rendering_material_of: extern "C" fn(Ctx, u64, Text, *mut c_char, u32) -> u32,
     /// Object, index: the name of one of its slots, written into `out`; 0 past the last.
     pub rendering_material_slot_at: extern "C" fn(Ctx, u64, u32, *mut c_char, u32) -> u32,
+    /// Object, slot ("" every one with it), parameter's name, value: for that object alone.
+    pub rendering_set_material_number: extern "C" fn(Ctx, u64, Text, Text, f32) -> bool,
+    /// Object, slot, parameter's name: the number as it is for that object; 0 if none.
+    pub rendering_material_number: extern "C" fn(Ctx, u64, Text, Text) -> f32,
+    /// As rendering_set_material_number, for a colour (Tiling and Moves take r and g).
+    pub rendering_set_material_colour: extern "C" fn(Ctx, u64, Text, Text, NosColour) -> bool,
+    /// As rendering_material_number, for a colour; all 0 if none.
+    pub rendering_material_colour: extern "C" fn(Ctx, u64, Text, Text) -> NosColour,
+    /// As rendering_set_material_number, for a texture: an image in assets/, "" for none.
+    pub rendering_set_material_texture: extern "C" fn(Ctx, u64, Text, Text, Text) -> bool,
+    /// Object, slot, parameter's name: its texture's path, written into `out`.
+    pub rendering_material_texture: extern "C" fn(Ctx, u64, Text, Text, *mut c_char, u32) -> u32,
     /// Seconds; gives the handle, which the class's `on_timer` gets then, or 0.
     pub timers_after: extern "C" fn(Ctx, f32) -> u64,
     /// Seconds between calls; 0 for 0 or less.
@@ -2544,6 +2556,25 @@ extern "C" fn api_rendering_material_slot_at(ctx: Ctx, of: u64, index: u32, out:
     let Some(slot) = slot else { return 0 };
     put_text(&slot, out, size)
 }
+extern "C" fn api_rendering_set_material_number(ctx: Ctx, of: u64, slot: Text, name: Text, value: f32) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().set_material_number(of, &text(slot), &text(name), value)))
+}
+extern "C" fn api_rendering_material_number(ctx: Ctx, of: u64, slot: Text, name: Text) -> f32 {
+    with(ctx, |ctx| entity(of).map_or(0.0, |of| ctx.rendering().material_number(of, &text(slot), &text(name))))
+}
+extern "C" fn api_rendering_set_material_colour(ctx: Ctx, of: u64, slot: Text, name: Text, colour: NosColour) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().set_material_colour(of, &text(slot), &text(name), colour.into())))
+}
+extern "C" fn api_rendering_material_colour(ctx: Ctx, of: u64, slot: Text, name: Text) -> NosColour {
+    with(ctx, |ctx| entity(of).map_or(Color::NONE, |of| ctx.rendering().material_colour(of, &text(slot), &text(name))).into())
+}
+extern "C" fn api_rendering_set_material_texture(ctx: Ctx, of: u64, slot: Text, name: Text, texture: Text) -> bool {
+    with(ctx, |ctx| entity(of).is_some_and(|of| ctx.rendering().set_material_texture(of, &text(slot), &text(name), &text(texture))))
+}
+extern "C" fn api_rendering_material_texture(ctx: Ctx, of: u64, slot: Text, name: Text, out: *mut c_char, size: u32) -> u32 {
+    let texture = with(ctx, |ctx| entity(of).map(|of| ctx.rendering().material_texture(of, &text(slot), &text(name))).unwrap_or_default());
+    put_text(&texture, out, size)
+}
 
 // timers: the C++ header keeps each timer's function and is told its handle
 // in the class's `on_timer`.
@@ -3077,6 +3108,12 @@ static API: NosApi = NosApi {
     rendering_set_material: api_rendering_set_material,
     rendering_material_of: api_rendering_material_of,
     rendering_material_slot_at: api_rendering_material_slot_at,
+    rendering_set_material_number: api_rendering_set_material_number,
+    rendering_material_number: api_rendering_material_number,
+    rendering_set_material_colour: api_rendering_set_material_colour,
+    rendering_material_colour: api_rendering_material_colour,
+    rendering_set_material_texture: api_rendering_set_material_texture,
+    rendering_material_texture: api_rendering_material_texture,
     timers_after: api_timers_after,
     timers_every: api_timers_every,
     timers_cancel: api_timers_cancel,
@@ -5448,6 +5485,37 @@ mod tests {
         let slots = app.world().get::<crate::material::MaterialSlots>(later).map(|slots| slots.0.clone()).unwrap_or_default();
         assert_eq!(slots.get("Wood").map(String::as_str), Some("Materials/Tile.material.ron"), "{slots:?}");
         assert!(app.world().get::<crate::material::EverySlot>(later).is_none());
+
+        // A parameter of one object's material, for it alone.
+        use crate::material::{MaterialAsset, MaterialFiles, MaterialSetting, MaterialValue, MaterialValues};
+        let names = [(MaterialSetting::Glow, "Glow"), (MaterialSetting::Colour, "Tint"), (MaterialSetting::Texture, "Picture")];
+        let neon = MaterialAsset { glow: true, glow_brightness: 2.0, parameters: names.map(|(s, n)| (s, n.to_owned())).into_iter().collect(), ..default() };
+        MaterialFiles::insert_read(app.world_mut(), "Materials/Neon.material.ron", neon);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: wall };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let of = wall.to_bits();
+        let (all, glow, tint, picture) = (t(""), t("Glow"), t("Tint"), t("Picture"));
+        assert!(!(API.rendering_set_material_number)(ctx, of, all.as_ptr(), glow.as_ptr(), 0.0), "its own material has no parameters");
+        assert!((API.rendering_set_material)(ctx, of, all.as_ptr(), t("Materials/Neon.material.ron").as_ptr()));
+        assert_eq!((API.rendering_material_number)(ctx, of, all.as_ptr(), glow.as_ptr()), 2.0, "the material's");
+        assert!((API.rendering_set_material_number)(ctx, of, all.as_ptr(), glow.as_ptr(), 0.5));
+        assert_eq!((API.rendering_material_number)(ctx, of, t("Material").as_ptr(), glow.as_ptr()), 0.5, "its own");
+        assert!(!(API.rendering_set_material_number)(ctx, of, all.as_ptr(), tint.as_ptr(), 1.0), "a colour's");
+        let blue = NosColour { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
+        assert!((API.rendering_set_material_colour)(ctx, of, all.as_ptr(), tint.as_ptr(), blue));
+        assert_eq!(Color::from((API.rendering_material_colour)(ctx, of, all.as_ptr(), tint.as_ptr())), Color::from(blue));
+        assert_eq!(Color::from((API.rendering_material_colour)(ctx, of, all.as_ptr(), t("Nope").as_ptr())).to_srgba(), Srgba::NONE, "none");
+        assert!((API.rendering_set_material_texture)(ctx, of, all.as_ptr(), picture.as_ptr(), t("Textures/a.png").as_ptr()));
+        assert_eq!(read(&|out, size| (API.rendering_material_texture)(ctx, of, all.as_ptr(), picture.as_ptr(), out, size)), "Textures/a.png");
+        assert_eq!((API.rendering_material_texture)(ctx, of, all.as_ptr(), glow.as_ptr(), std::ptr::null_mut(), 0), 0, "not a texture's");
+        assert!(!(API.rendering_set_material_number)(ctx, 0, all.as_ptr(), glow.as_ptr(), 0.0) && (API.rendering_material_number)(ctx, 0, all.as_ptr(), glow.as_ptr()) == 0.0, "no object");
+        let values = app.world().get::<MaterialValues>(wall).unwrap().0["Material"].clone();
+        assert_eq!(values["Glow"], MaterialValue::Number(0.5));
+        // Another material in the slot: its own values are gone with the old one.
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: wall };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.rendering_set_material)(ctx, of, all.as_ptr(), t("Materials/Neon.material.ron").as_ptr()));
+        assert_eq!((API.rendering_material_number)(ctx, of, all.as_ptr(), glow.as_ptr()), 2.0);
     }
 
     #[test]

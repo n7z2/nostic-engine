@@ -41,7 +41,7 @@ fn the_apartment_is_a_library_of_its_own() {
     let game = load_cpp_game_library(&cpp_game_file("Apartment")).unwrap();
     assert!(game.file.ends_with("Binaries/Apartment.dll"), "{}", game.file.display());
     let expected = [
-        "Camcorder", "CctvOverlay", "Clock", "Cutscene", "Door", "EventZone", "Flashlight", "FloatUpDown", "Hands", "Inventory",
+        "Camcorder", "CctvOverlay", "Clock", "Cutscene", "Door", "EventZone", "Flashlight", "FloatUpDown", "GlowSwitch", "Hands", "Inventory",
         "Keypad", "MoveBetweenPoints", "Music", "NightPassing", "Notice", "OpenClose", "Pickup", "PlayerCharacter", "RoomSwitch",
         "SaveSlot", "ScreenOptions", "Spin", "Stalker", "Subtitles",
     ];

@@ -1355,7 +1355,13 @@
             flicker: false,
             physics: None,
             footsteps: "",
-            actor: None,
+            actor: Some((
+                class: "GlowSwitch",
+                fields: {},
+            )),
+            materials: {
+                "Material": "Materials/Neon Kitchen.material.ron",
+            },
             casts_shadow: Some(false),
         ),
         (
@@ -2219,12 +2225,8 @@
                             "object": "Sound: Ceiling Tube",
                         },
                         {
-                            "event": "hide",
+                            "event": "turn_off",
                             "object": "Ceiling Tube",
-                        },
-                        {
-                            "event": "show",
-                            "object": "Ceiling Tube (Off)",
                         },
                         {
                             "event": "play",
@@ -2261,33 +2263,6 @@
             physics: None,
             footsteps: "",
             actor: None,
-        ),
-        (
-            name: "Ceiling Tube (Off)",
-            folder: "Kitchen",
-            transform: (
-                translation: (-2.0, 2.66, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-            kind: Primitive(
-                shape: Cuboid(
-                    size: (1.19, 0.048, 0.098),
-                ),
-                color: (0.55, 0.58, 0.55, 1.0),
-                texture: None,
-                vertex_color_is_lighting: true,
-                glow: false,
-            ),
-            static_geometry: false,
-            blob_shadow: None,
-            orbit: None,
-            flicker: false,
-            physics: None,
-            footsteps: "",
-            actor: None,
-            hidden_in_game: true,
-            casts_shadow: Some(false),
         ),
         (
             name: "Sound: Kitchen Scrape",

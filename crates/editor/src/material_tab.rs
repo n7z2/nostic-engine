@@ -5,8 +5,11 @@
 //!   that shows it, as the engine draws it (`nos_engine::widget::look`, with the material
 //!   in its slots), turned, moved and zoomed with the mouse as in the Model tab, lit per
 //!   vertex or per pixel whatever the level is (the bar's two dropdowns).
-//! - On the right every setting in groups (`details::material_file_rows`), its texture's
-//!   memory, and what uses it.
+//! - On the right every setting in groups (`details::material_file_rows`), the parameters
+//!   it names for its instances (`details::material_parameter_rows`), its texture's memory,
+//!   and what uses it. An instance (Unreal: a Material Instance's editor) has its parent
+//!   instead, with a link to open it, and its parent's parameters each with a tick box,
+//!   unticked ones showing the parent's value greyed (`details::material_instance_rows`).
 //! - A change shows at once, in the preview and in the level (the engine's copy of the file
 //!   is changed as it's edited), and is written to its file once it's let go of; Undo and
 //!   Redo are its own while it has the keys. A file changed outside is read again.
@@ -18,7 +21,7 @@ use bevy::{asset::LoadState, ecs::world::CommandQueue, prelude::*};
 use bevy_egui::{egui, EguiUserTextures};
 use nos_engine::{
     level::{write_safely, LevelObject, Shape},
-    material::{MaterialAsset, MaterialSlots, MATERIAL_EXTENSION, SHAPE_SLOT},
+    material::{Found, MaterialAsset, MaterialSlots, ParentTrouble, Resolved, MATERIAL_EXTENSION, SHAPE_SLOT},
     render::lighting::LightingMethod,
     widget::{
         look::{LookedAt, ModelLook},
@@ -302,11 +305,12 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
             *model = after_move(model, from, to).unwrap_or_else(|| model.clone());
             slots.values_mut().for_each(|file| *file = after_move(file, from, to).unwrap_or_else(|| file.clone()));
         }
-        if let Some(texture) = one.now.texture.as_mut() {
-            if let Some(moved) = after_move(texture, from, to) {
-                // (Its file was corrected on the disk.)
-                *texture = moved.clone();
-                one.saved.texture = Some(moved);
+        // Its texture, parent and textures of its values (its file was corrected on the disk).
+        for material in [&mut one.now, &mut one.saved] {
+            for file in material.files_mut() {
+                if let Some(moved) = after_move(file, from, to) {
+                    *file = moved;
+                }
             }
         }
     }
@@ -391,6 +395,9 @@ fn models_using(world: &mut World, path: &str) -> Vec<Preview> {
 /// What Undo of a change from `before` to `after` says it takes back.
 fn what_changed(before: &MaterialAsset, after: &MaterialAsset) -> &'static str {
     let changes = [
+        (before.parent != after.parent, "Change Parent"),
+        (before.parameters != after.parameters, "Edit Parameters"),
+        (before.values != after.values, "Edit Parameter Values"),
         (before.colour[..3] != after.colour[..3], "Edit Colour"),
         (before.texture != after.texture, "Change Texture"),
         (before.tiling != after.tiling, "Edit Tiling"),
@@ -500,6 +507,27 @@ enum Act {
     Show(usize),
     Close(String),
     Reveal,
+    /// Opens this material: an instance's parent.
+    Open(String),
+    /// Makes an instance of the one shown, beside it, and opens it.
+    NewInstance,
+}
+
+/// The parent of the instance at `path` as it's drawn now, with what's wrong with its
+/// parents (a loop back to it too): from the engine's copies of their files where they're
+/// read, so a change in another tab shows at once, else from the disk. None for a plain
+/// material.
+fn parent_of(world: &World, root: &Path, path: &str, material: &MaterialAsset) -> Option<Resolved> {
+    let parent = material.parent.as_ref()?;
+    let (server, files) = (world.get_resource::<AssetServer>(), world.get_resource::<Assets<MaterialAsset>>());
+    let find = |at: &str| {
+        let read = server.zip(files).and_then(|(server, files)| files.get(&server.get_handle::<MaterialAsset>(at)?));
+        match read {
+            Some(read) => Found::Read(read.clone()),
+            None => MaterialAsset::load(&root.join(at)).map_or(Found::Missing, Found::Read),
+        }
+    };
+    MaterialAsset::instance_of(parent).resolve(path, find)
 }
 
 /// The Material tab.
@@ -532,7 +560,9 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
             ui.add(egui::Label::new(egui::RichText::new(text).color(theme::WARNING)).wrap());
         }
         let side = egui::SidePanel::right("material_side").default_width(SIDE).width_range(240.0..=560.0);
-        side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, &mut open.search, world, root, &mut queue));
+        let side = side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO }));
+        let opened = side.show_inside(ui, |ui| rows(ui, one, &mut open.search, world, root, &mut queue)).inner;
+        act = opened.map(Act::Open).or(act);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, focused));
         if one.now != before {
             one.held.get_or_insert(before);
@@ -557,6 +587,16 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         }
         Some(Act::Close(path)) => close(world, root, &path),
         Some(Act::Reveal) => world.resource_mut::<EditorState>().content.reveal(&path),
+        Some(Act::Open(parent)) => open_in(world, root, &parent),
+        Some(Act::NewInstance) => match crate::content::new_instance_asset(root, &path) {
+            Ok(made) => {
+                let state = &mut *world.resource_mut::<EditorState>();
+                state.content.reveal(&made);
+                state.toasts.info(format!("Created {made}, an instance of {}", shown_name(&path, Some(ContentKind::Material))));
+                open_in(world, root, &made);
+            }
+            Err(why) => drop(world.resource_mut::<EditorState>().toasts.fail(why)),
+        },
         None => {}
     }
     if let Some(failed) = property_menu::end_frame(ui.ctx()) {
@@ -592,6 +632,9 @@ fn bar(ui: &mut egui::Ui, one: &mut OpenMaterial, models: &[Preview]) -> Option<
         }
         if theme::icon_button(ui, icons::MAGNIFYING_GLASS, "Show in Assets").clicked() {
             act = Some(Act::Reveal);
+        }
+        if theme::icon_button(ui, icons::STACK_PLUS, "New Instance: a material based on this one that changes some of its parameters").clicked() {
+            act = Some(Act::NewInstance);
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let mut choices = vec![Preview::Sphere, Preview::Cube, Preview::Plane];
@@ -643,10 +686,13 @@ fn bar(ui: &mut egui::Ui, one: &mut OpenMaterial, models: &[Preview]) -> Option<
     act
 }
 
-/// Its settings, what its texture takes and what uses it.
-fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &mut World, root: &Path, queue: &mut CommandQueue) {
+/// Its settings (an instance's parent and values), what its texture takes and what uses
+/// it. Gives an instance's parent to open, if asked.
+fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &mut World, root: &Path, queue: &mut CommandQueue) -> Option<String> {
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
-    let texture = texture_facts(world, root, &one.now);
+    let parent = parent_of(world, root, &one.path, &one.now);
+    let drawn = parent.as_ref().map_or_else(|| one.now.clone(), |parent| with_values(&parent.material, &one.now));
+    let texture = texture_facts(world, root, &drawn);
     let content = &mut world.resource_mut::<EditorState>().into_inner().content;
     let mut files = Files::assets(content);
     let in_browser = content.selected().map(str::to_owned);
@@ -656,10 +702,18 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
     files.library = Library::new(in_browser, pictures);
     let mut commands = Commands::new(queue, world);
     let id = one.path.clone();
+    let mut open = false;
+    let parent_before = one.now.parent.clone();
     ui.push_id(id, |ui| {
         details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
-            details::material_file_rows(panel, &mut one.now, &mut commands);
-            about(panel, texture.as_ref(), &one.now);
+            match one.now.is_instance() {
+                true => open |= details::material_instance_rows(panel, &mut one.now, parent.as_ref(), &mut commands),
+                false => {
+                    details::material_file_rows(panel, &mut one.now, &mut commands);
+                    details::material_parameter_rows(panel, &mut one.now);
+                }
+            }
+            about(panel, texture.as_ref(), &drawn);
             used_by(panel, one);
             false
         })
@@ -669,6 +723,23 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
         world.insert_resource(thumbs);
     }
     world.get_resource_or_init::<DetailsViewOptions>().set_if_neq(options);
+    // A parent that would come round to it again is refused, as Unreal does.
+    if one.now.parent != parent_before {
+        if let Some(ParentTrouble::Loop(round)) = parent_of(world, root, &one.path, &one.now).and_then(|parent| parent.trouble) {
+            one.now.parent = parent_before.clone();
+            world.resource_mut::<EditorState>().toasts.fail(format!("Its parent can't be one of its own instances: {}", round.join(" → ")));
+        }
+    }
+    open.then_some(parent_before).flatten()
+}
+
+/// An instance as its parent `parent` (as that's drawn) and its values make it.
+fn with_values(parent: &MaterialAsset, instance: &MaterialAsset) -> MaterialAsset {
+    let mut drawn = parent.clone();
+    for (name, value) in &instance.values {
+        drawn.set_value(name, value);
+    }
+    drawn
 }
 
 /// Its texture's size and what it takes on the graphics card, with a copy for Up Close.

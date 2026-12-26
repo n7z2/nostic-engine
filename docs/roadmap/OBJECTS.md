@@ -75,12 +75,12 @@ one class from game code.
 The open lines below are planned in [Materials](MATERIALS.md) (roadmap item 46).
 - [x] Colour, see-through, texture, tiling, glow, moving textures
 - [x] Drag a texture from the Content Browser onto an object
-- [ ] One material for each part of a model (Unreal's material slots)
-- [ ] Materials saved as files, used by many objects, with instances that change a
+- [x] One material for each part of a model (Unreal's material slots)
+- [x] Materials saved as files, used by many objects, with instances that change a
       few values (Unreal's Material Instances)
 - [ ] Animated textures (frames), reflections the PS2 way
 - [ ] Cut-out edges for leaves and fences
-- [ ] Changed from code while playing: a value or a texture (`set_material_value`)
+- [x] Changed from code while playing: a value or a texture (`rendering.set_material_number`, `_colour`, `_texture`; roadmap item 46 part 3)
 
 ## 4. Rendering
 - [x] Static, blob shadow, hidden in game

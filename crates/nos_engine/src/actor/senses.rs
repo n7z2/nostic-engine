@@ -22,7 +22,7 @@ use crate::{
     actor::attach::is_there,
     character::Character,
     level::{set_marker, set_material_slots, set_shown, LevelObject},
-    material::{is_material_file, slots_of, EverySlot, MaterialSlots, MATERIAL_EXTENSION},
+    material::{is_material_file, slots_of, EverySlot, MaterialAsset, MaterialFiles, MaterialSlots, MaterialValue, MaterialValues, MATERIAL_EXTENSION},
     render::{lighting::CastsNoShadow, LightGroups},
     EngineMode,
 };
@@ -37,7 +37,15 @@ pub(super) fn build(app: &mut App) {
             .run_if(in_state(EngineMode::Playing)),
     )
     .add_systems(OnEnter(EngineMode::Playing), forget_drawn)
-    .add_systems(OnExit(EngineMode::Playing), forget_drawn.in_set(StopSet::Cleanup));
+    .add_systems(OnExit(EngineMode::Playing), (forget_drawn, forget_material_values).in_set(StopSet::Cleanup));
+}
+
+/// Play ends with every object showing its materials as the others do again: their own
+/// copies with game code's values are dropped.
+fn forget_material_values(changed: Query<Entity, With<MaterialValues>>, mut commands: Commands) {
+    for e in &changed {
+        commands.entity(e).remove::<(MaterialValues, crate::material::ValueCopies)>();
+    }
 }
 
 /// Play starts and ends with nothing drawn yet.
@@ -281,6 +289,13 @@ impl RenderingGroup<'_, '_> {
             }
         }
         let mut entity = world.entity_mut(object);
+        // Its own values were for what it showed (Unreal: a dynamic instance replaced).
+        if let Some(mut values) = entity.get_mut::<MaterialValues>() {
+            match slot.is_empty() {
+                true => values.0.clear(),
+                false => drop(values.0.remove(slot)),
+            }
+        }
         set_material_slots(&mut entity, &now);
         match (waits, every) {
             (true, _) => drop(entity.insert(EverySlot(material))),
@@ -308,6 +323,116 @@ impl RenderingGroup<'_, '_> {
         let world = &*self.ctx.ecs;
         object_of_part(world, of).map(|object| slots_of(world, object)).unwrap_or_default()
     }
+
+    /// Sets the number parameter `name` (a Glow, Roughness or Metal its material names) of
+    /// the material file a slot of an object shows, for that object alone: it's given its
+    /// own copy of the material, the other objects showing the file untouched, until play
+    /// stops or the slot is given another material. `slot` as in
+    /// [`RenderingGroup::set_material`], "" for every slot whose material has the
+    /// parameter. A Glow of 0 is no glow. False if `of` is gone, the slot shows its own
+    /// material (that has no parameters) or its material has no parameter of that name
+    /// for a number; a file still being read takes it as it comes. Unreal:
+    /// `UMaterialInstanceDynamic::SetScalarParameterValue` (on a component's materials,
+    /// `SetScalarParameterValueOnMaterials`).
+    pub fn set_material_number(self, of: Entity, slot: &str, name: &str, value: f32) -> bool {
+        self.set_material_value(of, slot, name, MaterialValue::Number(value))
+    }
+
+    /// Sets the colour parameter `name` of an object's material as
+    /// [`RenderingGroup::set_material_number`] does: a Colour (with how solid it is), or a
+    /// Tiling or Moves its first two numbers. Unreal:
+    /// `UMaterialInstanceDynamic::SetVectorParameterValue`.
+    pub fn set_material_colour(self, of: Entity, slot: &str, name: &str, colour: Color) -> bool {
+        let colour = colour.to_srgba();
+        self.set_material_value(of, slot, name, MaterialValue::Colour([colour.red, colour.green, colour.blue, colour.alpha]))
+    }
+
+    /// Sets the texture parameter `name` of an object's material as
+    /// [`RenderingGroup::set_material_number`] does: an image in `assets/`, "" for none.
+    /// Unreal: `UMaterialInstanceDynamic::SetTextureParameterValue`.
+    pub fn set_material_texture(self, of: Entity, slot: &str, name: &str, texture: &str) -> bool {
+        self.set_material_value(of, slot, name, MaterialValue::Texture(texture.trim().replace('\\', "/")))
+    }
+
+    /// The number parameter `name` of the material a slot of an object shows, as it is for
+    /// that object (its own value, else its material's); 0 if it hasn't that parameter
+    /// for a number, the slot shows its own, its file isn't read yet or it's gone. `slot`
+    /// "" for the first slot whose material has it. Unreal:
+    /// `UMaterialInstanceDynamic::GetScalarParameterValue`.
+    pub fn material_number(self, of: Entity, slot: &str, name: &str) -> f32 {
+        match self.material_value(of, slot, name) {
+            Some(MaterialValue::Number(number)) => number,
+            _ => 0.0,
+        }
+    }
+
+    /// The colour parameter `name` as [`RenderingGroup::material_number`] gives a number
+    /// (a pair's two numbers first, then 0 and 0); none (all 0) if it hasn't one. Unreal:
+    /// `UMaterialInstanceDynamic::GetVectorParameterValue`.
+    pub fn material_colour(self, of: Entity, slot: &str, name: &str) -> Color {
+        match self.material_value(of, slot, name) {
+            Some(MaterialValue::Colour([r, g, b, a])) => Color::srgba(r, g, b, a),
+            Some(MaterialValue::Pair([x, y])) => Color::srgba(x, y, 0.0, 0.0),
+            _ => Color::NONE,
+        }
+    }
+
+    /// The texture parameter `name` as [`RenderingGroup::material_number`] gives a number:
+    /// its image's path in `assets/`, "" for none or if it hasn't one. Unreal:
+    /// `UMaterialInstanceDynamic::GetTextureParameterValue`.
+    pub fn material_texture(self, of: Entity, slot: &str, name: &str) -> String {
+        match self.material_value(of, slot, name) {
+            Some(MaterialValue::Texture(texture)) => texture,
+            _ => String::new(),
+        }
+    }
+
+    /// [`RenderingGroup::set_material_number`] and the others.
+    fn set_material_value(self, of: Entity, slot: &str, name: &str, value: MaterialValue) -> bool {
+        let world = &mut *self.ctx.ecs;
+        let Some(object) = object_of_part(world, of) else { return false };
+        let shown = world.get::<MaterialSlots>(object).map(|slots| slots.0.clone()).unwrap_or_default();
+        let mut set = false;
+        let mut values = world.get::<MaterialValues>(object).cloned().unwrap_or_default();
+        for (at, path) in shown.iter().filter(|(at, _)| slot.is_empty() || at.as_str() == slot) {
+            // Its file read: only a parameter it has, of this kind. Not yet: as it comes.
+            let fits = match material_shown(world, path) {
+                Some(mut material) => material.set_value(name, &value),
+                None => is_material_file(path),
+            };
+            if fits {
+                values.0.entry(at.clone()).or_default().insert(name.to_owned(), value.clone());
+                set = true;
+            }
+        }
+        if set {
+            let mut entity = world.entity_mut(object);
+            if entity.get::<MaterialValues>() != Some(&values) {
+                entity.insert(values);
+            }
+        }
+        set
+    }
+
+    /// A parameter of the material a slot of an object shows, as it is for that object.
+    fn material_value(self, of: Entity, slot: &str, name: &str) -> Option<MaterialValue> {
+        let world = &*self.ctx.ecs;
+        let object = object_of_part(world, of)?;
+        let shown = world.get::<MaterialSlots>(object)?;
+        let own = world.get::<MaterialValues>(object);
+        shown.0.iter().filter(|(at, _)| slot.is_empty() || at.as_str() == slot).find_map(|(at, path)| {
+            let mut material = material_shown(world, path)?;
+            for (name, value) in own.and_then(|own| own.0.get(at)).into_iter().flatten() {
+                material.set_value(name, value);
+            }
+            material.value_of(name)
+        })
+    }
+}
+
+/// The material file at `path` as it's drawn now, if it's been read.
+fn material_shown(world: &World, path: &str) -> Option<MaterialAsset> {
+    world.get_resource::<MaterialFiles>()?.resolved_now(path, world.get_resource()?)
 }
 
 /// The object `of` is, or is a part of; none if it's gone.

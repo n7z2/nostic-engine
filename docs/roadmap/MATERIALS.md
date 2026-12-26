@@ -23,7 +23,7 @@ screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md)
       in groups (colour and texture, tiling and movement, glow, see-through and cut-out,
       blocky or smooth filtering, the PS2 options), changes seen at once in the level,
       undo, what uses it, its texture memory.
-- [ ] **3. Material instances.** A material based on a parent that changes only some of
+- [x] **3. Material instances.** *(Done: a file with a parent and its values, parameters named by the parent, the Material tab's tick boxes, New Instance, Check Level's parents; `rendering.set_material_number` / `_colour` / `_texture` and getters (C API 80); the kitchen tube's GlowSwitch.)* A material based on a parent that changes only some of
       its values, each with a tick box (unticked shows the parent's, greyed). The parent
       names the values that can change (Unreal: parameters). From game code while
       playing, in Rust and C++: set a number, a colour or a texture on one object's
@@ -54,3 +54,7 @@ neon's buzz in light). Pictures in both lighting methods; tests for each part.
 
 Later (Apartment touch-ups): the Window Sill moved out 1 mm from the wall below it, whose
 faces it shares (z-fighting: a line under the window whose winner flips with draw order).
+
+Later (with item 47): game code giving a static (baked) object its own material values and taking
+them back starts a re-bake each time; values set per object (as on Unreal's dynamic instances)
+shouldn't re-bake.

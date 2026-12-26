@@ -1,0 +1,6 @@
+(
+    parent: Some("Materials/Neon.material.ron"),
+    values: {
+        "Colour": Colour((0.9, 1.0, 0.85, 1.0)),
+    },
+)

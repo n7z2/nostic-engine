@@ -5,6 +5,49 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-26: Session 201, material instances (item 46 part 3)
+
+**Done**
+- Engine `material` (Unreal: Material Instance Constant, parameters, Material Instance Dynamic): a material file
+  names Parameters (a setting each: colour, texture, tiling, moves, glow, roughness, metal → a name); an instance is
+  a `.material.ron` with `parent` and only the values it changes, chains allowed, a loop or missing parent shown as
+  a plain material and reported by Check Level; drawn as its chain resolved, remade when a parent changes (also in a
+  tool's preview). Game code: `rendering.set_material_number` / `_colour` / `_texture` and `material_number` /
+  `_colour` / `_texture` (Rust, C API 80, C++): that object gets its own copy, the others untouched; changing the
+  slot's material drops them, Stop shares again; nothing done per frame when idle or as an unrelated image (a
+  video's frames) changes (tests count Modified events and looks through the objects with slots).
+- Editor: Assets' New Instance (a material's right click) and the Material tab's New Instance button write
+  "<Name> Instance" beside the parent; an instance's tab: Parent (picker, open it), its parent's parameters each
+  with a tick box, unticked rows greyed at the parent's value; a parent's Parameters section (name each, Add
+  Parameter); undo, loops refused; references follow a parent moved or renamed, Used By and delete as before.
+- The Apartment: `Neon.material.ron` (Colour and Glow parameters) and its instance `Neon Kitchen` on the kitchen
+  tube; the C++ class GlowSwitch (turn_on / turn_off / toggle, start_off, dark shade) turns its glow off and dims it
+  at the scare (on again: its slot given its file again, which drops its own values; start_off polls for its file
+  until item 48 starts play once the files are read, a line added there), in place of hiding it for "Ceiling Tube (Off)", which is gone (`Apartment.navmesh` written again by
+  the editor saving the level on a copy, as its objects changed). Tests: engine (resolve, chains, loops,
+  game-code values, Stop, C API, Check Level), editor (instance tab ticks, new instance, loops, references),
+  Apartment (kitchen tube lit / dark / shared again at Stop, started dark then toggled on, turned off and on as play
+  starts, materials, classes).
+
+**Checked by eye** (`target/s128/i46p3`, a copy with the committed `project.ron` and its own `last_level`):
+`1_instance_tab.png` (Neon Kitchen: Parent, Colour ticked, Glow greyed at 1.0), `2_new_instance_menu.png` (Neon's
+right-click menu: New Instance), `5_new_instance_from_tab.png` (the tab's New Instance clicked: Neon Instance made,
+opened, both rows greyed, toast), `4_parent_parameters.png` (Neon's Parameters: Colour, Glow, Add Parameter, which was
+cut off and is wider now), `6_game_lit_vertex.png`, `7_game_dark_vertex.png`, `8_game_Lit_pixel.png`, `8_game_Dark_pixel.png` (the kitchen in play, tube lit, then
+dark with its light off, per-vertex and per-pixel; the dark ones from start_off on copies of the level without the
+intro).
+
+**Unverified**: the menu's New Instance by a click (the screenshot run's click on that menu did nothing, as it did on
+its Open: by test instead); the tube going dark at the scare by eye (by test); ticking a row and editing a value by
+hand in the tab; the Add Parameter dropdown open. editor_speed's `a_static_shape_s_size_dragged_bakes_its_light_without_a_freeze`
+failed in two full runs with Windows in standby (Kernel-Power 506 at 14:07:50 UTC); awake (507 at 16:40:27) it passed
+in the final full run and alone 3 times (32.4 s, 34.1 s, 34.3 s). The Apartment test of GlowSwitch turned off and on as
+play starts doesn't force its file to be unread then (the engine test does, for the value and set_material).
+
+**Next**: item 46 part 4, materials from connected blocks.
+
+---
+
 ## 2026-12-26: Session 200, materials as files and the Material tab (item 46 parts 1 and 2)
 
 **Done**

@@ -262,6 +262,8 @@ enum Action {
     NewSequence(String),
     /// Make a material in this folder, its name typed next.
     NewMaterial(String),
+    /// Make an instance of this material beside it, its name typed next.
+    NewInstance(String),
     /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
     Open(String),
     /// Choose files to copy into this folder (`import`).
@@ -781,6 +783,13 @@ pub(crate) fn new_material_asset(root: &Path, folder: &str) -> Result<String, St
     crate::material_tab::write_new(root, folder, "New Material", &MaterialAsset::default())
 }
 
+/// Makes an instance of the material at `parent` beside it, changing nothing of it yet, as
+/// Unreal's Create Material Instance does. Gives its path.
+pub(crate) fn new_instance_asset(root: &Path, parent: &str) -> Result<String, String> {
+    let name = format!("{} Instance", shown_name(parent, Some(ContentKind::Material)));
+    crate::material_tab::write_new(root, self::parent(parent), &name, &MaterialAsset::instance_of(parent))
+}
+
 /// The whole path of something in `assets/` on the disk, as Windows writes it.
 fn disk_path(root: &Path, path: &str) -> String {
     let full = root.join(path);
@@ -1150,7 +1159,8 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             _ => None,
         };
         let settings = ImportSettings::usual(path).map(|_| (icons::SLIDERS, "Import Settings", Action::ImportSettings(own())));
-        for (icon, label, then) in edit.into_iter().chain(settings) {
+        let instance = (kind == ContentKind::Material).then(|| (icons::STACK_PLUS, "New Instance", Action::NewInstance(own())));
+        for (icon, label, then) in edit.into_iter().chain(instance).chain(settings) {
             if entry(ui, icon, label, "", true) {
                 action = Some(then);
             }
@@ -1883,6 +1893,7 @@ pub fn content_browser(
         | Action::NewStates(_)
         | Action::NewSequence(_)
         | Action::NewMaterial(_)
+        | Action::NewInstance(_)
         | Action::Import(_)
             if !editing =>
         {
@@ -1928,6 +1939,11 @@ pub fn content_browser(
             state.content.reveal(&path);
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")
+        }),
+        Action::NewInstance(parent) => new_instance_asset(&root, &parent).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}, an instance of {}", shown_name(&parent, Some(ContentKind::Material)))
         }),
         Action::Open(path) => {
             commands.queue(move |world: &mut World| open_asset(world, &path));

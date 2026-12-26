@@ -409,14 +409,33 @@ fn check_files(object: &LevelObjectData, files: &mut FileCheck, problems: &mut V
         if files.missing(path) || !read.insert(path) {
             continue;
         }
-        let texture = match files.material(path) {
-            Ok(material) => material.texture.clone(),
+        let material = match files.material(path) {
+            Ok(material) => material.clone(),
             Err(why) => {
                 let text = format!("shows {path} in its slot \"{slot}\", which can't be read ({why}): it shows its own");
                 problems.push(LevelProblem::on(Severity::Error, &object.name, text));
                 continue;
             }
         };
+        // An instance: its parents there, readable and not round in a loop.
+        let find = |parent: &str| match files.missing(parent) {
+            true => crate::material::Found::Missing,
+            false => files.material(parent).clone().map_or(crate::material::Found::Missing, crate::material::Found::Read),
+        };
+        let resolved = material.resolve(path, find);
+        let plain = "it shows a plain white material, as a new one is";
+        match resolved.as_ref().and_then(|resolved| resolved.trouble.as_ref()) {
+            Some(crate::material::ParentTrouble::Missing(parent)) => {
+                let text = format!("shows {path}, whose parent {parent} isn't in the game's assets, isn't a material's file or can't be read: {plain}");
+                problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+            }
+            Some(crate::material::ParentTrouble::Loop(round)) => {
+                let text = format!("shows {path}, whose parents go round in a loop ({}): {plain}", round.join(" → "));
+                problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+            }
+            None => {}
+        }
+        let texture = resolved.and_then(|resolved| resolved.material.texture);
         // (One that's there is then the level's: if it can't be read, the asset server's
         // failure is on its page.)
         if let Some(texture) = texture.filter(|texture| files.missing(texture)) {
@@ -715,6 +734,39 @@ mod tests {
         let found = check_level(&level(vec![chair]), &ActorRegistry::default(), &dir);
         assert_eq!(found.len(), 1);
         assert!(lines(&found)[0].starts_with("Error: \"Chair\" shows Materials/Broken.material.ron in its slot \"Seat\", which can't be read ("), "{:?}", lines(&found));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An instance a slot shows: its parent there and not round in a loop, the texture it
+    /// shows (its parent's) there.
+    #[test]
+    fn material_instances_have_their_parents() {
+        use crate::material::MaterialAsset;
+        let dir = std::env::temp_dir().join(format!("nos_level_checks_material_parents_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Materials")).unwrap();
+        std::fs::write(dir.join("Meshes.glb"), b"").unwrap();
+        let write = |name: &str, material: MaterialAsset| std::fs::write(dir.join("Materials").join(name), material.to_text()).unwrap();
+        write("Brick.material.ron", MaterialAsset { texture: Some("Textures/brick.png".into()), ..default() });
+        write("Brick Red.material.ron", MaterialAsset::instance_of("Materials/Brick.material.ron"));
+        write("Orphan.material.ron", MaterialAsset::instance_of("Materials/Gone.material.ron"));
+        write("A.material.ron", MaterialAsset::instance_of("Materials/B.material.ron"));
+        write("B.material.ron", MaterialAsset::instance_of("Materials/A.material.ron"));
+        let mut chair = model("Chair", "Meshes.glb", Vec3::ZERO);
+        chair.materials.insert("Seat".into(), "Materials/Brick Red.material.ron".into());
+        chair.materials.insert("Legs".into(), "Materials/Orphan.material.ron".into());
+        chair.materials.insert("Back".into(), "Materials/A.material.ron".into());
+        let (found, used) = check_level_and_files(&level(vec![chair]), &ActorRegistry::default(), &dir);
+        let plain = "it shows a plain white material, as a new one is";
+        assert_eq!(
+            lines(&found),
+            [
+                format!("Error: \"Chair\" shows Materials/A.material.ron, whose parents go round in a loop (Materials/A.material.ron → Materials/B.material.ron → Materials/A.material.ron): {plain}"),
+                format!("Error: \"Chair\" shows Materials/Orphan.material.ron, whose parent Materials/Gone.material.ron isn't in the game's assets, isn't a material's file or can't be read: {plain}"),
+                "Error: \"Chair\" shows Materials/Brick Red.material.ron, whose texture Textures/brick.png isn't in the game's assets: it shows that material's colour alone".to_owned(),
+            ]
+        );
+        assert!(used.contains("Materials/Brick.material.ron"), "a parent is a file the level uses");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

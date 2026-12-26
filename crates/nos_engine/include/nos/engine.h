@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 79
+#define NOS_API_VERSION 80
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1063,6 +1063,28 @@ struct NosApi {
        above; 0 past the last, or until its model is there. Unreal:
        GetMaterialSlotNames. */
     uint32_t (*rendering_material_slot_at)(void*, NosEntity of, uint32_t index, char* out, uint32_t size);
+    /* Sets the number parameter `name` (Glow, Roughness, Metal) of the material file
+       a slot of the object shows, for that object alone (its own copy; the others
+       untouched) until play stops or the slot is given another material: `slot` ""
+       for every slot whose material has it. A Glow of 0 is no glow. False if it's
+       gone, the slot shows its own material, or the material has no such
+       parameter for a number. Unreal:
+       UMaterialInstanceDynamic::SetScalarParameterValue. */
+    bool (*rendering_set_material_number)(void*, NosEntity of, const char* slot, const char* name, float value);
+    /* The number as it is for that object; 0 if it has none. Unreal:
+       GetScalarParameterValue. */
+    float (*rendering_material_number)(void*, NosEntity of, const char* slot, const char* name);
+    /* A colour parameter (Colour; Tiling and Moves take r and g) as above.
+       Unreal: SetVectorParameterValue. */
+    bool (*rendering_set_material_colour)(void*, NosEntity of, const char* slot, const char* name, NosColour colour);
+    /* All 0 if it has none. Unreal: GetVectorParameterValue. */
+    NosColour (*rendering_material_colour)(void*, NosEntity of, const char* slot, const char* name);
+    /* A texture parameter: an image in assets/, "" for none. Unreal:
+       SetTextureParameterValue. */
+    bool (*rendering_set_material_texture)(void*, NosEntity of, const char* slot, const char* name, const char* texture);
+    /* Copies the texture parameter's path ("" for none) into `out` as
+       rendering_material_of does. Unreal: GetTextureParameterValue. */
+    uint32_t (*rendering_material_texture)(void*, NosEntity of, const char* slot, const char* name, char* out, uint32_t size);
 
     /* A timer of this actor: the class's on_timer gets the handle returned here
        once, `seconds` from now (0 or less: next frame). 0 if none was set.
