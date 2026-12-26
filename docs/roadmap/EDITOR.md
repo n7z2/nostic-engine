@@ -2326,3 +2326,15 @@ a game needs them:
       value, reparenting many instances at once, the values game code set shown in Properties
       while playing (Unreal's dynamic instances aren't shown either), and Glow lit per vertex
       taking its brightness (it's full brightness or none, as a material's Glows is)
+- [ ] Materials from blocks (left out of roadmap item 46 part 4): the graph's search box in the
+      add-block list, a line dragged from a pin onto nothing opening that list and joining what's
+      chosen, choosing several blocks (a drag box, Ctrl+click), Ctrl+C / Ctrl+V / Ctrl+D of
+      blocks, comments and reroute points, Home to see all of them (they're framed as the tab
+      opens), a block's input taking a value of its own when no line goes in (Unreal's Const A /
+      Const B: for now a Number joined to it), a preview picture on each block, the tab's Stats
+      (instructions, textures read), Camera Distance and Facing Camera in a cut-out's shadow
+      (the light's there, as the view is), each texture its own filtering
+      (all are read as its first is), shaders of blocks no longer used let go of while the
+      editor is open, the light a bake bounces off it taking what its blocks make (now its
+      first texture's colour, and a change to its blocks doesn't bake again), and turning a
+      material of blocks back into plain settings (Undo does it after Use Blocks)

@@ -315,7 +315,9 @@ struct AutoScreenshot {
     sound: [Option<String>; 2],
     /// `--states-values` and `--states-choose`.
     states: [Option<String>; 2],
-    material: [Option<String>; 2],
+    /// `--material-preview`, `--material-lighting` and `--material-block` (the block chosen
+    /// in a material of blocks, by its id).
+    material: [Option<String>; 3],
     /// `--timeline-time` and `--timeline-choose`.
     timeline: [Option<String>; 2],
     import_settings: Option<String>,
@@ -392,7 +394,7 @@ impl AutoScreenshot {
             texture: ["--texture-mipmap", "--texture-zoom", "--texture-channels"].map(value_after),
             sound: ["--sound-view", "--sound-play"].map(value_after),
             states: ["--states-values", "--states-choose"].map(value_after),
-            material: ["--material-preview", "--material-lighting"].map(value_after),
+            material: ["--material-preview", "--material-lighting", "--material-block"].map(value_after),
             timeline: ["--timeline-time", "--timeline-choose"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
@@ -746,8 +748,8 @@ fn auto_screenshot(
         commands.queue(move |world: &mut World| crate::states_tab::set_up(world, values.as_deref(), choose.as_deref()));
     }
     if auto.elapsed == 150 && auto.material.iter().any(Option::is_some) {
-        let [preview, lighting] = auto.material.clone();
-        commands.queue(move |world: &mut World| crate::material_tab::set_up(world, preview.as_deref(), lighting.as_deref()));
+        let [preview, lighting, block] = auto.material.clone();
+        commands.queue(move |world: &mut World| crate::material_tab::set_up(world, preview.as_deref(), lighting.as_deref(), block.as_deref()));
     }
     if auto.elapsed == 150 && auto.timeline.iter().any(Option::is_some) {
         let [time, choose] = auto.timeline.clone();

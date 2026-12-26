@@ -53,6 +53,10 @@
 //   lightmap gets the light bounced off the level from the probes, in place of
 //   the share Baked and Both lights give back from the room. Baked Lighting
 //   shows it too.
+// * With NOS_GRAPH the material is built from blocks (`material/graph.rs`): their
+//   function, written between GRAPH CODE START and END in this shader's copy for
+//   them (`graph_shader_source`), gives its colour (lit as any), its glow (added
+//   once lit) and its alpha, in place of its texture times its colour.
 
 #import bevy_pbr::{
     mesh_functions,
@@ -190,14 +194,16 @@ struct NosMaterial {
 @group(2) @binding(100) var<uniform> material: NosMaterial;
 @group(2) @binding(101) var base_texture: texture_2d<f32>;
 @group(2) @binding(102) var base_sampler: sampler;
-#ifdef PER_PIXEL
-// glTF's: which way the surface faces, in the mesh's tangent space.
+// glTF's: which way the surface faces, in the mesh's tangent space. Built from
+// blocks (NOS_GRAPH): their second texture, in either lighting method.
 @group(2) @binding(103) var normal_texture: texture_2d<f32>;
 @group(2) @binding(104) var normal_sampler: sampler;
 // glTF's: roughness in green, metalness in blue, times the material's own
-// (white when there's none, so the material's own).
+// (white when there's none, so the material's own). Built from blocks: their
+// third texture.
 @group(2) @binding(105) var metallic_roughness_texture: texture_2d<f32>;
 @group(2) @binding(106) var metallic_roughness_sampler: sampler;
+#ifdef PER_PIXEL
 // The level's lightmaps, a page in each layer (`lightmap/mod.rs`).
 @group(2) @binding(112) var lightmap_pages: texture_2d_array<f32>;
 @group(2) @binding(113) var lightmap_sampler: sampler;
@@ -210,6 +216,56 @@ struct NosMaterial {
 @group(2) @binding(109) var layer_mask: texture_2d<f32>;
 @group(2) @binding(110) var layer_mask_sampler: sampler;
 #endif
+#endif
+#ifdef NOS_GRAPH
+// GRAPH INPUTS START
+// What a material's blocks make (`nos_graph_surface`).
+struct NosGraphSurface {
+    colour: vec3<f32>,
+    glow: vec3<f32>,
+    see_through: f32,
+    cut_out: f32,
+};
+// What its blocks give it as it's drawn: numbers, colours (linear), tiling,
+// speeds, noise sizes (`NosGraphValues` in `render/mod.rs`).
+struct NosGraphValues {
+    values: array<vec4<f32>, 16>,
+};
+@group(2) @binding(114) var<uniform> graph: NosGraphValues;
+// Its textures are `base_texture`, `normal_texture` and
+// `metallic_roughness_texture`, each read with `base_sampler`.
+// A random number from 0 to 1 for each corner of the grid: from whole numbers (a
+// hash of sines differs by a hair between neighbours as the compiler rewrites it,
+// which shows as steps).
+fn nos_noise_corner(corner: vec2<f32>) -> f32 {
+    let at = vec2<u32>(vec2<i32>(corner));
+    var h = (at.x * 1597334677u) ^ (at.y * 3812015801u);
+    h = h * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h) / 4294967295.0;
+}
+// Soft random clouds from 0 to 1: random corners, smoothly between them.
+fn nos_noise(at: vec2<f32>) -> f32 {
+    let corner = floor(at);
+    let inside = fract(at);
+    let smooth_by = inside * inside * (3.0 - 2.0 * inside);
+    let low = mix(nos_noise_corner(corner), nos_noise_corner(corner + vec2<f32>(1.0, 0.0)), smooth_by.x);
+    let high = mix(nos_noise_corner(corner + vec2<f32>(0.0, 1.0)), nos_noise_corner(corner + vec2<f32>(1.0, 1.0)), smooth_by.x);
+    return mix(low, high, smooth_by.y);
+}
+// GRAPH INPUTS END
+// GRAPH CODE START
+// (Each material's own, from its blocks: this one only for the vertex stage.)
+fn nos_graph_surface(in: NosVertexOutput) -> NosGraphSurface {
+    var out: NosGraphSurface;
+    out.colour = vec3<f32>(1.0);
+    out.glow = vec3<f32>(0.0);
+    out.see_through = 1.0;
+    out.cut_out = 1.0;
+    return out;
+}
+// GRAPH CODE END
 #endif
 
 struct NosVertexOutput {
@@ -253,6 +309,10 @@ struct NosVertexOutput {
     // Where on its lightmap's page.
     @location(12) uv_b: vec2<f32>,
 #endif
+#endif
+#ifdef NOS_GRAPH
+    // The mesh's painted colour, for its blocks.
+    @location(13) graph_colour: vec4<f32>,
 #endif
 };
 
@@ -449,6 +509,9 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
     var vcol = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 #ifdef VERTEX_COLORS
     vcol = vertex.color;
+#endif
+#ifdef NOS_GRAPH
+    out.graph_colour = vcol;
 #endif
 
     let mode = draw_mode();
@@ -1030,7 +1093,12 @@ fn own_light(input: ptr<function, lighting::LightingInput>) -> vec3<f32> {
 fn lit_per_pixel(in: NosVertexOutput, surface: vec3<f32>) -> vec3<f32> {
     // glTF: the material's own times its map's (Blender writes a factor of 1
     // when a map is plugged in).
+#ifdef NOS_GRAPH
+    // Its blocks' texture is there: no map, the material's own.
+    var rough_metal = vec4<f32>(1.0);
+#else
     var rough_metal = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
+#endif
 #ifdef NOS_LAYERS
     // The maps are the surface's own texture's: what's painted over it is as
     // rough as the material, not metal, and flat.
@@ -1272,6 +1340,16 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
     tex = vec4<f32>(with_layers(tex.rgb, layer_shares(in), in.mesh_uv), tex.a);
 #endif
     var color = tex * material.base_color;
+#ifdef NOS_GRAPH
+    // Built from blocks: what they make, still tinted by its own colour (an object's
+    // tint). Its alpha: Cut-out's where it's cut out, else See-through's.
+    let blocks = nos_graph_surface(in);
+    var solid = blocks.see_through;
+    if (material.flags & FLAG_ALPHA_MASK) != 0u {
+        solid = blocks.cut_out;
+    }
+    color = vec4<f32>(blocks.colour, solid) * material.base_color;
+#endif
     // Modes that show something other than the surface's colours.
     if mode >= DRAW_LIGHTING_ONLY {
         color = vec4<f32>(1.0, 1.0, 1.0, color.a);
@@ -1312,6 +1390,12 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
         shaded = lightmap_texels_color(in);
     }
     fog = distance_fog(in.world_position);
+#endif
+#ifdef NOS_GRAPH
+    // Its glow, whatever the light: in the modes that show colours.
+    if mode < DRAW_LIGHTING_ONLY {
+        shaded = shaded + blocks.glow;
+    }
 #endif
     color = vec4<f32>(shaded, color.a * light.a);
 

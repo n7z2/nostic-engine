@@ -10,6 +10,9 @@
 //!   and what uses it. An instance (Unreal: a Material Instance's editor) has its parent
 //!   instead, with a link to open it, and its parent's parameters each with a tick box,
 //!   unticked ones showing the parent's value greyed (`details::material_instance_rows`).
+//! - Built from blocks (Use Blocks in its bar; Unreal: the Material Editor's graph), the
+//!   blocks are in the middle, the preview over the settings (`material_blocks`), and the side has
+//!   the chosen block's settings over those its blocks don't make.
 //! - A change shows at once, in the preview and in the level (the engine's copy of the file
 //!   is changed as it's edited), and is written to its file once it's let go of; Undo and
 //!   Redo are its own while it has the keys. A file changed outside is read again.
@@ -21,7 +24,7 @@ use bevy::{asset::LoadState, ecs::world::CommandQueue, prelude::*};
 use bevy_egui::{egui, EguiUserTextures};
 use nos_engine::{
     level::{write_safely, LevelObject, Shape},
-    material::{Found, MaterialAsset, MaterialSlots, ParentTrouble, Resolved, MATERIAL_EXTENSION, SHAPE_SLOT},
+    material::{graph::MaterialGraph, Found, MaterialAsset, MaterialSlots, ParentTrouble, Resolved, MATERIAL_EXTENSION, SHAPE_SLOT},
     render::lighting::LightingMethod,
     widget::{
         look::{LookedAt, ModelLook},
@@ -35,6 +38,7 @@ use crate::{
     details::{self, Files, Panel},
     details_view::DetailsViewOptions,
     layout::EditorTab,
+    material_blocks::{self, GraphView},
     model_tab::bytes,
     property_menu,
     references::{describe, is_in, referencers},
@@ -55,6 +59,9 @@ const PANEL: &str = "material";
 
 /// How wide the side with its settings is at first.
 const SIDE: f32 = 340.0;
+
+/// How tall the preview is at first, over the settings of a material of blocks.
+const PREVIEW: f32 = 260.0;
 
 /// How far the mouse may move in a click, in points.
 const CLICK: f32 = 5.0;
@@ -134,6 +141,8 @@ struct OpenMaterial {
     drag: Option<Drag>,
     /// What used it as it was opened: a name and more about it.
     used_by: Vec<(String, String)>,
+    /// How its blocks are seen, if it's built from them.
+    blocks: GraphView,
 }
 
 /// The materials open in the editor.
@@ -264,6 +273,7 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             framed: false,
             drag: None,
             used_by,
+            blocks: GraphView::default(),
         };
         world.resource_mut::<EditorState>().materials.open.push(one);
     }
@@ -352,8 +362,9 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
 }
 
 /// For screenshots: what the preview shows (`--material-preview cube`: sphere, cube,
-/// plane or model) and how it's lit (`--material-lighting pixel`: vertex or pixel).
-pub fn set_up(world: &mut World, preview: Option<&str>, lighting: Option<&str>) {
+/// plane or model), how it's lit (`--material-lighting pixel`: vertex or pixel) and the
+/// block chosen in a material of blocks (`--material-block 3`, by its id).
+pub fn set_up(world: &mut World, preview: Option<&str>, lighting: Option<&str>, block: Option<&str>) {
     let models = models_using(world, &world.resource::<EditorState>().materials.shown().map(|one| one.path.clone()).unwrap_or_default());
     let open = &mut world.resource_mut::<EditorState>().into_inner().materials;
     let Some(one) = open.open.get_mut(open.shown) else { return };
@@ -368,6 +379,9 @@ pub fn set_up(world: &mut World, preview: Option<&str>, lighting: Option<&str>) 
         Some("pixel" | "per-pixel") => one.lighting = LightingMethod::PerPixel,
         Some("vertex" | "per-vertex") => one.lighting = LightingMethod::PerVertex,
         _ => {}
+    }
+    if let Some(id) = block.and_then(|id| id.parse().ok()) {
+        one.blocks.selected = Some(id);
     }
     one.framed = false;
 }
@@ -394,6 +408,20 @@ fn models_using(world: &mut World, path: &str) -> Vec<Preview> {
 
 /// What Undo of a change from `before` to `after` says it takes back.
 fn what_changed(before: &MaterialAsset, after: &MaterialAsset) -> &'static str {
+    if before.graph != after.graph {
+        let count = |m: &MaterialAsset| m.graph.as_ref().map_or(0, |g| g.blocks.len());
+        let moved_only = |a: &MaterialGraph, b: &MaterialGraph| a.lines == b.lines && a.blocks.iter().zip(&b.blocks).all(|(x, y)| (x.id, &x.kind, &x.parameter) == (y.id, &y.kind, &y.parameter));
+        return match (&before.graph, &after.graph) {
+            (None, Some(_)) => "Use Blocks",
+            _ if count(before) < count(after) => "Add Block",
+            _ if count(before) > count(after) => "Remove Block",
+            // Only lines gone (Alt+click on a pin): its own step.
+            (Some(a), Some(b)) if b.lines.len() < a.lines.len() && b.lines.iter().all(|line| a.lines.contains(line)) => "Break Lines",
+            (Some(a), Some(b)) if a.lines != b.lines => "Join Blocks",
+            (Some(a), Some(b)) if moved_only(a, b) => "Move Block",
+            _ => "Edit Block",
+        };
+    }
     let changes = [
         (before.parent != after.parent, "Change Parent"),
         (before.parameters != after.parameters, "Edit Parameters"),
@@ -561,9 +589,29 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         }
         let side = egui::SidePanel::right("material_side").default_width(SIDE).width_range(240.0..=560.0);
         let side = side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO }));
-        let opened = side.show_inside(ui, |ui| rows(ui, one, &mut open.search, world, root, &mut queue)).inner;
+        let blocks = one.now.graph.is_some();
+        let opened = side
+            .show_inside(ui, |ui| {
+                // Built from blocks: its preview over its settings, the blocks given the middle.
+                if blocks {
+                    let top = egui::TopBottomPanel::top("material_preview").resizable(true).default_height(PREVIEW).height_range(120.0..=640.0);
+                    let top = top.frame(egui::Frame::NONE.inner_margin(egui::Margin { bottom: 4, ..egui::Margin::ZERO }));
+                    top.show_inside(ui, |ui| one.draw(ui, world, focused));
+                }
+                rows(ui, one, &mut open.search, world, root, &mut queue)
+            })
+            .inner;
         act = opened.map(Act::Open).or(act);
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, focused));
+        match blocks {
+            true => {
+                let compiled = one.now.compiled_graph().unwrap_or_default();
+                let OpenMaterial { now, blocks, .. } = one;
+                if let Some(graph) = now.graph.as_mut() {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| material_blocks::draw(ui, graph, blocks, &compiled, focused));
+                }
+            }
+            false => drop(egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, focused))),
+        }
         if one.now != before {
             one.held.get_or_insert(before);
         }
@@ -636,6 +684,14 @@ fn bar(ui: &mut egui::Ui, one: &mut OpenMaterial, models: &[Preview]) -> Option<
         if theme::icon_button(ui, icons::STACK_PLUS, "New Instance: a material based on this one that changes some of its parameters").clicked() {
             act = Some(Act::NewInstance);
         }
+        // (An instance is its parent's blocks, or none.)
+        if !one.now.is_instance() && one.now.graph.is_none() {
+            let hint = "Use Blocks: build it from blocks joined by lines (textures, moving UVs, time, noise, mixing…), starting as it is now";
+            if ui.button(format!("{}  Use Blocks", icons::GRAPH)).on_hover_text(hint).clicked() {
+                one.now = one.now.with_blocks();
+                one.blocks = GraphView::default();
+            }
+        }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let mut choices = vec![Preview::Sphere, Preview::Cube, Preview::Plane];
             choices.extend(models.iter().cloned());
@@ -692,7 +748,10 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let parent = parent_of(world, root, &one.path, &one.now);
     let drawn = parent.as_ref().map_or_else(|| one.now.clone(), |parent| with_values(&parent.material, &one.now));
-    let texture = texture_facts(world, root, &drawn);
+    let textures: Vec<(String, Option<TextureFacts>)> = drawn.textures().into_iter().flatten().map(|path| {
+        let facts = texture_facts(world, root, &path);
+        (path, facts)
+    }).collect();
     let content = &mut world.resource_mut::<EditorState>().into_inner().content;
     let mut files = Files::assets(content);
     let in_browser = content.selected().map(str::to_owned);
@@ -709,11 +768,15 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
             match one.now.is_instance() {
                 true => open |= details::material_instance_rows(panel, &mut one.now, parent.as_ref(), &mut commands),
                 false => {
+                    let compiled = one.now.compiled_graph().unwrap_or_default();
+                    if let Some(graph) = one.now.graph.as_mut() {
+                        details::material_block_rows(panel, graph, one.blocks.selected, &compiled, &mut commands);
+                    }
                     details::material_file_rows(panel, &mut one.now, &mut commands);
                     details::material_parameter_rows(panel, &mut one.now);
                 }
             }
-            about(panel, texture.as_ref(), &drawn);
+            about(panel, &textures, &drawn);
             used_by(panel, one);
             false
         })
@@ -757,15 +820,14 @@ enum TextureFacts {
     There(TextureMemory),
 }
 
-/// What its texture is, in the `assets/` at `root`.
-fn texture_facts(world: &World, root: &Path, material: &MaterialAsset) -> Option<TextureFacts> {
-    let path = material.texture.as_ref()?;
+/// What the texture at `path` is, in the `assets/` at `root`.
+fn texture_facts(world: &World, root: &Path, path: &str) -> Option<TextureFacts> {
     // (One of a model's file, `chair.glb#Texture0`, is there with its file.)
     if !root.join(path.split('#').next().unwrap_or_default()).is_file() {
         return Some(TextureFacts::Missing);
     }
     let server = world.get_resource::<AssetServer>()?;
-    let handle = server.get_handle::<Image>(path.as_str());
+    let handle = server.get_handle::<Image>(path);
     if handle.as_ref().is_some_and(|handle| matches!(server.get_load_state(handle), Some(LoadState::Failed(_)))) {
         return Some(TextureFacts::Missing);
     }
@@ -781,29 +843,37 @@ fn texture_facts(world: &World, root: &Path, material: &MaterialAsset) -> Option
     Some(TextureFacts::There(TextureMemory { size: image.size(), bytes, mipmaps: descriptor.mip_level_count.saturating_sub(1) }))
 }
 
-/// Its texture's memory (Unreal: a material's Stats, its textures' Resource Size).
-fn about(panel: &mut Panel, texture: Option<&TextureFacts>, material: &MaterialAsset) {
+/// Its textures' memory (Unreal: a material's Stats, its textures' Resource Size): its own,
+/// or its blocks'.
+fn about(panel: &mut Panel, textures: &[(String, Option<TextureFacts>)], material: &MaterialAsset) {
     panel.section("Texture Memory", "memory texture size bytes mipmaps graphics card", |ui, _| {
         let line = |ui: &mut egui::Ui, name: &str, value: String, hint: &str| {
             ui.label(name).on_hover_text(hint);
             ui.add(egui::Label::new(egui::RichText::new(&value).color(theme::TEXT_DIM)).truncate()).on_hover_text(value);
             ui.end_row();
         };
-        details::grid(ui, "material memory", |ui| match (texture, &material.texture) {
-            (_, None) => line(ui, "Texture", "None: its colour alone takes nothing".into(), "It has no texture"),
-            (None | Some(TextureFacts::Reading), Some(path)) => line(ui, "Texture", format!("{} (reading…)", file_name(path)), "Its texture, still being read"),
-            (Some(TextureFacts::Missing), Some(path)) => {
-                let hint = "It isn't in assets/, or it can't be read: the material shows its colour alone until it's there";
-                line(ui, "Texture", format!("{} (missing)", file_name(path)), hint);
+        details::grid(ui, "material memory", |ui| {
+            if textures.is_empty() {
+                line(ui, "Texture", "None: its colour alone takes nothing".into(), "It has no texture");
             }
-            (Some(TextureFacts::There(facts)), Some(path)) => {
-                line(ui, "Texture", file_name(path).to_owned(), path);
-                line(ui, "Size", format!("{} × {}", facts.size.x, facts.size.y), "Its size in the game, after its import settings");
-                line(ui, "Mipmaps", facts.mipmaps.to_string(), "Its smaller copies, for far away");
-                let copy = material.filter != nos_engine::material::MaterialFilter::Texture;
-                let total = if copy { facts.bytes * 2 } else { facts.bytes };
-                let hint = if copy { "On the graphics card: the texture, and the copy Up Close keeps for this material" } else { "On the graphics card, its mipmaps too; shared with all that use the texture" };
-                line(ui, "Memory", bytes(total), hint);
+            for (nth, (path, texture)) in textures.iter().enumerate() {
+                match texture {
+                    None | Some(TextureFacts::Reading) => line(ui, "Texture", format!("{} (reading…)", file_name(path)), "Its texture, still being read"),
+                    Some(TextureFacts::Missing) => {
+                        let hint = "It isn't in assets/, or it can't be read: the material shows its colour alone (white from blocks) until it's there";
+                        line(ui, "Texture", format!("{} (missing)", file_name(path)), hint);
+                    }
+                    Some(TextureFacts::There(facts)) => {
+                        line(ui, "Texture", file_name(path).to_owned(), path);
+                        line(ui, "Size", format!("{} × {}", facts.size.x, facts.size.y), "Its size in the game, after its import settings");
+                        line(ui, "Mipmaps", facts.mipmaps.to_string(), "Its smaller copies, for far away");
+                        // (Only its first is copied for Up Close.)
+                        let copy = nth == 0 && material.filter != nos_engine::material::MaterialFilter::Texture;
+                        let total = if copy { facts.bytes * 2 } else { facts.bytes };
+                        let hint = if copy { "On the graphics card: the texture, and the copy Up Close keeps for this material" } else { "On the graphics card, its mipmaps too; shared with all that use the texture" };
+                        line(ui, "Memory", bytes(total), hint);
+                    }
+                }
             }
         });
     });

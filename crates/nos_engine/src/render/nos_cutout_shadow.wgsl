@@ -12,6 +12,10 @@
 //
 // What sways in the wind (NOS_SWAY) has its corners placed here too, as Bevy's
 // vertex shader would leave it at rest (`NosMaterial::specialize`).
+//
+// A cut-out built from blocks (NOS_GRAPH) leaves out what their Cut-out does: this
+// shader with their function in it (`render::graph_prepass_source`). In a shadow map
+// the view is the light's: Camera Distance and Facing Camera are then from the light.
 
 #import bevy_pbr::prepass_io::{VertexOutput, FragmentOutput}
 #import bevy_render::globals::Globals
@@ -80,6 +84,24 @@ struct NosMaterial {
 // The prepass's own place for them (the main pass has them at 11).
 @group(0) @binding(1) var<uniform> globals: Globals;
 
+#ifdef NOS_GRAPH
+#import bevy_render::view::View
+@group(0) @binding(0) var<uniform> view: View;
+// Its blocks' other textures (`nos_vertex_lit.wgsl`'s, where a model's maps go).
+@group(2) @binding(103) var normal_texture: texture_2d<f32>;
+@group(2) @binding(105) var metallic_roughness_texture: texture_2d<f32>;
+// What its blocks read, as the main pass gives it them.
+struct NosVertexOutput {
+    uv: vec2<f32>,
+    world_position: vec3<f32>,
+    normal: vec3<f32>,
+    graph_colour: vec4<f32>,
+};
+// GRAPH CODE START
+// (`nos_vertex_lit.wgsl`'s GRAPH INPUTS and the blocks' function, put in here.)
+// GRAPH CODE END
+#endif
+
 #ifdef NOS_SWAY
 // Bevy's (`prepass.wgsl`), with the corners where the wind has moved them: the
 // same steps as in `nos_vertex_lit.wgsl`, so to the last bit the same places.
@@ -145,6 +167,22 @@ fn solid_here(in: VertexOutput) -> bool {
     if (material.flags & FLAG_ALPHA_MASK) == 0u {
         return true;
     }
+#ifdef NOS_GRAPH
+    // Built from blocks: where their Cut-out is under a half, as the main pass.
+    var blocks_in: NosVertexOutput;
+    blocks_in.uv = vec2<f32>(0.0);
+#ifdef VERTEX_UVS_A
+    blocks_in.uv = in.uv;
+#endif
+    blocks_in.world_position = in.world_position.xyz;
+    // The face's own way (which way round doesn't matter to Facing Camera).
+    blocks_in.normal = normalize(cross(dpdy(in.world_position.xyz), dpdx(in.world_position.xyz)));
+    blocks_in.graph_colour = vec4<f32>(1.0);
+#ifdef VERTEX_COLORS
+    blocks_in.graph_colour = in.color;
+#endif
+    return nos_graph_surface(blocks_in).cut_out * material.base_color.a >= 0.5;
+#else
     var uv = vec2<f32>(0.0);
 #ifdef VERTEX_UVS_A
     uv = in.uv * material.tiling.xy + fract(material.tiling.zw * globals.time);
@@ -154,6 +192,7 @@ fn solid_here(in: VertexOutput) -> bool {
     alpha = alpha * in.color.a;
 #endif
     return alpha >= 0.5;
+#endif
 }
 
 #ifdef VISIBILITY_RANGE_DITHER

@@ -32,7 +32,7 @@ screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md)
       the `set_material_value` line in [Objects](OBJECTS.md) 3). Put back at Stop. The
       Apartment's kitchen tube turns its glow off this way instead of swapping to a dark
       copy (the stopgap from item 37).
-- [ ] **4. Materials from connected blocks.** In the Material tab, a material can be
+- [x] **4. Materials from connected blocks.** *(Done: `material/graph.rs` turned into the shader's `NOS_GRAPH` function, values given as it's drawn, mistakes by block, Check Level; `material_blocks.rs` in the tab with Use Blocks; the Apartment's Neon Buzz; Later lines in EDITOR.md.)* In the Material tab, a material can be
       built from blocks joined by lines: textures, UVs and moving UVs, time, vertex
       colour, the camera's distance and angle, numbers and colours, add / multiply / mix,
       noise, and outputs for colour, glow, see-through and cut-out. It's turned into a
@@ -58,3 +58,7 @@ faces it shares (z-fighting: a line under the window whose winner flips with dra
 Later (with item 47): game code giving a static (baked) object its own material values and taking
 them back starts a re-bake each time; values set per object (as on Unreal's dynamic instances)
 shouldn't re-bake.
+
+Later (Use Blocks): a glowing material turned into blocks goes black at Glow 0 (the plain one
+keeps its colour), one that starts unlit glows once its Glow is set, and a cut-out with no
+texture loses its colour-alpha cut; make Use Blocks match the plain material in these cases.

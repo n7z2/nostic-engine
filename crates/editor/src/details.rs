@@ -22,7 +22,10 @@ use nos_engine::{
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     nav::NavigationBounds,
     look::{SwayProblem, TextureLayersProblem},
-    material::{Blend, MaterialAsset, MaterialFilter, MaterialSetting, MaterialValue, Resolved, VertexColours, SHAPE_SLOT},
+    material::{
+        graph::{BlockKind, Compiled, MaterialGraph},
+        Blend, MaterialAsset, MaterialFilter, MaterialSetting, MaterialValue, Resolved, VertexColours, SHAPE_SLOT,
+    },
     prelude::*,
     project::{ProjectSettings, ProjectSound, COLOR_LEVELS_MAX},
     render::{
@@ -2901,10 +2904,44 @@ fn has_surface(kind: &ObjectKind) -> bool {
 }
 
 /// Every setting of a material's file, in groups (the Material tab; Unreal: a Material's
-/// Details and the inputs of its main node).
+/// Details and the inputs of its main node). One built from blocks has those its blocks
+/// don't make: blend, the PS2 options, and those lit per pixel.
 pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
-    let normal = MaterialAsset::default();
+    let blocks = material.graph.is_some();
     use crate::import_settings::list;
+    if !blocks {
+        material_plain_rows(panel, material, commands);
+    }
+    panel.section("See-Through and Cut-Out", "blend mode opaque solid see-through transparent translucent glass cut-out masked alpha additive opacity", |ui, _| {
+        grid(ui, "material blend", |ui| {
+            let hint = match blocks {
+                false => "Solid; See-through as its opacity and its texture's alpha say (glass, smoke: needs no baked light, so Movable); \
+                    Cut-out where its texture's alpha is under a half (leaves, a fence); Added: its colour added to what's behind (light, sparks)",
+                true => "Solid; See-through as its blocks' See-through says (glass, smoke: needs no baked light, so Movable); Cut-out \
+                    where their Cut-out is under a half (leaves, a fence); Added: its colour added to what's behind (light, sparks)",
+            };
+            let choices = [(Blend::Solid, "Solid"), (Blend::SeeThrough, "See-through"), (Blend::CutOut, "Cut-out"), (Blend::Added, "Added")];
+            list(ui, "Blend", hint, &mut material.blend, &choices);
+            if material.blend == Blend::SeeThrough && !blocks {
+                // Shown in per cent.
+                let mut opacity = material.colour[3] * 100.0;
+                let old = opacity;
+                field(ui, "Opacity", "How solid it is: times its texture's alpha", &mut opacity, &100.0, |ui, v| {
+                    ui.add(number_field::slider(ui, v, 0.0..=100.0, "%").fixed_decimals(0));
+                });
+                if opacity != old {
+                    material.colour[3] = opacity.clamp(0.0, 100.0) / 100.0;
+                }
+            }
+        });
+    });
+    material_look_rows(panel, material);
+}
+
+/// A plain material's colour, texture, tiling, movement and glow, which blocks make for one
+/// built from them.
+fn material_plain_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
+    let normal = MaterialAsset::default();
     panel.section("Colour and Texture", "colour color texture tint base albedo image", |ui, files| {
         grid(ui, "material colour", |ui| {
             field(ui, "Colour", "Times its texture: white shows the texture as it is", &mut material.colour, &normal.colour, |ui, c| rgb(ui, "material file colour", &mut c[..3]));
@@ -2934,25 +2971,12 @@ pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset
             }
         });
     });
-    panel.section("See-Through and Cut-Out", "blend mode opaque solid see-through transparent translucent glass cut-out masked alpha additive opacity", |ui, _| {
-        grid(ui, "material blend", |ui| {
-            let hint = "Solid; See-through as its opacity and its texture's alpha say (glass, smoke: needs no baked light, so Movable); \
-                Cut-out where its texture's alpha is under a half (leaves, a fence); Added: its colour added to what's behind (light, sparks)";
-            let choices = [(Blend::Solid, "Solid"), (Blend::SeeThrough, "See-through"), (Blend::CutOut, "Cut-out"), (Blend::Added, "Added")];
-            list(ui, "Blend", hint, &mut material.blend, &choices);
-            if material.blend == Blend::SeeThrough {
-                // Shown in per cent.
-                let mut opacity = material.colour[3] * 100.0;
-                let old = opacity;
-                field(ui, "Opacity", "How solid it is: times its texture's alpha", &mut opacity, &100.0, |ui, v| {
-                    ui.add(number_field::slider(ui, v, 0.0..=100.0, "%").fixed_decimals(0));
-                });
-                if opacity != old {
-                    material.colour[3] = opacity.clamp(0.0, 100.0) / 100.0;
-                }
-            }
-        });
-    });
+}
+
+/// A material's PS2 options and what it is lit per pixel.
+fn material_look_rows(panel: &mut Panel, material: &mut MaterialAsset) {
+    let normal = MaterialAsset::default();
+    use crate::import_settings::list;
     panel.section("PS2 Look", "filtering blocky smooth nearest linear up close vertex colours baked light tint two sided both sides back faces", |ui, _| {
         grid(ui, "material look", |ui| {
             let hint = "How its texture looks up close: as the texture's own settings say, its pixels as blocks (the PS2's), or blurred \
@@ -3003,7 +3027,14 @@ pub(crate) fn material_parameter_rows(panel: &mut Panel, material: &mut Material
         } else if (1..names.len()).any(|at| names[..at].contains(&names[at])) {
             ui.colored_label(theme::WARNING, format!("{}  Two parameters of one name: only the first is changed", icons::WARNING));
         }
-        let left: Vec<MaterialSetting> = MaterialSetting::ALL.into_iter().filter(|setting| !material.parameters.contains_key(setting)).collect();
+        // Built from blocks, its numbers, colours and textures are named on them.
+        let blocks: Vec<&str> = material.graph.iter().flat_map(|graph| graph.parameters()).map(|(name, _)| name).collect();
+        if !blocks.is_empty() {
+            ui.label(format!("Named on its blocks: {}", blocks.join(", "))).on_hover_text("A Number, Colour or Texture block's Parameter, in its Block settings");
+        }
+        let made_by_blocks = |setting: &MaterialSetting| material.graph.is_some() && !matches!(setting, MaterialSetting::Roughness | MaterialSetting::Metal);
+        let left: Vec<MaterialSetting> =
+            MaterialSetting::ALL.into_iter().filter(|setting| !material.parameters.contains_key(setting) && !made_by_blocks(setting)).collect();
         if !left.is_empty() {
             let popup = ui.id().with("add parameter");
             let button = crate::asset_picker::dropdown_button(ui, popup, &format!("{}  Add Parameter", icons::PLUS), theme::TEXT, 190.0);
@@ -3016,6 +3047,56 @@ pub(crate) fn material_parameter_rows(panel: &mut Panel, material: &mut Material
                     }
                 }
             });
+        }
+    });
+}
+
+/// The settings of the block `selected` of a material built from blocks (the Material tab;
+/// Unreal: the Material Editor's Details for a node): its values, its name as a parameter,
+/// what's wrong with it, and Remove. With none chosen, how to choose and add one.
+pub(crate) fn material_block_rows(panel: &mut Panel, graph: &mut MaterialGraph, selected: Option<u32>, compiled: &Compiled, commands: &mut Commands) {
+    panel.section("Block", "block node selected value parameter graph blocks", |ui, files| {
+        let Some(block) = selected.and_then(|id| graph.block_mut(id)) else {
+            ui.weak("Click a block to see its settings here. Right-click the graph to add one");
+            return;
+        };
+        let id = block.id;
+        ui.label(egui::RichText::new(block.kind.name()).strong()).on_hover_text(block.kind.about());
+        note(ui, block.kind.about());
+        grid(ui, "material block", |ui| {
+            let key = format!("material block {id}");
+            match &mut block.kind {
+                BlockKind::Number { value } => field(ui, "Value", "The number it gives", value, &1.0, |ui, v| drop(ui.add(number(ui, v, 0.01, -1000.0..=1000.0, "")))),
+                BlockKind::Colour { value } => field(ui, "Colour", "The colour and alpha it gives", value, &[1.0; 4], |ui, c| rgba(ui, &key, c)),
+                BlockKind::Texture { file } => field(ui, "Texture", "An image in assets/; None reads white", file, &None, |ui, t| {
+                    files.picker(ui, &key, t, ContentKind::Image, "None", commands);
+                }),
+                BlockKind::Uv { tiling } => field(ui, "Tiling", "How often a texture read at it repeats", tiling, &[1.0; 2], |ui, t| xyz(ui, t, 0.02, -200.0..=200.0, "")),
+                BlockKind::MovingUv { speed } => field(ui, "Speed", "How far it moves a second, in textures", speed, &[0.1, 0.0], |ui, v| xyz(ui, v, 0.01, -20.0..=20.0, " /s")),
+                BlockKind::Noise { scale } => field(ui, "Size", "How many clouds to a texture's width", scale, &4.0, |ui, v| drop(ui.add(number(ui, v, 0.05, 0.0..=500.0, "")))),
+                _ => {}
+            }
+            if block.kind.takes_parameter() {
+                let mut named = block.parameter.is_some();
+                let hint = "A parameter: its instances, and game code while playing (rendering.set_material_number, _colour, _texture), \
+                    change it by this name";
+                ui.label("Parameter").on_hover_text(hint);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut named, "").on_hover_text(hint);
+                    match (named, &mut block.parameter) {
+                        (true, Some(name)) => drop(ui.add(egui::TextEdit::singleline(name).desired_width(140.0).hint_text("Its name"))),
+                        (true, none) => *none = Some(block.kind.name().to_owned()),
+                        (false, name) => *name = None,
+                    }
+                });
+                ui.end_row();
+            }
+        });
+        for wrong in compiled.mistakes.get(&id).into_iter().flatten() {
+            ui.add(egui::Label::new(egui::RichText::new(format!("{}  {wrong}", icons::WARNING)).color(theme::WARNING)).wrap());
+        }
+        if block.kind != BlockKind::Output && ui.button(format!("{}  Remove Block", icons::TRASH)).on_hover_text("Takes it and its lines away (Delete)").clicked() {
+            graph.remove(id);
         }
     });
 }
@@ -3061,21 +3142,24 @@ pub(crate) fn material_instance_rows(panel: &mut Panel, material: &mut MaterialA
     });
     panel.section("Parameters", "parameters values instance override change ticked", |ui, files| {
         let Some(parent) = parent.map(|parent| &parent.material) else { return drop(ui.weak("Reading its parent…")) };
-        if parent.parameters.is_empty() {
-            ui.weak("Its parent names no parameters: add some in its Parameters, in the Material tab");
+        let named = parent.named_parameters();
+        if named.is_empty() {
+            ui.weak("Its parent names no parameters: add some in its Parameters (or on its blocks), in the Material tab");
             return;
         }
         grid(ui, "material values", |ui| {
-            for (setting, name) in &parent.parameters {
+            for parameter in named {
+                let name = &parameter.name;
                 let own = material.values.get(name).cloned();
                 let mut ticked = own.is_some();
-                let hint = format!("{}. Ticked, this instance's own; unticked, its parent's", about_setting(*setting));
+                let about = parameter.setting.map_or_else(|| about_block_value(&parameter.value), about_setting);
+                let hint = format!("{about}. Ticked, this instance's own; unticked, its parent's");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut ticked, "").on_hover_text("Changed in this instance");
                     ui.label(name.as_str()).on_hover_text(&hint);
                 });
-                let mut value = own.clone().unwrap_or_else(|| parent.value_of_setting(*setting));
-                ui.add_enabled_ui(ticked, |ui| ui.horizontal(|ui| value_widget(ui, *setting, &mut value, name, files, commands)));
+                let mut value = own.clone().unwrap_or(parameter.value.clone());
+                ui.add_enabled_ui(ticked, |ui| ui.horizontal(|ui| value_widget(ui, parameter.setting, &mut value, name, files, commands)));
                 ui.end_row();
                 match (ticked, own) {
                     (false, Some(_)) => drop(material.values.remove(name)),
@@ -3089,8 +3173,17 @@ pub(crate) fn material_instance_rows(panel: &mut Panel, material: &mut MaterialA
     open
 }
 
-/// The box for a parameter's value, as the setting's own row has it.
-fn value_widget(ui: &mut egui::Ui, setting: MaterialSetting, value: &mut MaterialValue, name: &str, files: &Files, commands: &mut Commands) {
+/// What a block's parameter is, by its value.
+fn about_block_value(value: &MaterialValue) -> &'static str {
+    match value {
+        MaterialValue::Colour(_) => "A Colour block's colour and alpha (from code: a colour)",
+        MaterialValue::Texture(_) => "A Texture block's texture (from code: an image's path)",
+        _ => "A Number block's number (from code: a number)",
+    }
+}
+
+/// The box for a parameter's value, as the setting's own row has it (`None`: a block's).
+fn value_widget(ui: &mut egui::Ui, setting: Option<MaterialSetting>, value: &mut MaterialValue, name: &str, files: &Files, commands: &mut Commands) {
     let id = format!("material value {name}");
     match value {
         MaterialValue::Colour(colour) => rgba(ui, &id, colour),
@@ -3099,9 +3192,13 @@ fn value_widget(ui: &mut egui::Ui, setting: MaterialSetting, value: &mut Materia
             files.picker(ui, &id, &mut chosen, ContentKind::Image, "None", commands);
             *texture = chosen.unwrap_or_default();
         }
-        MaterialValue::Pair(pair) if setting == MaterialSetting::Moves => xyz(ui, pair, 0.01, -20.0..=20.0, " /s"),
+        MaterialValue::Pair(pair) if setting == Some(MaterialSetting::Moves) => xyz(ui, pair, 0.01, -20.0..=20.0, " /s"),
+        // A UV's tiling or a Moving UV's speed (a block's): either way.
+        MaterialValue::Pair(pair) if setting.is_none() => xyz(ui, pair, 0.02, -200.0..=200.0, ""),
         MaterialValue::Pair(pair) => xyz(ui, pair, 0.02, 0.01..=200.0, ""),
-        MaterialValue::Number(v) if setting == MaterialSetting::Glow => drop(ui.add(number(ui, v, 0.02, 0.0..=MOST_GLOW_BRIGHTNESS, ""))),
+        MaterialValue::Number(v) if setting == Some(MaterialSetting::Glow) => drop(ui.add(number(ui, v, 0.02, 0.0..=MOST_GLOW_BRIGHTNESS, ""))),
+        // A Number block's: any number.
+        MaterialValue::Number(v) if setting.is_none() => drop(ui.add(number(ui, v, 0.01, -1000.0..=1000.0, ""))),
         MaterialValue::Number(v) => part(ui, v),
     }
 }

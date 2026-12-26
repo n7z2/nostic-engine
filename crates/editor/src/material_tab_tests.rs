@@ -57,7 +57,7 @@ fn a_material_opens_with_its_settings_in_groups_and_a_preview() {
     assert_eq!(shown.materials, BTreeMap::from([(SHAPE_SLOT.to_owned(), FILE.to_owned())]));
     assert_eq!(shown.lighting, Some(LightingMethod::PerVertex));
     // A screenshot's choices reach it.
-    set_up(desk.app.world_mut(), Some("cube"), Some("pixel"));
+    set_up(desk.app.world_mut(), Some("cube"), Some("pixel"), None);
     desk.draw(vec![], draw);
     let shown = desk.app.world().get::<ModelLook>(look).unwrap().clone();
     assert_eq!((shown.shape, shown.lighting), (Some(Shape::Cuboid { size: [0.8; 3] }), Some(LightingMethod::PerPixel)));
@@ -204,4 +204,164 @@ fn new_instances_sit_beside_their_parents_and_loops_are_found() {
     // The brick made an instance of its own instance.
     let looped = parent_of(world, &root, FILE, &MaterialAsset::instance_of(INSTANCE)).unwrap();
     assert_eq!(looped.trouble, Some(ParentTrouble::Loop(vec![FILE.to_owned(), INSTANCE.to_owned(), FILE.to_owned()])));
+}
+
+/// The brick open on a screen wide enough for its preview, blocks and settings side by side.
+fn wide(test: &str) -> Desk {
+    let mut desk = desk(test);
+    desk.screen = egui::vec2(1600.0, 900.0);
+    desk.draw(vec![], draw);
+    desk
+}
+
+fn blocks_of(desk: &mut Desk) -> nos_engine::material::graph::MaterialGraph {
+    desk.state().materials.open[0].now.graph.clone().expect("built from blocks")
+}
+
+/// A right or left click at `at`.
+fn click_at(desk: &mut Desk, at: egui::Pos2, button: egui::PointerButton) {
+    desk.draw(vec![egui::Event::PointerMoved(at)], draw);
+    for pressed in [true, false] {
+        desk.draw(vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers: default() }], draw);
+    }
+    desk.draw(vec![], draw);
+}
+
+/// A drag with the left button from `from` to `to`.
+fn drag(desk: &mut Desk, from: egui::Pos2, to: egui::Pos2) {
+    desk.press(from, true, draw);
+    for step in 1..=4 {
+        desk.draw(vec![egui::Event::PointerMoved(from + (to - from) * step as f32 / 4.0)], draw);
+    }
+    desk.press(to, false, draw);
+    desk.draw(vec![], draw);
+}
+
+/// Where the middle of the pin is whose name is `name` (an input's: its name is beside it on
+/// its right), the last drawn of that name.
+fn input_pin(desk: &mut Desk, name: &str) -> egui::Pos2 {
+    let zoom = desk.state().materials.open[0].blocks.zoom();
+    let drawn = desk.draw(vec![], draw);
+    let rect = drawn.iter().rev().find(|(text, _)| text == name).unwrap_or_else(|| panic!("no {name}: {drawn:?}")).1;
+    egui::pos2(rect.left() - 10.0 * zoom, rect.center().y)
+}
+
+/// The middle of a one-output block's output, by its title.
+fn output_pin(desk: &mut Desk, title: &str) -> egui::Pos2 {
+    let zoom = desk.state().materials.open[0].blocks.zoom();
+    let drawn = desk.draw(vec![], draw);
+    let rect = drawn.iter().rev().find(|(text, _)| text == title).unwrap_or_else(|| panic!("no {title}: {drawn:?}")).1;
+    egui::pos2(rect.left() - 10.0 * zoom + 150.0 * zoom, rect.center().y + (34.0 - 12.0) * zoom)
+}
+
+#[test]
+fn use_blocks_builds_it_from_blocks_that_draw_it_as_it_was() {
+    let mut desk = wide("material_use_blocks");
+    assert!(!says(&mut desk, "Output"));
+    desk.click(&format!("{}  Use Blocks", icons::GRAPH), draw);
+    let blocks = blocks_of(&mut desk);
+    assert!(blocks.compile().is_usable());
+    for what in ["Output", "Texture", "Multiply", "Colour", "UV", "BLOCK", "Click a block to see its settings here. Right-click the graph to add one"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    // Its colour, texture, tiling and glow are its blocks' now: their rows gone.
+    for gone in ["COLOUR AND TEXTURE", "TILING AND MOVEMENT", "GLOW"] {
+        assert!(!says(&mut desk, gone), "{gone}");
+    }
+    assert!(says(&mut desk, "SEE-THROUGH AND CUT-OUT") && says(&mut desk, "PS2 LOOK"));
+    assert!(says(&mut desk, "brick.png (missing)"), "its blocks' texture's memory");
+    assert_eq!(file(&desk).graph, Some(blocks.clone()), "written");
+    assert_eq!(file(&desk).textures(), [Some("Textures/brick.png".to_owned())]);
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Use Blocks"));
+    let root = desk.root.clone();
+    undo_or_redo_in(desk.app.world_mut(), &root, false);
+    assert!(file(&desk).graph.is_none() && file(&desk).texture.is_some(), "undone");
+    undo_or_redo_in(desk.app.world_mut(), &root, true);
+    assert_eq!(file(&desk).graph, Some(blocks));
+}
+
+#[test]
+fn blocks_are_added_joined_chosen_and_taken_away_in_the_graph() {
+    let mut desk = wide("material_edit_blocks");
+    desk.click(&format!("{}  Use Blocks", icons::GRAPH), draw);
+    // A right click on the empty graph: the blocks to add there.
+    let output = desk.place_of("Output", draw);
+    let empty = output + egui::vec2(0.0, 260.0);
+    click_at(&mut desk, empty, egui::PointerButton::Secondary);
+    for what in ["INPUTS", "VALUES", "MATHS", "Moving UV", "Camera Distance", "Facing Camera", "Mix"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    desk.click("Noise", draw);
+    let graph = blocks_of(&mut desk);
+    let noise = graph.blocks.iter().find(|b| b.kind.name() == "Noise").expect("added").id;
+    assert_eq!(desk.state().materials.open[0].blocks.selected, Some(noise), "chosen: its settings at the side");
+    assert!(says(&mut desk, "Size") && file(&desk).graph.is_some_and(|g| g.block(noise).is_some()), "written");
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Add Block"));
+    // Its output dragged to the Output's Glow: joined.
+    let (from, to) = (output_pin(&mut desk, "Noise"), input_pin(&mut desk, "Glow"));
+    drag(&mut desk, from, to);
+    let joined = |desk: &mut Desk| blocks_of(desk).lines.iter().any(|line| line.from == noise && line.to == 0 && line.input == 1);
+    assert!(joined(&mut desk), "{:?}", blocks_of(&mut desk).lines);
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Join Blocks"));
+    assert!(file(&desk).graph.is_some_and(|g| g.compile().is_usable()));
+    // Alt+click on the pin: its lines gone.
+    desk.modifiers = egui::Modifiers::ALT;
+    let pin = input_pin(&mut desk, "Glow");
+    click_at(&mut desk, pin, egui::PointerButton::Primary);
+    desk.modifiers = egui::Modifiers::NONE;
+    assert!(!joined(&mut desk));
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Break Lines"));
+    // A mistake: said under its block and in its settings.
+    let uv = blocks_of(&mut desk).blocks.iter().find(|b| b.kind.name() == "UV").map(|b| b.id);
+    let mut graph = blocks_of(&mut desk);
+    let uv = uv.unwrap_or_else(|| graph.add(nos_engine::material::graph::BlockKind::Uv { tiling: [1.0; 2] }, [0.0; 2]));
+    graph.join(uv, 0, 0, 2);
+    desk.state().materials.open[0].now.graph = Some(graph);
+    assert!(says(&mut desk, "Its See-through takes a number, not a UV (two numbers)"));
+    // Chosen with a click, taken away with Delete; the Output stays.
+    let title = desk.place_of("Noise", draw);
+    click_at(&mut desk, title, egui::PointerButton::Primary);
+    assert_eq!(desk.state().materials.open[0].blocks.selected, Some(noise));
+    desk.draw(vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: default() }], draw);
+    desk.draw(vec![], draw);
+    assert!(blocks_of(&mut desk).block(noise).is_none() && file(&desk).graph.is_some_and(|g| g.block(noise).is_none()));
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Remove Block"));
+    desk.state().materials.open[0].blocks.selected = Some(0);
+    desk.draw(vec![egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: default() }], draw);
+    assert!(blocks_of(&mut desk).block(0).is_some(), "the Output stays");
+}
+
+#[test]
+fn a_blocks_parameter_is_its_instances_to_change() {
+    use nos_engine::material::{graph::BlockKind, MaterialValue};
+    let mut desk = wide("material_block_parameter");
+    let mut parent = MaterialAsset::default().with_blocks();
+    let graph = parent.graph.as_mut().unwrap();
+    let number = graph.add(BlockKind::Number { value: 2.0 }, [0.0; 2]);
+    graph.block_mut(number).unwrap().parameter = Some("Brightness".into());
+    graph.join(number, 0, 0, 1);
+    write_safely(&desk.root.join("Materials/Glowing.material.ron"), parent.to_text()).unwrap();
+    write_safely(&desk.root.join("Materials/Dim.material.ron"), MaterialAsset::instance_of("Materials/Glowing.material.ron").to_text()).unwrap();
+    let root = desk.root.clone();
+    open_in(desk.app.world_mut(), &root, "Materials/Glowing.material.ron");
+    // Named on its block, and listed in Parameters.
+    desk.state().materials.open[1].blocks.selected = Some(number);
+    for what in ["Number  ·  Brightness", "Parameter", "Named on its blocks: Brightness", "Value"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    open_in(desk.app.world_mut(), &root, "Materials/Dim.material.ron");
+    assert!(says(&mut desk, "Brightness"), "its parent's block's parameter, with a tick box");
+    let dim = MaterialAsset::load(&root.join("Materials/Dim.material.ron")).unwrap();
+    assert!(dim.values.is_empty());
+    let drawn = dim.resolve("Materials/Dim.material.ron", |path| MaterialAsset::load(&root.join(path)).map_or(Found::Missing, Found::Read)).unwrap();
+    assert_eq!(drawn.material.value_of("Brightness"), Some(MaterialValue::Number(2.0)), "its parent's until ticked");
+    // Ticked: its own, written, and drawn with its own once changed.
+    tick(&mut desk, "Brightness");
+    let mut ticked = MaterialAsset::load(&root.join("Materials/Dim.material.ron")).unwrap();
+    assert_eq!(ticked.values.get("Brightness"), Some(&MaterialValue::Number(2.0)));
+    ticked.values.insert("Brightness".into(), MaterialValue::Number(0.5));
+    let drawn = ticked.resolve("Materials/Dim.material.ron", |path| MaterialAsset::load(&root.join(path)).map_or(Found::Missing, Found::Read)).unwrap();
+    assert_eq!(drawn.material.value_of("Brightness"), Some(MaterialValue::Number(0.5)));
+    let compiled = drawn.material.drawn_graph().expect("its parent's blocks");
+    assert!(compiled.values.contains(&[0.5, 0.0, 0.0, 0.0]) && !compiled.values.contains(&[2.0, 0.0, 0.0, 0.0]), "the value the shader is given");
 }

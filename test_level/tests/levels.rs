@@ -113,7 +113,7 @@ fn a_broken_apartment_says_what_is_broken() {
 /// it, names a texture that's there, and is shown by more than one of its objects, which
 /// keep the same texture of their own (so they look the same where it's left out). Its
 /// Neon names the parameters its instance (the kitchen tube's) changes and its GlowSwitch
-/// sets.
+/// sets. Its Neon Buzz is built from blocks, with nothing wrong in them.
 #[test]
 fn the_apartments_materials_are_files_its_objects_share() {
     use nos_engine::{
@@ -131,6 +131,17 @@ fn the_apartments_materials_are_files_its_objects_share() {
         assert_eq!(material.to_text(), text, "{name}: as the Material tab writes it");
         let path = format!("Materials/{name}");
         let users: Vec<_> = level.objects.iter().filter(|object| object.materials.get(SHAPE_SLOT) == Some(&path)).collect();
+        // Built from blocks: the bedroom's neon strip, its glow buzzing along it.
+        if let Some(blocks) = &material.graph {
+            let compiled = blocks.compile();
+            assert!(compiled.is_usable(), "{name}: {:?} {:?}", compiled.mistakes, compiled.trouble);
+            assert!(compiled.textures.iter().flatten().all(|texture| asset_root().join(texture).is_file()), "{name}: its textures there");
+            assert!(compiled.code.contains("globals.time") && compiled.code.contains("nos_noise"), "{name}: moving and flickering");
+            let named: Vec<String> = material.named_parameters().into_iter().map(|parameter| parameter.name).collect();
+            assert_eq!(named, ["Colour", "Brightness"], "{name}: what game code may change");
+            assert_eq!(users.iter().map(|user| user.name.as_str()).collect::<Vec<_>>(), ["Neon Strip Bedroom"], "{name}");
+            continue;
+        }
         if name.starts_with("Neon") {
             let drawn = material.resolve(&path, |parent| MaterialAsset::load(&asset_root().join(parent)).map_or(Found::Missing, Found::Read)).unwrap();
             assert!(drawn.trouble.is_none(), "{name}: its parent there");

@@ -579,8 +579,8 @@ struct StageFile {
     file: Handle<MaterialAsset>,
     /// What it's drawn with once read.
     made: Option<Handle<NosMaterial>>,
-    /// The texture it's made again as that's read, fails or changes.
-    follows: Option<Handle<Image>>,
+    /// The textures it's made again as one is read, fails or changes.
+    follows: Vec<Handle<Image>>,
     /// An instance's parents' files: it's made again as one changes.
     parents: Vec<AssetId<MaterialAsset>>,
 }
@@ -624,11 +624,11 @@ fn dress_slots(
         let Ok(view) = views.get(of.0) else { continue };
         stage.files.retain(|path, _| wanted.values().any(|one| one == path));
         for path in wanted.values() {
-            stage.files.entry(path.clone()).or_insert_with(|| StageFile { file: server.load(path.clone()), made: None, follows: None, parents: Vec::new() });
+            stage.files.entry(path.clone()).or_insert_with(|| StageFile { file: server.load(path.clone()), made: None, follows: Vec::new(), parents: Vec::new() });
         }
         for (path, one) in stage.files.iter_mut() {
             let Some(read) = files_read.get(one.file.id()) else { continue };
-            let texture_changed = one.follows.as_ref().is_some_and(|texture| {
+            let texture_changed = one.follows.iter().any(|texture| {
                 images_changed.contains(&texture.id()) || crate::material::shows_unreadable(one.made.as_ref().and_then(|m| materials.get(m)), texture, &images, &server)
             });
             let parent_changed = one.parents.iter().any(|parent| changed.contains(parent));

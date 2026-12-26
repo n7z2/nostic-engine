@@ -65,7 +65,7 @@ use bevy::{
         mesh::MeshVertexBufferLayoutRef,
         view::RenderLayers,
         render_resource::{
-            AsBindGroup, Extent3d, PrimitiveState, RenderPipelineDescriptor, ShaderRef, SpecializedMeshPipelineError,
+            AsBindGroup, Extent3d, FragmentState, PrimitiveState, RenderPipelineDescriptor, ShaderRef, SpecializedMeshPipelineError,
             TextureDimension, TextureFormat, TextureUsages,
         },
         storage::ShaderStorageBuffer,
@@ -133,7 +133,7 @@ impl Plugin for NosRenderPlugin {
         )
         .add_systems(
             PostUpdate,
-            (leaves::hold_crowns, sync_material_uniforms).chain().after(TransformSystem::TransformPropagate),
+            (leaves::hold_crowns, sync_material_uniforms, make_graph_shaders).chain().after(TransformSystem::TransformPropagate),
         );
     }
 }
@@ -602,7 +602,7 @@ fn linear_vec4(c: Color) -> Vec4 {
 // Material
 // ---------------------------------------------------------------------------
 
-pub use uniform::NosMaterialUniform;
+pub use uniform::{NosGraphValues, NosMaterialUniform};
 
 mod uniform {
     // The ShaderType derive generates per-field `check` helpers that newer
@@ -655,6 +655,14 @@ mod uniform {
         /// the columns of its matrix, then its translation ([`super::leaves`]).
         pub crown: [Vec4; 4],
     }
+
+    /// What a material built from blocks gives its shader as it's drawn
+    /// ([`crate::material::graph::Compiled::values`]); must match `NosGraphValues` in
+    /// `nos_vertex_lit.wgsl`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+    pub struct NosGraphValues {
+        pub values: [Vec4; crate::material::graph::MOST_VALUES],
+    }
 }
 
 // Its bindings start at 100, as a Bevy material extension's: per-pixel
@@ -697,13 +705,16 @@ pub struct NosMaterial {
     /// mesh (glTF's `normalTexture`, Blender's Normal Map node): bumps and
     /// grooves that catch the light. Read only when lit per pixel, on meshes
     /// with tangents (made when a model has none, [`convert_gltf_materials`]).
+    /// Built from blocks (`graph`): their second texture instead, read in either
+    /// lighting method (a material file has no maps; the textures a material may
+    /// bind are few, 16 on a weak graphics card, all taken).
     #[texture(103)]
     #[sampler(104)]
     pub normal_map: Option<Handle<Image>>,
     /// Roughness in green and metalness in blue at each texel, times
     /// `roughness` and `metallic` (glTF's `metallicRoughnessTexture`: Blender
     /// puts the images plugged into Roughness and Metallic together into it).
-    /// Read only when lit per pixel.
+    /// Read only when lit per pixel. Built from blocks: their third texture instead.
     #[texture(105)]
     #[sampler(106)]
     pub metallic_roughness_map: Option<Handle<Image>>,
@@ -745,6 +756,75 @@ pub struct NosMaterial {
     #[texture(112, dimension = "2d_array")]
     #[sampler(113)]
     pub lightmaps: Option<Handle<Image>>,
+    /// Built from blocks ([`crate::material::graph`]): the function they make, which its
+    /// shader calls for its colour, glow and alpha in place of `texture` times
+    /// `base_color`; `None` for a plain material. Unreal: a material's compiled graph.
+    pub graph: Option<GraphShader>,
+    /// What its blocks give their function as it's drawn. Their textures are `texture`,
+    /// `normal_map` and `metallic_roughness_map`, read with `texture`'s sampler.
+    #[uniform(114)]
+    pub graph_values: NosGraphValues,
+}
+
+/// A material's blocks as a shader ([`NosMaterial::graph`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphShader {
+    /// Which shader: the same for the same code, never 0.
+    pub key: u64,
+    /// The WGSL function [`crate::material::graph::SURFACE_FUNCTION`].
+    pub code: std::sync::Arc<str>,
+}
+
+/// Where the engine's shader has the function a material's blocks write in its place.
+const GRAPH_CODE: (&str, &str) = ("// GRAPH CODE START", "// GRAPH CODE END");
+
+/// The shader a material of blocks is drawn with: the engine's own with their function
+/// (`code`) in it.
+pub fn graph_shader_source(code: &str) -> String {
+    let shader = include_str!("nos_vertex_lit.wgsl");
+    let (Some(start), Some(end)) = (shader.find(GRAPH_CODE.0), shader.find(GRAPH_CODE.1)) else { return shader.to_owned() };
+    format!("{}{}\n{code}{}", &shader[..start], GRAPH_CODE.0, &shader[end..])
+}
+
+/// The shader a cut-out of blocks leaves its holes out with in shadows and in the depth
+/// ambient occlusion reads: the engine's cut-out one with what their function reads
+/// (the main shader's GRAPH INPUTS) and their function (`code`) in it.
+pub fn graph_prepass_source(code: &str) -> String {
+    const INPUTS: (&str, &str) = ("// GRAPH INPUTS START", "// GRAPH INPUTS END");
+    let (main, shader) = (include_str!("nos_vertex_lit.wgsl"), include_str!("nos_cutout_shadow.wgsl"));
+    let inputs = match (main.find(INPUTS.0), main.find(INPUTS.1)) {
+        (Some(start), Some(end)) => &main[start..end],
+        _ => "",
+    };
+    let (Some(start), Some(end)) = (shader.find(GRAPH_CODE.0), shader.find(GRAPH_CODE.1)) else { return shader.to_owned() };
+    format!("{}{}\n{inputs}\n{code}{}", &shader[..start], GRAPH_CODE.0, &shader[end..])
+}
+
+/// The handle of the shader for blocks of `key` ([`GraphShader::key`]).
+pub fn graph_shader(key: u64) -> Handle<Shader> {
+    // (Ours alone: random, then the key.)
+    Handle::Weak(AssetId::Uuid { uuid: bevy::asset::uuid::Uuid::from_u64_pair(0x6e6f_735f_6772_6170, key) })
+}
+
+/// The handle of the cut-out shader for blocks of `key` ([`graph_prepass_source`]).
+pub fn graph_prepass_shader(key: u64) -> Handle<Shader> {
+    Handle::Weak(AssetId::Uuid { uuid: bevy::asset::uuid::Uuid::from_u64_pair(0x6e6f_735f_6375_7473, key) })
+}
+
+/// Makes the shader of each material built from blocks as it comes, once for its blocks.
+fn make_graph_shaders(mut events: EventReader<AssetEvent<NosMaterial>>, materials: Res<Assets<NosMaterial>>, shaders: Option<ResMut<Assets<Shader>>>) {
+    let Some(mut shaders) = shaders else { return events.clear() };
+    for event in events.read() {
+        let (AssetEvent::Added { id } | AssetEvent::Modified { id }) = event else { continue };
+        let Some(graph) = materials.get(*id).and_then(|material| material.graph.as_ref()) else { continue };
+        let handle = graph_shader(graph.key);
+        if !shaders.contains(&handle) {
+            let shader = Shader::from_wgsl(graph_shader_source(&graph.code), format!("nos_engine/material_blocks_{:016x}.wgsl", graph.key));
+            shaders.insert(handle.id(), shader);
+            let shader = Shader::from_wgsl(graph_prepass_source(&graph.code), format!("nos_engine/material_blocks_cut_out_{:016x}.wgsl", graph.key));
+            shaders.insert(graph_prepass_shader(graph.key).id(), shader);
+        }
+    }
 }
 
 /// A light of a material's own ([`NosMaterial::own_light`]): one from far away, as
@@ -771,17 +851,20 @@ pub struct NosMaterialKey {
     sway: wind::SwayWeights,
     leaves: leaves::SurfaceLeaves,
     own_light: bool,
+    /// Its blocks' shader ([`GraphShader::key`]); 0 for none.
+    graph: u64,
 }
 
 impl From<&NosMaterial> for NosMaterialKey {
     fn from(material: &NosMaterial) -> Self {
         Self {
             per_pixel: material.per_pixel,
-            normal_map: material.normal_map.is_some(),
+            normal_map: material.normal_map.is_some() && material.graph.is_none(),
             layers: texture_layers::LayerWeights::of(material),
             sway: wind::SwayWeights::of(material),
             leaves: material.leaves,
             own_light: material.own_light.is_some(),
+            graph: material.graph.as_ref().map_or(0, |graph| graph.key),
         }
     }
 }
@@ -814,6 +897,8 @@ impl Default for NosMaterial {
             own_light: None,
             wind: wind::WIND_BUFFER,
             lightmaps: None,
+            graph: None,
+            graph_values: NosGraphValues::default(),
         }
     }
 }
@@ -847,7 +932,9 @@ impl Material for NosMaterial {
     /// layers are read only by the shader of surfaces that have some
     /// (`NOS_LAYERS`), and the wind only by that of what sways (`NOS_SWAY`), also
     /// where Bevy draws its depth: there with our vertex shader instead of its own.
-    /// The backs of faces are drawn where that's asked for ([`leaves`]).
+    /// The backs of faces are drawn where that's asked for ([`leaves`]). A material of
+    /// blocks is drawn with their shader ([`graph_shader`], `NOS_GRAPH`); where it may
+    /// leave holes, its depth and shadows with their cut-out one ([`graph_prepass_shader`]).
     fn specialize(
         _pipeline: &MaterialPipeline<Self>,
         descriptor: &mut RenderPipelineDescriptor,
@@ -855,7 +942,7 @@ impl Material for NosMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let high_range = key.mesh_key.contains(MeshPipelineKey::HDR);
-        let NosMaterialKey { layers, sway, leaves, .. } = key.bind_group_data;
+        let NosMaterialKey { layers, sway, leaves, graph, .. } = key.bind_group_data;
         let wanted = layers == texture_layers::LayerWeights::Painted || sway == wind::SwayWeights::Painted;
         let painted = wanted && texture_layers::read_painted(descriptor, layout)?;
         // Nothing painted: it stays still.
@@ -864,7 +951,21 @@ impl Material for NosMaterial {
         if is_depth && sway != wind::SwayWeights::None {
             descriptor.vertex.shader = CUTOUT_SHADOW_SHADER;
         }
-        let given: &[&str] = if painted { &["NOS_PAINTED"] } else { &[] };
+        let given: &[&str] = match (painted, graph != 0 && !is_depth) {
+            (true, true) => &["NOS_PAINTED", "NOS_GRAPH"],
+            (true, false) => &["NOS_PAINTED"],
+            (false, true) => &["NOS_GRAPH"],
+            (false, false) => &[],
+        };
+        if let Some(fragment) = descriptor.fragment.as_mut().filter(|_| graph != 0 && !is_depth) {
+            fragment.shader = graph_shader(graph);
+        }
+        // Its depth, where it may leave holes: their Cut-out (the vertex stage stays as it is).
+        let holes = |fragment: &&mut FragmentState| fragment.shader_defs.contains(&"MAY_DISCARD".into());
+        if let Some(fragment) = descriptor.fragment.as_mut().filter(holes).filter(|_| graph != 0 && is_depth) {
+            fragment.shader = graph_prepass_shader(graph);
+            fragment.shader_defs.push("NOS_GRAPH".into());
+        }
         let defs = shader_defs(key.bind_group_data, high_range);
         for def in defs.iter().chain(layers.defs(painted)).chain(sway.defs()).chain(leaves.defs()).chain(given).copied() {
             descriptor.vertex.shader_defs.push(def.into());

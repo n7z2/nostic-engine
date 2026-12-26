@@ -5,6 +5,72 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-26: Session 202, materials from connected blocks (item 46 part 4)
+
+**Done**
+- Engine `material::graph` (Unreal: the Material Editor's graph and expressions): a material file's `graph` of blocks
+  (Output with Colour / Glow / See-through / Cut-out, Texture, UV, Moving UV, Time, Vertex Colour, Camera Distance,
+  Facing Camera, Number, Colour, Add, Multiply, Mix, Noise) joined by lines, turned into one WGSL function put into
+  `nos_vertex_lit.wgsl` (its `NOS_GRAPH` def, both lighting methods, the PS2 colour levels, dither and fog after it).
+  Block values go to a uniform as it's drawn, so the shader depends only on how blocks are joined: values, instances
+  and game code change nothing to compile. Up to 3 textures (bound where a model's normal and roughness maps go: a material may bind only 16 textures on a weak graphics card, all already taken) and 16 values. Mistakes (a loop, a UV where a number
+  goes, too many textures or values, a parameter with no name or two kinds, no Output) are given per block, and the
+  material is then drawn from its settings. Number / Colour / Texture blocks named as parameters work through
+  `value_of` / `set_value`, so part 3's instances and `rendering.set_material_*` reach them with no new function.
+  Check Level says when blocks have a mistake or read a missing texture. `MaterialAsset::with_blocks` (Use Blocks)
+  builds blocks that draw a plain material as it was, every parameter kept (Colour, Texture on their blocks; Tiling,
+  Moves on UV / Moving UV, which take a pair parameter now; Glow on a Number its glow is multiplied by, its brightness;
+  Roughness, Metal still settings). A cut-out of blocks leaves its holes out in shadows and in the depth ambient
+  occlusion reads too (`nos_cutout_shadow.wgsl` with their function in it, `graph_prepass_source`). A block's
+  parameter named as a setting's is a mistake (`compiled_graph`). Noise's corners from an integer hash.
+- Editor `material_blocks.rs` in the Material tab: Use Blocks in its bar; the blocks in the middle, the preview over
+  the settings; our own look (rounded blocks with an edge coloured by kind, square pins coloured by what goes along
+  them, curved lines, a dotted background, mistakes in red under the block). Right-click adds a block (Inputs /
+  Values / Maths); drag moves a block; drag between pins joins them; Alt+click breaks a pin's lines; Delete removes;
+  right/middle drag pans; the wheel zooms. The Block section shows its values, Parameter and name, its mistakes and
+  Remove Block. Its own undo steps (Alt+click: "Break Lines"). `--material-block` for pictures. Later lines in EDITOR.md.
+- The Apartment's `Materials/Neon Buzz` (blocks: a tiled moving UV into Noise for bands that crawl along it, Time into
+  Noise to flicker, Colour and Brightness parameters) on the bedroom's Neon Strip.
+- Tests: graph (every block validated by naga, values don't change the code, mistakes, from settings, parameters),
+  material (drawn from blocks, parameters, Use Blocks draws as before), GPU (blocks drawn like a plain material in both
+  methods: colour, a changed value, glow in the dark, cut-out), Check Level, editor (Use Blocks and undo; add from the
+  menu, join by dragging, Alt+click, a mistake shown, Delete, the Output kept; a block's parameter ticked in an
+  instance), Apartment (Neon Buzz usable, its parameters, on the strip).
+
+**Checked by eye** (`target/s128/i46p4`, a copy with the committed `project.ron` and its own `last_level`):
+`1_neon_buzz_blocks.png` (Neon Buzz's blocks framed, a Mix chosen, its Block section; preview over the settings),
+`4_add_menu.png` (right-click: INPUTS / VALUES / MATHS), `5_mistake.png` (a UV joined to See-through: the Output
+outlined red, the mistake under it and in Block, the preview drawn from its settings), `6_plain_bar.png` and
+`6_use_blocks.png` (Wallpaper Green, then Use Blocks clicked: Texture × Colour into Output, the sphere unchanged),
+`2_bedroom_strip_per-vertex.png` / `per-pixel.png` and `3_strip_close_per-vertex_400.png` / `_460.png` /
+`per-pixel_400.png` (the strip's dark bands, moved along between frames 400 and 460, in both methods);
+`8_strip_after_bindings_per-pixel.png` and `8_use_blocks_per-pixel.png` (the same after the bindings moved: the strip,
+and Wallpaper Green from its blocks lit per pixel, its texture read); `9_block_cut_out_per-pixel.png` /
+`per-vertex.png` (on a copy of the level, the bedroom's back wall given a cut-out of blocks, Noise into Cut-out:
+per pixel, with ambient occlusion on, the storage wall behind shows through its holes, the holes' shapes in the
+shadows on it; per vertex that wall's face in the gap is baked dark).
+Two fixes came from looking: the graph was squeezed beside the preview (the preview moved over the settings), and
+Neon Buzz had too little contrast (A 0.15, Brightness 1.5). Moving UV no longer wraps to 0–1, which made the noise jump.
+The first full run found the blocks' own texture bindings took a material past a weak card's 16 (texture_layers' count):
+they're bound where a model's maps go now, tested by a GPU case with three textures. `Apartment.navmesh` was written
+again by the editor on the copy, as the level's objects changed (the same level, saved with its own line endings):
+the committed one failed `apartment_plays_with_its_navigation_mesh...` ("not built again"), as its fingerprint has
+the strip's new material. Review round 1: block cut-outs in the depth prepass (the GPU test with ambient occlusion
+fails without it: black through the holes), Use Blocks keeping every parameter, and from looking at the cut-out
+wall, steps in Noise at its cells' edges (the sine hash) fixed. Moving UV isn't wrapped: wrapping wouldn't stop the
+jump as Bevy's time wraps each hour, and it would make Noise jump each 1/speed seconds.
+
+**Unverified**: dragging lines, blocks and the view by hand, and the wheel zoom (only by tests); typing a parameter's
+name. A bake doesn't take what the blocks make for bounced light (it uses the first texture; a Later line).
+Windows was in standby (Kernel-Power 506 at 17:47:28 UTC) for the first full run, in which editor_speed's two tests
+failed (with the texture_layers, navmesh and theme-colour failures fixed since); awake again (507 at 19:20:03) the final
+full runs passed; the last, after review round 1, with editor_speed in it (38.0 s) and alone 3 times (34.9 s,
+35.1 s, 36.0 s), still awake.
+
+**Next**: item 46 part 5, shared blocks and other kinds of material.
+
+---
+
 ## 2026-12-26: Session 201, material instances (item 46 part 3)
 
 **Done**

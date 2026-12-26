@@ -435,11 +435,21 @@ fn check_files(object: &LevelObjectData, files: &mut FileCheck, problems: &mut V
             }
             None => {}
         }
-        let texture = resolved.and_then(|resolved| resolved.material.texture);
+        let Some(material) = resolved.map(|resolved| resolved.material) else { continue };
+        // Built from blocks: nothing wrong in them (the Material tab says what, on them).
+        let compiled = material.compiled_graph();
+        if let Some(compiled) = compiled.filter(|compiled| !compiled.is_usable()) {
+            let first = compiled.trouble.iter().chain(compiled.mistakes.values().flatten()).next().cloned().unwrap_or_default();
+            let text = format!("shows {path}, whose blocks have a mistake ({first}): it's drawn without them, from its settings alone");
+            problems.push(LevelProblem::on(Severity::Error, &object.name, text));
+        }
         // (One that's there is then the level's: if it can't be read, the asset server's
         // failure is on its page.)
-        if let Some(texture) = texture.filter(|texture| files.missing(texture)) {
-            let text = format!("shows {path}, whose texture {texture} isn't in the game's assets: it shows that material's colour alone");
+        for texture in material.textures().into_iter().flatten().filter(|texture| files.missing(texture)) {
+            let text = match material.graph.is_some() {
+                false => format!("shows {path}, whose texture {texture} isn't in the game's assets: it shows that material's colour alone"),
+                true => format!("shows {path}, whose blocks read {texture}, which isn't in the game's assets: they read white there"),
+            };
             problems.push(LevelProblem::on(Severity::Error, &object.name, text));
         }
     }
@@ -734,6 +744,38 @@ mod tests {
         let found = check_level(&level(vec![chair]), &ActorRegistry::default(), &dir);
         assert_eq!(found.len(), 1);
         assert!(lines(&found)[0].starts_with("Error: \"Chair\" shows Materials/Broken.material.ron in its slot \"Seat\", which can't be read ("), "{:?}", lines(&found));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A material of blocks a slot shows: its blocks' textures there, nothing wrong in them.
+    #[test]
+    fn material_blocks_have_their_textures_and_no_mistakes() {
+        use crate::material::graph::{BlockKind, MaterialGraph};
+        let dir = std::env::temp_dir().join(format!("nos_level_checks_material_blocks_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Materials")).unwrap();
+        std::fs::create_dir_all(dir.join("Meshes")).unwrap();
+        std::fs::write(dir.join("Meshes/chair.glb"), b"").unwrap();
+        let blocks = MaterialGraph::from_settings([1.0; 4], Some("Textures/static.png".into()), [1.0; 2], [0.0; 2], false);
+        let screen = crate::material::MaterialAsset { graph: Some(blocks), ..default() };
+        std::fs::write(dir.join("Materials/Screen.material.ron"), screen.to_text()).unwrap();
+        let mut tv = model("TV", "Meshes/chair.glb", Vec3::ZERO);
+        tv.materials.insert("Screen".into(), "Materials/Screen.material.ron".into());
+        assert_eq!(
+            lines(&check_level(&level(vec![tv.clone()]), &ActorRegistry::default(), &dir)),
+            ["Error: \"TV\" shows Materials/Screen.material.ron, whose blocks read Textures/static.png, which isn't in the game's assets: they read white there"]
+        );
+        let mut wrong = screen.clone();
+        let blocks = wrong.graph.as_mut().unwrap();
+        let uv = blocks.add(BlockKind::Uv { tiling: [1.0; 2] }, [0.0; 2]);
+        blocks.join(uv, 0, 0, 2);
+        std::fs::write(dir.join("Materials/Screen.material.ron"), wrong.to_text()).unwrap();
+        std::fs::create_dir_all(dir.join("Textures")).unwrap();
+        std::fs::write(dir.join("Textures/static.png"), b"").unwrap();
+        assert_eq!(
+            lines(&check_level(&level(vec![tv]), &ActorRegistry::default(), &dir)),
+            ["Error: \"TV\" shows Materials/Screen.material.ron, whose blocks have a mistake (Its See-through takes a number, not a UV (two numbers)): it's drawn without them, from its settings alone"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

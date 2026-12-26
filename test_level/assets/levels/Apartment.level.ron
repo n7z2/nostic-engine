@@ -1807,6 +1807,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Material": "Materials/Neon Buzz.material.ron",
+            },
             casts_shadow: Some(false),
         ),
         (

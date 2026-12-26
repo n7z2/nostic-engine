@@ -11,6 +11,8 @@ pub(crate) struct Desk {
     ctx: egui::Context,
     /// The keys held as it draws (Ctrl, Shift).
     pub modifiers: egui::Modifiers,
+    /// How big the screen it draws on is.
+    pub screen: egui::Vec2,
 }
 
 impl Drop for Desk {
@@ -34,7 +36,7 @@ impl Desk {
         app.add_systems(Update, (take_dropped_files, take_chosen_files, finish_checks, finish_copies, say_reimported).chain());
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
-        Self { app, root, outside, ctx, modifiers: egui::Modifiers::NONE }
+        Self { app, root, outside, ctx, modifiers: egui::Modifiers::NONE, screen: egui::vec2(700.0, 800.0) }
     }
 
     pub fn state(&mut self) -> Mut<'_, EditorState> {
@@ -102,7 +104,7 @@ impl Desk {
 
     /// Draws with `draw`, `events` coming in; gives what's written and where.
     pub fn draw(&mut self, events: Vec<egui::Event>, mut draw: impl FnMut(&egui::Context, &mut World, &Path)) -> Vec<(String, egui::Rect)> {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 800.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen);
         let input = egui::RawInput { events, screen_rect: Some(screen), modifiers: self.modifiers, ..default() };
         let root = self.root.clone();
         let output = self.ctx.clone().run(input, |ctx| draw(ctx, self.app.world_mut(), &root));

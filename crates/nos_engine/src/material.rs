@@ -20,6 +20,12 @@
 //! - **From game code** ([`MaterialValues`]): an object's own values for a slot's
 //!   parameters make that object's own copy of the material, the others untouched,
 //!   until play stops. Unreal: `UMaterialInstanceDynamic`.
+//! - **From blocks** ([`graph`]): a material can be built from blocks joined by lines in
+//!   place of its colour, texture and glow settings, turned into its own shader. Its
+//!   numbers, colours and textures marked as parameters are changed as a setting's are.
+//!   Unreal: the Material Editor's graph.
+
+pub mod graph;
 
 use std::collections::BTreeMap;
 
@@ -102,6 +108,21 @@ pub struct MaterialAsset {
     /// changes. Unreal: a Material Instance's overridden parameters.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, MaterialValue>,
+    /// Built from blocks: what they make is its colour, glow and how solid it is, in place
+    /// of its colour, texture, tiling, moves and glow, while nothing in them is wrong (then
+    /// it's drawn from those). Its other settings (blend, up close, vertex colours, both
+    /// sides, roughness, metal) stay. Unreal: a Material's graph.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<graph::MaterialGraph>,
+}
+
+/// A parameter a material names, from a setting or a block, with its value now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedParameter {
+    pub name: String,
+    pub value: MaterialValue,
+    /// The setting it changes; none for a block's.
+    pub setting: Option<MaterialSetting>,
 }
 
 /// A setting of a material that can be a parameter ([`MaterialAsset::parameters`]).
@@ -242,6 +263,7 @@ impl Default for MaterialAsset {
             parameters: BTreeMap::new(),
             parent: None,
             values: BTreeMap::new(),
+            graph: None,
         }
     }
 }
@@ -349,17 +371,156 @@ impl MaterialAsset {
         }
     }
 
-    /// What its parameter `name` is now; none if it has no parameter of that name.
+    /// What its parameter `name` is now (a setting's, else a block's); none if it has no
+    /// parameter of that name.
     pub fn value_of(&self, name: &str) -> Option<MaterialValue> {
-        self.setting_named(name).map(|setting| self.value_of_setting(setting))
+        match self.setting_named(name) {
+            Some(setting) => Some(self.value_of_setting(setting)),
+            None => self.graph.as_ref()?.value_of(name),
+        }
     }
 
     /// Sets its parameter `name` to `value`: false if it has none of that name, or the
     /// value isn't of the kind its setting takes. A colour's first two numbers stand
     /// for a pair (as Unreal's vector parameters do); a Glow of 0 or less is no glow.
+    /// Blocks that are parameters of that name are set too (no setting has it).
     pub fn set_value(&mut self, name: &str, value: &MaterialValue) -> bool {
-        let Some(setting) = self.setting_named(name) else { return false };
-        self.set_setting(setting, value)
+        match self.setting_named(name) {
+            Some(setting) => self.set_setting(setting, value),
+            None => self.graph.as_mut().is_some_and(|graph| graph.set_value(name, value)),
+        }
+    }
+
+    /// Every parameter it names, its settings' then its blocks' (each name once), with
+    /// their values now: what its instances and game code may change.
+    pub fn named_parameters(&self) -> Vec<NamedParameter> {
+        let mut named: Vec<NamedParameter> =
+            self.parameters.iter().map(|(setting, name)| NamedParameter { name: name.clone(), value: self.value_of_setting(*setting), setting: Some(*setting) }).collect();
+        for (name, block) in self.graph.iter().flat_map(|graph| graph.parameters()) {
+            if !named.iter().any(|one| one.name == name) {
+                named.extend(block.kind.value().map(|value| NamedParameter { name: name.to_owned(), value, setting: None }));
+            }
+        }
+        named
+    }
+
+    /// Built from blocks with nothing wrong in them: what they make. Unreal: a compiled
+    /// material.
+    pub fn drawn_graph(&self) -> Option<graph::Compiled> {
+        self.compiled_graph().filter(graph::Compiled::is_usable)
+    }
+
+    /// Built from blocks: what they make and what's wrong, with a block's parameter named
+    /// as one of its settings' (which would never be reached: the setting's is). Unreal:
+    /// compiling a material.
+    pub fn compiled_graph(&self) -> Option<graph::Compiled> {
+        let mut compiled = self.graph.as_ref()?.compile();
+        for (name, block) in self.graph.iter().flat_map(graph::MaterialGraph::parameters) {
+            if self.setting_named(name).is_some() {
+                compiled.mistakes.entry(block.id).or_default().push(format!("Its setting's parameter is named \"{name}\" too: give this one another name"));
+            }
+        }
+        Some(compiled)
+    }
+
+    /// It built from blocks that draw it as it is now: its texture times its colour into
+    /// their Output (into its Glow too, times its brightness, if it glows or has a Glow
+    /// parameter), repeating and moving as it does, its alpha where it's see-through or
+    /// cut out. Its parameters go with it: Colour, Texture, Tiling and Moves on their blocks,
+    /// Glow on the number its glow is multiplied by; Roughness and Metal stay settings.
+    /// Unreal: a new material's graph.
+    pub fn with_blocks(&self) -> Self {
+        use graph::BlockKind;
+        let named = |setting| self.parameters.get(&setting).cloned();
+        // A Texture parameter with no texture: its block all the same, reading white.
+        let file = self.texture.clone().or_else(|| named(MaterialSetting::Texture).map(|_| String::new()));
+        let mut graph = graph::MaterialGraph::from_settings(self.colour, file, self.tiling, self.scroll, false);
+        for block in &mut graph.blocks {
+            if let BlockKind::Texture { file } = &mut block.kind {
+                file.take_if(|file| file.is_empty());
+            }
+        }
+        let find = |graph: &graph::MaterialGraph, wanted: fn(&BlockKind) -> bool| graph.blocks.iter().find(|block| wanted(&block.kind)).map(|block| block.id);
+        let colour = find(&graph, |kind| matches!(kind, BlockKind::Colour { .. }));
+        let texture = find(&graph, |kind| matches!(kind, BlockKind::Texture { .. }));
+        let mut uv = find(&graph, |kind| matches!(kind, BlockKind::Uv { .. }));
+        let mut moving = find(&graph, |kind| matches!(kind, BlockKind::MovingUv { .. }));
+        // Tiling and Moves named, but as they are left out: their blocks all the same (to
+        // the texture's UV if it has one), so instances and game code still reach them.
+        if named(MaterialSetting::Moves).is_some() && moving.is_none() {
+            let block = graph.add(BlockKind::MovingUv { speed: self.scroll }, [20.0, 40.0]);
+            if let Some(uv) = uv {
+                graph.join(uv, 0, block, 0);
+            }
+            if let Some(texture) = texture {
+                graph.join(block, 0, texture, 0);
+            }
+            moving = Some(block);
+        }
+        if named(MaterialSetting::Tiling).is_some() && uv.is_none() {
+            let block = graph.add(BlockKind::Uv { tiling: self.tiling }, [-160.0, 40.0]);
+            match (moving, texture) {
+                (Some(moving), _) => graph.join(block, 0, moving, 0),
+                (None, Some(texture)) => graph.join(block, 0, texture, 0),
+                (None, None) => {}
+            }
+            uv = Some(block);
+        }
+        // What its surface is: the texture times the colour (their Multiply), or the colour.
+        let surface = graph.lines.iter().find(|line| line.to == 0 && line.input == 0).map(|line| line.from).unwrap_or_default();
+        let glow_named = named(MaterialSetting::Glow);
+        let mut brightness = None;
+        if self.glow || glow_named.is_some() {
+            let glow = if self.glow { self.glow_brightness } else { 0.0 };
+            // Glowing: its glow alone (lit, a glowing one is as its colour at most).
+            if self.glow {
+                graph.lines.retain(|line| !(line.to == 0 && line.input == 0));
+            }
+            match glow == 1.0 && glow_named.is_none() {
+                true => graph.join(surface, 0, 0, 1),
+                false => {
+                    let number = graph.add(BlockKind::Number { value: glow }, [200.0, 300.0]);
+                    let times = graph.add(BlockKind::Multiply, [360.0, 260.0]);
+                    (graph.join(surface, 0, times, 0), graph.join(number, 0, times, 1), graph.join(times, 0, 0, 1));
+                    brightness = Some(number);
+                }
+            }
+        }
+        match (self.blend, texture, colour) {
+            (Blend::SeeThrough | Blend::Added, Some(texture), Some(colour)) => {
+                let times = graph.add(BlockKind::Multiply, [360.0, 380.0]);
+                graph.join(texture, 1, times, 0);
+                graph.join(colour, 1, times, 1);
+                graph.join(times, 0, 0, 2);
+            }
+            (Blend::SeeThrough | Blend::Added, None, Some(colour)) => graph.join(colour, 1, 0, 2),
+            (Blend::CutOut, Some(texture), _) => graph.join(texture, 1, 0, 3),
+            _ => {}
+        }
+        let mut made = Self { graph: Some(graph), texture: None, tiling: [1.0; 2], scroll: [0.0; 2], glow: false, glow_brightness: 1.0, ..self.clone() };
+        made.colour = [1.0; 4];
+        // Its parameters of settings the blocks now have are theirs.
+        for (setting, name) in std::mem::take(&mut made.parameters) {
+            let block = match setting {
+                MaterialSetting::Colour => colour,
+                MaterialSetting::Texture => texture,
+                MaterialSetting::Tiling => uv,
+                MaterialSetting::Moves => moving,
+                MaterialSetting::Glow => brightness,
+                MaterialSetting::Roughness | MaterialSetting::Metal => {
+                    made.parameters.insert(setting, name);
+                    continue;
+                }
+            };
+            match block.and_then(|id| made.graph.as_mut()?.block_mut(id)) {
+                Some(block) => block.parameter = Some(name),
+                // (Never: each has its block above.)
+                None => {
+                    made.parameters.insert(setting, name);
+                }
+            }
+        }
+        made
     }
 
     /// Sets a setting to a parameter's value: false if it isn't of the kind it takes.
@@ -399,17 +560,46 @@ impl MaterialAsset {
         std::fs::write(path, self.to_text()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The files it uses: its texture, its parent, the textures of its values.
+    /// The files it uses: its texture, its parent, the textures of its values and blocks.
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let textures = self.values.values_mut().filter_map(|value| match value {
             MaterialValue::Texture(texture) if !texture.is_empty() => Some(texture),
             _ => None,
         });
-        self.texture.as_mut().into_iter().chain(self.parent.as_mut()).chain(textures)
+        let blocks = self.graph.iter_mut().flat_map(graph::MaterialGraph::files_mut);
+        self.texture.as_mut().into_iter().chain(self.parent.as_mut()).chain(textures).chain(blocks)
+    }
+
+    /// The textures it's drawn with: its blocks', or its own (none: its colour alone).
+    pub fn textures(&self) -> Vec<Option<String>> {
+        match self.drawn_graph() {
+            Some(compiled) => compiled.textures,
+            None => vec![self.texture.clone()],
+        }
     }
 
     /// The material the engine draws it with, showing `texture`.
     pub fn surface(&self, texture: Option<Handle<Image>>) -> NosMaterial {
+        self.surface_with(&[texture])
+    }
+
+    /// The material the engine draws it with, showing `textures` (those of
+    /// [`MaterialAsset::textures`], in that order; the first is its own).
+    pub fn surface_with(&self, textures: &[Option<Handle<Image>>]) -> NosMaterial {
+        let texture = textures.first().cloned().flatten();
+        let mut surface = self.plain_surface(texture);
+        let Some(compiled) = self.drawn_graph() else { return surface };
+        let more = |nth: usize| textures.get(nth).cloned().flatten();
+        // Its other textures where a model's maps go (a material file has none).
+        (surface.normal_map, surface.metallic_roughness_map) = (more(1), more(2));
+        surface.graph_values.values = compiled.values.map(Vec4::from_array);
+        surface.graph = Some(crate::render::GraphShader { key: compiled.key, code: compiled.code.into() });
+        // What the blocks make is its colour, glow and alpha.
+        (surface.base_color, surface.unlit, surface.tiling, surface.scroll) = (Color::WHITE, false, Vec2::ONE, Vec2::ZERO);
+        surface
+    }
+
+    fn plain_surface(&self, texture: Option<Handle<Image>>) -> NosMaterial {
         let [r, g, b, a] = self.colour;
         let (alpha, alpha_mode) = match self.blend {
             Blend::Solid => (1.0, AlphaMode::Opaque),
@@ -544,9 +734,8 @@ pub struct MaterialFiles {
 /// What a material file is drawn with.
 struct Made {
     material: Handle<NosMaterial>,
-    /// The texture it's made again as that's read, fails or changes, if any
-    /// ([`texture_of`]).
-    follows: Option<Handle<Image>>,
+    /// The textures it's made again as one is read, fails or changes ([`textures_of`]).
+    follows: Vec<Handle<Image>>,
     /// Its parents' files: it's made again as one changes.
     parents: Vec<AssetId<MaterialAsset>>,
 }
@@ -591,13 +780,13 @@ impl MaterialFiles {
     /// The material a tool draws `file` with apart from the level's (a preview): an
     /// instance as its parents and values make it, its texture filtered as it says once
     /// the texture is there, its colour alone while the texture can't be read. With the
-    /// texture to make it again as that's read, fails or changes (kept, so the texture is
-    /// read again when its file comes), if any, and its parents' files, to make it again
-    /// as one changes. None while a parent is being read.
-    pub fn surface_of(&mut self, file: &MaterialAsset, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer, images: &mut Assets<Image>) -> Option<(NosMaterial, Option<Handle<Image>>, Vec<AssetId<MaterialAsset>>)> {
+    /// textures to make it again as one is read, fails or changes (kept, so a texture is
+    /// read again when its file comes), and its parents' files, to make it again as one
+    /// changes. None while a parent is being read.
+    pub fn surface_of(&mut self, file: &MaterialAsset, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer, images: &mut Assets<Image>) -> Option<(NosMaterial, Vec<Handle<Image>>, Vec<AssetId<MaterialAsset>>)> {
         let (resolved, parents) = self.resolve(file, path, files_read, server)?;
-        let (texture, follows) = texture_of(&resolved.material, server, images, &mut self.filtered);
-        Some((resolved.material.surface(texture), follows, parents))
+        let (textures, follows) = textures_of(&resolved.material, server, images, &mut self.filtered);
+        Some((resolved.material.surface_with(&textures), follows, parents))
     }
 
     /// The material `file` is drawn with, once it's read.
@@ -632,35 +821,49 @@ impl MaterialFiles {
 pub struct MaterialValues(pub BTreeMap<String, BTreeMap<String, MaterialValue>>);
 
 /// On an object with [`MaterialValues`]: its own copy of each slot's material, and the
-/// texture it's made again as that changes.
+/// textures it's made again as one changes.
 #[derive(Component, Default)]
-pub(crate) struct ValueCopies(BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)>);
+pub(crate) struct ValueCopies(BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)>);
+
+/// A material's textures as they're to be shown ([`MaterialAsset::textures`], each as
+/// [`texture_of`]; the first filtered as it says), with those it's to be made again as one
+/// is read, fails or changes.
+fn textures_of(material: &MaterialAsset, server: &AssetServer, images: &mut Assets<Image>, filtered: &mut HashMap<(AssetId<Image>, MaterialFilter), Handle<Image>>) -> (Vec<Option<Handle<Image>>>, Vec<Handle<Image>>) {
+    let (mut shown, mut follows) = (Vec::new(), Vec::new());
+    for (nth, path) in material.textures().iter().enumerate() {
+        let filter = if nth == 0 { material.filter } else { MaterialFilter::Texture };
+        let (texture, follow) = texture_of(path.as_deref(), filter, server, images, filtered);
+        shown.push(texture);
+        follows.extend(follow);
+    }
+    (shown, follows)
+}
 
 /// A material's texture as it's to be shown: itself, or a copy filtered as it says once the
 /// texture is there (itself meanwhile); none while it can't be read (not in `assets/`, or
 /// broken), so the material shows its colour alone rather than nothing. With the texture
 /// the material is to be made again as that's read, fails or changes: one still being read
 /// or that can't be, and the one a filtered copy is of.
-fn texture_of(material: &MaterialAsset, server: &AssetServer, images: &mut Assets<Image>, filtered: &mut HashMap<(AssetId<Image>, MaterialFilter), Handle<Image>>) -> (Option<Handle<Image>>, Option<Handle<Image>>) {
-    let Some(path) = &material.texture else { return (None, None) };
+fn texture_of(path: Option<&str>, filter: MaterialFilter, server: &AssetServer, images: &mut Assets<Image>, filtered: &mut HashMap<(AssetId<Image>, MaterialFilter), Handle<Image>>) -> (Option<Handle<Image>>, Option<Handle<Image>>) {
+    let Some(path) = path else { return (None, None) };
     // The one held, if any: asked for again, one that failed is read again (and fails
     // again) each time. It's read again when its file comes.
-    let texture: Handle<Image> = server.get_handle(path.as_str()).unwrap_or_else(|| server.load(path.clone()));
+    let texture: Handle<Image> = server.get_handle(path).unwrap_or_else(|| server.load(path.to_owned()));
     // (The level's checks say which.)
     if !images.contains(&texture) && matches!(server.get_load_state(&texture), Some(LoadState::Failed(_))) {
         return (None, Some(texture));
     }
-    if material.filter == MaterialFilter::Texture {
+    if filter == MaterialFilter::Texture {
         let follows = (!images.contains(&texture)).then(|| texture.clone());
         return (Some(texture), follows);
     }
-    if let Some(copy) = filtered.get(&(texture.id(), material.filter)) {
+    if let Some(copy) = filtered.get(&(texture.id(), filter)) {
         return (Some(copy.clone()), Some(texture));
     }
     match images.get(&texture).filter(|image| !crate::render::mipmap::is_waiting(texture.id(), image, server)) {
         Some(image) => {
-            let copy = images.add(filtered_copy(image, material.filter));
-            filtered.insert((texture.id(), material.filter), copy.clone());
+            let copy = images.add(filtered_copy(image, filter));
+            filtered.insert((texture.id(), filter), copy.clone());
             (Some(copy), Some(texture))
         }
         None => (Some(texture.clone()), Some(texture)),
@@ -670,7 +873,8 @@ fn texture_of(material: &MaterialAsset, server: &AssetServer, images: &mut Asset
 /// Whether `material` shows the texture `follows`, which can't be read: it's to be made
 /// again with its colour alone (the asset server says a failure only to those that ask).
 pub(crate) fn shows_unreadable(material: Option<&NosMaterial>, follows: &Handle<Image>, images: &Assets<Image>, server: &AssetServer) -> bool {
-    material.is_some_and(|material| material.texture.as_ref().is_some_and(|texture| texture.id() == follows.id()))
+    let shown = |material: &NosMaterial| [&material.texture, &material.normal_map, &material.metallic_roughness_map].into_iter().flatten().any(|texture| texture.id() == follows.id());
+    material.is_some_and(shown)
         && !images.contains(follows)
         && matches!(server.get_load_state(follows), Some(LoadState::Failed(_)))
 }
@@ -812,7 +1016,7 @@ pub(crate) fn fill_slots(
         files.filtered.retain(|(of, _), _| !textures.contains(of));
     }
     let following = files.made.iter().filter(|(_, made)| {
-        made.follows.as_ref().is_some_and(|t| textures.contains(&t.id()) || shows_unreadable(materials.get(&made.material), t, &images, &server))
+        made.follows.iter().any(|t| textures.contains(&t.id()) || shows_unreadable(materials.get(&made.material), t, &images, &server))
     });
     let following: Vec<AssetId<MaterialAsset>> = following.map(|(id, _)| *id).collect();
     if !read.is_empty() {
@@ -830,8 +1034,8 @@ pub(crate) fn fill_slots(
         let path = files.path_of(id).to_owned();
         // A parent still being read: as it is until then.
         let Some((resolved, parents)) = files.resolve(file, &path, &files_read, &server) else { continue };
-        let (texture, follows) = texture_of(&resolved.material, &server, &mut images, &mut files.filtered);
-        let mut surface = resolved.material.surface(texture);
+        let (textures, follows) = textures_of(&resolved.material, &server, &mut images, &mut files.filtered);
+        let mut surface = resolved.material.surface_with(&textures);
         match files.made.get_mut(&id) {
             Some(made) => {
                 // What the engine keeps in it stays.
@@ -855,7 +1059,7 @@ pub(crate) fn fill_slots(
     // Objects' own copies: made again as any file changes (it may be a parent of theirs),
     // or their own textures do (only theirs: not another image, a video's each frame).
     for (root, values, copies) in own_values.iter().filter(|_| !fresh.is_empty() || !textures.is_empty()) {
-        let follows_texture = || copies.is_some_and(|copies| copies.0.values().any(|(_, t)| t.as_ref().is_some_and(|t| textures.contains(&t.id()))));
+        let follows_texture = || copies.is_some_and(|copies| copies.0.values().any(|(_, follows)| follows.iter().any(|t| textures.contains(&t.id()))));
         if values.is_some() && (!fresh.is_empty() || follows_texture()) {
             roots.insert(root);
         }
@@ -949,13 +1153,13 @@ pub(crate) fn fill_slots(
 #[allow(clippy::type_complexity)]
 fn copy_with_values(
     values: &BTreeMap<String, BTreeMap<String, MaterialValue>>,
-    mut kept: BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)>,
+    mut kept: BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)>,
     slots: Option<&MaterialSlots>,
     files: &mut MaterialFiles,
     (files_read, server): (&Assets<MaterialAsset>, &AssetServer),
     (materials, images): (&mut Assets<NosMaterial>, &mut Assets<Image>),
     remade: &mut HashSet<AssetId<NosMaterial>>,
-) -> BTreeMap<String, (Handle<NosMaterial>, Option<Handle<Image>>)> {
+) -> BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)> {
     let mut made = BTreeMap::new();
     for (slot, values) in values.iter().filter(|(_, values)| !values.is_empty()) {
         let Some(path) = slots.and_then(|slots| slots.0.get(slot)).filter(|path| is_material_file(path)) else { continue };
@@ -971,8 +1175,8 @@ fn copy_with_values(
         for (name, value) in values {
             material.set_value(name, value);
         }
-        let (texture, follows) = texture_of(&material, server, images, &mut files.filtered);
-        let mut surface = material.surface(texture);
+        let (textures, follows) = textures_of(&material, server, images, &mut files.filtered);
+        let mut surface = material.surface_with(&textures);
         // What the engine keeps in the file's own.
         if let Some(shared) = files.made(file.id()).and_then(|shared| materials.get(shared)) {
             (surface.lightmaps, surface.wind) = (shared.lightmaps.clone(), shared.wind.clone());
@@ -1017,8 +1221,13 @@ pub(crate) fn fill_every_slot(
 
 /// Whether two materials made of files draw the same.
 fn same_surface(a: &NosMaterial, b: &NosMaterial) -> bool {
+    let graph = |m: &NosMaterial| {
+        let textures = [&m.normal_map, &m.metallic_roughness_map].map(|t| t.as_ref().map(Handle::id));
+        (m.graph.as_ref().map(|graph| graph.key), m.graph_values, textures)
+    };
     (a.texture.as_ref().map(Handle::id), a.base_color, a.unlit, a.glow_brightness, a.vertex_color_is_lighting, a.alpha_mode, a.tiling, a.scroll, a.roughness, a.metallic, a.leaves)
         == (b.texture.as_ref().map(Handle::id), b.base_color, b.unlit, b.glow_brightness, b.vertex_color_is_lighting, b.alpha_mode, b.tiling, b.scroll, b.roughness, b.metallic, b.leaves)
+        && graph(a) == graph(b)
 }
 
 #[cfg(test)]
@@ -1419,6 +1628,143 @@ mod tests {
         moved.files_mut().for_each(|file| *file = format!("Moved/{file}"));
         assert_eq!(moved.parent.as_deref(), Some("Moved/Neon.material.ron"));
         assert_eq!(moved.values["Picture"], MaterialValue::Texture("Moved/Textures/b.png".into()));
+    }
+
+    /// A neon built from blocks: a red Colour times a Number named Brightness into its glow.
+    fn buzz() -> MaterialAsset {
+        use graph::{BlockKind, MaterialGraph};
+        let mut blocks = MaterialGraph::from_settings([0.0; 4], None, [1.0; 2], [0.0; 2], false);
+        blocks.lines.clear();
+        let red = blocks.add(BlockKind::Colour { value: [1.0, 0.0, 0.0, 1.0] }, [0.0; 2]);
+        let brightness = blocks.add(BlockKind::Number { value: 2.0 }, [0.0; 2]);
+        blocks.block_mut(brightness).unwrap().parameter = Some("Brightness".into());
+        let times = blocks.add(BlockKind::Multiply, [0.0; 2]);
+        blocks.join(red, 0, times, 0);
+        blocks.join(brightness, 0, times, 1);
+        blocks.join(times, 0, 0, 1);
+        MaterialAsset { graph: Some(blocks), parameters: BTreeMap::from([(MaterialSetting::Roughness, "Shine".to_owned())]), ..default() }
+    }
+
+    /// A material of blocks is written and read with them, drawn from them while nothing in
+    /// them is wrong, its block parameters changed by instances and game code as a
+    /// setting's are, without another shader.
+    #[test]
+    fn a_material_of_blocks_is_drawn_from_them_and_its_parameters_change() {
+        let file = buzz();
+        assert_eq!(MaterialAsset::from_text(&file.to_text()).unwrap(), file, "written and read");
+        let drawn = file.surface_with(&[None]);
+        let shader = drawn.graph.clone().expect("drawn from its blocks");
+        assert!(shader.code.contains("graph.values[") && !drawn.unlit && drawn.base_color == Color::WHITE);
+        assert!(drawn.graph_values.values.contains(&Vec4::new(2.0, 0.0, 0.0, 0.0)), "its number given as it's drawn");
+        // Its parameters: its settings' then its blocks'.
+        let named: Vec<(String, Option<MaterialSetting>)> = file.named_parameters().into_iter().map(|p| (p.name, p.setting)).collect();
+        assert_eq!(named, [("Shine".to_owned(), Some(MaterialSetting::Roughness)), ("Brightness".to_owned(), None)]);
+        assert_eq!(file.value_of("Brightness"), Some(MaterialValue::Number(2.0)));
+        // An instance's value: the same shader, another value.
+        let dim = instance("Buzz.material.ron", &[("Brightness", MaterialValue::Number(0.5))]);
+        let resolved = dim.resolve("Dim.material.ron", |_| Found::Read(buzz())).unwrap().material;
+        let dimmed = resolved.surface_with(&[None]);
+        assert_eq!(dimmed.graph.as_ref().map(|g| g.key), Some(shader.key));
+        assert!(dimmed.graph_values.values.contains(&Vec4::new(0.5, 0.0, 0.0, 0.0)));
+        // Something wrong in its blocks: drawn from its settings, with no shader of blocks.
+        let mut wrong = buzz();
+        let uv = wrong.graph.as_mut().unwrap().add(graph::BlockKind::Uv { tiling: [1.0; 2] }, [0.0; 2]);
+        wrong.graph.as_mut().unwrap().join(uv, 0, 0, 2);
+        assert!(wrong.drawn_graph().is_none() && wrong.surface_with(&[None]).graph.is_none());
+        // Its textures: its blocks', the first as its own; a plain one's own.
+        let mut pictured = buzz();
+        let blocks = pictured.graph.as_mut().unwrap();
+        let (a, b) = (blocks.add(graph::BlockKind::Texture { file: Some("a.png".into()) }, [0.0; 2]), blocks.add(graph::BlockKind::Texture { file: None }, [0.0; 2]));
+        let add = blocks.add(graph::BlockKind::Add, [0.0; 2]);
+        blocks.join(a, 0, add, 0);
+        blocks.join(b, 0, add, 1);
+        blocks.join(add, 0, 0, 0);
+        assert_eq!(pictured.textures(), [Some("a.png".to_owned()), None]);
+        assert_eq!(MaterialAsset { texture: Some("c.png".into()), ..default() }.textures(), [Some("c.png".to_owned())]);
+        pictured.files_mut().for_each(|file| *file = format!("Moved/{file}"));
+        assert_eq!(pictured.textures(), [Some("Moved/a.png".to_owned()), None], "its blocks' textures move with their files");
+
+        // In a slot, and from game code on one object.
+        let dir = folder("blocks");
+        std::fs::write(dir.join("Buzz.material.ron"), buzz().to_text()).unwrap();
+        let mut app = app_in(&dir);
+        let shape = |x: f32| {
+            let mut data = solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(x, 0.0, 0.0));
+            data.materials.insert(SHAPE_SLOT.into(), "Buzz.material.ron".into());
+            data
+        };
+        let (a, b) = (spawn_object(app.world_mut(), &shape(0.0)), spawn_object(app.world_mut(), &shape(2.0)));
+        assert!(until(&mut app, |app| surface_of(app, a).graph.is_some() && surface_of(app, b).graph.is_some()));
+        assert_eq!(shown(&app, a).0, shown(&app, b).0, "one material for both");
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: a };
+        assert!(ctx.rendering().set_material_number(a, "", "Brightness", 0.25));
+        assert!(!ctx.rendering().set_material_colour(a, "", "Brightness", Color::WHITE), "a number's");
+        assert_eq!((ctx.rendering().material_number(a, "", "Brightness"), ctx.rendering().material_number(b, "", "Brightness")), (0.25, 2.0));
+        let value = |app: &App, object: Entity, v: f32| surface_of(app, object).graph_values.values.contains(&Vec4::new(v, 0.0, 0.0, 0.0));
+        assert!(until(&mut app, |app| value(app, a, 0.25)));
+        assert!(value(&app, b, 2.0) && !value(&app, b, 0.25), "the other untouched");
+        assert_eq!(surface_of(&app, a).graph.map(|g| g.key), Some(shader.key), "the same shader");
+        assert_ne!(shown(&app, a).0, shown(&app, b).0, "its own copy");
+        crate::testing::stop(&mut app);
+        assert!(until(&mut app, |app| shown(app, a).0 == shown(app, b).0), "shared again at Stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plain material turned into blocks is drawn as it was.
+    #[test]
+    fn a_plain_material_with_blocks_is_drawn_as_it_was() {
+        let brick = MaterialAsset {
+            colour: [0.5, 0.25, 1.0, 0.5],
+            texture: Some("brick.png".into()),
+            tiling: [2.0, 2.0],
+            scroll: [0.5, 0.0],
+            blend: Blend::SeeThrough,
+            roughness: 0.3,
+            parameters: BTreeMap::from([(MaterialSetting::Colour, "Tint".to_owned()), (MaterialSetting::Tiling, "Repeat".to_owned()), (MaterialSetting::Metal, "Metal".to_owned())]),
+            ..default()
+        };
+        let blocks = brick.with_blocks();
+        assert!(blocks.drawn_graph().is_some(), "{:?}", blocks.graph.as_ref().map(|g| g.compile().mistakes));
+        assert_eq!((blocks.texture.as_ref(), blocks.tiling, blocks.scroll, blocks.colour), (None, [1.0; 2], [0.0; 2], [1.0; 4]), "now in its blocks");
+        assert_eq!((blocks.blend, blocks.roughness), (Blend::SeeThrough, 0.3), "what blocks don't make stays");
+        assert_eq!(blocks.textures(), [Some("brick.png".to_owned())]);
+        let code = blocks.drawn_graph().unwrap().code;
+        assert!(code.contains("out.see_through = b"), "its alpha: {code}");
+        // Its colour and tiling blocks' parameters now; metal still its own.
+        assert_eq!(blocks.value_of("Tint"), Some(MaterialValue::Colour([0.5, 0.25, 1.0, 0.5])));
+        assert_eq!((blocks.value_of("Repeat"), blocks.parameters.get(&MaterialSetting::Metal).map(String::as_str)), (Some(MaterialValue::Pair([2.0; 2])), Some("Metal")));
+        // A block's parameter of a setting's parameter's name: a mistake, never reached.
+        let mut clash = blocks.clone();
+        let graph = clash.graph.as_mut().unwrap();
+        let number = graph.add(graph::BlockKind::Number { value: 1.0 }, [0.0; 2]);
+        graph.block_mut(number).unwrap().parameter = Some("Metal".into());
+        assert!(clash.drawn_graph().is_none() && clash.compiled_graph().unwrap().mistakes[&number][0].contains("\"Metal\" too"));
+        let glowing = MaterialAsset { glow: true, ..default() }.with_blocks();
+        assert!(!glowing.glow && glowing.drawn_graph().unwrap().code.contains("out.glow = b"), "its glow from its blocks");
+        // A glowing one with every parameter (an instance's and game code's to change): none lost.
+        let neon = MaterialAsset { parameters: neon().parameters.into_iter().chain([(MaterialSetting::Moves, "Crawl".to_owned())]).collect(), ..neon() };
+        let mut blocks = neon.with_blocks();
+        assert!(blocks.drawn_graph().is_some(), "{:?}", blocks.graph.as_ref().map(|g| g.compile().mistakes));
+        let named: std::collections::BTreeSet<String> = blocks.named_parameters().into_iter().map(|parameter| parameter.name).collect();
+        assert_eq!(named, ["Crawl", "Glow", "Picture", "Repeat", "Tint"].map(str::to_owned).into(), "every parameter kept");
+        assert_eq!(blocks.value_of("Glow"), Some(MaterialValue::Number(2.0)), "its glow's brightness");
+        assert_eq!(blocks.value_of("Picture"), Some(MaterialValue::Texture(String::new())));
+        let values = |blocks: &MaterialAsset| blocks.drawn_graph().unwrap().values;
+        assert!(values(&blocks).contains(&[2.0, 0.0, 0.0, 0.0]), "drawn twice as bright");
+        // Glow 0 (GlowSwitch's turn_off): no glow; a texture, a tiling and a speed set.
+        let changes = [
+            ("Glow", MaterialValue::Number(0.0)),
+            ("Picture", MaterialValue::Texture("tube.png".into())),
+            ("Repeat", MaterialValue::Pair([3.0, 1.0])),
+            ("Crawl", MaterialValue::Pair([0.5, 0.0])),
+        ];
+        for (name, value) in changes {
+            assert!(blocks.set_value(name, &value), "{name}");
+            assert_eq!(blocks.value_of(name), Some(value), "{name}");
+        }
+        assert!(!values(&blocks).contains(&[2.0, 0.0, 0.0, 0.0]), "its glow's number 0");
+        assert_eq!(blocks.textures(), [Some("tube.png".to_owned())]);
+        assert!(values(&blocks).contains(&[3.0, 1.0, 0.0, 0.0]) && values(&blocks).contains(&[0.5, 0.0, 0.0, 0.0]));
     }
 
     /// The material `object`'s shape is drawn with.
