@@ -910,7 +910,7 @@ fn auto_screenshot(
             commands.queue(|world: &mut World| crate::menu::run(world, crate::menu::MenuCommand::BakeLighting));
         }
         if auto.messages_output {
-            state.cpp_build.view = crate::build_cpp::MessagesView::Output;
+            state.messages.page = crate::messages_tab::MessagesPage::BuildOutput;
         }
         if auto.toasts {
             use crate::toast::ToastKind;

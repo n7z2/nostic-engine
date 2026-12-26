@@ -144,19 +144,40 @@ pub fn editor_shortcuts(
     if preferences.shortcuts.pressed(Command::FocusSelected, &keys) {
         let places: Vec<Vec3> =
             selected.iter().filter_map(|e| Some(targets.get(*e).ok()?.translation())).collect();
-        if let (false, Ok((mut transform, mut cam))) = (places.is_empty(), cameras.single_mut()) {
-            let focus = places.iter().sum::<Vec3>() / places.len() as f32;
-            let spread = places.iter().map(|p| p.distance(focus)).fold(0.0, f32::max);
-            if settings.view.is_ortho() {
-                transform.translation = focus - transform.forward() * ORTHO_BACK;
-                settings.ortho_height = (spread * 3.0).max(4.0);
-            } else {
-                let offset = transform.back() * (6.0 + spread * 1.5) + Vec3::Y * 1.0;
-                *transform = Transform::from_translation(focus + offset).looking_at(focus, Vec3::Y);
-                *cam = EditorCamera::from_transform(&transform);
-            }
+        if let Ok((mut transform, mut cam)) = cameras.single_mut() {
+            frame_places(&places, &mut transform, &mut cam, &mut settings);
         }
     }
+}
+
+/// Moves the editor's camera to look at `places` from where it looks now, as F
+/// does (Unreal: Focus Selected); nothing for none.
+fn frame_places(places: &[Vec3], transform: &mut Transform, cam: &mut EditorCamera, settings: &mut ViewportSettings) {
+    if places.is_empty() {
+        return;
+    }
+    let focus = places.iter().sum::<Vec3>() / places.len() as f32;
+    let spread = places.iter().map(|p| p.distance(focus)).fold(0.0, f32::max);
+    if settings.view.is_ortho() {
+        transform.translation = focus - transform.forward() * ORTHO_BACK;
+        settings.ortho_height = (spread * 3.0).max(4.0);
+    } else {
+        let offset = transform.back() * (6.0 + spread * 1.5) + Vec3::Y * 1.0;
+        *transform = Transform::from_translation(focus + offset).looking_at(focus, Vec3::Y);
+        *cam = EditorCamera::from_transform(transform);
+    }
+}
+
+/// Moves the editor's camera to look at `entities`, as F does with them selected.
+pub fn focus_on(world: &mut World, entities: &[Entity]) {
+    let places: Vec<Vec3> = entities.iter().filter_map(|e| Some(world.get::<GlobalTransform>(*e)?.translation())).collect();
+    let mut cameras = world.query::<(&mut Transform, &mut EditorCamera)>();
+    let Ok((transform, cam)) = cameras.single_mut(world) else { return };
+    let (mut moved, mut now) = (*transform, cam.clone());
+    let Some(mut settings) = world.get_resource_mut::<ViewportSettings>() else { return };
+    frame_places(&places, &mut moved, &mut now, &mut settings);
+    let Ok((mut transform, mut cam)) = cameras.single_mut(world) else { return };
+    (*transform, *cam) = (moved, now);
 }
 
 /// The editor's own keys while playing, read before the game's, as in Unreal's

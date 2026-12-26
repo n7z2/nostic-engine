@@ -36,6 +36,7 @@ use nos_engine::{
 
 use crate::{
     layout::EditorTab,
+    messages_tab::MessagesPage,
     theme::{self, icons},
     toast::{ToastId, ToastKind, Toasts},
     ui::EditorState,
@@ -72,14 +73,6 @@ pub struct Ended {
     pub watched: bool,
 }
 
-/// Messages shows the list or everything the build said.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MessagesView {
-    #[default]
-    List,
-    Output,
-}
-
 /// The editor's builds of the game's C++ (in [`EditorState`]).
 #[derive(Default)]
 pub struct CppBuilds {
@@ -92,7 +85,6 @@ pub struct CppBuilds {
     /// The start-up question, while it's on screen: each library's file name
     /// and what's wrong with it.
     pub question: Vec<(String, String)>,
-    pub view: MessagesView,
     /// The game has C++ (a CMakeLists.txt in its folder): looked at as the
     /// editor starts, when its window comes back to the front, and after
     /// New C++ Class ([`note_project_cpp`]), not every frame.
@@ -288,6 +280,7 @@ pub fn start_build(world: &mut World) {
         state.cpp_build.messages = vec![BuildMessage { severity: Severity::Error, file: None, line: None, column: None, code: String::new(), text: why.clone() }];
         state.toasts.push(ToastKind::Fail, "Couldn't build the game's C++", why);
         state.open_tab = Some(EditorTab::Messages);
+        state.messages.page = MessagesPage::Build;
         return;
     };
     let build = GameBuild::of_project(&project);
@@ -344,7 +337,9 @@ pub fn follow_build(world: &mut World) {
         }
     }
     if ended.failed {
-        world.resource_mut::<EditorState>().open_tab = Some(EditorTab::Messages);
+        let mut state = world.resource_mut::<EditorState>();
+        state.open_tab = Some(EditorTab::Messages);
+        state.messages.page = MessagesPage::Build;
     }
 }
 
@@ -430,54 +425,39 @@ pub fn ui_build_question(mut contexts: EguiContexts, mut state: ResMut<EditorSta
 // Messages
 // ---------------------------------------------------------------------------
 
-/// The Messages panel (Unreal's Message Log, its compiler messages): how the
-/// last build went, then its errors, warnings and notes, each with its place;
-/// or everything it said (Output).
-pub fn ui_messages(InMut(ui): InMut<egui::Ui>, mut state: ResMut<EditorState>) {
-    let builds = &mut state.cpp_build;
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        let mut view = builds.view;
-        theme::segmented(
-            ui,
-            &mut view,
-            &[(MessagesView::List, "Messages", "Errors, warnings and notes"), (MessagesView::Output, "Output", "Everything the build said")],
-        );
-        builds.view = view;
-        ui.add_space(10.0);
-        if builds.is_running() {
-            ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
-            ui.label("Building the game's C++...");
-        } else {
-            ui.label(egui::RichText::new(summary(builds.last.as_ref())).color(theme::TEXT));
-        }
-    });
-    ui.add_space(4.0);
-    ui.separator();
+/// How the last build went, or that one is running: beside the Messages tab's pages.
+pub fn build_status(ui: &mut egui::Ui, builds: &CppBuilds) {
+    if builds.is_running() {
+        ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+        ui.label("Building the game's C++...");
+    } else {
+        ui.label(egui::RichText::new(summary(builds.last.as_ref())).color(theme::TEXT));
+    }
+}
+
+/// The Messages tab's C++ Build page (Unreal's Message Log, its compiler
+/// messages): the last build's errors, warnings and notes, each with its place;
+/// or everything it said (`output`, the Build Output page).
+pub fn ui_build_page(ui: &mut egui::Ui, state: &mut EditorState, output: bool) {
     let builds = &state.cpp_build;
     let mut open = None;
-    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(builds.view == MessagesView::Output).show(ui, |ui| {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(output).show(ui, |ui| {
         ui.add_space(2.0);
-        match builds.view {
-            MessagesView::Output => {
-                for line in &builds.output {
-                    ui.label(egui::RichText::new(line).monospace().size(11.5).color(theme::TEXT_DIM));
-                }
+        if output {
+            for line in &builds.output {
+                ui.label(egui::RichText::new(line).monospace().size(11.5).color(theme::TEXT_DIM));
             }
-            MessagesView::List if builds.messages.is_empty() => {
-                let hint = if builds.last.is_some() || builds.is_running() {
-                    "No errors or warnings."
-                } else {
-                    "Build > Build C++ (or the top bar's Build) lists the compiler's errors and warnings here."
-                };
-                ui.label(egui::RichText::new(hint).color(theme::TEXT_DIM));
-            }
-            MessagesView::List => {
-                for (i, message) in builds.messages.iter().enumerate() {
-                    if message_row(ui, i, message) {
-                        open = Some(message.clone());
-                    }
+        } else if builds.messages.is_empty() {
+            let hint = if builds.last.is_some() || builds.is_running() {
+                "No errors or warnings."
+            } else {
+                "Build > Build C++ (or the top bar's Build) lists the compiler's errors and warnings here."
+            };
+            ui.label(egui::RichText::new(hint).color(theme::TEXT_DIM));
+        } else {
+            for (i, message) in builds.messages.iter().enumerate() {
+                if message_row(ui, i, message) {
+                    open = Some(message.clone());
                 }
             }
         }

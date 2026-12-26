@@ -152,13 +152,22 @@ fn look_up(level: &[(Entity, String, String)], name: &str, wants: &str) -> (Opti
     let named: Vec<_> = level.iter().filter(|(_, n, _)| n == name).collect();
     let fitting: Vec<Entity> =
         named.iter().filter(|(_, _, class)| wants.is_empty() || class == wants).map(|(e, ..)| *e).collect();
-    let warning = match fitting.len() {
-        0 if named.is_empty() => Some(format!("names \"{name}\", which isn't in the level")),
-        0 => Some(format!("names \"{name}\", which isn't a {wants}")),
-        1 => None,
-        n => Some(format!("names \"{name}\", and {n} objects are called that: the first is used")),
-    };
+    let warning = name_trouble(name, wants, named.len(), fitting.len()).map(|(_, text)| text);
     (fitting.first().copied(), warning)
+}
+
+/// What's wrong with naming `name` where an object of the class `wants` ("" for any)
+/// is wanted, when `named` objects are called that and `fitting` of them have that
+/// class: whether it's only that several are (the first is used), and what to say.
+/// None when exactly one fits. The rules play finds objects by ([`look_up`]) and the
+/// level's check says them by (`level::checks`).
+pub(crate) fn name_trouble(name: &str, wants: &str, named: usize, fitting: usize) -> Option<(bool, String)> {
+    match fitting {
+        0 if named == 0 => Some((false, format!("names \"{name}\", which isn't in the level"))),
+        0 => Some((false, format!("names \"{name}\", which isn't a {wants}"))),
+        1 => None,
+        n => Some((true, format!("names \"{name}\", and {n} objects are called that: the first is used"))),
+    }
 }
 
 /// The values in a field's saved `value` that name an object (a name, or the
@@ -181,7 +190,7 @@ pub(crate) fn name_slots(value: &mut Value, call: bool) -> Vec<&mut Value> {
 
 /// The fields of `class` that name objects: each with the class the object must
 /// have ("" for any) and whether it's an event call.
-fn object_fields(class: &str, registry: &ActorRegistry) -> Vec<(String, String, bool)> {
+pub(crate) fn object_fields(class: &str, registry: &ActorRegistry) -> Vec<(String, String, bool)> {
     let Some(class) = registry.0.get(class) else { return Vec::new() };
     let objects = class.objects.iter().map(|(field, wants)| (field.clone(), wants.clone(), false));
     objects.chain(class.calls.iter().map(|field| (field.clone(), String::new(), true))).collect()

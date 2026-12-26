@@ -871,7 +871,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Timeline => crate::timeline::timeline_tab(ui, self.world),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
             EditorTab::Preferences => run_panel!(self.world, ui, crate::preferences::ui_preferences),
-            EditorTab::Messages => run_panel!(self.world, ui, crate::build_cpp::ui_messages),
+            EditorTab::Messages => run_panel!(self.world, ui, crate::messages_tab::ui_messages),
             EditorTab::Console => crate::console_tab::console_tab(ui, self.world),
             EditorTab::Profiler => crate::profiler_tab::profiler_tab(ui, self.world),
         }

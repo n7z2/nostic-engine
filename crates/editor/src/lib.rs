@@ -40,6 +40,7 @@ mod keep;
 mod layout;
 mod live_move;
 mod menu;
+mod messages_tab;
 mod new_window;
 mod number_field;
 mod object_picker;
@@ -204,6 +205,8 @@ pub fn run<M>(game: impl Plugins<M>) {
         // Build C++: the build followed, and as the editor starts, asked about;
         // whether the game has C++, and its code editor looked for off the UI's thread.
         .add_systems(Update, (build_cpp::follow_build, build_cpp::ask_to_build, build_cpp::note_project_cpp))
+        // The level checked as it opens and as it's saved (Messages > Level).
+        .add_systems(Update, (messages_tab::check_on_open_or_save, messages_tab::check_after_hot_reload))
         .add_systems(Startup, build_cpp::find_code_editor_soon)
         .add_systems(PostUpdate, history::follow_hot_reload)
         .add_systems(Update, (viewport::save_settings, viewport::apply_draw_settings.before(nos_engine::render::lighting::ChooseLightingMethod), viewport::fit_picture, layout::save_layout))

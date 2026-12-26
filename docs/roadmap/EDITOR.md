@@ -1759,10 +1759,11 @@ are the game's, in its `project.ron` beside `assets/` (read by the engine,
       (item 45 part 2: `stats times` with GPU, `stats draw`, `objects`, `sound`, `memory`)
 - [x] A profiler window: time per system and per class over the last seconds
       (Unreal Insights, simply) (item 45 part 2: the **Profiler** tab)
-- [ ] Message Log: problems found in the level (missing assets, events whose
+- [x] Message Log: problems found in the level (missing assets, events whose
       target is gone), with a button to select the object (Unreal's Map Check).
       **Messages** has the build's errors and warnings since roadmap item 31
-      part 3; the level's problems would be a second page in it
+      part 3; the level's problems would be a second page in it (item 45 part 3:
+      Messages > Level, Check Level, Build > Check Level)
 
 ### Roadmap item 45 in parts (planned 2026-12-25)
 Unreal 5.8: the Output Log (Search Log, Filters with verbosities and categories,
@@ -1791,10 +1792,13 @@ times`, `stats off` and `time_scale` (rule 15).
       costs 1 to 3 ms a frame even unasked; classes' events;
       jobs; the card's passes), `--profile`; the **Profiler** tab (bars with freezes
       marked, Pause, Save to a file, a frame chosen broken down in rows that open)
-- [ ] **Part 3: the level's problems.** The Messages tab's second page (missing assets,
+- [x] **Part 3: the level's problems.** The Messages tab's second page (missing assets,
       event calls and object references whose target is gone, things outside the world,
       duplicates; bake, import and load problems), run on load, on save and with a button,
-      each line selecting its object or asset, as Map Check; the Apartment's coming up clean
+      each line selecting its object or asset, as Map Check; the Apartment's coming up clean.
+      Done: engine `level::checks` (`check_level`, `check_open_level`, `LevelProblems` with
+      the log's load / bake / navigation / import warnings and files that couldn't be read);
+      Messages' pages Level, C++ Build, Build Output; Check Level there and in Build
 
 ### Roadmap item 32 in parts (planned 2026-12-18)
 Speed in the editor, measured first. Unreal: `stat unit` (Frame, Game, Draw), its
@@ -1912,6 +1916,16 @@ a game needs them:
       the engine's own render passes timed on the card (screen effect, ambient occlusion,
       volumetric fog, the picture), a search of the systems, memory over time, frames
       compared; `stats` pages of draw calls after Bevy batches them, physics and navigation
+- [ ] Messages' Level page (item 45 part 3): a Show filter (errors, warnings, notes) and a
+      search, as the Console's; a count on the tab's title; game code's own checks (Unreal's
+      `AActor::CheckForErrors` overridden in a class, in Rust, the C API and C++); an event
+      call's event checked against what its object's class says it answers; every level of
+      the project checked at once; a line's place in its file opened; a missing file's
+      folder shown in Assets; lines kept after a restart; the load and bake lines of the level
+      being edited kept through Play (a level opened while playing empties them now); on big
+      levels, names and attachments found through a map rather than by looking at every
+      object for each one; a model's own files (its textures) that can't be read listed too
+      (only files the level names are)
 - [ ] The game's console in an exported game: on now; off in Export Game's final kind,
       as Unreal's Shipping builds, once Export Game has a development and a final kind;
       Export Game's final kind builds without the `profiler` feature

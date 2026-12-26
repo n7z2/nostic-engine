@@ -305,6 +305,7 @@ impl Command {
             M::ProjectSettings,
             M::Preferences,
             M::BakeLighting,
+            M::CheckLevel,
             M::BuildCpp,
             M::CancelBuild,
             M::HotReload,
@@ -371,7 +372,7 @@ impl Command {
         match self {
             Self::Menu(M::NewLevel(_) | M::SaveLevel | M::SaveLevelAs | M::SaveData | M::SaveAll | M::Exit) => Group::Level,
             Self::Menu(M::ProjectSettings | M::Preferences) | Self::AssetTray => Group::Windows,
-            Self::Menu(M::BakeLighting | M::BuildCpp | M::CancelBuild | M::HotReload | M::NewCppClass | M::OpenCppProject) => Group::Build,
+            Self::Menu(M::BakeLighting | M::CheckLevel | M::BuildCpp | M::CancelBuild | M::HotReload | M::NewCppClass | M::OpenCppProject) => Group::Build,
             Self::Menu(M::Play | M::Simulate | M::Pause | M::Step | M::Detach | M::KeepChanges | M::Stop | M::ResetGameWindow) | Self::FreeMouse => Group::Play,
             Self::Menu(_) => Group::Edit,
             Self::View(_) => Group::Views,
@@ -433,6 +434,8 @@ impl Command {
             // Hot Reload alone (the watcher does it as a library is built) has none.
             Self::Menu(M::BuildCpp) => vec![Chord::ctrl(F11).alt()],
             Self::Menu(M::HotReload | M::CancelBuild) => vec![],
+            // Unreal's Map Check has none.
+            Self::Menu(M::CheckLevel) => vec![],
             // Unreal has none for them either.
             Self::Menu(M::NewCppClass | M::OpenCppProject) => vec![],
             Self::Menu(M::SelectAll) => vec![Chord::ctrl(KeyA)],
@@ -503,6 +506,7 @@ impl Command {
             Self::Menu(M::Duplicate) => "Duplicate",
             Self::Menu(M::Delete) => "Delete",
             Self::Menu(M::BakeLighting) => "BakeLighting",
+            Self::Menu(M::CheckLevel) => "CheckLevel",
             Self::Menu(M::HotReload) => "HotReload",
             Self::Menu(M::BuildCpp) => "BuildCpp",
             Self::Menu(M::CancelBuild) => "CancelBuild",

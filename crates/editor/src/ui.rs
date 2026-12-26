@@ -131,6 +131,8 @@ pub struct EditorState {
     pub colour_picker: crate::colour_picker::Status,
     /// Building the game's C++ (Build C++), its messages, the start-up question.
     pub cpp_build: crate::build_cpp::CppBuilds,
+    /// The Messages tab's page, and what started the last check of the level.
+    pub messages: crate::messages_tab::MessagesTab,
     /// Tools > New C++ Class's window, while it's open.
     pub new_cpp_class: Option<crate::cpp_classes::NewClassWindow>,
     /// The component of an object whose settings Properties shows, chosen in its

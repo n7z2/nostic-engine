@@ -5,6 +5,64 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-25: Session 199, the level's problems in Messages (item 45 part 3)
+
+**Done**
+- Engine `level::checks` (Unreal: Map Check, `AActor::CheckForErrors`, the Message Log's pages): `check_level(level,
+  classes, assets)` finds files of `assets/` the level uses that aren't there (models, textures, sounds, videos,
+  sequences, shaders, Animation States, classes' asset and data fields), classes the game doesn't have (also Level
+  Settings > Game's) and values kept for fields a class lost, names of objects that are gone / of the wrong class /
+  had by several (class object and event call fields, When Finished, a TV's camera, attached to), places that aren't
+  numbers, beyond 10 km, below the Kill Height (what falls) or 100 m under the lowest Static object, the same object
+  (all but its name) placed twice, two components with one name, models / sounds / Sequence Players with no file, a
+  second sun / ambient light / height fog; `check_open_level(world)` keeps it in `LevelProblems` and says it in the
+  log (the Apartment: 1.4 to 3.5 ms); `LevelProblems::reported` keeps, since the level opened, the log's warnings and
+  errors of `level`, `models`, `import`, `bake`, `lightmap`, `nav` (only new lines looked at) and files of `assets/`
+  the asset server couldn't read
+- Editor: Messages has three pages, **Level**, **C++ Build**, **Build Output** (a failed build opens C++ Build);
+  Level: Check Level, the counts and when checked, each line's icon, its job (Load, Bake...) if not the check, its
+  object as a link (selects it in the Scene and the viewport and looks at it, as F) and its file as a link (shown in
+  Assets); checked as a level opens and is saved while editing (a toast if it has errors), Build > Check Level
+- No game-code function (C API stays 78): classes' own checks are a Later line in EDITOR.md, with a filter and search
+- Tests: 11 engine (`level::checks`, with lines on the second of two of one name and the files the level uses), 4
+  editor (`messages_tab`: the summary, checked on open and save not each frame, a line's object the one it's about
+  of several of its name, checked again after a Hot Reload), the Build menu's lines; the Apartment (`tests/levels.rs`): the committed
+  level checks with no errors, warnings or notes; a copy with a model's file gone, the Cutscene's Sequence Player and
+  the intro's When Finished naming objects it hasn't gives those three errors on their objects
+- After review: each line knows which object of the level's list it's on (`LevelProblem::object_at`,
+  `level::level_object_entities`), so of several of one name its link selects the one it's about (the first of the
+  name if the level changed since); the level checked again as Hot Reload reloads the C++; only files the level uses
+  that can't be read are its lines (not a thumbnail's or a preview's); an object attached to itself warned of; the
+  check's words and rules for a named object shared with play's (`actor::name_trouble`); Later lines for Play
+  emptying the load and bake lines and for big levels' lookups
+- Found by the check: "Zone: slam storage door" and "Zone: wake stalker" are in one place, meant (different delays
+  and events): the duplicate check now compares the whole object but its name
+- DOCS_TODO lines; EDITOR.md 11's Message Log row and part 3 ticked, a Later line; ROADMAP item 45 ticked
+
+**Tests**: on the final code (after review): `cargo.exe build` without warnings, the Apartment's C++ fine; workspace
+tests 00:24 to 00:42 (UTC, awake: Kernel-Power 507 at 18:36:55, no 506 since): 1655 passed, 0 failed, 2 ignored
+(nos_engine lib 813, editor lib 542, apartment classes 159, levels 3, editor_speed 2 in 34.9 s); no C API change
+(stays 78). Before review: 1652 passed, 0 failed, 2 ignored
+
+**Checked by eye** (`target/s128/i45p3`, a copy with the committed `project.ron` and its own `last_level`; `Broken`
+a copy of the Apartment with a sofa's file gone, the TV's camera, the Cutscene's Sequence Player and When Finished
+naming objects it hasn't, a sequence not there, Subtitles placed twice, a stool's file not a model):
+`1_level_clean.png` (Apartment: 0 errors, 0 warnings, 0 notes, checked as it opened, "No problems found."),
+`2_level_broken.png` (docked: the errors with their objects, the toast), `3_link_clicked.png` (CCTV Monitor clicked:
+selected in the Scene with its folder open, framed in the viewport, its Camera "Old Camera" red in Properties),
+`4_level_broken_all.png` (floating and narrow: header and lines wrapped, the warning, the Load line with its file),
+`5_asset_link_clicked.png` (the file clicked: the Asset Tray at Meshes/Kitchen with it chosen). 1 to 3 were taken
+before the last two fixes (a narrow tab's header wrapped; a file the asset server can't find left to the check, the
+file's link put before the text): the docked pages look the same, only 2's count then had a Load line too
+
+**Unverified**: clicking links and Check Level by hand (the pictures' clicks are the window's own input); the toast
+on saving with errors (tested, not seen); a bake, navigation or import warning seen on the page (tested from the
+log, not made to happen in a picture); Unreal 5.8's own Message Log layout looked at only from memory
+
+**Next**: the next unticked roadmap item
+
+---
+
 ## 2026-12-25: Session 198, stats pages and the Profiler (item 45 part 2)
 
 **Done**

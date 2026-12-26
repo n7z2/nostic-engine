@@ -65,6 +65,7 @@ pub use hearing::{Hearing, Noise};
 pub use perception::{HearingSense, Perception, Sense, SightSense, Stimulus};
 pub use looking::{Bounds, Hit};
 pub use object_ref::{AnyObject, ObjectRef};
+pub(crate) use object_ref::{name_slots, name_trouble, object_fields};
 pub use attach::{
     attach_points_of, component_place_kept, level_offset, mobility_warning, place_kept_attached, place_of_part, place_of_point, places_of_points, AttachRule, AttachRules,
     PointPlace,

@@ -54,3 +54,57 @@ fn every_level_reads_back_as_the_same_objects() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(differ.is_empty(), "{differ:#?}");
 }
+
+/// The Apartment's level, opened in the editor with its classes, checked as Check Level
+/// does: what it found.
+fn check(level: nos_engine::level::Level) -> Vec<nos_engine::level::checks::LevelProblem> {
+    let mut app = test_app_with(60.0, (GamePlugin, LevelPlugin));
+    app.init_asset::<bevy::gltf::Gltf>().init_resource::<nos_engine::bake::BakeCountdown>();
+    stop(&mut app);
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    nos_engine::level::checks::check_open_level(app.world_mut());
+    app.world_mut().resource_mut::<nos_engine::level::checks::LevelProblems>().checked.drain(..).collect()
+}
+
+fn apartment_text() -> String {
+    std::fs::read_to_string(apartment_tests::level_path("Apartment")).unwrap()
+}
+
+/// The committed Apartment comes up with no errors from Check Level (Unreal's Map
+/// Check), nor warnings or notes. (Its two zones in one place, "Zone: slam storage
+/// door" and "Zone: wake stalker", do different things: not placed twice.)
+#[test]
+fn the_apartment_checks_with_no_errors() {
+    use nos_engine::level::checks::Severity;
+    let level = nos_engine::level::Level::from_ron(&apartment_text()).unwrap();
+    let found = check(level);
+    let errors: Vec<String> = found.iter().filter(|p| p.severity == Severity::Error).map(|p| p.line()).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let others: Vec<String> = found.iter().map(|p| format!("{:?}: {}", p.severity, p.line())).collect();
+    assert!(others.is_empty(), "the Apartment's warnings and notes: {others:#?}");
+}
+
+/// A copy of the Apartment with a model's file gone, a class's object field and the
+/// intro's When Finished naming objects it doesn't have: each found, as an error on
+/// its object.
+#[test]
+fn a_broken_apartment_says_what_is_broken() {
+    use nos_engine::level::checks::Severity;
+    let text = apartment_text()
+        .replacen("\"Meshes/Living Room/Living Room Furniture/sofa.glb\"", "\"Meshes/Living Room/gone.glb\"", 1)
+        .replacen("\"sequence_player\": \"Intro Sequence\"", "\"sequence_player\": \"Gone Player\"", 1)
+        .replacen("object: \"Intro\",", "object: \"Nobody\",", 1);
+    let found = check(nos_engine::level::Level::from_ron(&text).unwrap());
+    let errors: Vec<String> = found.iter().filter(|p| p.severity == Severity::Error).map(|p| p.line()).collect();
+    let sofa = found.iter().find(|p| p.text.contains("gone.glb")).and_then(|p| p.object.clone());
+    assert_eq!(
+        errors,
+        [
+            format!("\"{}\" uses Meshes/Living Room/gone.glb, which isn't in the game's assets", sofa.clone().unwrap_or_default()),
+            "\"Intro\" its Sequence Player names \"Gone Player\", which isn't in the level".to_owned(),
+            "\"Intro Sequence\" calls \"finished\" When Finished, but names \"Nobody\", which isn't in the level".to_owned(),
+        ]
+    );
+    assert_eq!(sofa.as_deref(), Some("Sofa"));
+}

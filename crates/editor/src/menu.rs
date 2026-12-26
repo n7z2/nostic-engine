@@ -90,6 +90,9 @@ pub enum MenuCommand {
     Duplicate,
     Delete,
     BakeLighting,
+    /// Build > Check Level: the level checked for problems, shown in Messages
+    /// (Unreal: Build > Map Check).
+    CheckLevel,
     SelectAll,
     DeselectAll,
     InvertSelection,
@@ -142,7 +145,7 @@ pub enum MenuCommand {
 
 impl MenuCommand {
     /// Every command, for the shortcuts.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::NewLevel(Template::Empty),
         Self::NewLevel(Template::Demo),
         Self::SaveLevel,
@@ -155,6 +158,7 @@ impl MenuCommand {
         Self::Duplicate,
         Self::Delete,
         Self::BakeLighting,
+        Self::CheckLevel,
         Self::SelectAll,
         Self::DeselectAll,
         Self::InvertSelection,
@@ -194,6 +198,7 @@ impl MenuCommand {
             Self::Duplicate => "Duplicate",
             Self::Delete => "Delete",
             Self::BakeLighting => "Bake Lighting",
+            Self::CheckLevel => "Check Level",
             Self::SelectAll => "Select All",
             Self::DeselectAll => "Deselect All",
             Self::InvertSelection => "Invert Selection",
@@ -231,6 +236,7 @@ impl MenuCommand {
             Self::Duplicate => icons::COPY,
             Self::Delete => icons::TRASH,
             Self::BakeLighting => icons::LIGHTBULB,
+            Self::CheckLevel => icons::CHECK_CIRCLE,
             Self::SelectAll => icons::SELECTION_ALL,
             Self::DeselectAll => icons::SELECTION_SLASH,
             Self::InvertSelection => icons::SELECTION_INVERSE,
@@ -547,6 +553,9 @@ pub fn entries(menu: Menu) -> Vec<Entry> {
         Menu::Build => vec![
             Heading("LIGHTING"),
             Command(C::BakeLighting),
+            Separator,
+            Heading("LEVEL"),
+            Command(C::CheckLevel),
             Separator,
             Heading("C++"),
             Command(C::BuildCpp),
@@ -868,6 +877,7 @@ pub fn run(world: &mut World, command: MenuCommand) {
                 world.resource_mut::<EditorState>().toasts.info("The project has no C++ to reload");
             }
         },
+        CheckLevel => crate::messages_tab::check_level_and_show(world),
         BuildCpp => crate::build_cpp::start_build(world),
         CancelBuild => crate::build_cpp::cancel_build(world),
         NewCppClass => crate::cpp_classes::open_new_class(world, None),
@@ -975,7 +985,7 @@ mod tests {
         let lines = |menu| commands_in(&entries(menu));
         assert_eq!(lines(Menu::File), [C::NewLevel(Template::Empty), C::NewLevel(Template::Demo), C::SaveLevel, C::SaveLevelAs, C::SaveData, C::SaveAll, C::Exit]);
         assert_eq!(lines(Menu::Edit), [C::Undo, C::Redo, C::Duplicate, C::Delete, C::Play, C::ResetGameWindow, C::Simulate, C::Pause, C::Step, C::Detach, C::KeepChanges, C::Stop, C::Preferences, C::ProjectSettings]);
-        assert_eq!(lines(Menu::Build), [C::BakeLighting, C::BuildCpp, C::CancelBuild, C::HotReload]);
+        assert_eq!(lines(Menu::Build), [C::BakeLighting, C::CheckLevel, C::BuildCpp, C::CancelBuild, C::HotReload]);
         assert_eq!(lines(Menu::Select), [C::SelectAll, C::DeselectAll, C::InvertSelection]);
         assert_eq!(lines(Menu::Object), [C::Duplicate, C::Delete, C::Rename, C::HideSelected, C::ShowAll, C::DropToFloor]);
         assert!(entries(Menu::File).contains(&Entry::Submenu(icons::FOLDER_OPEN, "Open Level", vec![Entry::LevelList])));

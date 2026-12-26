@@ -49,6 +49,7 @@ use crate::{
     EngineMode,
 };
 
+pub mod checks;
 pub mod components;
 
 pub use components::{ObjectComponent, ObjectComponentData, ObjectComponents};
@@ -63,8 +64,9 @@ impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<LevelCommand>()
             .init_resource::<CurrentLevel>()
+            .init_resource::<checks::LevelProblems>()
             .add_systems(PreUpdate, (handle_level_commands.in_set(LevelCommandSet), put_player_at_start.run_if(resource_exists::<StartAt>)).chain())
-            .add_systems(Update, show_or_hide);
+            .add_systems(Update, (show_or_hide, checks::keep_reported_problems));
     }
 }
 
@@ -2041,13 +2043,24 @@ fn collect_level_as_it_is(world: &mut World, name: &str) -> Level {
 
 /// The level's objects as [`collect_level`] has them, in their order.
 pub fn level_objects(world: &mut World) -> Vec<LevelObjectData> {
+    in_list_order(world).into_iter().filter_map(|id| object_data(world.entity(id))).collect()
+}
+
+/// The entities of [`level_objects`], in its order: the n-th is the n-th object it gives
+/// (as [`checks::LevelProblem::object_at`] names one).
+pub fn level_object_entities(world: &mut World) -> Vec<Entity> {
+    in_list_order(world).into_iter().filter(|id| object_data(world.entity(*id)).is_some()).collect()
+}
+
+/// The level's objects as saved ([`InLevel`]), in the Scene's order.
+fn in_list_order(world: &mut World) -> Vec<Entity> {
     let mut ids: Vec<(Option<ListOrder>, Entity)> = world
         .query_filtered::<(Option<&ListOrder>, Entity), InLevel>()
         .iter(world)
         .map(|(order, id)| (order.copied(), id))
         .collect();
     ids.sort();
-    ids.into_iter().filter_map(|(_, id)| object_data(world.entity(id))).collect()
+    ids.into_iter().map(|(_, id)| id).collect()
 }
 
 fn level_name_from_path(path: &Path) -> String {
