@@ -15,7 +15,7 @@ helpers (invisible wall, empty), and the game's own classes under Custom Scripts
 - [ ] Spiral stairs, arch, curved wall, fence, railing
 - [ ] Pipes and cables along a line you draw (Unreal's splines)
 - [ ] Text in the world: signs, writing on a wall
-- [ ] Decals: blood, dirt, posters on any surface
+- [ ] Decals: blood, dirt, posters on any surface (with decals' materials, a Decal kind: [Materials](MATERIALS.md), "Later (decals, part 6)")
 
 ## 2. Sky and light for the whole level
 Unreal 5 lights a level with placed actors, not World Settings; we move to the same

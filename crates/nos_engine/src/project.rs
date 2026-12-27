@@ -18,7 +18,7 @@ use std::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{level::EnvironmentData, render::{lighting::{LightingMethod, ShadowQuality}, picture::EffectQuality}, settings::WindowMode};
+use crate::{level::EnvironmentData, material::MaterialQuality, render::{lighting::{LightingMethod, ShadowQuality}, picture::EffectQuality}, settings::WindowMode};
 pub use crate::collision::ProjectCollision;
 
 /// The project file's name, in the folder that holds `assets/`.
@@ -330,6 +330,11 @@ pub struct ProjectKeyBinding {
 /// A [`ProjectKeyBinding::value`] of a key that's simply pressed.
 pub const PLAIN_PRESS: [f32; 3] = [1.0, 0.0, 0.0];
 
+/// Whether it's High, the default Material Quality ([`ProjectRendering::material_quality`]).
+fn is_high(quality: &MaterialQuality) -> bool {
+    *quality == MaterialQuality::High
+}
+
 /// Whether it's the project's own default texels a metre ([`ProjectRendering`]).
 fn is_default_lightmap_texels(texels: &f32) -> bool {
     *texels == crate::bake::BakeSettings::default().lightmap_texels_per_metre
@@ -468,6 +473,12 @@ pub struct ProjectRendering {
     /// with (game code: `settings.set_volumetric_fog_quality`). Unreal:
     /// `r.VolumetricFog`, `r.VolumetricFog.GridPixelSize`, `GridSizeZ`.
     pub volumetric_fog_quality: EffectQuality,
+    /// How finely materials are drawn, either lighting method: Low, Medium or High (the
+    /// default), what their By Quality blocks choose by. What a player starts with (game
+    /// code: `settings.set_material_quality`). Unreal: `r.MaterialQualityLevel`, in its
+    /// Shading quality. Written only when not the default.
+    #[serde(skip_serializing_if = "is_high")]
+    pub material_quality: MaterialQuality,
     /// Lit per pixel, how many texels a metre an object's lightmap gets when
     /// lighting is baked, unless the object has its own (Properties > Rendering >
     /// Lightmap Resolution; [`crate::lightmap::LightmapResolution`]). More is
@@ -509,6 +520,7 @@ impl Default for ProjectRendering {
             bloom_quality: EffectQuality::Medium,
             ambient_occlusion_quality: EffectQuality::Medium,
             volumetric_fog_quality: EffectQuality::Medium,
+            material_quality: MaterialQuality::High,
             lightmap_texels_per_metre: crate::bake::BakeSettings::default().lightmap_texels_per_metre,
             render_scale: 1.0,
             force_nearest_textures: true,

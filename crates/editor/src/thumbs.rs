@@ -1,7 +1,7 @@
 //! Pictures of assets for the Content Browser.
 //!
-//! Models and prefabs are photographed by a small camera in a studio far above
-//! the level, one at a time and only once someone looks at them.
+//! Models, prefabs and materials (on a ball) are photographed by a small camera in a
+//! studio far above the level, one at a time and only once someone looks at them.
 
 use std::collections::HashMap;
 
@@ -20,6 +20,7 @@ use bevy::{
 use bevy_egui::{egui, EguiContexts};
 use nos_engine::{
     level::spawn_object,
+    material::{MaterialAsset, MaterialFiles, MaterialKind},
     object_light::ObjectLight,
     prelude::*,
     render::{post_process_volume::IgnorePostProcessVolumes, wind::Sways},
@@ -74,6 +75,8 @@ enum Thumb {
 pub struct Thumbnails {
     made: HashMap<String, Thumb>,
     shooting: Option<Shoot>,
+    /// Material files being read for their pictures.
+    reading: HashMap<String, Handle<MaterialAsset>>,
 }
 
 struct Shoot {
@@ -99,7 +102,7 @@ impl Thumbnails {
             None => {
                 let photo = matches!(
                     kind,
-                    ContentKind::Model | ContentKind::Prefab | ContentKind::Sound | ContentKind::Image
+                    ContentKind::Model | ContentKind::Prefab | ContentKind::Sound | ContentKind::Image | ContentKind::Material
                 );
                 let thumb = if photo { Thumb::Waiting } else { Thumb::Icon(kind.icon(), kind.color()) };
                 self.made.insert(path.to_owned(), thumb);
@@ -114,7 +117,9 @@ impl Thumbnails {
     /// it's next looked at, and those of prefabs, which may have it in them.
     pub fn forget(world: &mut World, path: &str) {
         let Some(mut thumbs) = world.get_resource_mut::<Self>() else { return };
-        let stale = |one: &String| one == path || kind_of(one) == ContentKind::Prefab;
+        // (A material's instances look as it does.)
+        let stale = |one: &String| one == path || matches!(kind_of(one), ContentKind::Prefab | ContentKind::Material);
+        thumbs.reading.retain(|one, _| !stale(one));
         let gone: Vec<Thumb> = thumbs.made.extract_if(|one, _| stale(one)).map(|(_, thumb)| thumb).collect();
         if let Some(shoot) = thumbs.shooting.take_if(|shoot| stale(&shoot.path)) {
             world.despawn(shoot.root);
@@ -213,6 +218,18 @@ fn start(world: &mut World) {
             }
             ContentKind::Sound => sound(path.clone()),
             _ if thumbs.shooting.is_some() => return,
+            ContentKind::Material => {
+                let file = thumbs.reading.entry(path.clone()).or_insert_with(|| server.load(path.clone())).clone();
+                let Some(surface) = material_surface(world, &path, &file) else { return };
+                thumbs.reading.remove(&path);
+                match surface {
+                    Ok(surface) => {
+                        thumbs.shooting = Some(set_up_ball(world, path, surface));
+                        return;
+                    }
+                    Err(thumb) => thumb,
+                }
+            }
             kind => {
                 let objects = if kind == ContentKind::Prefab {
                     Prefab::load(&assets_root().join(&path)).map(|p| p.objects).unwrap_or_default()
@@ -252,6 +269,41 @@ fn start(world: &mut World) {
     });
 }
 
+/// What the material file `file` (at `path`) is drawn with, once it and its parents are
+/// read; a screen effect's icon (it has no surface), or a warning for a file that can't be
+/// read.
+fn material_surface(world: &mut World, path: &str, file: &Handle<MaterialAsset>) -> Option<Result<NosMaterial, Thumb>> {
+    let server = world.resource::<AssetServer>().clone();
+    if matches!(server.get_load_state(file), Some(bevy::asset::LoadState::Failed(_))) {
+        return Some(Err(Thumb::Icon(icons::WARNING, theme::STOP)));
+    }
+    let read = world.get_resource::<Assets<MaterialAsset>>()?.get(file)?.clone();
+    // A screen effect or a widget's isn't drawn on objects: its icon, as an instance of one.
+    let kind = match read.is_instance() {
+        true => crate::content::material_kind(&assets_root(), path).unwrap_or_default(),
+        false => read.kind,
+    };
+    if kind != MaterialKind::Surface {
+        return Some(Err(Thumb::Icon(ContentKind::Material.icon(), ContentKind::Material.color())));
+    }
+    world.resource_scope(|world, mut files: Mut<MaterialFiles>| {
+        world.resource_scope(|world, files_read: Mut<Assets<MaterialAsset>>| {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            files.surface_of(&read, path, &files_read, &server, &mut images).map(|(surface, ..)| Ok(surface))
+        })
+    })
+}
+
+/// A ball showing `surface` (a material's), in the studio, and its camera.
+fn set_up_ball(world: &mut World, path: String, surface: NosMaterial) -> Shoot {
+    let root = world.spawn((Name::new("Thumbnail"), Transform::from_translation(STUDIO), Visibility::default(), EditorHidden)).id();
+    let mesh = world.resource_mut::<Assets<Mesh>>().add(Sphere::new(0.5).mesh().uv(32, 16));
+    let material = world.resource_mut::<Assets<NosMaterial>>().add(surface);
+    world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default(), EditorHidden, ChildOf(root)));
+    let (image, camera) = studio_camera(world);
+    Shoot { path, root, camera, image, age: 0, framed_at: None }
+}
+
 fn set_up(world: &mut World, path: String, parts: &[LevelObjectData]) -> Shoot {
     // Seen from the front, whichever way it faced in its level.
     let turned = parts.first().map_or(0.0, |part| {
@@ -271,6 +323,12 @@ fn set_up(world: &mut World, path: String, parts: &[LevelObjectData]) -> Shoot {
         world.entity_mut(object).remove::<(LevelObject, ListOrder)>().insert(ChildOf(root));
     }
 
+    let (image, camera) = studio_camera(world);
+    Shoot { path, root, camera, image, age: 0, framed_at: None }
+}
+
+/// The studio's camera, off until what it shows is framed, and the picture it draws into.
+fn studio_camera(world: &mut World) -> (Handle<Image>, Entity) {
     let size = Extent3d { width: PIXELS, height: PIXELS, depth_or_array_layers: 1 };
     let mut image = Image::new_fill(
         size,
@@ -303,7 +361,7 @@ fn set_up(world: &mut World, path: String, parts: &[LevelObjectData]) -> Shoot {
                 .looking_at(STUDIO, Vec3::Y),
         ))
         .id();
-    Shoot { path, root, camera, image, age: 0, framed_at: None }
+    (image, camera)
 }
 
 /// The box around all meshes in `root` at rest, or `None` while something is loading.
@@ -321,8 +379,10 @@ fn bounds(
             return None;
         }
         let Ok((aabb, at, material, sways)) = meshes.get(entity) else { continue };
-        let texture = materials.get(&material?.0)?.texture.as_ref();
-        if texture.is_some_and(|t| server.get_load_state(t).is_some_and(|s| s.is_loading())) {
+        // Every texture it reads (a material of blocks reads up to three).
+        let material = materials.get(&material?.0)?;
+        let textures = [&material.texture, &material.normal_map, &material.metallic_roughness_map];
+        if textures.into_iter().flatten().any(|t| server.get_load_state(t).is_some_and(|s| s.is_loading())) {
             return None;
         }
         // Without the room it has to sway.

@@ -107,6 +107,53 @@ impl MaterialKind {
     }
 }
 
+/// How finely materials are drawn, a player's setting (`settings.set_material_quality`): a
+/// By Quality block gives what goes into its pin for it. Unreal: the material quality level
+/// (`r.MaterialQualityLevel`, Shading quality) and its Quality Switch node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaterialQuality {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl MaterialQuality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+
+    /// Its name in the editor and a game's menus.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+
+    /// Its number for C++ (`nos::MaterialQuality`): 0 Low, 1 Medium, 2 High.
+    pub fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// The quality of number `index`; none for another number.
+    pub fn from_index(index: u32) -> Option<Self> {
+        Self::ALL.get(index as usize).copied()
+    }
+
+    /// The switch the engine's shader is compiled with for it, if any (High has none).
+    pub fn shader_def(self) -> Option<&'static str> {
+        match self {
+            Self::Low => Some(QUALITY_DEFS[0]),
+            Self::Medium => Some(QUALITY_DEFS[1]),
+            Self::High => None,
+        }
+    }
+}
+
+/// The shader switches a By Quality block's code is chosen by: Low's and Medium's (with
+/// neither, High's).
+pub const QUALITY_DEFS: [&str; 2] = ["NOS_MATERIAL_QUALITY_LOW", "NOS_MATERIAL_QUALITY_MEDIUM"];
+
 /// The blocks of a material and the lines that join them. Unreal: a Material's graph.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -176,6 +223,14 @@ pub enum BlockKind {
     Uv { tiling: [f32; 2] },
     /// A UV moving by `speed` (UVs a second): water, smoke, static. Unreal: Panner.
     MovingUv { speed: [f32; 2] },
+    /// An animated texture's UV: the texture is a sheet of `columns` × `rows` frames, read
+    /// left to right and top to bottom, `speed` frames a second, round and round; the UV
+    /// that goes in is within one frame. Unreal: Flipbook (SubUV).
+    Frames {
+        columns: u32,
+        rows: u32,
+        speed: f32,
+    },
     /// Seconds since the game started (back to 0 each hour). Unreal: Time.
     Time,
     /// The mesh's painted vertex colour and its alpha. Unreal: Vertex Color.
@@ -186,6 +241,10 @@ pub enum BlockKind {
     /// How squarely the surface faces the camera: 1 head on, 0 side on. Unreal: the dot of
     /// Camera Vector and Pixel Normal (one minus Fresnel).
     Facing,
+    /// Where a shiny surface's reflection is in an environment picture, a sphere map (a
+    /// picture of a shiny ball in the room), as the PS2 faked reflections: a UV for a
+    /// Texture block. Unreal: Reflection Vector, into a texture's UVs.
+    ReflectionUv,
     /// A number. Unreal: Constant, Scalar Parameter.
     Number { value: f32 },
     /// A colour (sRGB) and its alpha. Unreal: Constant4Vector, Vector Parameter.
@@ -196,6 +255,10 @@ pub enum BlockKind {
     Multiply,
     /// From A to B as Alpha goes from 0 to 1. Unreal: Lerp (Linear Interpolate).
     Mix,
+    /// What goes into its High, Medium or Low, as the player's Material Quality is
+    /// ([`MaterialQuality`]); one with no line takes the next better one's. What only the
+    /// others need is left out by the graphics card's compiler. Unreal: Quality Switch.
+    ByQuality,
     /// Soft random clouds, 0 to 1, across a UV (or a number, with time), `scale` blobs to a
     /// UV. Unreal: Noise.
     Noise { scale: f32 },
@@ -340,16 +403,19 @@ impl BlockKind {
             Self::Texture { file: None },
             Self::Uv { tiling: [1.0; 2] },
             Self::MovingUv { speed: [0.1, 0.0] },
+            Self::Frames { columns: 4, rows: 4, speed: 12.0 },
             Self::Time,
             Self::VertexColour,
             Self::CameraDistance,
             Self::Facing,
+            Self::ReflectionUv,
             Self::ScreenColour,
             Self::Number { value: 1.0 },
             Self::Colour { value: [1.0; 4] },
             Self::Add,
             Self::Multiply,
             Self::Mix,
+            Self::ByQuality,
             Self::Noise { scale: 4.0 },
             Self::Code { code: "return a;".into(), inputs: vec!["a".into()], gives: Width::Number },
             Self::Group { file: String::new() },
@@ -365,7 +431,8 @@ impl BlockKind {
             Self::Output => kind != BlockGroup,
             Self::GroupInput { .. } | Self::GroupOutput { .. } => kind == BlockGroup,
             Self::ScreenColour => matches!(kind, ScreenEffect | BlockGroup),
-            Self::VertexColour | Self::CameraDistance | Self::Facing => matches!(kind, Surface | BlockGroup),
+            // (A By Quality block's switches are the engine's surfaces' shader's.)
+            Self::VertexColour | Self::CameraDistance | Self::Facing | Self::ReflectionUv | Self::ByQuality => matches!(kind, Surface | BlockGroup),
             Self::Texture { .. } => kind != ScreenEffect,
             _ => true,
         }
@@ -378,15 +445,18 @@ impl BlockKind {
             Self::Texture { .. } => "Texture",
             Self::Uv { .. } => "UV",
             Self::MovingUv { .. } => "Moving UV",
+            Self::Frames { .. } => "Frames",
             Self::Time => "Time",
             Self::VertexColour => "Vertex Colour",
             Self::CameraDistance => "Camera Distance",
             Self::Facing => "Facing Camera",
+            Self::ReflectionUv => "Reflection UV",
             Self::Number { .. } => "Number",
             Self::Colour { .. } => "Colour",
             Self::Add => "Add",
             Self::Multiply => "Multiply",
             Self::Mix => "Mix",
+            Self::ByQuality => "By Quality",
             Self::Noise { .. } => "Noise",
             Self::ScreenColour => "Screen Colour",
             Self::Code { .. } => "Code",
@@ -406,15 +476,20 @@ impl BlockKind {
             Self::Texture { .. } => "A texture's colour and alpha at a UV (the mesh's own if none goes in)",
             Self::Uv { .. } => "The mesh's UVs, times its tiling (a screen effect's: across and down the picture, 0 to 1)",
             Self::MovingUv { .. } => "A UV moving by its speed, in UVs a second: water, smoke, static",
+            Self::Frames { .. } => "An animated texture's UV: a texture of frames in columns and rows, shown one after another, so many a second",
             Self::Time => "Seconds since the game started (back to 0 each hour)",
             Self::VertexColour => "The colour painted on the mesh's corners, and its alpha",
             Self::CameraDistance => "How far the camera is, in metres",
             Self::Facing => "How squarely the surface faces the camera: 1 head on, 0 side on",
+            Self::ReflectionUv => "Where a shiny surface reflects an environment picture (a sphere map: a shiny ball in the room), \
+                as the PS2 faked reflections: into a Texture block's UV",
             Self::Number { .. } => "A number; as a parameter, its instances and game code can change it",
             Self::Colour { .. } => "A colour and its alpha; as a parameter, its instances and game code can change it",
             Self::Add => "A plus B",
             Self::Multiply => "A times B",
             Self::Mix => "From A to B as Alpha goes from 0 to 1",
+            Self::ByQuality => "What goes into its High, Medium or Low, as the player's Material Quality is (one with no line takes the \
+                next better one's): what only the others need is left out, so Low can leave out what costs",
             Self::Noise { .. } => "Soft random clouds from 0 to 1 across a UV; a number (Time) makes it flicker",
             Self::ScreenColour => "The picture so far at a UV (the pixel's own if none goes in): its colour and alpha",
             Self::Code { .. } => "WGSL of your own: a function's body that uses its inputs by name and returns what it gives (a loop that never ends hangs the graphics card)",
@@ -429,7 +504,7 @@ impl BlockKind {
         match self {
             Self::Output => BlockGroup::Output,
             Self::Number { .. } | Self::Colour { .. } => BlockGroup::Values,
-            Self::Add | Self::Multiply | Self::Mix | Self::Noise { .. } | Self::Code { .. } | Self::Pass { .. } => BlockGroup::Maths,
+            Self::Add | Self::Multiply | Self::Mix | Self::ByQuality | Self::Noise { .. } | Self::Code { .. } | Self::Pass { .. } => BlockGroup::Maths,
             Self::Group { .. } | Self::GroupInput { .. } | Self::GroupOutput { .. } => BlockGroup::Groups,
             _ => BlockGroup::Inputs,
         }
@@ -457,19 +532,21 @@ impl BlockKind {
                 Vec::new(),
             ),
             Self::Texture { .. } | Self::ScreenColour => (uv(), colour()),
-            Self::MovingUv { .. } => (uv(), one(Width::Uv)),
+            Self::MovingUv { .. } | Self::Frames { .. } => (uv(), one(Width::Uv)),
             Self::Noise { .. } => (uv(), one(Width::Number)),
             Self::Uv { .. } => (Vec::new(), one(Width::Uv)),
             Self::VertexColour | Self::Colour { .. } => (Vec::new(), colour()),
             Self::Add => (vec![input("A", None, Value(0.0)), input("B", None, Value(0.0))], vec![output("", None)]),
             Self::Multiply => (vec![input("A", None, Value(1.0)), input("B", None, Value(1.0))], vec![output("", None)]),
             Self::Mix => (vec![input("A", None, Value(0.0)), input("B", None, Value(1.0)), input("Alpha", None, Value(0.5))], vec![output("", None)]),
+            Self::ByQuality => (vec![input("High", None, Value(0.0)), input("Medium", None, Value(0.0)), input("Low", None, Value(0.0))], vec![output("", None)]),
             Self::Code { inputs, gives, .. } => (inputs.iter().map(|name| input(name.trim(), None, Value(0.0))).collect(), one(*gives)),
             Self::Group { .. } => (Vec::new(), Vec::new()),
             Self::GroupInput { takes, .. } => (Vec::new(), one(*takes)),
             Self::GroupOutput { .. } => (vec![input("", None, Value(0.0))], Vec::new()),
             Self::Pass { takes, name } => (vec![input(name, *takes, takes.map_or(Value(0.0), Width::unjoined))], vec![output("", *takes)]),
             Self::Time | Self::CameraDistance | Self::Facing | Self::Number { .. } => (Vec::new(), one(Width::Number)),
+            Self::ReflectionUv => (Vec::new(), one(Width::Uv)),
         };
         Pins { inputs, outputs }
     }
@@ -517,6 +594,7 @@ impl BlockKind {
             Self::Uv { tiling: [x, y] } => Some([*x, *y, 0.0, 0.0]),
             Self::MovingUv { speed: [x, y] } => Some([*x, *y, 0.0, 0.0]),
             Self::Noise { scale } => Some([*scale, 0.0, 0.0, 0.0]),
+            Self::Frames { columns, rows, speed } => Some([*columns as f32, *rows as f32, *speed, 0.0]),
             _ => None,
         }
     }
@@ -589,6 +667,26 @@ pub struct Compiled {
     pub trouble: Vec<String>,
     /// Each block's pins, a Group block's as its group has them.
     pub pins: BTreeMap<u32, Pins>,
+    /// What it costs to draw.
+    pub cost: MaterialCost,
+}
+
+/// What a material costs to draw at each pixel it covers, as the Material tab says it.
+/// Unreal: the Material Editor's Stats (instructions, texture samplers).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MaterialCost {
+    /// Blocks worked out: those reaching its Output (a group's counted as the blocks in it),
+    /// but the Output itself.
+    pub blocks: usize,
+    /// Textures read: its Texture and Screen Colour blocks (a plain material: its texture).
+    pub texture_reads: usize,
+    /// Values its blocks give the shader as it's drawn, of [`MOST_VALUES`].
+    pub values: usize,
+    /// Code blocks, which cost what their code does.
+    pub code_blocks: usize,
+    /// By Quality blocks: at a lower Material Quality, what only a better one needs is left
+    /// out.
+    pub by_quality: usize,
 }
 
 impl Compiled {
@@ -1137,6 +1235,47 @@ impl MaterialGraph {
                     lines.push(format!("    let {name} = {uv} + {values_at}.xy * {time};"));
                     vec![Value { code: name, width: Width::Uv }]
                 }
+                BlockKind::Frames { .. } => {
+                    let uv = take(0, Width::Uv, &mut wrong);
+                    // Its columns and rows (at least 1), its frame now (round and round), and that
+                    // frame's square of the sheet, the UV in it.
+                    lines.push(format!(
+                        "    let {name}_grid = max(floor({values_at}.xy), vec2<f32>(1.0));\n    \
+                         let {name}_count = {name}_grid.x * {name}_grid.y;\n    \
+                         let {name}_frame = floor(fract({time} * {values_at}.z / {name}_count) * {name}_count);\n    \
+                         let {name} = (fract({uv}) + vec2<f32>({name}_frame % {name}_grid.x, floor({name}_frame / {name}_grid.x))) / {name}_grid;"
+                    ));
+                    vec![Value { code: name, width: Width::Uv }]
+                }
+                BlockKind::ReflectionUv => {
+                    // The camera's ray off the surface, as the camera sees it, onto a sphere map (a
+                    // ball's picture: head on in its middle, behind the camera at its rim).
+                    lines.push(format!(
+                        "    let {name}_ray = (view.view_from_world * vec4<f32>(reflect(normalize(in.world_position - view.world_position), normalize(in.normal)), 0.0)).xyz;\n    \
+                         let {name}_rim = 2.0 * max(length({name}_ray + vec3<f32>(0.0, 0.0, 1.0)), 0.0001);\n    \
+                         let {name} = vec2<f32>({name}_ray.x / {name}_rim + 0.5, 0.5 - {name}_ray.y / {name}_rim);"
+                    ));
+                    vec![Value { code: name, width: Width::Uv }]
+                }
+                BlockKind::ByQuality => {
+                    let joined: Vec<Width> = given.iter().flatten().map(|value| value.width).collect();
+                    let width = joined.iter().copied().max().unwrap_or(Width::Number);
+                    if let Some(other) = joined.iter().find(|one| **one != Width::Number && **one != width) {
+                        wrong.push(format!("What goes into its pins doesn't go together: {} and {}", other.said(), width.said()));
+                    }
+                    let is_joined = |nth: usize| given.get(nth).is_some_and(Option::is_some);
+                    let high = take(0, width, &mut wrong);
+                    let medium = if is_joined(1) { take(1, width, &mut wrong) } else { high.clone() };
+                    let low = if is_joined(2) { take(2, width, &mut wrong) } else { medium.clone() };
+                    let ty = width.wgsl();
+                    let [low_def, medium_def] = QUALITY_DEFS;
+                    lines.push(format!(
+                        "#ifdef {low_def}\n    let {name}: {ty} = {low};\n#else\n#ifdef {medium_def}\n    let {name}: {ty} = {medium};\n#else\n    \
+                         let {name}: {ty} = {high};\n#endif\n#endif"
+                    ));
+                    compiled.cost.by_quality += 1;
+                    vec![Value { code: name, width }]
+                }
                 BlockKind::Time => vec![Value { code: time.into(), width: Width::Number }],
                 BlockKind::VertexColour => {
                     lines.push(format!("    let {name} = in.graph_colour;"));
@@ -1219,6 +1358,14 @@ impl MaterialGraph {
                 }
             };
             made[at] = outputs;
+            match &block.kind {
+                BlockKind::Output | BlockKind::Pass { .. } | BlockKind::GroupInput { .. } | BlockKind::GroupOutput { .. } => {}
+                kind => {
+                    compiled.cost.blocks += 1;
+                    compiled.cost.texture_reads += usize::from(matches!(kind, BlockKind::Texture { .. } | BlockKind::ScreenColour));
+                    compiled.cost.code_blocks += usize::from(matches!(kind, BlockKind::Code { .. }));
+                }
+            }
             for text in wrong {
                 say(&mut compiled, block.id, text);
             }
@@ -1233,6 +1380,7 @@ impl MaterialGraph {
                 lines.push(format!("    out.colour = {colour};"));
             }
         }
+        compiled.cost.values = values.min(MOST_VALUES);
         if !settings.is_empty() {
             let fields: Vec<String> = settings.iter().map(|(field, ty, default, parameter)| format!("    /// Its parameter \"{parameter}\".\n    {field}: {ty}, // {default}")).collect();
             compiled.settings = format!("struct Settings {{\n{}\n}}\n@group(0) @binding(3) var<uniform> settings: Settings;\n", fields.join("\n"));
@@ -1417,6 +1565,34 @@ mod tests {
     /// rest of what it reads as the engine's shader has it, and `code`: checked by naga as
     /// the graphics card's compiler would.
     fn validate(code: &str) -> Result<(), String> {
+        MaterialQuality::ALL.into_iter().try_for_each(|quality| validate_at(&at_quality(code, quality)))
+    }
+
+    /// `code` as the engine's shader is compiled with it at `quality`: its By Quality blocks'
+    /// `#ifdef`s chosen, as Bevy's shader preprocessor would.
+    fn at_quality(code: &str, quality: MaterialQuality) -> String {
+        let mut taking: Vec<bool> = Vec::new();
+        let mut kept = String::new();
+        for line in code.lines() {
+            match line.trim().split_once(' ').unwrap_or((line.trim(), "")) {
+                ("#ifdef", def) => taking.push(quality.shader_def() == Some(def.trim())),
+                ("#else", _) => {
+                    let last = taking.last_mut().expect("an #else in an #ifdef");
+                    *last = !*last;
+                }
+                ("#endif", _) => drop(taking.pop().expect("an #endif after an #ifdef")),
+                _ if taking.iter().all(|&on| on) => {
+                    kept.push_str(line);
+                    kept.push('\n');
+                }
+                _ => {}
+            }
+        }
+        assert!(taking.is_empty(), "each #ifdef ended: {code}");
+        kept
+    }
+
+    fn validate_at(code: &str) -> Result<(), String> {
         let shader = include_str!("../render/nos_vertex_lit.wgsl");
         let between = |from: &str, to: &str| {
             let start = shader.find(from).unwrap_or_else(|| panic!("{from} in nos_vertex_lit.wgsl")) + from.len();
@@ -1431,7 +1607,7 @@ mod tests {
                 @location(4) normal: vec3<f32>,
                 @location(13) graph_colour: vec4<f32>,
             };
-            struct View { world_position: vec3<f32> };
+            struct View { world_position: vec3<f32>, view_from_world: mat4x4<f32> };
             struct Globals { time: f32 };
             @group(0) @binding(0) var<uniform> view: View;
             @group(0) @binding(1) var<uniform> globals: Globals;
@@ -1937,5 +2113,87 @@ mod tests {
         let on_mesh = graph.compile_into(MaterialKind::Widget, "NosVertexOutput");
         validate(&on_mesh.code).unwrap();
         assert!(on_mesh.code.contains("out.glow = b") && on_mesh.code.contains("out.see_through = b"), "{}", on_mesh.code);
+    }
+
+    #[test]
+    fn an_animated_texture_is_read_frame_by_frame_from_its_sheet() {
+        let mut graph = MaterialGraph::from_settings([1.0; 4], Some("static.png".into()), [1.0; 2], [0.0; 2], true);
+        let texture = graph.blocks.iter().find(|b| matches!(b.kind, BlockKind::Texture { .. })).unwrap().id;
+        let frames = graph.add(BlockKind::Frames { columns: 4, rows: 2, speed: 8.0 }, [0.0; 2]);
+        graph.join(frames, 0, texture, 0);
+        let compiled = graph.compile();
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        validate(&compiled.code).unwrap();
+        assert!(compiled.values.contains(&[4.0, 2.0, 8.0, 0.0]), "its columns, rows and speed given as it's drawn");
+        assert!(compiled.code.contains(&format!("b{frames}_frame")) && compiled.code.contains("globals.time"), "{}", compiled.code);
+        // Another speed or sheet is the same shader.
+        graph.block_mut(frames).unwrap().kind = BlockKind::Frames { columns: 8, rows: 8, speed: -2.0 };
+        assert_eq!(graph.compile().key, compiled.key);
+        // Into a colour: a UV isn't one.
+        graph.join(frames, 0, 0, 0);
+        assert_eq!(graph.compile().mistakes[&0], ["Its Colour takes a colour, not a UV (two numbers)"]);
+        // A screen effect's: its values written in.
+        let mut effect = MaterialGraph::new_of(MaterialKind::ScreenEffect);
+        let screen = effect.blocks.iter().find(|b| b.kind == BlockKind::ScreenColour).unwrap().id;
+        let frames = effect.add(BlockKind::Frames { columns: 2, rows: 2, speed: 1.0 }, [0.0; 2]);
+        effect.join(frames, 0, screen, 0);
+        let compiled = effect.compile_as(MaterialKind::ScreenEffect);
+        assert!(compiled.is_usable() && compiled.code.contains("vec4<f32>(2.0, 2.0, 1.0, 0.0).xy"), "{:?} {}", compiled.mistakes, compiled.code);
+        validate_whole(&compiled.screen_effect_source()).unwrap();
+    }
+
+    #[test]
+    fn a_reflection_reads_an_environment_picture_where_the_camera_sees_it_shine() {
+        let mut graph = MaterialGraph::from_settings([1.0; 4], Some("room.png".into()), [1.0; 2], [0.0; 2], false);
+        let texture = graph.blocks.iter().find(|b| matches!(b.kind, BlockKind::Texture { .. })).unwrap().id;
+        let reflection = graph.add(BlockKind::ReflectionUv, [0.0; 2]);
+        graph.join(reflection, 0, texture, 0);
+        let compiled = graph.compile();
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        validate(&compiled.code).unwrap();
+        assert!(compiled.code.contains("view.view_from_world") && compiled.code.contains("reflect("), "{}", compiled.code);
+        // Only on surfaces: a widget or screen has no surface to shine.
+        for kind in [MaterialKind::Widget, MaterialKind::ScreenEffect] {
+            assert!(!BlockKind::ReflectionUv.is_allowed_in(kind));
+        }
+        assert!(BlockKind::ReflectionUv.is_allowed_in(MaterialKind::BlockGroup));
+    }
+
+    #[test]
+    fn by_quality_gives_what_goes_in_for_the_players_material_quality() {
+        let mut graph = MaterialGraph::from_settings([1.0; 4], None, [1.0; 2], [0.0; 2], false);
+        graph.lines.clear();
+        let switch = graph.add(BlockKind::ByQuality, [0.0; 2]);
+        let (shiny, plain) = (graph.add(BlockKind::Colour { value: [1.0, 0.0, 0.0, 1.0] }, [0.0; 2]), graph.add(BlockKind::Number { value: 0.5 }, [0.0; 2]));
+        graph.join(shiny, 0, switch, 0);
+        graph.join(plain, 0, switch, 2);
+        graph.join(switch, 0, 0, 0);
+        let compiled = graph.compile();
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        validate(&compiled.code).unwrap();
+        assert_eq!(compiled.cost.by_quality, 1);
+        let given = |quality| at_quality(&compiled.code, quality).lines().find(|line| line.contains(&format!("let b{switch}:"))).unwrap().to_owned();
+        assert!(given(MaterialQuality::High).contains(&format!("b{shiny}.rgb")), "{}", given(MaterialQuality::High));
+        assert!(given(MaterialQuality::Medium).contains(&format!("b{shiny}.rgb")), "Medium unjoined: High's");
+        assert!(given(MaterialQuality::Low).contains(&format!("vec3<f32>(b{plain})")), "{}", given(MaterialQuality::Low));
+        // A UV and a colour don't go together.
+        let uv = graph.add(BlockKind::Uv { tiling: [1.0; 2] }, [0.0; 2]);
+        graph.join(uv, 0, switch, 1);
+        assert_eq!(graph.compile().mistakes[&switch], ["What goes into its pins doesn't go together: a UV (two numbers) and a colour", "Its Medium takes a colour, not a UV (two numbers)"]);
+        assert!(!BlockKind::ByQuality.is_allowed_in(MaterialKind::ScreenEffect), "the engine's surfaces' switches");
+        assert_eq!(MaterialQuality::from_index(1), Some(MaterialQuality::Medium));
+        assert_eq!((MaterialQuality::from_index(3), MaterialQuality::default()), (None, MaterialQuality::High));
+    }
+
+    #[test]
+    fn a_materials_cost_is_the_blocks_and_textures_it_reads() {
+        let compiled = every_block().compile();
+        // Its two textures, and all but the Output and the number left unjoined.
+        assert_eq!(compiled.cost.texture_reads, 2);
+        assert_eq!(compiled.cost.blocks, every_block().blocks.len() - 2, "{:?}", compiled.cost);
+        assert_eq!(compiled.cost.values, 5, "tiling, moves, two noises' sizes and the colour");
+        assert_eq!((compiled.cost.code_blocks, compiled.cost.by_quality), (0, 0));
+        let (code, _) = with_code("return tint * t;", &["t", "tint"]);
+        assert_eq!(code.compile().cost.code_blocks, 1);
     }
 }

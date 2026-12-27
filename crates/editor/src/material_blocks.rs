@@ -116,6 +116,7 @@ fn summary(block: &Block) -> Option<String> {
         BlockKind::Uv { tiling: [x, y] } => Some(format!("× {}, {}", short(*x), short(*y))),
         BlockKind::MovingUv { speed: [x, y] } => Some(format!("{}, {} /s", short(*x), short(*y))),
         BlockKind::Noise { scale } => Some(format!("size {}", short(*scale))),
+        BlockKind::Frames { columns, rows, speed } => Some(format!("{columns} × {rows}, {} /s", short(*speed))),
         BlockKind::Code { code, gives, .. } => {
             let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
             let first: String = first.chars().take(20).collect();

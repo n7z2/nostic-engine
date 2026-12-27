@@ -1,0 +1,109 @@
+(
+    colour: (1.0, 1.0, 1.0, 1.0),
+    tiling: (1.0, 1.0),
+    scroll: (0.0, 0.0),
+    glow: false,
+    blend: Solid,
+    filter: Texture,
+    both_sides: false,
+    vertex_colours: Light,
+    roughness: 0.5,
+    metallic: 0.0,
+    graph: Some((
+        blocks: [
+            (
+                id: 0,
+                kind: Output,
+                at: (900.0, 80.0),
+            ),
+            (
+                id: 1,
+                kind: Texture(
+                    file: Some("Textures/Shared/metal.png"),
+                ),
+                at: (420.0, 0.0),
+            ),
+            (
+                id: 2,
+                kind: ReflectionUv,
+                at: (0.0, 200.0),
+            ),
+            (
+                id: 3,
+                kind: Texture(
+                    file: Some("Textures/Shared/shine_room.png"),
+                ),
+                at: (200.0, 200.0),
+            ),
+            (
+                id: 4,
+                kind: Number(
+                    value: 0.6,
+                ),
+                at: (200.0, 380.0),
+                parameter: Some("Shine"),
+            ),
+            (
+                id: 5,
+                kind: Multiply,
+                at: (420.0, 240.0),
+            ),
+            (
+                id: 6,
+                kind: Number(
+                    value: 0.0,
+                ),
+                at: (420.0, 380.0),
+            ),
+            (
+                id: 7,
+                kind: ByQuality,
+                at: (640.0, 260.0),
+            ),
+        ],
+        lines: [
+            (
+                from: 1,
+                output: 0,
+                to: 0,
+                input: 0,
+            ),
+            (
+                from: 2,
+                output: 0,
+                to: 3,
+                input: 0,
+            ),
+            (
+                from: 3,
+                output: 0,
+                to: 5,
+                input: 0,
+            ),
+            (
+                from: 4,
+                output: 0,
+                to: 5,
+                input: 1,
+            ),
+            (
+                from: 5,
+                output: 0,
+                to: 7,
+                input: 0,
+            ),
+            (
+                from: 6,
+                output: 0,
+                to: 7,
+                input: 2,
+            ),
+            (
+                from: 7,
+                output: 0,
+                to: 0,
+                input: 1,
+            ),
+        ],
+    )),
+)

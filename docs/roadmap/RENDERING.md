@@ -23,7 +23,7 @@ fog, textures with mipmaps.
 - [x] Textures with mipmaps, tiling, glow
 - [ ] Smooth texture filtering as well as blocky: a switch for the whole game and per material (the Xbox / PC look of 2005, like *Indigo Prophecy*)
 - [ ] Material settings in the editor: texture, tint, tiling, glow, transparency
-- [ ] Sphere-map reflections, wet floors
+- [ ] Sphere-map reflections, wet floors (sphere maps done as the Reflection UV block, [Materials](MATERIALS.md) 6; wet floors still to come)
 - [ ] Decals: blood, dirt, posters
 - [ ] PBR-style textures as a switch (rule 6): normal, roughness and metal maps
       from Blender, lit by the same lights, off by default, to compare a more

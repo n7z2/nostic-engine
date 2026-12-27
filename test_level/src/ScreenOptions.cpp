@@ -130,6 +130,8 @@ void ScreenOptions::make_menu() {
         else use_fps_limit(typed);
     });
 
+    materials_text = add_quality(column, "MATERIALS", "Materials", [this] { next_material_quality(); });
+
     if (per_pixel_options) {
         tone_mapping = widgets.add(add_row(column, "TONE MAPPING"), nos::WidgetType::CheckBox, "ToneMapping");
         widgets.set_alignment(tone_mapping, nos::Align::Start, nos::Align::Centre);
@@ -331,6 +333,8 @@ void ScreenOptions::show_settings() {
     widgets.set_value(render_scale, settings.render_scale());
     float limit = settings.frame_rate_limit();
     widgets.set_text(fps_limit, limit > 0.0f ? std::to_string(static_cast<int>(std::lround(limit))) : "");
+    const char* material_names[] = {"LOW", "MEDIUM", "HIGH"};
+    widgets.set_text(materials_text, material_names[static_cast<uint32_t>(settings.material_quality()) % 3]);
     if (per_pixel_options) {
         const char* names[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
         widgets.set_checked(tone_mapping, settings.tone_mapping_enabled());
@@ -361,6 +365,14 @@ void ScreenOptions::next_occlusion_quality() {
 
 void ScreenOptions::next_fog_quality() {
     settings.set_volumetric_fog_quality(after(settings.volumetric_fog_quality()));
+    settings.apply();
+    show_settings();
+}
+
+void ScreenOptions::next_material_quality() {
+    // Low, Medium, High, then Low again.
+    uint32_t next = (static_cast<uint32_t>(settings.material_quality()) + 1) % 3;
+    settings.set_material_quality(static_cast<nos::MaterialQuality>(next));
     settings.apply();
     show_settings();
 }

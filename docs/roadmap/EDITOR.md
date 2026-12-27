@@ -2321,8 +2321,8 @@ a game needs them:
       material dragged from Assets onto an object in the viewport (now chosen in Properties)
 - [ ] Material instances (left out of roadmap item 46 part 3): Unreal's parameter groups and
       their order (ours are listed in the settings' own order), a parameter's slider range and
-      description, "Show only overridden", the instance's own Parent History list, the
-      Content Browser's thumbnails of instances, a right-click Copy / Paste of a parameter's
+      description, "Show only overridden", the instance's own Parent History list, a
+      right-click Copy / Paste of a parameter's
       value, reparenting many instances at once, the values game code set shown in Properties
       while playing (Unreal's dynamic instances aren't shown either), and Glow lit per vertex
       taking its brightness (it's full brightness or none, as a material's Glows is)
@@ -2331,8 +2331,8 @@ a game needs them:
       chosen, choosing several blocks (a drag box, Ctrl+click), Ctrl+C / Ctrl+V / Ctrl+D of
       blocks, comments and reroute points, Home to see all of them (they're framed as the tab
       opens), a block's input taking a value of its own when no line goes in (Unreal's Const A /
-      Const B: for now a Number joined to it), a preview picture on each block, the tab's Stats
-      (instructions, textures read), Camera Distance and Facing Camera in a cut-out's shadow
+      Const B: for now a Number joined to it), a preview picture on each block, the instructions
+      a material takes in the tab's Cost (now its blocks and textures read), Camera Distance and Facing Camera in a cut-out's shadow
       (the light's there, as the view is), each texture its own filtering
       (all are read as its first is), shaders of blocks no longer used let go of while the
       editor is open, the light a bake bounces off it taking what its blocks make (now its
@@ -2347,3 +2347,11 @@ a game needs them:
       part 5), a material's Kind changed with its old settings kept,
       Check Level saying a mesh's slot showing a screen effect material or a widget's (now drawn
       as a surface's or as glow), and the Assets thumbnails of block groups and screen effects
+- [ ] Materials' extras (left out of roadmap item 46 part 6): a Material Quality chosen for the
+      editor alone in the viewport's menu (Unreal's Settings > Material Quality Level; now the
+      editor shows Project Settings > Rendering > Material Quality), the Frames block's frame
+      chosen by a pin (Unreal's Flipbook Animation Phase) and its frames shown on the block, a
+      cube-map environment picture beside the sphere map (the PS2's), and the Assets picture of
+      a material turned with the mouse or shown on another shape, and its Assets picture waiting
+      for its blocks' shader to be compiled as it waits for its textures (one taken while Bevy
+      still compiles it shows no ball until it's taken again)

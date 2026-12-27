@@ -33,7 +33,7 @@
 
 pub mod graph;
 
-pub use graph::MaterialKind;
+pub use graph::{MaterialCost, MaterialKind, MaterialQuality};
 
 use std::collections::BTreeMap;
 
@@ -481,6 +481,16 @@ impl MaterialAsset {
         Some(compiled)
     }
 
+    /// What it costs to draw at each pixel (Unreal: the Material Editor's Stats): its blocks';
+    /// a plain material's, its one texture or none. Its groups must have been put in
+    /// ([`Self::resolve`]).
+    pub fn cost(&self) -> MaterialCost {
+        match self.compiled_graph() {
+            Some(compiled) => compiled.cost,
+            None => MaterialCost { texture_reads: usize::from(self.texture.is_some()), ..default() },
+        }
+    }
+
     /// It built from blocks that draw it as it is now: its texture times its colour into
     /// their Output (into its Glow too, times its brightness, if it glows or has a Glow
     /// parameter), repeating and moving as it does, its alpha where it's see-through or
@@ -547,6 +557,14 @@ impl MaterialAsset {
                     brightness = Some(number);
                 }
             }
+            // Its Glow a parameter: lit as its colour while that's 0 or less (no glow), as a
+            // plain one is, and only glowing once it's more.
+            if let Some(number) = brightness.filter(|_| glow_named.is_some()) {
+                graph.lines.retain(|line| !(line.to == 0 && line.input == 0));
+                let code = "return select(colour, vec3<f32>(0.0), glow > 0.0);".to_owned();
+                let lit = graph.add(BlockKind::Code { code, inputs: vec!["colour".into(), "glow".into()], gives: graph::Width::Colour }, [360.0, -60.0]);
+                (graph.join(surface, 0, lit, 0), graph.join(number, 0, lit, 1), graph.join(lit, 0, 0, 0));
+            }
         }
         match (self.blend, texture, colour) {
             (Blend::SeeThrough | Blend::Added, Some(texture), Some(colour)) => {
@@ -557,6 +575,8 @@ impl MaterialAsset {
             }
             (Blend::SeeThrough | Blend::Added, None, Some(colour)) => graph.join(colour, 1, 0, 2),
             (Blend::CutOut, Some(texture), _) => graph.join(texture, 1, 0, 3),
+            // (Its colour's alpha cuts it, as a plain one's.)
+            (Blend::CutOut, None, Some(colour)) => graph.join(colour, 1, 0, 3),
             _ => {}
         }
         let mut made = Self { graph: Some(graph), texture: None, tiling: [1.0; 2], scroll: [0.0; 2], glow: false, glow_brightness: 1.0, ..self.clone() };
@@ -659,7 +679,7 @@ impl MaterialAsset {
         // Its other textures where a model's maps go (a material file has none).
         (surface.normal_map, surface.metallic_roughness_map) = (more(1), more(2));
         surface.graph_values.values = compiled.values.map(Vec4::from_array);
-        surface.graph = Some(crate::render::GraphShader { key: compiled.key, code: compiled.code.into() });
+        surface.graph = Some(crate::render::GraphShader { key: compiled.key, code: compiled.code.into(), by_quality: compiled.cost.by_quality > 0 });
         // What the blocks make is its colour, glow and alpha.
         (surface.base_color, surface.unlit, surface.tiling, surface.scroll) = (Color::WHITE, false, Vec2::ONE, Vec2::ZERO);
         surface
@@ -1831,6 +1851,15 @@ mod tests {
         assert!(!values(&blocks).contains(&[2.0, 0.0, 0.0, 0.0]), "its glow's number 0");
         assert_eq!(blocks.textures(), [Some("tube.png".to_owned())]);
         assert!(values(&blocks).contains(&[3.0, 1.0, 0.0, 0.0]) && values(&blocks).contains(&[0.5, 0.0, 0.0, 0.0]));
+        // Its Glow a parameter: lit as its colour while that's 0 (as a plain one is, not
+        // black), only glowing once it's more; also for one that starts unlit.
+        let lit = |blocks: &MaterialAsset| blocks.drawn_graph().unwrap().code.contains("select(colour, vec3<f32>(0.0), glow > 0.0)");
+        assert!(lit(&blocks), "{}", blocks.drawn_graph().unwrap().code);
+        let unlit = MaterialAsset { parameters: BTreeMap::from([(MaterialSetting::Glow, "Glow".to_owned())]), ..default() }.with_blocks();
+        assert!(lit(&unlit) && unlit.value_of("Glow") == Some(MaterialValue::Number(0.0)), "{:?}", unlit.graph);
+        // A cut-out with no texture: its colour's alpha cuts it, as a plain one's.
+        let cut = MaterialAsset { blend: Blend::CutOut, colour: [1.0, 1.0, 1.0, 0.25], ..default() }.with_blocks();
+        assert!(cut.drawn_graph().unwrap().code.contains("out.cut_out = b"), "{}", cut.drawn_graph().unwrap().code);
     }
 
     /// The material `object`'s shape is drawn with.

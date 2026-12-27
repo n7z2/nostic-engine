@@ -764,6 +764,10 @@ pub struct NosMaterial {
     /// `normal_map` and `metallic_roughness_map`, read with `texture`'s sampler.
     #[uniform(114)]
     pub graph_values: NosGraphValues,
+    /// The player's Material Quality, which its blocks' By Quality blocks choose by: set
+    /// every frame by the engine from their settings ([`crate::settings::UserSettings`]) for
+    /// a material that has some, not by hand.
+    pub quality: crate::material::MaterialQuality,
 }
 
 /// A material's blocks as a shader ([`NosMaterial::graph`]).
@@ -773,6 +777,9 @@ pub struct GraphShader {
     pub key: u64,
     /// The WGSL function [`crate::material::graph::SURFACE_FUNCTION`].
     pub code: std::sync::Arc<str>,
+    /// It has By Quality blocks: it's compiled for the player's Material Quality
+    /// ([`NosMaterial::quality`]).
+    pub by_quality: bool,
 }
 
 /// Where the engine's shader has the function a material's blocks write in its place.
@@ -853,6 +860,8 @@ pub struct NosMaterialKey {
     own_light: bool,
     /// Its blocks' shader ([`GraphShader::key`]); 0 for none.
     graph: u64,
+    /// The Material Quality its blocks are compiled for; High for blocks without By Quality.
+    quality: crate::material::MaterialQuality,
 }
 
 impl From<&NosMaterial> for NosMaterialKey {
@@ -865,6 +874,7 @@ impl From<&NosMaterial> for NosMaterialKey {
             leaves: material.leaves,
             own_light: material.own_light.is_some(),
             graph: material.graph.as_ref().map_or(0, |graph| graph.key),
+            quality: if material.graph.as_ref().is_some_and(|graph| graph.by_quality) { material.quality } else { default() },
         }
     }
 }
@@ -899,6 +909,7 @@ impl Default for NosMaterial {
             lightmaps: None,
             graph: None,
             graph_values: NosGraphValues::default(),
+            quality: default(),
         }
     }
 }
@@ -942,7 +953,7 @@ impl Material for NosMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         let high_range = key.mesh_key.contains(MeshPipelineKey::HDR);
-        let NosMaterialKey { layers, sway, leaves, graph, .. } = key.bind_group_data;
+        let NosMaterialKey { layers, sway, leaves, graph, quality, .. } = key.bind_group_data;
         let wanted = layers == texture_layers::LayerWeights::Painted || sway == wind::SwayWeights::Painted;
         let painted = wanted && texture_layers::read_painted(descriptor, layout)?;
         // Nothing painted: it stays still.
@@ -967,7 +978,8 @@ impl Material for NosMaterial {
             fragment.shader_defs.push("NOS_GRAPH".into());
         }
         let defs = shader_defs(key.bind_group_data, high_range);
-        for def in defs.iter().chain(layers.defs(painted)).chain(sway.defs()).chain(leaves.defs()).chain(given).copied() {
+        let quality = quality_def(graph, quality);
+        for def in defs.iter().chain(layers.defs(painted)).chain(sway.defs()).chain(leaves.defs()).chain(given).chain(quality.as_ref()).copied() {
             descriptor.vertex.shader_defs.push(def.into());
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push(def.into());
@@ -987,6 +999,12 @@ fn leave_out_backs(primitive: &mut PrimitiveState, key: MeshPipelineKey, leaves:
     if key.contains(MeshPipelineKey::NORMAL_PREPASS) || leaves.both_sides {
         primitive.cull_mode = leaves.left_out();
     }
+}
+
+/// The Material Quality's switch its blocks' shader is compiled with (`graph` its
+/// [`GraphShader::key`], 0 for none): only blocks have one, and High none.
+fn quality_def(graph: u64, quality: crate::material::MaterialQuality) -> Option<&'static str> {
+    quality.shader_def().filter(|_| graph != 0)
 }
 
 /// The shader's switches for a material: per-vertex materials get none but for a
@@ -1108,8 +1126,10 @@ fn sync_material_uniforms(
     spots: Query<(&NosSpotLight, &GlobalTransform, &InheritedVisibility), Without<LightHidden>>,
     mut materials: ResMut<Assets<NosMaterial>>,
     bake: Option<Res<crate::bake::BakeSettings>>,
+    settings: Option<Res<UserSettings>>,
 ) {
     let per_pixel = lighting::per_pixel(method);
+    let quality = settings.map_or_else(default, |settings| settings.applied().material_quality);
     // Per-vertex lights: none when lit per pixel.
     let (lights, spots) = (lights.iter().filter(|_| !per_pixel), spots.iter().filter(|_| !per_pixel));
     let (mut spot_pos, mut spot_dir, mut spot_color, mut spot_groups) = (Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, 0.0);
@@ -1174,14 +1194,24 @@ fn sync_material_uniforms(
     // asset as modified and triggers a GPU re-upload).
     let stale: Vec<AssetId<NosMaterial>> = materials
         .iter()
-        .filter(|(_, m)| m.uniform != build_uniform(&frame, m) || m.per_pixel != lit_per_pixel(m, per_pixel))
+        .filter(|(_, m)| m.uniform != build_uniform(&frame, m) || m.per_pixel != lit_per_pixel(m, per_pixel) || m.quality != quality_of(m, quality))
         .map(|(id, _)| id)
         .collect();
     for id in stale {
         if let Some(mat) = materials.get_mut(id) {
             mat.uniform = build_uniform(&frame, mat);
             mat.per_pixel = lit_per_pixel(mat, per_pixel);
+            mat.quality = quality_of(mat, quality);
         }
+    }
+}
+
+/// The Material Quality a material is drawn at, the player's being `quality`: theirs if its
+/// blocks choose by it, else as it is (nothing to compile again).
+fn quality_of(material: &NosMaterial, quality: crate::material::MaterialQuality) -> crate::material::MaterialQuality {
+    match material.graph.as_ref().is_some_and(|graph| graph.by_quality) {
+        true => quality,
+        false => material.quality,
     }
 }
 
@@ -1801,6 +1831,51 @@ mod tests {
         app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerVertex;
         app.update();
         assert!(!get(&app).per_pixel && get(&app).uniform.light_count == 1, "and back");
+    }
+
+    /// The player's Material Quality reaches the shader of blocks with By Quality, and
+    /// only theirs: blocks without one and plain materials keep their pipeline and
+    /// aren't sent to the graphics card again.
+    #[test]
+    fn the_players_material_quality_compiles_again_only_blocks_that_choose_by_it() {
+        use crate::{material::MaterialQuality, settings::ScreenSettings};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<NosMaterial>()
+            .init_resource::<NosEnvironment>()
+            .insert_resource(UserSettings::new(ScreenSettings::default(), None))
+            .add_systems(Update, sync_material_uniforms);
+        let blocks = |key, by_quality| Some(GraphShader { key, code: "".into(), by_quality });
+        let mut materials = app.world_mut().resource_mut::<Assets<NosMaterial>>();
+        let choosing = materials.add(NosMaterial { graph: blocks(7, true), ..default() });
+        let not_choosing = materials.add(NosMaterial { graph: blocks(8, false), ..default() });
+        let plain = materials.add(NosMaterial::default());
+        let all = [&choosing, &not_choosing, &plain];
+        let get = |app: &App, handle: &Handle<NosMaterial>| app.world().resource::<Assets<NosMaterial>>().get(handle).unwrap().clone();
+        app.update();
+        let keys = all.map(|handle| NosMaterialKey::from(&get(&app, handle)));
+        assert!(all.iter().all(|handle| get(&app, handle).quality == MaterialQuality::High), "High as the player's");
+
+        let low = ScreenSettings { material_quality: MaterialQuality::Low, ..default() };
+        app.insert_resource(UserSettings::new(low, None));
+        app.world_mut().resource_mut::<Events<AssetEvent<NosMaterial>>>().clear();
+        app.update();
+        let (first, others) = (get(&app, &choosing), [&not_choosing, &plain].map(|handle| get(&app, handle)));
+        assert_eq!(first.quality, MaterialQuality::Low, "the player's");
+        assert_ne!(NosMaterialKey::from(&first), keys[0], "compiled again");
+        for (material, before) in others.iter().zip(&keys[1..]) {
+            assert_eq!(material.quality, MaterialQuality::High);
+            assert_eq!(&NosMaterialKey::from(material), before, "the same pipeline");
+        }
+        let events = app.world().resource::<Events<AssetEvent<NosMaterial>>>();
+        let modified: Vec<_> = all.iter().map(|handle| events.get_cursor().read(events).any(|e| e.is_modified(handle.id()))).collect();
+        assert_eq!(modified, [true, false, false], "only the first sent again");
+
+        // The switch goes into blocks' shaders only.
+        assert_eq!(quality_def(7, MaterialQuality::Low), Some(crate::material::graph::QUALITY_DEFS[0]));
+        assert_eq!(quality_def(7, MaterialQuality::Medium), Some(crate::material::graph::QUALITY_DEFS[1]));
+        assert_eq!(quality_def(7, MaterialQuality::High), None);
+        assert_eq!(quality_def(0, MaterialQuality::Low), None, "a plain material has none");
     }
 
     #[test]

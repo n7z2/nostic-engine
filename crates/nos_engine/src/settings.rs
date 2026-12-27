@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     actor::StopSet,
+    material::MaterialQuality,
     project::{clamp_render_scale, ProjectSettings},
     render::picture::EffectQuality,
     EngineMode,
@@ -99,6 +100,9 @@ pub struct ScreenSettings {
     /// Lit per pixel: how finely volumetric fog is worked out, off too. Unreal:
     /// `r.VolumetricFog` and its grid's size, in its Shadows quality.
     pub volumetric_fog_quality: EffectQuality,
+    /// How finely materials are drawn, either lighting method: what their By Quality
+    /// blocks choose by. Unreal: `r.MaterialQualityLevel`, in its Shading quality.
+    pub material_quality: MaterialQuality,
 }
 
 impl Default for ScreenSettings {
@@ -113,6 +117,7 @@ impl Default for ScreenSettings {
             bloom_quality: EffectQuality::Medium,
             ambient_occlusion_quality: EffectQuality::Medium,
             volumetric_fog_quality: EffectQuality::Medium,
+            material_quality: MaterialQuality::High,
         }
     }
 }
@@ -145,6 +150,7 @@ impl ScreenSettings {
             bloom_quality: project.rendering.bloom_quality,
             ambient_occlusion_quality: project.rendering.ambient_occlusion_quality,
             volumetric_fog_quality: project.rendering.volumetric_fog_quality,
+            material_quality: project.rendering.material_quality,
         }
         .clamped()
     }
@@ -181,6 +187,8 @@ struct PlayerFile {
     ambient_occlusion_quality: Option<EffectQuality>,
     #[serde(skip_serializing_if = "Option::is_none")]
     volumetric_fog_quality: Option<EffectQuality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material_quality: Option<MaterialQuality>,
 }
 
 impl PlayerFile {
@@ -195,6 +203,7 @@ impl PlayerFile {
             bloom_quality: Some(s.bloom_quality),
             ambient_occlusion_quality: Some(s.ambient_occlusion_quality),
             volumetric_fog_quality: Some(s.volumetric_fog_quality),
+            material_quality: Some(s.material_quality),
         }
     }
 
@@ -209,6 +218,7 @@ impl PlayerFile {
             bloom_quality: self.bloom_quality.unwrap_or(defaults.bloom_quality),
             ambient_occlusion_quality: self.ambient_occlusion_quality.unwrap_or(defaults.ambient_occlusion_quality),
             volumetric_fog_quality: self.volumetric_fog_quality.unwrap_or(defaults.volumetric_fog_quality),
+            material_quality: self.material_quality.unwrap_or(defaults.material_quality),
         }
         .clamped()
     }
@@ -689,6 +699,7 @@ mod tests {
                 bloom_quality: EffectQuality::Medium,
                 ambient_occlusion_quality: EffectQuality::Medium,
                 volumetric_fog_quality: EffectQuality::Medium,
+                material_quality: MaterialQuality::High,
             }
         );
         let settings = UserSettings::new(defaults.clone(), Some(temp_file("none")));

@@ -34,6 +34,7 @@ use crate::{
     character::{Character, Pawn},
     input_actions::InputKey,
     level::{LevelObjectData, ObjectKind},
+    material::MaterialQuality,
     nav::MoveResult,
     player::InputMode,
     render::{
@@ -51,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 80;
+pub const NOS_API_VERSION: u32 = 81;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1264,6 +1265,9 @@ pub struct NosApi {
     pub settings_ambient_occlusion_quality: extern "C" fn(Ctx) -> u32,
     pub settings_set_volumetric_fog_quality: extern "C" fn(Ctx, u32),
     pub settings_volumetric_fog_quality: extern "C" fn(Ctx) -> u32,
+    /// A `MaterialQuality`'s number; an unknown one is left alone.
+    pub settings_set_material_quality: extern "C" fn(Ctx, u32),
+    pub settings_material_quality: extern "C" fn(Ctx) -> u32,
     pub settings_apply: extern "C" fn(Ctx),
     pub settings_save: extern "C" fn(Ctx) -> bool,
     pub settings_reset_to_defaults: extern "C" fn(Ctx),
@@ -2694,6 +2698,14 @@ extern "C" fn api_settings_set_volumetric_fog_quality(ctx: Ctx, quality: u32) {
 extern "C" fn api_settings_volumetric_fog_quality(ctx: Ctx) -> u32 {
     with(ctx, |ctx| ctx.settings().volumetric_fog_quality().index())
 }
+extern "C" fn api_settings_set_material_quality(ctx: Ctx, quality: u32) {
+    if let Some(quality) = MaterialQuality::from_index(quality) {
+        with(ctx, |ctx| ctx.settings().set_material_quality(quality))
+    }
+}
+extern "C" fn api_settings_material_quality(ctx: Ctx) -> u32 {
+    with(ctx, |ctx| ctx.settings().material_quality().index())
+}
 extern "C" fn api_settings_apply(ctx: Ctx) {
     with(ctx, |ctx| ctx.settings().apply())
 }
@@ -3143,6 +3155,8 @@ static API: NosApi = NosApi {
     settings_ambient_occlusion_quality: api_settings_ambient_occlusion_quality,
     settings_set_volumetric_fog_quality: api_settings_set_volumetric_fog_quality,
     settings_volumetric_fog_quality: api_settings_volumetric_fog_quality,
+    settings_set_material_quality: api_settings_set_material_quality,
+    settings_material_quality: api_settings_material_quality,
     settings_apply: api_settings_apply,
     settings_save: api_settings_save,
     settings_reset_to_defaults: api_settings_reset_to_defaults,
@@ -5346,11 +5360,16 @@ mod tests {
         (API.settings_set_volumetric_fog_quality)(ctx, EffectQuality::Off.index());
         (API.settings_set_volumetric_fog_quality)(ctx, 99); // not one: left alone
         assert_eq!((API.settings_volumetric_fog_quality)(ctx), 0);
+        assert_eq!((API.settings_material_quality)(ctx), MaterialQuality::High.index());
+        (API.settings_set_material_quality)(ctx, MaterialQuality::Low.index());
+        (API.settings_set_material_quality)(ctx, 3); // not one: left alone
+        assert_eq!((API.settings_material_quality)(ctx), 0);
         (API.settings_apply)(ctx);
         let used = actx.ecs.get_resource::<crate::settings::UserSettings>().unwrap().applied().clone();
         assert_eq!((used.tone_mapping, used.bloom_quality), (false, EffectQuality::High));
         assert_eq!(used.ambient_occlusion_quality, EffectQuality::Low);
         assert_eq!(used.volumetric_fog_quality, EffectQuality::Off);
+        assert_eq!(used.material_quality, MaterialQuality::Low);
     }
 
     #[test]

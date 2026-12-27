@@ -5,6 +5,63 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 204, animated textures, fake reflections, Material Quality, cost, material pictures (item 46 part 6, item 46 done)
+
+**Done**
+- Engine `material::graph`: three blocks. Frames (columns, rows, speed: an animated texture's UV, a sheet of frames
+  shown one after another; Unreal: Flipbook), Reflection UV (the PS2's fake reflection: where the camera's ray
+  bounces off the surface, as a place in a sphere-mapped environment picture; Unreal: Reflection Vector into a
+  sphere map), By Quality (High / Medium / Low pins, chosen by the player's Material Quality with shader defs, one
+  with no line takes the next better one's; Unreal: Quality Switch). `MaterialCost` (blocks, texture reads, values,
+  code blocks, By Quality) on `Compiled` and `MaterialAsset::cost`. Use Blocks fixes from part 3's Later line: a
+  parameter Glow keeps the plain material's "no glow when 0" (a Code block), a cut-out with no texture joins the
+  colour's alpha.
+- Engine settings: `ScreenSettings::material_quality` (player file, `ProjectRendering::material_quality`, saved only
+  when not High), set on every `NosMaterial` each frame (only graphs with By Quality get another pipeline);
+  `settings.set_material_quality` / `material_quality` in Rust, the C API (81) and `actor.hpp` (Unreal:
+  `UGameUserSettings::SetShadingQuality`).
+- Editor: Frames' Columns / Rows / Speed rows and summary; the Material tab's Cost section (Texture Reads of 3,
+  Blocks, Values of 16, Code Blocks, By Quality); Project Settings > Rendering > Material Quality; materials' pictures
+  in Assets (a ball with the material, the icon for screen effect and widget materials and their instances), taken
+  again when the tab saves or follows the file.
+- Shaders reloaded while the editor is open: already so (material and group files follow on change, `.wgsl` screen
+  effects since UI part 4); the engine's own embedded shaders left as a Later line. Decals' materials wait for
+  decals (no decal system yet): a Later line and a question.
+- The Apartment: `TV Static` (UV ×5,3 into Frames 4×2 at 10/s over `tv_static.png`, Tint, Brightness, into Glow) in
+  the TV Stand's Screen slot; `Steel Shine` (metal colour, Reflection UV into `shine_room.png` ×Shine, through By
+  Quality: nothing at Low) in the Counter's Metal slot; both pictures made by `tools/make_material_pictures.py`; the
+  options menu's MATERIALS row (C++ `ScreenOptions`). `Apartment.navmesh` written again by the editor on a copy
+  (only its fingerprint changes).
+- Tests: the three blocks' shaders validated at each quality, the cost, Use Blocks cases, the C API, the options
+  menu's row, the Apartment's two materials and slots.
+
+**Checked by eye** (`target/s128/i46p6`, copies with the committed `project.ron`): `1_steel_shine_tab.png` /
+`2_steel_shine_cost.png` (the blocks, By Quality's settings, the Cost section: 2 of 3 reads, 7 blocks), `3b_tv_static_frames.png`
+(UV, Frames with whole-number Columns / Rows), `4_tv_static_per-vertex.png` / `per-pixel.png` and
+`4b_tv_static_tiled_per-vertex.png` (the TV's snow; first too coarse, tiled since), `5_sink_shine_per-vertex.png` /
+`per-pixel.png` and `6_sink_low_per-pixel.png` (the shine on sink, tap and handles; gone at Low, by a picture diff: on
+a flat sink it's an even sheen, not a picture), `7b_material_thumbnails.png` (balls for surfaces, icons for the
+vignette, the tape band and the group), `8_project_material_quality.png` (the row's dropdown).
+Fixed from the pictures: the TV snow's pixels too big (UV tiling added), Columns / Rows shown with a point, the
+widget material's picture an empty arc.
+
+Full check on the final code: build and the game's C++ fine; engine lib 844 passed (2 ignored), editor lib 559,
+Apartment classes 162, levels 4, editor_speed 2 (awake: last Kernel-Power 507 at 05:49, none since), own_names 6,
+all others passing. The first full run failed only the navigation mesh test (the level changed), fixed above.
+
+Review round 1: a render test of the player's Material Quality (only blocks with By Quality get it, a new key and a
+Modified event; blocks without and plain materials keep theirs; the switch only for blocks, `quality_def`), the
+editor's settings test checks Material Quality follows the project, two `///` comments put back on their own items,
+Assets pictures wait for all three of a material's textures (waiting for its shader: EDITOR.md Later line).
+Full check after it: build and the game's C++ fine; engine lib 845 passed (2 ignored), editor lib 559, Apartment
+classes 162, levels 4, editor_speed 2 (awake, no Kernel-Power event since 507 at 05:49), all others passing.
+
+**Unverified**: the static moving (pictures are single frames; time reaches it as in Neon Buzz), the options menu's
+MATERIALS row on screen in the game (tested by code only), a material's picture refreshing when its file changes
+outside the editor while not open (Later line).
+
+**Next**: the next unticked item in the roadmap.
+
 ## 2026-12-26: Session 203, block groups, screen effect and widget materials, code blocks (item 46 part 5)
 
 **Done**

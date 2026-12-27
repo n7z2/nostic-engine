@@ -29,8 +29,8 @@ use bevy_egui::{egui, EguiUserTextures};
 use nos_engine::{
     level::{write_safely, LevelObject, Shape},
     material::{
-        graph::{Compiled, MaterialGraph},
-        Found, MaterialAsset, MaterialKind, MaterialSlots, ParentTrouble, Resolved, BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION, SHAPE_SLOT,
+        graph::{self, Compiled, MaterialGraph},
+        Found, MaterialAsset, MaterialCost, MaterialKind, MaterialSlots, ParentTrouble, Resolved, BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION, SHAPE_SLOT,
     },
     render::lighting::LightingMethod,
     widget::{
@@ -616,7 +616,7 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
     property_menu::start_frame_of(ui.ctx(), PANEL, || world.get_resource_mut::<bevy_egui::EguiClipboard>()?.get_text());
     let mut open = std::mem::take(&mut world.resource_mut::<EditorState>().materials);
     crate::data_assets::take_focus(ui, &mut open.focused);
-    let (mut act, mut queue, mut failed) = (None, CommandQueue::default(), None);
+    let (mut act, mut queue, mut failed, mut written) = (None, CommandQueue::default(), None, None);
     if open.open.is_empty() {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| ui.weak("No material is open.\nDouble-click one in Assets, or make one there: right-click > New Material."));
@@ -628,6 +628,7 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         let models = models_using(world, &open.open[shown].path);
         let focused = open.focused;
         let one = &mut open.open[shown];
+        let saved = one.saved.clone();
         one.follow(root, ui.input(|i| i.time));
         one.follow_look(world);
         let before = one.now.clone();
@@ -670,12 +671,19 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         if !busy {
             failed = one.finish(root).err();
         }
+        // Written here or changed outside: its picture in Assets is taken again.
+        if one.saved != saved {
+            written = Some(one.path.clone());
+        }
         one.kind = kind_drawn(world, root, &one.path, &one.now);
         one.show(world);
     }
     let path = open.shown().map(|one| one.path.clone()).unwrap_or_default();
     world.resource_mut::<EditorState>().materials = open;
     queue.apply(world);
+    if let Some(path) = written {
+        Thumbnails::forget(world, &path);
+    }
     if let Some(why) = failed {
         world.resource_mut::<EditorState>().toasts.fail(why);
     }
@@ -803,6 +811,9 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
     let parent = parent_of(world, root, &one.path, &one.now);
     let drawn = parent.as_ref().map_or_else(|| one.now.clone(), |parent| with_values(&parent.material, &one.now));
     let compiled = compiled_of(world, root, &one.path, &one.now);
+    // (Its own blocks with their groups put in; an instance's, its parent's as it's drawn.)
+    let cost = if one.now.graph.is_some() && !one.now.is_instance() { compiled.cost } else { drawn.cost() };
+    let blocks = drawn.graph.is_some();
     let textures: Vec<(String, Option<TextureFacts>)> = drawn.textures().into_iter().flatten().map(|path| {
         let facts = texture_facts(world, root, &path);
         (path, facts)
@@ -834,6 +845,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
                 }
             }
             about(panel, &textures, &drawn);
+            cost_rows(panel, &cost, blocks);
             used_by(panel, one);
             false
         })
@@ -931,6 +943,34 @@ fn about(panel: &mut Panel, textures: &[(String, Option<TextureFacts>)], materia
                         line(ui, "Memory", bytes(total), hint);
                     }
                 }
+            }
+        });
+    });
+}
+
+/// What it costs to draw at each pixel it covers (Unreal: the Material Editor's Stats):
+/// textures read, and for one of `blocks` those it works out and their values.
+fn cost_rows(panel: &mut Panel, cost: &MaterialCost, blocks: bool) {
+    panel.section("Cost", "cost stats texture reads samples blocks values instructions quality", |ui, _| {
+        let line = |ui: &mut egui::Ui, name: &str, value: String, hint: &str| {
+            ui.label(name).on_hover_text(hint);
+            ui.label(egui::RichText::new(value).color(theme::TEXT_DIM)).on_hover_text(hint);
+            ui.end_row();
+        };
+        details::grid(ui, "material cost", |ui| {
+            let most = if blocks { format!(" of {}", graph::MOST_TEXTURES) } else { String::new() };
+            line(ui, "Texture Reads", format!("{}{most}", cost.texture_reads), "Textures read at each pixel it covers: the more, the costlier");
+            if !blocks {
+                return;
+            }
+            line(ui, "Blocks", cost.blocks.to_string(), "Blocks worked out at each pixel: those that reach its Output, a group's counted as the blocks in it");
+            line(ui, "Values", format!("{} of {}", cost.values, graph::MOST_VALUES), "Numbers, colours, UVs, frames and noises given to its shader as it's drawn");
+            if cost.code_blocks > 0 {
+                line(ui, "Code Blocks", cost.code_blocks.to_string(), "Code blocks cost what their own code does");
+            }
+            if cost.by_quality > 0 {
+                let hint = "By Quality blocks: at a lower Material Quality (the player's, or Project Settings > Rendering's in the editor), what only a better one needs is left out";
+                line(ui, "By Quality", cost.by_quality.to_string(), hint);
             }
         });
     });

@@ -1,0 +1,114 @@
+(
+    colour: (1.0, 1.0, 1.0, 1.0),
+    tiling: (1.0, 1.0),
+    scroll: (0.0, 0.0),
+    glow: false,
+    blend: Solid,
+    filter: Texture,
+    both_sides: false,
+    vertex_colours: Light,
+    roughness: 1.0,
+    metallic: 0.0,
+    graph: Some((
+        blocks: [
+            (
+                id: 0,
+                kind: Output,
+                at: (780.0, 100.0),
+            ),
+            (
+                id: 7,
+                kind: Uv(
+                    tiling: (5.0, 3.0),
+                ),
+                at: (-180.0, 40.0),
+            ),
+            (
+                id: 1,
+                kind: Frames(
+                    columns: 4,
+                    rows: 2,
+                    speed: 10.0,
+                ),
+                at: (0.0, 40.0),
+            ),
+            (
+                id: 2,
+                kind: Texture(
+                    file: Some("Textures/Living Room/tv_static.png"),
+                ),
+                at: (200.0, 40.0),
+            ),
+            (
+                id: 3,
+                kind: Colour(
+                    value: (0.75, 0.85, 1.0, 1.0),
+                ),
+                at: (200.0, 220.0),
+                parameter: Some("Tint"),
+            ),
+            (
+                id: 4,
+                kind: Multiply,
+                at: (400.0, 100.0),
+            ),
+            (
+                id: 5,
+                kind: Number(
+                    value: 0.9,
+                ),
+                at: (400.0, 240.0),
+                parameter: Some("Brightness"),
+            ),
+            (
+                id: 6,
+                kind: Multiply,
+                at: (580.0, 140.0),
+            ),
+        ],
+        lines: [
+            (
+                from: 7,
+                output: 0,
+                to: 1,
+                input: 0,
+            ),
+            (
+                from: 1,
+                output: 0,
+                to: 2,
+                input: 0,
+            ),
+            (
+                from: 2,
+                output: 0,
+                to: 4,
+                input: 0,
+            ),
+            (
+                from: 3,
+                output: 0,
+                to: 4,
+                input: 1,
+            ),
+            (
+                from: 4,
+                output: 0,
+                to: 6,
+                input: 0,
+            ),
+            (
+                from: 5,
+                output: 0,
+                to: 6,
+                input: 1,
+            ),
+            (
+                from: 6,
+                output: 0,
+                to: 0,
+                input: 1,
+            ),
+        ],
+    )),
+)

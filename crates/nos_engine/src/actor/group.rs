@@ -19,6 +19,7 @@ use crate::{
     anim::states,
     character::{Character, CharacterMotion, Pawn},
     level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
+    material::MaterialQuality,
     input_actions::{ActionState, InputActions, InputKey},
     player::{InputMode, PlayerController, PlayerInput, VIEW_PITCH_LIMIT},
     render::{
@@ -2157,6 +2158,18 @@ impl SettingsGroup<'_, '_> {
     /// The chosen volumetric fog quality. Unreal: `GetShadowQuality`.
     pub fn volumetric_fog_quality(self) -> EffectQuality {
         self.chosen().volumetric_fog_quality
+    }
+
+    /// Chooses how finely materials are drawn, in either lighting method: what their By
+    /// Quality blocks choose by, so Low can leave out what costs (a reflection, a second
+    /// texture). Unreal: `UGameUserSettings::SetShadingQuality` (`r.MaterialQualityLevel`).
+    pub fn set_material_quality(self, quality: MaterialQuality) {
+        self.choose(|s| s.material_quality = quality);
+    }
+
+    /// The chosen material quality. Unreal: `GetShadingQuality`.
+    pub fn material_quality(self) -> MaterialQuality {
+        self.chosen().material_quality
     }
 
     /// Puts what's chosen in use and saves it in the player's file. Unreal:

@@ -42,7 +42,7 @@ screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md)
       materials (Unreal: Material Functions). The same tab makes screen-effect materials
       (today's WGSL files, [Widgets](UI.md) 5) and widget materials. A block for your own
       WGSL code.
-- [ ] **6. Extras, each when a game needs it:** animated textures (frames) and the PS2's
+- [x] **6. Extras, each when a game needs it.** *(Done: the Frames, Reflection UV and By Quality blocks, `settings.set_material_quality` and Project Settings' Material Quality (C API 81), the tab's Cost, materials' pictures in Assets, Use Blocks' glow and cut-out cases; shaders already reloaded while open (UI part 4, parts 1 to 5's files followed); decals' materials wait for decals, below; the Apartment's TV Static, Steel Shine and MATERIALS option.)* Animated textures (frames) and the PS2's
       fake reflections (an environment picture), decals' materials, thumbnails in the
       Content Browser, a material's cost (texture samples, blocks), quality switches per
       material for players' settings, and shaders reloaded while the editor is open.
@@ -65,6 +65,14 @@ Parameter Value), an Image's fade (`play_blink`) reaching one showing a widget m
 textures read by a screen effect material (the picture's depth, as Unreal's Scene Depth, and a
 texture block's own texture).
 
-Later (Use Blocks): a glowing material turned into blocks goes black at Glow 0 (the plain one
-keeps its colour), one that starts unlit glows once its Glow is set, and a cut-out with no
-texture loses its colour-alpha cut; make Use Blocks match the plain material in these cases.
+Later (decals, part 6): decals' materials (Unreal: a material of the Deferred Decal domain
+on a Decal Actor) wait for decals themselves, which the engine doesn't have yet ([World
+building](WORLD.md) 1, "Decals: blood, dirt, posters on any surface"; [Rendering](RENDERING.md)):
+a Decal kind of material, drawn where a decal object's box meets the level, comes with them.
+
+Later (part 6): a material's Cost per Material Quality (what a By Quality block leaves out at
+Low counted apart); the Assets picture of a material changed on disk while it isn't open in
+the Material tab taken again (as Unreal's thumbnails, it stays until it's opened or the
+editor starts again); By Quality in screen effect and widget materials (their shaders get no
+quality switch yet: Surface and groups only); the engine's own shaders reloaded while the
+editor is open (Bevy's `embedded_watcher`, for engine work, not games).

@@ -3102,6 +3102,13 @@ pub(crate) fn material_block_rows(panel: &mut Panel, graph: &mut MaterialGraph, 
                 BlockKind::Uv { tiling } => field(ui, "Tiling", "How often a texture read at it repeats", tiling, &[1.0; 2], |ui, t| xyz(ui, t, 0.02, -200.0..=200.0, "")),
                 BlockKind::MovingUv { speed } => field(ui, "Speed", "How far it moves a second, in textures", speed, &[0.1, 0.0], |ui, v| xyz(ui, v, 0.01, -20.0..=20.0, " /s")),
                 BlockKind::Noise { scale } => field(ui, "Size", "How many clouds to a texture's width", scale, &4.0, |ui, v| drop(ui.add(number(ui, v, 0.05, 0.0..=500.0, "")))),
+                BlockKind::Frames { columns, rows, speed } => {
+                    // (Whole numbers, shown without a point.)
+                    let count = |ui: &mut egui::Ui, v: &mut u32| drop(ui.add(crate::number_field::number(ui, v, 0.05, 1..=64, "").custom_formatter(|n, _| format!("{n:.0}"))));
+                    field(ui, "Columns", "How many frames across its texture", columns, &4, count);
+                    field(ui, "Rows", "How many frames down its texture, read row by row from the top", rows, &4, count);
+                    field(ui, "Speed", "Frames a second, round and round; below 0 plays them backwards", speed, &12.0, |ui, v| drop(ui.add(number(ui, v, 0.1, -120.0..=120.0, " /s"))));
+                }
                 BlockKind::Code { inputs, gives, .. } => {
                     let hint = "The names its code uses for what goes into its pins, each as wide as what goes in (a number with no line)";
                     ui.label("Inputs").on_hover_text(hint);

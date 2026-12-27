@@ -14,6 +14,7 @@
 use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
+    material::MaterialQuality,
     project::{ProjectRendering, ProjectScreen, ProjectSettings, COLOR_LEVELS_MAX, RENDER_SCALE_RANGE},
     render::{
         lighting::{LightingMethod, ShadowQuality},
@@ -128,6 +129,10 @@ pub fn rendering_page(ui: &mut egui::Ui, rendering: &mut ProjectRendering, scree
             let (fog, normal) = (&mut rendering.volumetric_fog_quality, &default.volumetric_fog_quality);
             setting(ui, "Volumetric Fog Quality", VOLUMETRIC_FOG_QUALITY_HINT, fog, normal, |ui, quality| {
                 quality_list(ui, "Volumetric Fog Quality", quality, EffectQuality::ALL.map(|q| (q, q.name())));
+            });
+            let (materials, normal) = (&mut rendering.material_quality, &default.material_quality);
+            setting(ui, "Material Quality", MATERIAL_QUALITY_HINT, materials, normal, |ui, quality| {
+                quality_list(ui, "Material Quality", quality, MaterialQuality::ALL.map(|q| (q, q.name())));
             });
             let (texels, normal) = (&mut rendering.lightmap_texels_per_metre, &default.lightmap_texels_per_metre);
             setting(ui, "Lightmap Resolution", LIGHTMAP_RESOLUTION_HINT, texels, normal, |ui, texels| {
@@ -279,6 +284,12 @@ const AMBIENT_OCCLUSION_QUALITY_HINT: &str = "How corners and places where thing
      Volumes. What a player starts with, until they choose otherwise in the game's options. Per-vertex \
      lighting has none.";
 
+/// What the Material Quality's row says about it.
+const MATERIAL_QUALITY_HINT: &str = "How finely materials are drawn, in either lighting method: a material's By \
+     Quality blocks give what goes into their High, Medium or Low, so Low can leave out what costs (a reflection, a \
+     second texture). What a player starts with, until they choose otherwise in the game's options; the editor shows \
+     this one.";
+
 /// What the Volumetric Fog Quality's row says about it.
 const VOLUMETRIC_FOG_QUALITY_HINT: &str = "How air that light shows up in (shafts, cones, glows around lamps) is worked \
      out when lit per pixel, in levels that have some. Off: there's none. Low to High: in smaller cells, so sharper \
@@ -351,6 +362,9 @@ mod tests {
         app.world_mut().resource_mut::<ProjectSettings>().rendering.volumetric_fog_quality = EffectQuality::Low;
         app.update();
         assert_eq!(app.world().resource::<UserSettings>().applied().volumetric_fog_quality, EffectQuality::Low);
+        app.world_mut().resource_mut::<ProjectSettings>().rendering.material_quality = MaterialQuality::Medium;
+        app.update();
+        assert_eq!(app.world().resource::<UserSettings>().applied().material_quality, MaterialQuality::Medium, "and the materials'");
 
         // Changed while playing: counts after Stop, once the copy from before
         // Play is back.

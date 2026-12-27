@@ -114,7 +114,10 @@ fn a_broken_apartment_says_what_is_broken() {
 /// keep the same texture of their own (so they look the same where it's left out). Its
 /// Neon names the parameters its instance (the kitchen tube's) changes and its GlowSwitch
 /// sets. Its Neon Buzz and Storage Vignette (a screen effect) are built from blocks, with
-/// nothing wrong in them, sharing the block group Flicker; its Tape Band is a widget's.
+/// nothing wrong in them, sharing the block group Flicker; its Tape Band is a widget's. The
+/// living room TV's screen shows TV Static, an animated texture (Frames); the kitchen
+/// sink and tap shine with Steel Shine, a fake reflection of an environment picture
+/// (Reflection UV) left out at Low Material Quality (By Quality).
 #[test]
 fn the_apartments_materials_are_files_its_objects_share() {
     use nos_engine::{
@@ -140,7 +143,9 @@ fn the_apartments_materials_are_files_its_objects_share() {
             let compiled = drawn.compiled_graph().unwrap();
             assert!(compiled.is_usable(), "{name}: {:?} {:?}", compiled.mistakes, compiled.trouble);
             assert!(compiled.textures.iter().flatten().all(|texture| asset_root().join(texture).is_file()), "{name}: its textures there");
-            assert!(compiled.code.contains("time"), "{name}: moving");
+            let moves = name != "Steel Shine.material.ron";
+            assert_eq!(compiled.code.contains("time"), moves, "{name}: moving");
+            let in_slot = |slot: &str| level.objects.iter().filter(|object| object.materials.get(slot) == Some(&path)).map(|object| object.name.clone()).collect::<Vec<_>>();
             let named: Vec<String> = material.named_parameters().into_iter().map(|parameter| parameter.name).collect();
             let groups: Vec<&str> = material.graph.as_ref().unwrap().groups().collect();
             match material.kind {
@@ -160,6 +165,18 @@ fn the_apartments_materials_are_files_its_objects_share() {
                     assert_eq!(groups, ["Materials/Flicker.blocks.ron"], "{name}");
                     assert!(users.is_empty(), "{name}: on the storage room's Post Process Volume, not a mesh");
                     assert!(compiled.code.contains("nos_noise"), "{name}: flickering, from its group");
+                }
+                MaterialKind::Surface if name == "TV Static.material.ron" => {
+                    assert_eq!(named, ["Tint", "Brightness"], "{name}");
+                    assert_eq!(in_slot("Screen"), ["TV Stand"], "{name}: the living room TV's screen");
+                    assert!(compiled.code.contains("_frame") && compiled.values.contains(&[4.0, 2.0, 10.0, 0.0]), "{name}: 4 by 2 frames, 10 a second");
+                }
+                MaterialKind::Surface if name == "Steel Shine.material.ron" => {
+                    assert_eq!(named, ["Shine"], "{name}");
+                    assert_eq!(in_slot("Metal"), ["Counter"], "{name}: the kitchen sink, tap and handles");
+                    assert!(compiled.code.contains("view.view_from_world"), "{name}: a reflection");
+                    assert_eq!((compiled.cost.by_quality, compiled.cost.texture_reads), (1, 2), "{name}: left out at Low");
+                    assert!(compiled.textures.contains(&Some("Textures/Shared/shine_room.png".into())), "{name}: the environment picture");
                 }
                 kind => {
                     assert_eq!((name.as_str(), kind), ("Neon Buzz.material.ron", MaterialKind::Surface));

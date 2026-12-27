@@ -1143,6 +1143,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Metal": "Materials/Steel Shine.material.ron",
+            },
         ),
         (
             name: "Stove",
@@ -1437,6 +1440,9 @@
             physics: None,
             footsteps: "",
             actor: None,
+            materials: {
+                "Screen": "Materials/TV Static.material.ron",
+            },
             components: [
                 (
                     name: "TV Static",

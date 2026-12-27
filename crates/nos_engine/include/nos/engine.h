@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 80
+#define NOS_API_VERSION 81
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -237,6 +237,10 @@ enum { NOS_WINDOWED = 0, NOS_BORDERLESS = 1, NOS_FULLSCREEN = 2 };
    settings_set_ambient_occlusion_quality and settings_set_volumetric_fog_quality
    (Unreal: a scalability group's quality). */
 enum { NOS_QUALITY_OFF = 0, NOS_QUALITY_LOW = 1, NOS_QUALITY_MEDIUM = 2, NOS_QUALITY_HIGH = 3 };
+
+/* How finely materials are drawn, for settings_set_material_quality: what their
+   By Quality blocks choose by (Unreal: the material quality level). */
+enum { NOS_MATERIAL_LOW = 0, NOS_MATERIAL_MEDIUM = 1, NOS_MATERIAL_HIGH = 2 };
 
 /* What widgets_add makes (Unreal: UCanvasPanel, UHorizontalBox, UVerticalBox,
    UOverlay, UUniformGridPanel, UScrollBox, UTextBlock, UImage, UBorder,
@@ -1155,6 +1159,11 @@ struct NosApi {
        (r.VolumetricFog). */
     void (*settings_set_volumetric_fog_quality)(void*, uint32_t quality);
     uint32_t (*settings_volumetric_fog_quality)(void*);
+    /* How finely materials are drawn, either lighting method, NOS_MATERIAL_LOW to
+       NOS_MATERIAL_HIGH: what their By Quality blocks choose by; another is left
+       alone. Unreal: SetShadingQuality (r.MaterialQualityLevel). */
+    void (*settings_set_material_quality)(void*, uint32_t quality);
+    uint32_t (*settings_material_quality)(void*);
     /* Uses what's chosen and saves it. Unreal: ApplySettings. */
     void (*settings_apply)(void*);
     /* Saves what's chosen without using it; false if it couldn't be written.

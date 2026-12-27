@@ -929,6 +929,14 @@ enum class EffectQuality : uint32_t {
     High = NOS_QUALITY_HIGH,
 };
 
+/// How finely materials are drawn: settings.set_material_quality, what materials'
+/// By Quality blocks choose by. Unreal: the material quality level.
+enum class MaterialQuality : uint32_t {
+    Low = NOS_MATERIAL_LOW,
+    Medium = NOS_MATERIAL_MEDIUM,
+    High = NOS_MATERIAL_HIGH,
+};
+
 /// How a camera's picture is made of its light, for screen.set_picture_value.
 /// Unreal: the Exposure, Film, Bloom and Ambient Occlusion members of
 /// FPostProcessSettings, and an Exponential Height Fog's Volumetric Fog.
@@ -3232,6 +3240,16 @@ public:
     /// Unreal: GetShadowQuality.
     EffectQuality volumetric_fog_quality() const {
         return static_cast<EffectQuality>(api().settings_volumetric_fog_quality(ctx()));
+    }
+    /// How finely materials are drawn, in either lighting method: what their By
+    /// Quality blocks choose by, so Low can leave out what costs (a reflection).
+    /// Unreal: SetShadingQuality (r.MaterialQualityLevel).
+    void set_material_quality(MaterialQuality quality) {
+        api().settings_set_material_quality(ctx(), static_cast<uint32_t>(quality));
+    }
+    /// Unreal: GetShadingQuality.
+    MaterialQuality material_quality() const {
+        return static_cast<MaterialQuality>(api().settings_material_quality(ctx()));
     }
     /// Uses what's chosen and saves it. Unreal: ApplySettings.
     void apply() { api().settings_apply(ctx()); }

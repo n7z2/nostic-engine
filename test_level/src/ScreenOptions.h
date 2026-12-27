@@ -9,7 +9,9 @@
 /// The menu (made from code, over the player's view): FULL SCREEN and VSYNC
 /// check boxes, a RENDER SCALE slider, an FPS LIMIT text box (Enter or clicking
 /// elsewhere uses what's typed; empty for no limit), the WINDOW SIZE list of the
-/// monitor's sizes, and BACK; with `per_pixel_options` also TONE MAPPING,
+/// monitor's sizes, MATERIALS (how finely materials are drawn: Low, Medium,
+/// High; a click goes on to the next, `settings.set_material_quality`), and
+/// BACK; with `per_pixel_options` also TONE MAPPING,
 /// BLOOM, AMBIENT OCCLUSION and VOLUMETRIC FOG (a click goes on to the next
 /// quality). While it's open the game is paused (`world.set_paused`), the mouse
 /// works the menu and the game reads no keys (input mode Widgets); BACK gives
@@ -76,6 +78,7 @@ private:
     nos::Entity vsync;
     nos::Entity render_scale;
     nos::Entity fps_limit;
+    nos::Entity materials_text;
     /// Only with `per_pixel_options`.
     nos::Entity tone_mapping;
     nos::Entity bloom_text;
@@ -118,6 +121,7 @@ private:
     void next_bloom_quality();
     void next_occlusion_quality();
     void next_fog_quality();
+    void next_material_quality();
     /// The window sizes the monitor has, smaller than it.
     std::vector<nos::UVec2> window_sizes();
     void use_window_size(nos::UVec2 size);

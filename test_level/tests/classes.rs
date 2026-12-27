@@ -4318,6 +4318,7 @@ fn cpp_settings_are_chosen_applied_and_saved() {
         bloom_quality: EffectQuality::High,
         ambient_occlusion_quality: EffectQuality::Low,
         volumetric_fog_quality: EffectQuality::Off,
+        material_quality: nos_engine::material::MaterialQuality::High,
     };
     let settings = app.world().resource::<UserSettings>();
     assert_eq!(settings.applied(), &wanted, "applied from C++");
@@ -4563,6 +4564,31 @@ fn apartment_options_menu_has_the_per_pixel_effects_when_asked() {
         let applied = app.world().resource::<UserSettings>().applied();
         assert_eq!((applied.volumetric_fog_quality, applied.ambient_occlusion_quality), (quality, EffectQuality::Off));
         assert_eq!(text_of(&mut app, "FogQuality"), name);
+    }
+}
+
+/// The options menu's MATERIALS goes on to the next Material Quality with each click (Low,
+/// Medium, High, then Low again), in either lighting method: what the kitchen sink's
+/// shine (Steel Shine's By Quality block) is drawn by.
+#[test]
+fn apartment_options_menu_chooses_the_material_quality() {
+    use nos_engine::{
+        material::MaterialQuality,
+        settings::{ScreenSettings, UserSettings},
+        widget::{WidgetEvent, WidgetPlugin, WidgetSays},
+    };
+    let mut app = game_app((GamePlugin, WidgetPlugin));
+    app.insert_resource(UserSettings::new(ScreenSettings::default(), None));
+    let options = LevelObjectData::new("Screen Options", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("ScreenOptions", &[("start_open", "true")]));
+    spawn_object(app.world_mut(), &options);
+    run(&mut app, 0.1);
+    assert_eq!(text_of(&mut app, "MaterialsQuality"), "HIGH");
+    for (quality, name) in [(MaterialQuality::Low, "LOW"), (MaterialQuality::Medium, "MEDIUM"), (MaterialQuality::High, "HIGH")] {
+        let (control, _) = element(&mut app, "Materials").unwrap();
+        app.world_mut().send_event(WidgetEvent { widget: Entity::PLACEHOLDER, part: String::new(), says: WidgetSays::Clicked, element: Some(control) });
+        run(&mut app, 0.05);
+        assert_eq!(app.world().resource::<UserSettings>().applied().material_quality, quality, "applied");
+        assert_eq!(text_of(&mut app, "MaterialsQuality"), name);
     }
 }
 
