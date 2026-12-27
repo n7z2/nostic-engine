@@ -1537,9 +1537,19 @@ mod tests {
         let caller = std::thread::current().id();
         let progress = BakeProgress::new(4000);
         let on = per_vertex(&[(Vec3::ZERO, Vec3::Y); 4000], |_, _| (std::thread::current().id(), std::thread::current().name().map(str::to_owned)), &progress).unwrap();
-        let theirs = |(id, name): &(std::thread::ThreadId, Option<String>)| *id == caller || name.as_deref().is_some_and(|n| n.starts_with("Light bake"));
+        // The pool's scope lets whoever waits in it run what's queued: this test, or
+        // another test's bake thread ("lighting bake") waiting at the same time. Never
+        // one of Bevy's pools (named "Compute Task Pool (n)" and so on).
+        let theirs = |(id, name): &(std::thread::ThreadId, Option<String>)| {
+            *id == caller || name.as_deref().is_some_and(|n| n.starts_with("Light bake") || n == "lighting bake")
+        };
         assert!(on.iter().all(theirs), "{:?}", on.iter().find(|t| !theirs(t)));
-        assert!(on.iter().any(|(id, _)| *id != caller), "on the bake's threads");
+        let bevys = |(_, name): &(std::thread::ThreadId, Option<String>)| name.as_deref().is_some_and(|n| n.contains("Task Pool"));
+        assert!(!on.iter().any(bevys), "not on Bevy's threads");
+        // Whether the caller ran some of it depends on how busy the pool is; what the
+        // pool itself runs is on its own threads.
+        let pool_thread = bevy::tasks::block_on(bake_pool().spawn(async { std::thread::current().name().map(str::to_owned) }));
+        assert!(pool_thread.as_deref().is_some_and(|n| n.starts_with("Light bake")), "the bake pool's own threads: {pool_thread:?}");
         assert!(bake_pool().thread_num() >= 1);
     }
 

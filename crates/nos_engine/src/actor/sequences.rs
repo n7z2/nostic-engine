@@ -61,7 +61,8 @@ pub(super) fn build(app: &mut App) {
                 .run_if(in_state(EngineMode::Playing))
                 .run_if(not_held),
         )
-        .add_systems(OnExit(EngineMode::Playing), end_all.in_set(StopSet::Cleanup));
+        .add_systems(OnExit(EngineMode::Playing), end_all.in_set(StopSet::Cleanup))
+        .add_systems(crate::level::opening::LevelClosedInPlay, end_all);
 }
 
 /// A sequence playing: on its own entity, what `sequences.play` gives. Unreal: a
@@ -357,6 +358,7 @@ fn do_keys(world: &mut World, player: Entity, to: f32) {
         };
         let source = SoundSource { sound: key.sound.clone(), volume: key.volume.max(0.0), group: key.group.clone(), ..default() };
         if let Some(voice) = sound::play_from(world, source, place, to - key.time) {
+            world.entity_mut(voice).insert(crate::level::opening::MadeBy(player));
             if let Some(mut p) = player_mut(world, player) {
                 p.voices.push(voice);
             }

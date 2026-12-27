@@ -1,4 +1,4 @@
-//! The `game` and `saves` groups: the game's flags and counts by name, kept
+//! The `game` and `saves` groups: the game's flags, counts, numbers and texts by name, kept
 //! across levels until play stops, and saving them in slots of the player's
 //! save folder. What they are and where saves go: [`crate::saves`].
 
@@ -65,8 +65,34 @@ impl GameGroup<'_, '_> {
         values.count(name)
     }
 
-    /// Every flag off and every count 0, as play starts: for a new game from a
-    /// menu. Unreal: a new `UGameInstance` (a game started again).
+    /// Sets a number of the game, any (2.5, -1), by name as a flag is: where the
+    /// player stood, how much light a battery has left. What isn't a number (NaN,
+    /// infinite) is left out. Unreal: a `float` of the `UGameInstance`; Unity:
+    /// `PlayerPrefs.SetFloat`.
+    pub fn set_number(mut self, name: &str, value: f32) {
+        self.values().set_number(name, value);
+    }
+
+    /// The number: 0 unless set. Unity: `PlayerPrefs.GetFloat`.
+    pub fn number(self, name: &str) -> f32 {
+        self.ctx.ecs.get_resource::<GameValues>().map_or(0.0, |v| v.number(name))
+    }
+
+    /// Sets a text of the game by name as a flag is: the level the player is in,
+    /// the names of what they carry; "" takes it away. Unreal: an `FString` of the
+    /// `UGameInstance`; Unity: `PlayerPrefs.SetString`.
+    pub fn set_text(mut self, name: &str, value: &str) {
+        self.values().set_text(name, value);
+    }
+
+    /// The text: "" unless set. Unity: `PlayerPrefs.GetString`.
+    pub fn text(self, name: &str) -> String {
+        self.ctx.ecs.get_resource::<GameValues>().map_or(String::new(), |v| v.text(name).to_owned())
+    }
+
+    /// Every flag off, every count and number 0 and every text "", as play starts:
+    /// for a new game from a menu. Unreal: a new `UGameInstance` (a game started
+    /// again).
     pub fn clear(mut self) {
         *self.values() = GameValues::default();
     }
@@ -77,12 +103,12 @@ impl SavesGroup<'_, '_> {
         self.ctx.ecs.get_resource::<SaveFolder>().cloned().unwrap_or_default().file_of(slot)
     }
 
-    /// Saves the game's flags and counts ([`GameGroup`]) in the slot, a file of
+    /// Saves the game's flags, counts, numbers and texts ([`GameGroup`]) in the slot, a file of
     /// the player's save folder (`%LOCALAPPDATA%\<game>\SaveGames\<slot>.sav`;
     /// in the editor's Play, `EditorSaveGames`), over what it held. A slot's
     /// name is 1 to 64 English letters, digits, spaces, `_` and `-`. Written whole or
-    /// not at all; false if it couldn't be (the log says why). Only the flags
-    /// and counts for now. Unreal: `UGameplayStatics::SaveGameToSlot`.
+    /// not at all; false if it couldn't be (the log says why). Unreal:
+    /// `UGameplayStatics::SaveGameToSlot`.
     pub fn save(self, slot: &str) -> bool {
         let Some(file) = self.file_of(slot) else { return false };
         let values = self.ctx.ecs.get_resource::<GameValues>().cloned().unwrap_or_default();
@@ -95,7 +121,7 @@ impl SavesGroup<'_, '_> {
         }
     }
 
-    /// Puts the flags and counts saved in the slot in place of the game's now.
+    /// Puts the values saved in the slot in place of the game's now.
     /// False if there's no such save or it can't be read (then they stay as
     /// they are; a broken file is said in the log). The level isn't changed:
     /// what reads them reads them from now on. Unreal:

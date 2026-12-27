@@ -65,6 +65,8 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(OnEnter(EngineMode::Playing), (reset_input_mode, capture_mouse).chain().in_set(MouseAtStart))
             .add_systems(OnExit(EngineMode::Playing), (reset_input_mode, release_mouse).chain())
+            // As play starts: a new level's game takes the mouse again (a menu freed it).
+            .add_systems(crate::level::opening::LevelClosedInPlay, (reset_input_mode, capture_mouse).chain())
             .add_systems(
                 Update,
                 player_camera.in_set(PlaySet::Camera),

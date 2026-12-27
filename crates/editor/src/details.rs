@@ -88,6 +88,8 @@ pub(crate) struct Files<'w> {
     materials: Vec<String>,
     /// Block groups (`.blocks.ron`), for a material's Group blocks.
     block_groups: Vec<String>,
+    /// Levels (`.level.ron`), for class fields that name one.
+    levels: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -131,6 +133,23 @@ pub(crate) struct Files<'w> {
     playing: bool,
 }
 
+/// The files a class's field of `kind` chooses from in Assets; none for a sound (its
+/// own picker, with what's placed in the level).
+fn content_kind_of(kind: AssetKind) -> Option<ContentKind> {
+    Some(match kind {
+        AssetKind::Sound => return None,
+        AssetKind::Texture => ContentKind::Image,
+        AssetKind::Video => ContentKind::Video,
+        AssetKind::Model => ContentKind::Model,
+        AssetKind::Shader => ContentKind::Shader,
+        AssetKind::Prefab => ContentKind::Prefab,
+        AssetKind::AnimationStates => ContentKind::AnimationStates,
+        AssetKind::Sequence => ContentKind::Sequence,
+        AssetKind::Material => ContentKind::Material,
+        AssetKind::Level => ContentKind::Level,
+    })
+}
+
 impl Files<'_> {
     /// The assets there are, for a class's or a data asset's pickers.
     pub fn assets(content: &mut Content) -> Self {
@@ -145,6 +164,7 @@ impl Files<'_> {
             sequences: content.files_of(ContentKind::Sequence),
             materials: content.materials_of(&[MaterialKind::Surface, MaterialKind::Widget]),
             block_groups: content.files_of(ContentKind::BlockGroup),
+            levels: content.files_of(ContentKind::Level),
             data: content.data_assets(),
             ..default()
         }
@@ -162,6 +182,7 @@ impl Files<'_> {
             ContentKind::Sequence => &self.sequences,
             ContentKind::Material => &self.materials,
             ContentKind::BlockGroup => &self.block_groups,
+            ContentKind::Level => &self.levels,
             _ => &self.sounds,
         }
     }
@@ -203,17 +224,7 @@ impl Files<'_> {
     /// (Unreal's `TSoftObjectPtr<USoundBase>`), "" for none. Gives true if it
     /// changed.
     fn class_asset_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, kind: AssetKind, commands: &mut Commands) -> bool {
-        let kind = match kind {
-            AssetKind::Sound => return self.sound_picker(ui, id, path, commands),
-            AssetKind::Texture => ContentKind::Image,
-            AssetKind::Video => ContentKind::Video,
-            AssetKind::Model => ContentKind::Model,
-            AssetKind::Shader => ContentKind::Shader,
-            AssetKind::Prefab => ContentKind::Prefab,
-            AssetKind::AnimationStates => ContentKind::AnimationStates,
-            AssetKind::Sequence => ContentKind::Sequence,
-            AssetKind::Material => ContentKind::Material,
-        };
+        let Some(kind) = content_kind_of(kind) else { return self.sound_picker(ui, id, path, commands) };
         let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
     }
@@ -4837,6 +4848,30 @@ fn world_settings(ui: &mut egui::Ui, env: &mut NosEnvironment, rules: &mut World
 mod tests {
     use super::*;
     use nos_engine::render::picture::PictureSettings;
+
+    /// Each kind of asset a class's field names is chosen from its own files: a Level
+    /// field from the levels (it was offered the sounds).
+    #[test]
+    fn a_class_field_chooses_from_files_of_its_own_kind() {
+        let one = |name: &str| vec![name.to_owned()];
+        let files = Files {
+            sounds: one("sound"),
+            textures: one("texture"),
+            videos: one("video"),
+            models: one("model"),
+            shaders: one("shader"),
+            prefabs: one("prefab"),
+            states: one("states"),
+            sequences: one("sequence"),
+            materials: one("material"),
+            levels: one("level"),
+            ..default()
+        };
+        let mut offered: Vec<&str> = AssetKind::ALL.iter().filter_map(|&kind| content_kind_of(kind)).map(|kind| files.of_kind(kind)[0].as_str()).collect();
+        offered.sort_unstable();
+        assert_eq!(offered, ["level", "material", "model", "prefab", "sequence", "shader", "states", "texture", "video"]);
+        assert_eq!(content_kind_of(AssetKind::Sound), None, "a sound has a picker of its own");
+    }
 
     #[test]
     fn vector_boxes_give_way_in_a_narrow_panel() {

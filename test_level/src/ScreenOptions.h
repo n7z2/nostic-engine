@@ -30,6 +30,10 @@
 /// them in the engine): each run starts with the project's keys (Project
 /// Settings > Input, `project.ron`).
 ///
+/// A menu opens it with the event "open" (the main menu's and the pause menu's
+/// OPTIONS): then BACK tells that menu "options_closed" and leaves the game paused and
+/// the mouse with the menus.
+///
 /// Its keys are input actions in the project's mapping context "ScreenOptions"
 /// ("OpenMenu", "NextRenderScale", "NextWindowSize"), except Alt+Enter.
 /// The keys, while the menu is closed:
@@ -68,10 +72,17 @@ public:
         f.add("start_rebinding", &ScreenOptions::start_rebinding).edit_condition("start_open").edit_condition_hides();
     }
 
+    static void answers(nos::EventList& e) {
+        e.add("open", "Opens the menu for another menu, which BACK tells \"options_closed\"");
+    }
+
     void on_begin() override;
     void on_tick(float dt) override;
+    void on_event(const std::string& name, nos::Entity from) override;
 
 private:
+    /// The menu that opened it (event "open"); none when opened by its key.
+    nos::Entity opener;
     /// The menu's panel, and its controls.
     nos::Entity menu;
     nos::Entity full_screen;

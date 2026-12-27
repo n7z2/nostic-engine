@@ -29,6 +29,7 @@ void Inventory::on_begin() {
     bind_if_free("PutDown", put_down_key);
     make_look_screen();
     make_kept_screen();
+    take_carried();
 }
 
 void Inventory::bind_if_free(const std::string& action, const std::string& key) {
@@ -278,23 +279,54 @@ bool Inventory::can_take() const {
 
 void Inventory::take() {
     if (transform.get_of(looked_at)) {
-        // Off what it hung on, so it doesn't move along and is put down by itself.
-        if (transform.attach_parent(looked_at)) transform.detach(looked_at);
-        Thing thing;
-        thing.object = looked_at;
-        thing.item = looked_item;
-        thing.lying = placing::lying_now(transform, looked_at);
-        thing.simulated = physics.is_simulating(looked_at);
-        // Still there, for when it's put down, but not seen, hit or falling.
-        if (thing.simulated) physics.set_simulating(looked_at, false);
-        physics.set_collision_enabled(looked_at, false);
-        kept.push_back(thing);
+        keep(looked_at, looked_item);
         chosen = kept.size() - 1;
         sound.play(take_sound);
         const Pickup* pickup = components.get<Pickup>(looked_at);
         if (pickup && !pickup->taken_flag.empty()) game.set_flag(pickup->taken_flag);
     }
     show(Screen::None);
+}
+
+void Inventory::keep(nos::Entity object, const nos::DataRef<Item>& item) {
+    // Off what it hung on, so it doesn't move along and is put down by itself.
+    if (transform.attach_parent(object)) transform.detach(object);
+    Thing thing;
+    thing.object = object;
+    thing.item = item;
+    thing.lying = placing::lying_now(transform, object);
+    thing.simulated = physics.is_simulating(object);
+    // Still there, for when it's put down, but not seen, hit or falling.
+    if (thing.simulated) physics.set_simulating(object, false);
+    physics.set_collision_enabled(object, false);
+    rendering.set_visible(object, false);
+    kept.push_back(thing);
+    remember_carried();
+}
+
+void Inventory::remember_carried() {
+    std::string names;
+    for (const Thing& thing : kept) {
+        if (!names.empty()) names += "\n";
+        names += world.name_of(thing.object);
+    }
+    game.set_text(carried, names);
+}
+
+void Inventory::take_carried() {
+    std::string names = game.text(carried);
+    size_t start = 0;
+    while (start <= names.size() && !names.empty()) {
+        size_t end = names.find('\n', start);
+        std::string name = names.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        nos::Entity object = name.empty() ? nos::Entity() : world.find(name);
+        const Pickup* pickup = object ? components.get<Pickup>(object) : nullptr;
+        if (pickup && pickup->item) keep(object, pickup->item);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    // What this level hasn't of them is no longer carried.
+    remember_carried();
 }
 
 void Inventory::put_back() {
@@ -306,7 +338,9 @@ void Inventory::put_back() {
 
 void Inventory::forget_removed() {
     auto removed = [this](const Thing& thing) { return !transform.get_of(thing.object); };
+    size_t before = kept.size();
     kept.erase(std::remove_if(kept.begin(), kept.end(), removed), kept.end());
+    if (kept.size() != before) remember_carried();
     if (chosen >= kept.size()) chosen = kept.empty() ? 0 : kept.size() - 1;
 }
 
@@ -405,5 +439,6 @@ void Inventory::put_down_chosen() {
     sound.play_with(nos::SoundSource::once(put_down_sound), nos::SoundPlace::at(place->at));
     kept.erase(kept.begin() + static_cast<std::ptrdiff_t>(chosen));
     if (chosen >= kept.size() && chosen > 0) --chosen;
+    remember_carried();
     show(Screen::None);
 }

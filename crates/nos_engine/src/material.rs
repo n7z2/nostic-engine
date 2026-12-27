@@ -832,6 +832,21 @@ impl MaterialFiles {
         self.held.values().any(|file| matches!(server.get_load_state(file), Some(LoadState::Loading)))
     }
 
+    /// Whether the material file at `path` has been read with the parents and block groups
+    /// it needs, or can't be (missing, broken): what shows it is drawn as it will be and
+    /// its values can be read. It and they are asked for if they weren't, whether or not
+    /// anything shows it yet. A level's play waits for it (`level::opening`).
+    pub fn is_read(&mut self, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer) -> bool {
+        let handle = self.handle(path, server);
+        match files_read.get(&handle) {
+            Some(file) => {
+                let file = file.clone();
+                self.resolve(&file, path, files_read, server).is_some()
+            }
+            None => matches!(server.get_load_state(&handle), Some(LoadState::Failed(_))),
+        }
+    }
+
     fn handle(&mut self, path: &str, server: &AssetServer) -> Handle<MaterialAsset> {
         self.held.entry(path.to_owned()).or_insert_with(|| server.load(path.to_owned())).clone()
     }

@@ -1,7 +1,7 @@
 //! Editor panels (egui). Each panel is its own system, chained so the
 //! central viewport is laid out last.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bevy::{
     ecs::system::InMut,
@@ -395,18 +395,24 @@ pub fn last_level() -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-pub fn remember_last_level(current: Res<CurrentLevel>) {
+/// Notes the level being edited, to open it next time; only while editing: a level game
+/// code opens while playing goes at Stop, and the edited one is noted again then.
+pub fn remember_last_level(current: Res<CurrentLevel>, mode: Res<State<EngineMode>>) {
     // A hidden run's `--save-level` writes a copy, not the level to go on with.
     if !current.is_changed() || std::env::args().any(|a| a == "--save-level") {
         return;
     }
-    if let Some(path) = &current.path {
-        let file = last_level_file();
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(file, path.to_string_lossy().as_bytes());
+    remember_level_in(&last_level_file(), &current, *mode.get() == EngineMode::Playing);
+}
+
+/// Writes the level's file into `file`, unless it's playing or the level has no file.
+/// Whether it wrote.
+fn remember_level_in(file: &Path, current: &CurrentLevel, playing: bool) -> bool {
+    let Some(path) = current.path.as_ref().filter(|_| !playing) else { return false };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
+    std::fs::write(file, path.to_string_lossy().as_bytes()).is_ok()
 }
 
 /// File > Save Level (Ctrl+S): what to send to save it to its file, or
@@ -910,6 +916,20 @@ pub fn ui_viewport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The level opened while playing isn't the one to open next time: the edited one is,
+    /// noted again as Stop brings it back.
+    #[test]
+    fn the_last_level_is_the_edited_one_not_one_opened_in_play() {
+        let file = std::env::temp_dir().join(format!("nos_editor_last_level_{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let level = |path: &str| CurrentLevel { path: Some(PathBuf::from(path)), ..default() };
+        assert!(remember_level_in(&file, &level("levels/MainMenu.level.ron"), false));
+        assert!(!remember_level_in(&file, &level("levels/Apartment.level.ron"), true), "opened by game code in Play");
+        assert!(!remember_level_in(&file, &CurrentLevel::default(), false), "no file yet");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "levels/MainMenu.level.ron");
+        let _ = std::fs::remove_file(&file);
+    }
 
     #[test]
     fn save_level_as_closes_as_play_starts() {

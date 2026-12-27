@@ -22,7 +22,10 @@
 ///   put down in front of the player: on what's there, or let go of to fall.
 ///
 /// A kept thing stays the object it is in the level, hidden and not solid, until it's put
-/// down. Stop puts everything back where it was.
+/// down. Stop puts everything back where it was. The names of the kept things are in the
+/// game's values (engine: `game`, the text `carried`), so a save keeps them: as play
+/// starts, those named there that the level has are taken again (a game continued from
+/// a save, another level opened while carrying them).
 ///
 /// Its keys are the actions "OpenInventory", "LookAt" and "PutDown" (and Hands' "Use") in
 /// the mapping context "Inventory". The project's (Project Settings > Input) count; for
@@ -46,6 +49,8 @@ public:
     std::string take_sound;
     /// Played where a thing is put down: a sound file or folder.
     std::string put_down_sound;
+    /// The game's text the names of the kept things are in, one to a line.
+    std::string carried = "Inventory: Carried";
 
     static void fields(nos::Fields<Inventory>& f) {
         f.add("open_key", &Inventory::open_key);
@@ -55,6 +60,7 @@ public:
         f.add("put_down_lift", &Inventory::put_down_lift).units(nos::Unit::Metres);
         f.add("take_sound", &Inventory::take_sound).asset(nos::AssetKind::Sound);
         f.add("put_down_sound", &Inventory::put_down_sound).asset(nos::AssetKind::Sound);
+        f.add("carried", &Inventory::carried);
     }
 
     void on_begin() override;
@@ -181,4 +187,10 @@ private:
     void put_down_chosen();
     /// Forgets what something else removed from the level.
     void forget_removed();
+    /// Keeps `object`, hidden and not solid, as `item`.
+    void keep(nos::Entity object, const nos::DataRef<Item>& item);
+    /// The kept things' names into the game's values.
+    void remember_carried();
+    /// Takes again what the game's values say is carried.
+    void take_carried();
 };

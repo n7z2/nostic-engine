@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 81;
+pub const NOS_API_VERSION: u32 = 82;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -847,6 +847,18 @@ pub struct NosApi {
     /// The objects made for Level Settings > Game's rules and HUD classes; 0 for none.
     pub world_game_rules: extern "C" fn(Ctx) -> u64,
     pub world_hud: extern "C" fn(Ctx) -> u64,
+    /// A level object's name into `out`; gives its whole length.
+    pub world_name_of: extern "C" fn(Ctx, u64, *mut c_char, u32) -> u32,
+    /// Opens a level (a file in `assets/`) at the next frame; false if there's none.
+    pub world_load_level: extern "C" fn(Ctx, Text) -> bool,
+    /// The open level's file and the start level's, in `assets/`, into `out`; each gives its whole length.
+    pub world_level: extern "C" fn(Ctx, *mut c_char, u32) -> u32,
+    pub world_start_level: extern "C" fn(Ctx, *mut c_char, u32) -> u32,
+    pub world_quit: extern "C" fn(Ctx),
+    pub world_keep_across_levels: extern "C" fn(Ctx, u64, bool),
+    pub world_is_kept_across_levels: extern "C" fn(Ctx, u64) -> bool,
+    pub world_is_loading_level: extern "C" fn(Ctx) -> bool,
+    pub world_level_loading_progress: extern "C" fn(Ctx) -> f32,
     pub world_despawn: extern "C" fn(Ctx, u64),
     /// Puts up to `max` of them in `out`; gives how many there are in all.
     pub world_all_with_tag: extern "C" fn(Ctx, Text, *mut u64, u32) -> u32,
@@ -1312,6 +1324,11 @@ pub struct NosApi {
     /// Gives the count now.
     pub game_add_to_count: extern "C" fn(Ctx, Text, i32) -> i32,
     pub game_clear: extern "C" fn(Ctx),
+    pub game_set_number: extern "C" fn(Ctx, Text, f32),
+    pub game_number: extern "C" fn(Ctx, Text) -> f32,
+    /// A text of the game by name; the value into `out`, giving its whole length.
+    pub game_set_text: extern "C" fn(Ctx, Text, Text),
+    pub game_text: extern "C" fn(Ctx, Text, *mut c_char, u32) -> u32,
     /// A slot by name; each gives whether it was done.
     pub saves_save: extern "C" fn(Ctx, Text) -> bool,
     pub saves_load: extern "C" fn(Ctx, Text) -> bool,
@@ -1481,6 +1498,37 @@ extern "C" fn api_world_game_rules(ctx: Ctx) -> u64 {
 }
 extern "C" fn api_world_hud(ctx: Ctx) -> u64 {
     with(ctx, |ctx| bits(ctx.world().hud()))
+}
+extern "C" fn api_world_name_of(ctx: Ctx, object: u64, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| entity(object).map(|object| ctx.world().name_of(object)).unwrap_or_default()), out, size)
+}
+extern "C" fn api_world_load_level(ctx: Ctx, path: Text) -> bool {
+    with(ctx, |ctx| ctx.world().load_level(text(path)))
+}
+extern "C" fn api_world_level(ctx: Ctx, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| ctx.world().level()), out, size)
+}
+extern "C" fn api_world_start_level(ctx: Ctx, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| ctx.world().start_level()), out, size)
+}
+extern "C" fn api_world_quit(ctx: Ctx) {
+    with(ctx, |ctx| ctx.world().quit())
+}
+extern "C" fn api_world_keep_across_levels(ctx: Ctx, object: u64, keep: bool) {
+    with(ctx, |ctx| {
+        if let Some(object) = entity(object) {
+            ctx.world().keep_across_levels(object, keep);
+        }
+    })
+}
+extern "C" fn api_world_is_kept_across_levels(ctx: Ctx, object: u64) -> bool {
+    with(ctx, |ctx| entity(object).is_some_and(|object| ctx.world().is_kept_across_levels(object)))
+}
+extern "C" fn api_world_is_loading_level(ctx: Ctx) -> bool {
+    with(ctx, |ctx| ctx.world().is_loading_level())
+}
+extern "C" fn api_world_level_loading_progress(ctx: Ctx) -> f32 {
+    with(ctx, |ctx| ctx.world().level_loading_progress())
 }
 extern "C" fn api_world_despawn(ctx: Ctx, what: u64) {
     with(ctx, |ctx| entity(what).map(|e| ctx.world().despawn(e)));
@@ -2815,6 +2863,18 @@ extern "C" fn api_game_add_to_count(ctx: Ctx, name: Text, amount: i32) -> i32 {
 extern "C" fn api_game_clear(ctx: Ctx) {
     with(ctx, |ctx| ctx.game().clear())
 }
+extern "C" fn api_game_set_number(ctx: Ctx, name: Text, value: f32) {
+    with(ctx, |ctx| ctx.game().set_number(text(name), value))
+}
+extern "C" fn api_game_number(ctx: Ctx, name: Text) -> f32 {
+    with(ctx, |ctx| ctx.game().number(text(name)))
+}
+extern "C" fn api_game_set_text(ctx: Ctx, name: Text, value: Text) {
+    with(ctx, |ctx| ctx.game().set_text(text(name), text(value)))
+}
+extern "C" fn api_game_text(ctx: Ctx, name: Text, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| ctx.game().text(text(name))), out, size)
+}
 extern "C" fn api_saves_save(ctx: Ctx, slot: Text) -> bool {
     with(ctx, |ctx| ctx.saves().save(text(slot)))
 }
@@ -2877,6 +2937,15 @@ static API: NosApi = NosApi {
     world_player_pawn: api_world_player_pawn,
     world_game_rules: api_world_game_rules,
     world_hud: api_world_hud,
+    world_name_of: api_world_name_of,
+    world_load_level: api_world_load_level,
+    world_level: api_world_level,
+    world_start_level: api_world_start_level,
+    world_quit: api_world_quit,
+    world_keep_across_levels: api_world_keep_across_levels,
+    world_is_kept_across_levels: api_world_is_kept_across_levels,
+    world_is_loading_level: api_world_is_loading_level,
+    world_level_loading_progress: api_world_level_loading_progress,
     world_despawn: api_world_despawn,
     world_all_with_tag: api_world_all_with_tag,
     world_spawn: api_world_spawn,
@@ -3179,6 +3248,10 @@ static API: NosApi = NosApi {
     game_count: api_game_count,
     game_add_to_count: api_game_add_to_count,
     game_clear: api_game_clear,
+    game_set_number: api_game_set_number,
+    game_number: api_game_number,
+    game_set_text: api_game_set_text,
+    game_text: api_game_text,
     saves_save: api_saves_save,
     saves_load: api_saves_load,
     saves_exists: api_saves_exists,
@@ -4821,6 +4894,46 @@ mod tests {
         let left = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(left, 0, "nothing written but the slot");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The levels' entries and the game's numbers and texts through the C table; a name
+    /// or text too long for C++'s room is cut short, its whole length given.
+    #[test]
+    fn levels_numbers_and_texts_through_the_c_table() {
+        let mut app = test_app(60.0);
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let s = someone.to_bits();
+        let mut out = [0 as c_char; 5];
+        assert_eq!((API.world_name_of)(ctx, s, out.as_mut_ptr(), 5), 7);
+        // SAFETY: put_text ended it with a NUL.
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }, c"Some");
+        assert_eq!((API.world_name_of)(ctx, 0, out.as_mut_ptr(), 5), 0, "no object");
+        assert_eq!((API.world_level)(ctx, std::ptr::null_mut(), 0), 0, "not opened from a file");
+        assert!(!(API.world_load_level)(ctx, c"levels/None Such.level.ron".as_ptr()));
+        assert!(!(API.world_load_level)(ctx, std::ptr::null()));
+        (API.world_keep_across_levels)(ctx, s, true);
+        assert!((API.world_is_kept_across_levels)(ctx, s) && !(API.world_is_kept_across_levels)(ctx, 0));
+        (API.world_keep_across_levels)(ctx, s, false);
+        (API.world_keep_across_levels)(ctx, 0, true);
+        assert!(!(API.world_is_kept_across_levels)(ctx, s));
+        assert!(!(API.world_is_loading_level)(ctx));
+        assert_eq!((API.world_level_loading_progress)(ctx), 1.0);
+        (API.game_set_number)(ctx, c"battery".as_ptr(), 0.75);
+        (API.game_set_text)(ctx, c"carried".as_ptr(), c"Video Tape".as_ptr());
+        (API.game_set_text)(ctx, std::ptr::null(), c"nameless".as_ptr());
+        assert_eq!((API.game_number)(ctx, c"battery".as_ptr()), 0.75);
+        let mut out = [0 as c_char; 64];
+        assert_eq!((API.game_text)(ctx, c"carried".as_ptr(), out.as_mut_ptr(), 64), 10);
+        // SAFETY: as above.
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }, c"Video Tape");
+        assert_eq!((API.game_text)(ctx, c"nameless".as_ptr(), out.as_mut_ptr(), 64), 0);
+        (API.world_quit)(ctx);
+        app.update();
+        assert_eq!(*app.world().resource::<State<crate::EngineMode>>().get(), crate::EngineMode::Editing, "Play stops");
     }
 
     #[test]

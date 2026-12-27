@@ -71,6 +71,7 @@ impl Plugin for SoundPlugin {
                 PostUpdate,
                 (update_acoustics, hear_changed_files, update_voices, mix_groups).chain().after(TransformSystem::TransformPropagate),
             )
+            .add_systems(crate::level::opening::LevelClosedInPlay, stop_closed_levels_voices)
             .add_systems(OnEnter(EngineMode::Playing), (stop_everything, forget_folders, forget_mix))
             .add_systems(
                 OnExit(EngineMode::Playing),
@@ -849,6 +850,33 @@ pub fn play_from(world: &mut World, sound: SoundSource, place: SoundPlace, secon
         heard: Heard { gain: 0.0, pan: 0.0, cutoff: ALL_TONES },
     };
     Some(world.spawn((Name::new("Sound"), voice)).id())
+}
+
+/// How long the old level's sounds take to fade as another opens while playing.
+const CLOSED_LEVEL_FADE: f32 = 0.3;
+
+/// Another level opens while playing: every sound fades out but those placed on, or
+/// made by the class of, an object kept across levels (music a kept object plays goes
+/// on). Unreal: `OpenLevel` stopping the old world's sounds.
+fn stop_closed_levels_voices(world: &mut World) {
+    let mut voices = world.query::<(Entity, &Voice, Option<&crate::level::opening::MadeBy>)>();
+    let going: Vec<Entity> = voices
+        .iter(world)
+        .filter(|(_, voice, made_by)| {
+            let on = match voice.place {
+                SoundPlace::On(object) => Some(object),
+                _ => None,
+            };
+            let kept = |e: Entity| crate::level::opening::is_kept(world, e);
+            !(on.is_some_and(kept) || made_by.is_some_and(|by| kept(by.0)))
+        })
+        .map(|(e, _, _)| e)
+        .collect();
+    for e in going {
+        if let Some(mut voice) = world.get_mut::<Voice>(e) {
+            voice.stop(CLOSED_LEVEL_FADE);
+        }
+    }
 }
 
 /// Starts a placed sound, unless it's playing.

@@ -25,6 +25,12 @@ pub(crate) struct BeforeGame {
     wind: Wind,
 }
 
+/// The level's Wind as it was before game code changed it, if it did: what the
+/// level's own settings are (`level::opening`, another level opened while playing).
+pub(crate) fn wind_before_game(world: &World) -> Option<Wind> {
+    world.get_resource::<BeforeGame>().map(|before| before.wind)
+}
+
 /// The skies' time goes back with their objects (`restore_level`).
 fn put_back(mut commands: Commands, before: Option<Res<BeforeGame>>, mut env: ResMut<NosEnvironment>) {
     if let Some(before) = before {

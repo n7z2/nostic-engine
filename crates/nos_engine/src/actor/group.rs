@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
 };
 
-use super::{Actor, ActorContext, ActorCreated, ActorData, ActorRegistry, AttachRules, SpawnedInPlay};
+use super::{Actor, ActorContext, ActorRegistry, AttachRules, SpawnedInPlay};
 use crate::{
     anim::states,
     character::{Character, CharacterMotion, Pawn},
@@ -413,7 +413,9 @@ impl SoundGroup<'_, '_> {
             }
         }
         let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-        sound::play_from(self.ctx.ecs, sound, place, seconds)
+        let voice = sound::play_from(self.ctx.ecs, sound, place, seconds)?;
+        self.ctx.ecs.entity_mut(voice).insert(crate::level::opening::MadeBy(self.ctx.entity));
+        Some(voice)
     }
 
     /// Starts a sound placed in the level: `ctx.world().find("Rain")`. Unreal:
@@ -494,11 +496,14 @@ impl SoundGroup<'_, '_> {
 impl WidgetsGroup<'_, '_> {
     /// A new, empty root over the player's view, filling it, in front of those
     /// with a lower `z_order`; its handle, to [`WidgetsGroup::add`] elements to.
-    /// It shows as soon as there's a player view and goes when play stops or
-    /// with [`WidgetsGroup::remove`]. Unreal: `CreateWidget` +
-    /// `UUserWidget::AddToViewport(ZOrder)`.
+    /// It shows as soon as there's a player view and goes when play stops, with
+    /// [`WidgetsGroup::remove`], or when another level opens unless this object is
+    /// kept across levels ([`WorldGroup::keep_across_levels`]). Unreal: `CreateWidget`
+    /// + `UUserWidget::AddToViewport(ZOrder)`.
     pub fn create_on_screen(self, z_order: i32) -> Entity {
-        element::create_on_screen(self.ctx.ecs, z_order)
+        let root = element::create_on_screen(self.ctx.ecs, z_order);
+        self.ctx.ecs.entity_mut(root).insert(crate::level::opening::MadeBy(self.ctx.entity));
+        root
     }
 
     /// A new, empty root on a Panel placed in the level (`panel`, its object),
@@ -1188,6 +1193,105 @@ impl WorldGroup<'_, '_> {
         query.iter(world).next()
     }
 
+    /// A level object's name, as the Scene lists it and [`WorldGroup::find`] finds
+    /// it by; "" if it isn't one or it's gone. Unreal: `AActor::GetActorLabel`.
+    pub fn name_of(self, object: Entity) -> String {
+        let world = &*self.ctx.ecs;
+        let named = world.get_entity(object).ok().filter(|e| e.contains::<LevelObject>() && !e.contains::<Disabled>());
+        named.and_then(|e| e.get::<Name>()).map(|name| name.as_str().to_owned()).unwrap_or_default()
+    }
+
+    /// Opens another level while playing, at the start of the next frame: every
+    /// object of this one ends (`on_end`) and goes, but those kept across levels
+    /// ([`WorldGroup::keep_across_levels`]), with the screen's widgets (but a kept
+    /// object's), a pause, sequences playing, the view through a camera and the
+    /// input mode; the new level's objects begin once its files are read
+    /// ([`WorldGroup::is_loading_level`]). The game's flags, counts and values stay
+    /// ([`GameGroup`]). `path` is a level's file in `assets/` (`levels/Hall.level.ron`,
+    /// best a field of [`AssetKind::Level`](super::AssetKind::Level)); the same level
+    /// opens anew. False, and nothing changes, if there's no such level. In the
+    /// editor's Play, Stop goes back to the level that was open. Unreal:
+    /// `UGameplayStatics::OpenLevel`; Unity: `SceneManager.LoadScene`.
+    pub fn load_level(self, path: &str) -> bool {
+        let Some(file) = crate::level::opening::level_file(path) else {
+            self.ctx.log().warning(&format!("world.load_level: there's no level \"{path}\" in the game's assets"));
+            return false;
+        };
+        self.ctx.ecs.get_resource_or_init::<crate::level::opening::LevelToLoad>().0 = Some(file);
+        true
+    }
+
+    /// The open level's file, in `assets/` (`levels/Hall.level.ron`); "" for a level
+    /// that isn't a file. Unreal: `UGameplayStatics::GetCurrentLevelName`.
+    pub fn level(self) -> String {
+        let current = self.ctx.ecs.get_resource::<crate::level::CurrentLevel>();
+        current.and_then(|c| c.path.as_deref()).map(crate::level::opening::level_name_in_assets).unwrap_or_default()
+    }
+
+    /// The level the game starts on (Project Settings > Levels > Start Level), in
+    /// `assets/`: for a menu's New Game. "" if none is set. Unreal:
+    /// `UGameMapsSettings::GetGameDefaultMap`.
+    pub fn start_level(self) -> String {
+        let project = self.ctx.ecs.get_resource::<crate::project::ProjectSettings>();
+        project.and_then(|p| p.start_level()).map(|file| crate::level::opening::level_name_in_assets(&file)).unwrap_or_default()
+    }
+
+    /// Ends the game at the end of the frame; in the editor's Play, stops Play.
+    /// Unreal: `UKismetSystemLibrary::QuitGame`; Unity: `Application.Quit`.
+    pub fn quit(self) {
+        let world = &mut *self.ctx.ecs;
+        if world.contains_resource::<crate::PlayingOnItsOwn>() {
+            world.send_event(AppExit::Success);
+        } else if let Some(mut next) = world.get_resource_mut::<NextState<crate::EngineMode>>() {
+            next.set(crate::EngineMode::Editing);
+        }
+    }
+
+    /// Keeps an object (with what's attached to it, its components and the
+    /// widgets its class made on the screen) when another level opens
+    /// ([`WorldGroup::load_level`]), or not: its class goes on, without
+    /// `on_end` and `on_begin`, while the next level loads and after, until play
+    /// stops. For a loading screen, music or a game's own data kept across
+    /// levels. One attached to another is let go of where it is (as
+    /// [`AttachGroup::detach`]), so it doesn't go with what it was on: only a whole
+    /// object is kept, as Unity keeps only roots. Nothing if it's gone. Unity:
+    /// `Object.DontDestroyOnLoad`; Unreal:
+    /// what lives in the `UGameInstance` (or the actors of
+    /// `AGameModeBase::GetSeamlessTravelActorList`).
+    pub fn keep_across_levels(self, object: Entity, keep: bool) {
+        let Ok(mut entity) = self.ctx.ecs.get_entity_mut(object) else { return };
+        if entity.contains::<Disabled>() {
+            return;
+        }
+        match keep {
+            true => drop(entity.insert(crate::level::opening::KeptAcrossLevels)),
+            false => drop(entity.remove::<crate::level::opening::KeptAcrossLevels>()),
+        }
+        if keep {
+            super::attach::detach(self.ctx.ecs, object);
+        }
+    }
+
+    /// Whether the object is kept across levels ([`WorldGroup::keep_across_levels`]).
+    pub fn is_kept_across_levels(self, object: Entity) -> bool {
+        self.ctx.get::<crate::level::opening::KeptAcrossLevels>(object).is_some()
+    }
+
+    /// Whether the open level's files (its models, materials and textures) are still
+    /// being read: its objects haven't begun yet. Objects kept across levels go on
+    /// meanwhile, to show a loading screen. Unreal: `IsAsyncLoading` while a map
+    /// loads; Unity: `AsyncOperation.isDone`, the other way round.
+    pub fn is_loading_level(self) -> bool {
+        self.ctx.ecs.get_resource::<crate::level::opening::LevelLoading>().is_some_and(|l| l.is_loading())
+    }
+
+    /// How much of the open level's files have been read, 0 to 1 (1 once it's
+    /// loaded), for a loading screen's bar. Unreal: `GetAsyncLoadPercentage` (0 to
+    /// 100); Unity: `AsyncOperation.progress`.
+    pub fn level_loading_progress(self) -> f32 {
+        self.ctx.ecs.get_resource::<crate::level::opening::LevelLoading>().map_or(1.0, |l| l.progress())
+    }
+
     /// Adds an object to the level until play stops; its class's `on_begin`
     /// runs next frame. Nothing (and a warning) if it names a class there's
     /// none of. Unreal: `UWorld::SpawnActor` (null for a class it can't make).
@@ -1230,31 +1334,11 @@ impl WorldGroup<'_, '_> {
         }
         // This actor's struct is in use right now, so its own `on_end` runs on Stop. The
         // classes of its components end with it (Unreal: its components' `EndPlay`).
-        let mut ending = vec![entity];
-        ending.extend(component_entities(world, entity).into_iter().filter(|c| world.get::<Disabled>(*c).is_none()));
-        for e in ending {
-            if e != me && world.get::<ActorCreated>(e).is_some() {
-                let class = world.get::<ActorData>(e).map(|d| d.class.clone());
-                let registry = world.resource::<ActorRegistry>();
-                if let Some(end) = class.and_then(|c| registry.0.get(&c)).map(|c| c.end) {
-                    end(world, e);
-                }
-            }
-        }
+        super::end_object_classes(world, entity, Some(me));
         // Hidden from everything rather than despawned, so Stop can bring it back.
         // Its timers and routines go (also this actor's own, whose `on_end`
         // waits for Stop).
-        let mut stack = vec![entity];
-        while let Some(e) = stack.pop() {
-            if let Some(children) = world.get::<Children>(e) {
-                stack.extend(children.iter());
-            }
-            world.resource_mut::<super::timers::Timers>().clear_for(e);
-            world.resource_mut::<super::routines::Routines>().clear_for(e);
-            if let Ok(mut e) = world.get_entity_mut(e) {
-                e.insert(bevy::ecs::entity_disabling::Disabled);
-            }
-        }
+        super::hide_until_stop(world, entity);
     }
 
     /// The first object in the Outliner with `tag` (or one under it).

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 81
+#define NOS_API_VERSION 82
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -340,7 +340,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */
@@ -440,6 +440,31 @@ struct NosApi {
        UGameplayStatics::GetGameMode, APlayerController::GetHUD. */
     NosEntity (*world_game_rules)(void*);
     NosEntity (*world_hud)(void*);
+    /* A level object's name as the Scene lists it (world_find finds it by), into
+       `out`, giving its whole length; 0 if it isn't one. Unreal: AActor::GetActorLabel. */
+    uint32_t (*world_name_of)(void*, NosEntity object, char* out, uint32_t size);
+    /* Opens a level, a file in assets/ (NUL-ended UTF-8, "levels/Hall.level.ron"), at
+       the start of the next frame: every object but those kept across levels ends
+       and goes, the new level's begin once its files are read. False, and nothing
+       changes, if there's no such level. Unreal: UGameplayStatics::OpenLevel. */
+    bool (*world_load_level)(void*, const char* path);
+    /* The open level's file and the project's start level, in assets/, into `out`
+       (each gives its whole length; 0 for none). Unreal:
+       UGameplayStatics::GetCurrentLevelName, UGameMapsSettings::GetGameDefaultMap. */
+    uint32_t (*world_level)(void*, char* out, uint32_t size);
+    uint32_t (*world_start_level)(void*, char* out, uint32_t size);
+    /* Ends the game at the end of the frame; in the editor's Play, stops Play.
+       Unreal: UKismetSystemLibrary::QuitGame. */
+    void (*world_quit)(void*);
+    /* An object kept (or not) when another level opens, with what's attached to it
+       and the screen's widgets its class made. Unity: DontDestroyOnLoad. */
+    void (*world_keep_across_levels)(void*, NosEntity object, bool keep);
+    bool (*world_is_kept_across_levels)(void*, NosEntity object);
+    /* Whether the open level's files are still being read (its objects haven't
+       begun), and how much of them is, 0 to 1. Unreal: IsAsyncLoading,
+       GetAsyncLoadPercentage. */
+    bool (*world_is_loading_level)(void*);
+    float (*world_level_loading_progress)(void*);
     /* What's attached to it is let go of where it is. */
     void (*world_despawn)(void*, NosEntity what);
     /* Puts up to `max` objects with the tag in `out`, in the Outliner's order;
@@ -1237,9 +1262,17 @@ struct NosApi {
     int32_t (*game_count)(void*, const char* name);
     /* Adds `amount` (less than 0 takes away), kept within an int32; gives the count now. */
     int32_t (*game_add_to_count)(void*, const char* name, int32_t amount);
-    /* Every flag off and every count 0. */
+    /* Every flag off, every count and number 0, every text "". */
     void (*game_clear)(void*);
-    /* The flags and counts saved in a slot of the player's save folder, a name of
+    /* A number of the game by name (0 unless set; what isn't a number is left out),
+       and a text (NUL-ended UTF-8; "" unless set, "" takes it away), its value into
+       `out`, giving its whole length. Saved with the flags and counts. Unreal: a
+       float and an FString of the UGameInstance; Unity: PlayerPrefs. */
+    void (*game_set_number)(void*, const char* name, float value);
+    float (*game_number)(void*, const char* name);
+    void (*game_set_text)(void*, const char* name, const char* value);
+    uint32_t (*game_text)(void*, const char* name, char* out, uint32_t size);
+    /* The game's values (flags, counts, numbers, texts) saved in a slot of the player's save folder, a name of
        1 to 64 English letters, digits, spaces, _ and -; each gives whether it was done.
        Save writes the slot whole or not at all; load puts the slot's in place of
        the game's now. Unreal: UGameplayStatics::SaveGameToSlot, LoadGameFromSlot,

@@ -52,6 +52,7 @@ use crate::{
 
 pub mod checks;
 pub mod components;
+pub mod opening;
 
 pub use components::{ObjectComponent, ObjectComponentData, ObjectComponents};
 
@@ -1813,6 +1814,8 @@ pub fn replace_level(world: &mut World, level: &Level) {
         build.drop_bake();
     }
     world.resource_mut::<CurrentLevel>().generation += 1;
+    // Its play begins once its files are read.
+    world.get_resource_or_init::<opening::LevelLoading>().start();
     // If this happens while playing, wait for the new level's collision.
     if let Some(mut ready) = world.get_resource_mut::<CollisionReady>() {
         *ready = default();

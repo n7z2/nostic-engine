@@ -17,7 +17,7 @@ void Cutscene::on_begin() {
     if (!skip_key.empty() && !input.bind_key(CONTEXT, SKIP, skip_key)) {
         log.warning("Cutscene: no key is called \"" + skip_key + "\"");
     }
-    if (play_on_start) play();
+    if (play_on_start && (seen_flag.empty() || !game.flag(seen_flag))) play();
 }
 
 void Cutscene::play() {
@@ -41,6 +41,7 @@ void Cutscene::play() {
         }
     }
     playing_ = true;
+    if (!seen_flag.empty()) game.set_flag(seen_flag);
     if (sequence_player) {
         // Sent "play" while it plays, it would only go on: stopped (not told as
         // finished), it starts again from its start.

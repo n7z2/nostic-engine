@@ -1,4 +1,4 @@
-//! The game's own values and saving them: flags and counts by name that last
+//! The game's own values and saving them: flags, counts, numbers and text by name that last
 //! the whole game, across levels, until play stops (Unreal: variables of a
 //! `UGameInstance`, Gameplay Tags for flags; Godot: an autoload's variables),
 //! and a save of them in a slot of the player's save folder (Unreal:
@@ -6,8 +6,9 @@
 //! `PlayerPrefs` for the simplest). Game code uses the `game` and `saves`
 //! groups (`ctx.game()`, `ctx.saves()`; C++ `game`, `saves`).
 //!
-//! A save holds the flags and counts only, for now: where the player is, what
-//! they carry and which level they're in are kept by later roadmap items.
+//! A save holds what game code put in those values: where the player is, what
+//! they carry and which level they're in are the game's to put there (numbers and
+//! text), as Unreal's `USaveGame` holds a game's own fields.
 //!
 //! Where saves go ([`SaveFolder`]): the player's own folder for this game,
 //! `%LOCALAPPDATA%\<project name>\SaveGames` on Windows, never the project's;
@@ -26,17 +27,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::{project::ProjectSettings, settings};
 
-/// The game's flags and counts, by name, as game code set them: what lasts from
-/// one level to the next, empty again as play starts and stops. A flag is on
-/// or off (off unless set); a count a whole number (0 unless set). Unreal: a
-/// `UGameInstance`'s variables, Gameplay Tags for flags.
-#[derive(Resource, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The game's flags, counts, numbers and text, by name, as game code set them:
+/// what lasts from one level to the next, empty again as play starts and stops. A
+/// flag is on or off (off unless set); a count a whole number and a number any (0
+/// unless set); a text "" unless set. Unreal: a `UGameInstance`'s variables,
+/// Gameplay Tags for flags.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameValues {
     /// The flags that are on.
     flags: BTreeSet<String>,
     /// The counts that aren't 0.
     counts: BTreeMap<String, i32>,
+    /// The numbers that aren't 0.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    numbers: BTreeMap<String, f32>,
+    /// The texts that aren't empty.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    texts: BTreeMap<String, String>,
 }
 
 impl GameValues {
@@ -72,6 +80,41 @@ impl GameValues {
     /// The count: 0 unless set.
     pub fn count(&self, name: &str) -> i32 {
         self.counts.get(name).copied().unwrap_or(0)
+    }
+
+    /// Sets a number; a name that's empty is none, and what isn't a number (NaN,
+    /// infinite) is left out.
+    pub fn set_number(&mut self, name: &str, value: f32) {
+        if name.is_empty() || !value.is_finite() {
+            return;
+        }
+        if value == 0.0 {
+            self.numbers.remove(name);
+        } else {
+            self.numbers.insert(name.to_owned(), value);
+        }
+    }
+
+    /// The number: 0 unless set.
+    pub fn number(&self, name: &str) -> f32 {
+        self.numbers.get(name).copied().unwrap_or(0.0)
+    }
+
+    /// Sets a text; a name that's empty is none.
+    pub fn set_text(&mut self, name: &str, value: &str) {
+        if name.is_empty() {
+            return;
+        }
+        if value.is_empty() {
+            self.texts.remove(name);
+        } else {
+            self.texts.insert(name.to_owned(), value.to_owned());
+        }
+    }
+
+    /// The text: "" unless set.
+    pub fn text(&self, name: &str) -> &str {
+        self.texts.get(name).map_or("", String::as_str)
     }
 
     /// The flags that are on, by name.
@@ -234,6 +277,31 @@ mod tests {
         values.set_flag("tape", false);
         values.set_count("fuses", 0);
         assert_eq!(values, GameValues::default(), "off and 0 are as if never set");
+    }
+
+    /// Numbers and texts are saved with the flags and counts and read back as they were;
+    /// a save written before them still reads, with none.
+    #[test]
+    fn numbers_and_texts_are_saved_and_read_back() {
+        let folder = temp_folder("numbers");
+        let file = folder.join("Slot 1.sav");
+        let mut values = GameValues::default();
+        values.set_flag("tape", true);
+        values.set_number("Save: Place x", -1.25);
+        values.set_number("nothing", 0.0);
+        values.set_text("Save: Level", "levels/Apartment.level.ron");
+        values.set_text("Inventory: Carried", "Video Tape\nBedroom Key");
+        write_save(&file, &values).unwrap();
+        let read = read_save(&file).unwrap();
+        assert_eq!(read, values);
+        assert_eq!((read.number("Save: Place x"), read.number("nothing")), (-1.25, 0.0));
+        assert_eq!(read.text("Inventory: Carried"), "Video Tape\nBedroom Key");
+        let older = GameValues { numbers: Default::default(), texts: Default::default(), ..values.clone() };
+        write_save(&file, &older).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("numbers") && !text.contains("texts"), "none written when there are none: {text}");
+        assert_eq!(read_save(&file).unwrap(), older);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

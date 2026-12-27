@@ -42,7 +42,8 @@ impl Plugin for InputActionsPlugin {
             )
             // Before any class's on_begin, which runs in Update.
             .add_systems(OnEnter(EngineMode::Playing), use_project_input)
-            .add_systems(OnExit(EngineMode::Playing), forget_actions);
+            .add_systems(OnExit(EngineMode::Playing), forget_actions)
+            .add_systems(crate::level::opening::LevelClosedInPlay, contexts_as_at_start);
     }
 }
 
@@ -580,6 +581,21 @@ fn use_project_input(project: Option<Res<ProjectSettings>>, mut actions: ResMut<
     let Some(project) = project else { return };
     for problem in actions.add_project_input(&project.input) {
         warn!("Project Settings > Input: {problem}");
+    }
+}
+
+/// Another level opened while playing: the mapping contexts are on and off as play
+/// starts (the project's that are on at start, at their priority; the rest off), the
+/// keys bound to them kept (those the player bound too), so the new level's classes
+/// begin as they would in a game started there. Unreal: a new player controller's
+/// pawn adding its mapping contexts again.
+fn contexts_as_at_start(project: Option<Res<ProjectSettings>>, mut actions: ResMut<InputActions>) {
+    for context in &mut actions.contexts {
+        context.priority = None;
+    }
+    let Some(project) = project else { return };
+    for context in project.input.contexts.iter().filter(|c| c.on_at_start && !c.name.trim().is_empty()) {
+        actions.add_context(context.name.trim(), context.priority, true);
     }
 }
 

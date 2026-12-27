@@ -31,7 +31,8 @@ pub(super) fn build(app: &mut App) {
     app.init_resource::<SeenThrough>()
         .init_resource::<Letterbox>()
         .add_systems(Update, (show_seen_through, draw_letterbox).chain().in_set(PlaySet::Camera).after(crate::player::player_camera))
-        .add_systems(OnExit(EngineMode::Playing), back_to_own_view.in_set(StopSet::Cleanup));
+        .add_systems(OnExit(EngineMode::Playing), back_to_own_view.in_set(StopSet::Cleanup))
+        .add_systems(crate::level::opening::LevelClosedInPlay, back_to_own_view);
 }
 
 /// What the player sees through, and the blend into it.

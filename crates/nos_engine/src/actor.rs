@@ -113,6 +113,8 @@ impl Plugin for ActorPlugin {
         subtitles::build(app);
         timers::build(app);
         see_through::build(app);
+        // Play begins once a level's files are read; levels opened from game code.
+        crate::level::opening::build(app);
         app.init_resource::<ActorRegistry>()
             .init_resource::<ActorEvents>()
             .configure_sets(
@@ -131,8 +133,12 @@ impl Plugin for ActorPlugin {
                     // Nothing of the game runs while the editor holds it.
                     .run_if(not_held),
             )
-            // What moves by itself stands still while the game is paused.
-            .configure_sets(Update, (PlaySet::Movement, PlaySet::Hits, PlaySet::Overlaps).run_if(not_paused))
+            // What moves by itself stands still while the game is paused, and before
+            // the level's play has begun.
+            .configure_sets(
+                Update,
+                (PlaySet::Movement, PlaySet::Hits, PlaySet::Overlaps).run_if(not_paused).run_if(crate::level::opening::level_loaded),
+            )
             .configure_sets(
                 OnExit(EngineMode::Playing),
                 (
@@ -1035,6 +1041,10 @@ fn run_actors<T: Actor>(world: &mut World, actors: &mut QueryState<(Entity, Has<
 pub(crate) fn run_actor(world: &mut World, e: Entity, has_begun: bool, driver: &Driver) {
     let _timed = time_class(world, e);
     if !has_begun {
+        // Not before its level's files are read (Unreal: BeginPlay once the map is loaded).
+        if world.get_resource::<crate::level::opening::LevelLoading>().is_some_and(|l| l.is_loading()) {
+            return;
+        }
         begin_actor(world, e, driver);
     }
     let events: Vec<_> = world
@@ -1100,6 +1110,39 @@ pub(crate) fn begin_actor(world: &mut World, e: Entity, driver: &Driver) {
         entity.insert(TicksWhenPaused);
     }
     (driver.call)(world, e, Call::Begin);
+}
+
+/// Ends the class of a level object and those of its components (their `on_end`, as
+/// [`end_actor_with`]), but `except`'s, whose struct may be in use: as it's removed
+/// while playing. Unreal: `EndPlay` of an actor and its components.
+pub(crate) fn end_object_classes(world: &mut World, object: Entity, except: Option<Entity>) {
+    let mut ending = vec![object];
+    ending.extend(crate::level::components::component_entities(world, object).into_iter().filter(|c| world.get::<Disabled>(*c).is_none()));
+    for e in ending {
+        if Some(e) != except && world.get::<ActorCreated>(e).is_some() {
+            let class = world.get::<ActorData>(e).map(|d| d.class.clone());
+            let registry = world.resource::<ActorRegistry>();
+            if let Some(end) = class.and_then(|c| registry.0.get(&c)).map(|c| c.end) {
+                end(world, e);
+            }
+        }
+    }
+}
+
+/// Hides an object and everything under it from everything until play stops
+/// ([`Disabled`]), its timers and routines gone, so Stop can bring it back as it was.
+pub(crate) fn hide_until_stop(world: &mut World, object: Entity) {
+    let mut stack = vec![object];
+    while let Some(e) = stack.pop() {
+        if let Some(children) = world.get::<Children>(e) {
+            stack.extend(children.iter());
+        }
+        world.resource_mut::<timers::Timers>().clear_for(e);
+        world.resource_mut::<routines::Routines>().clear_for(e);
+        if let Ok(mut e) = world.get_entity_mut(e) {
+            e.insert(Disabled);
+        }
+    }
 }
 
 fn end_actor<T: Actor>(world: &mut World, entity: Entity) {
@@ -1786,7 +1829,8 @@ mod tests {
         let kinds = (AssetKind::from_c(1), AssetKind::from_c(4), AssetKind::from_c(5), AssetKind::from_c(6), AssetKind::from_c(7), AssetKind::from_c(8));
         assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), Some(AssetKind::Sequence)));
         assert_eq!(AssetKind::from_c(9), Some(AssetKind::Material));
-        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(10)), (None, None));
+        assert_eq!(AssetKind::from_c(10), Some(AssetKind::Level));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(11)), (None, None));
     }
 
     #[test]

@@ -21,7 +21,8 @@ public:
     std::string colour_parameter = "Colour";
     /// Its colour when dark, as a share of its colour when lit: 0 black, 1 the same.
     float dark_shade = 0.6f;
-    /// Dark as play starts.
+    /// Dark as play starts (its material is read by then: play begins once the level's
+    /// files are).
     bool start_off = false;
 
     static void fields(nos::Fields<GlowSwitch>& f) {
@@ -48,11 +49,6 @@ public:
 private:
     /// Glows (true) or goes dark.
     void set_on(bool glows);
-    /// Goes dark for start_off once its material file is read (its colour known, to dim),
-    /// looking again every tenth of a second, `tries` more times.
-    void start_dark(int tries);
 
     bool on = true;
-    /// start_off still waiting for its material: an event first wins.
-    bool waiting = false;
 };

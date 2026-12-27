@@ -21,6 +21,7 @@ fn apartment_with(change: impl FnOnce(&mut Level)) -> App {
     app.init_asset::<bevy::gltf::Gltf>();
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
     app
 }
 

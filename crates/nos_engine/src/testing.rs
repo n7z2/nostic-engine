@@ -168,6 +168,22 @@ pub fn until_baked(app: &mut App) {
     }
 }
 
+/// Frames go on until the open level's files are read and its play has begun (in the
+/// frame that read the last, [`crate::level::opening::LevelLoading`]): at most its
+/// 10 s, as frames count them.
+/// A test app can't read models, so a level with some waits all of it.
+pub fn until_loaded(app: &mut App) {
+    let loading = |app: &App| app.world().get_resource::<crate::level::opening::LevelLoading>().is_some_and(|l| l.is_loading());
+    let most = ((crate::level::opening::MAX_LOADING_SECONDS + 1.0) * 60.0) as u32;
+    for _ in 0..most {
+        if !loading(app) {
+            break;
+        }
+        app.update();
+    }
+    assert!(!loading(app), "the level was never read");
+}
+
 /// Presses Stop.
 pub fn stop(app: &mut App) {
     app.world_mut()

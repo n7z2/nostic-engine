@@ -1044,6 +1044,20 @@ std::vector<Entity> entities(F&& ask) {
     return std::vector<Entity>(found.begin(), found.end());
 }
 
+/// Asks the engine for a text (`ask(out, size)` gives its whole length), again with
+/// room for all of it if it didn't fit.
+template <class F>
+std::string text(F&& ask) {
+    std::string out(64, '\0');
+    uint32_t length = ask(out.data(), static_cast<uint32_t>(out.size()));
+    if (length >= out.size()) {
+        out.assign(length + 1, '\0');
+        length = ask(out.data(), static_cast<uint32_t>(out.size()));
+    }
+    out.resize(length);
+    return out;
+}
+
 inline Hit hit(const NosHit& h) { return {Entity(h.object), cpp(h.point), cpp(h.normal), h.distance}; }
 
 }  // namespace detail
@@ -1830,6 +1844,50 @@ public:
     /// Settings > Game > HUD class (else the project's) as play started; none
     /// without one. Unreal: APlayerController::GetHUD.
     Entity hud() { return Entity(api().world_hud(ctx())); }
+    /// A level object's name, as the Scene lists it and find finds it by; "" if it
+    /// isn't one or it's gone. Unreal: AActor::GetActorLabel.
+    std::string name_of(Entity object) const {
+        return detail::text([&](char* out, uint32_t size) { return api().world_name_of(ctx(), object.bits(), out, size); });
+    }
+    /// Opens another level, at the start of the next frame: every object of this
+    /// one ends (on_end) and goes, but those kept across levels
+    /// (keep_across_levels), with the screen's widgets (but a kept object's), a
+    /// pause, sequences playing, the view through a camera and the input mode;
+    /// the new level's objects begin once its files are read
+    /// (is_loading_level). The game's flags, counts and values stay (game).
+    /// `path` is a level's file in assets/ ("levels/Hall.level.ron", best a field
+    /// of AssetKind::Level); the same level opens anew. False, and nothing
+    /// changes, if there's no such level. In the editor's Play, Stop goes back to
+    /// the level that was open. Unreal: UGameplayStatics::OpenLevel.
+    bool load_level(const std::string& path) { return api().world_load_level(ctx(), path.c_str()); }
+    /// The open level's file in assets/ ("levels/Hall.level.ron"); "" for a level
+    /// that isn't a file. Unreal: UGameplayStatics::GetCurrentLevelName.
+    std::string level() const {
+        return detail::text([&](char* out, uint32_t size) { return api().world_level(ctx(), out, size); });
+    }
+    /// The level the game starts on (Project Settings > Levels > Start Level), in
+    /// assets/: for a menu's New Game; "" if none is set. Unreal:
+    /// UGameMapsSettings::GetGameDefaultMap.
+    std::string start_level() const {
+        return detail::text([&](char* out, uint32_t size) { return api().world_start_level(ctx(), out, size); });
+    }
+    /// Ends the game at the end of the frame; in the editor's Play, stops Play.
+    /// Unreal: UKismetSystemLibrary::QuitGame.
+    void quit() { api().world_quit(ctx()); }
+    /// Keeps an object (with what's attached to it, its components and the widgets
+    /// its class made on the screen) when another level opens, or not: its class
+    /// goes on, without on_end and on_begin, while the next level loads and after,
+    /// until play stops. For a loading screen, music, a game's own data. Unity:
+    /// Object.DontDestroyOnLoad; Unreal: what lives in the UGameInstance.
+    void keep_across_levels(Entity object, bool keep = true) { api().world_keep_across_levels(ctx(), object.bits(), keep); }
+    bool is_kept_across_levels(Entity object) const { return api().world_is_kept_across_levels(ctx(), object.bits()); }
+    /// Whether the open level's files (models, materials, textures) are still being
+    /// read: its objects haven't begun yet. Objects kept across levels go on
+    /// meanwhile, to show a loading screen. Unreal: IsAsyncLoading while a map loads.
+    bool is_loading_level() const { return api().world_is_loading_level(ctx()); }
+    /// How much of the open level's files have been read, 0 to 1 (1 once it's
+    /// loaded), for a loading screen's bar. Unreal: GetAsyncLoadPercentage (0 to 100).
+    float level_loading_progress() const { return api().world_level_loading_progress(ctx()); }
     /// Adds an object to the level until play stops; its class's on_begin
     /// runs next frame. Nothing if its class isn't known. Unreal:
     /// UWorld::SpawnActor (SpawnActorDeferred for the fields).
@@ -3263,7 +3321,7 @@ private:
     static UVec2 cpp(NosUVec2 v) { return {v.x, v.y}; }
 };
 
-/// `game`: the game's own flags and counts by name ("tape taken"), kept across
+/// `game`: the game's own flags, counts, numbers and texts by name ("tape taken"), kept across
 /// levels until play stops, saved with `saves`. A flag is off and a count 0
 /// unless set; capitals count; an empty name is none. Unreal: a UGameInstance's
 /// variables, Gameplay Tags for flags.
@@ -3279,14 +3337,26 @@ public:
     int count(const std::string& name) const { return api().game_count(ctx(), name.c_str()); }
     /// Adds `amount` (less than 0 takes away), kept within an int; gives the count now.
     int add_to_count(const std::string& name, int amount = 1) { return api().game_add_to_count(ctx(), name.c_str(), amount); }
-    /// Every flag off and every count 0, as play starts: a new game.
+    /// Any number (where the player stood); 0 unless set; what isn't a number
+    /// (NaN, infinite) is left out. Unreal: a float of the UGameInstance; Unity:
+    /// PlayerPrefs.SetFloat.
+    void set_number(const std::string& name, float value) { api().game_set_number(ctx(), name.c_str(), value); }
+    float number(const std::string& name) const { return api().game_number(ctx(), name.c_str()); }
+    /// A text (the level the player is in, what they carry); "" unless set, ""
+    /// takes it away. Unreal: an FString of the UGameInstance; Unity:
+    /// PlayerPrefs.SetString.
+    void set_text(const std::string& name, const std::string& value) { api().game_set_text(ctx(), name.c_str(), value.c_str()); }
+    std::string text(const std::string& name) const {
+        return detail::text([&](char* out, uint32_t size) { return api().game_text(ctx(), name.c_str(), out, size); });
+    }
+    /// Every flag off, every count and number 0, every text "", as play starts: a new game.
     void clear() { api().game_clear(ctx()); }
 };
 
-/// `saves`: the game's flags and counts saved in a slot, a file of the player's
-/// save folder (in the editor's Play a folder of its own), and read back. A
-/// slot's name is 1 to 64 English letters, digits, spaces, _ and -. Only the flags and
-/// counts for now. Unreal: UGameplayStatics' save game functions.
+/// `saves`: the game's values (`game`: flags, counts, numbers, texts) saved in a
+/// slot, a file of the player's save folder (in the editor's Play a folder of its
+/// own), and read back. A slot's name is 1 to 64 English letters, digits, spaces, _
+/// and -. Unreal: UGameplayStatics' save game functions.
 class SavesGroup : public detail::Group {
 public:
     using Group::Group;
@@ -3619,6 +3689,8 @@ enum class AssetKind : uint32_t {
     /// A material (.material.ron), for rendering.set_material. Unreal: a
     /// TSoftObjectPtr<UMaterialInterface>.
     Material = NOS_ASSET_MATERIAL,
+    /// A level (.level.ron), for world.load_level. Unreal: a TSoftObjectPtr<UWorld>.
+    Level = NOS_ASSET_LEVEL,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

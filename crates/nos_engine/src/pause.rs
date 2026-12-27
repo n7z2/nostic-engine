@@ -32,7 +32,8 @@ impl Plugin for PausePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GamePause>()
             .add_systems(First, start_frame.before(TimeSystem))
-            .add_systems(OnExit(EngineMode::Playing), end_pause.in_set(StopSet::Cleanup));
+            .add_systems(OnExit(EngineMode::Playing), end_pause.in_set(StopSet::Cleanup))
+            .add_systems(crate::level::opening::LevelClosedInPlay, end_game_pause);
     }
 }
 
@@ -196,6 +197,12 @@ fn start_frame(mut pause: ResMut<GamePause>, mut time: ResMut<Time<Virtual>>) {
 }
 
 /// Stop ends a pause and a hold: the editor's time goes on.
+/// Another level opened while playing: the game's pause is over (the editor's hold
+/// stays).
+fn end_game_pause(mut pause: ResMut<GamePause>) {
+    pause.asked = false;
+}
+
 fn end_pause(mut pause: ResMut<GamePause>, mut time: ResMut<Time<Virtual>>) {
     *pause = GamePause::default();
     time.unpause();

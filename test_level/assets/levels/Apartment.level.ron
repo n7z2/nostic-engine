@@ -3381,6 +3381,49 @@
             )),
         ),
         (
+            name: "Pause Menu",
+            folder: "Events",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "PauseMenu",
+                fields: {
+                    "main_menu_level": "levels/MainMenu.level.ron",
+                    "options": "Screen Options",
+                },
+            )),
+        ),
+        (
+            name: "Loading Screen",
+            folder: "Events",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "LoadingScreen",
+                fields: {},
+            )),
+        ),
+        (
             name: "Music",
             folder: "Sounds",
             transform: (
@@ -3467,6 +3510,7 @@
             actor: Some((
                 class: "Cutscene",
                 fields: {
+                    "seen_flag": "intro seen",
                     "sequence_player": "Intro Sequence",
                 },
             )),

@@ -23,6 +23,7 @@
 ///   others, so the key does nothing else then; empty binds none (the project's own
 ///   binding of "Skip" is used). "[Space] Skip" shows in a corner, with the key bound now.
 /// - "skip" sent to it skips it too; "play" plays it again.
+/// - With a `seen_flag`, it plays as play starts only until it has been seen.
 ///
 /// Written from general engine functions (events.send to a Sequence Player,
 /// sequences.play / skip_to_end, on_sequence_finished, input.bind_key / add_context / remove_context /
@@ -40,6 +41,10 @@ public:
     std::string sequence;
     /// Plays it as play starts.
     bool play_on_start = true;
+    /// A flag of the game (engine: `game`) set as it plays; with it set, it doesn't play
+    /// as play starts: an intro seen once, then not again in a game continued from a
+    /// save. Empty for none.
+    std::string seen_flag;
     /// The mapping contexts turned off while it plays.
     std::vector<std::string> contexts_off = {"Player", "Hands", "Flashlight"};
     /// Hides the player's body while it plays. Unreal: a Level Sequence's Hide Player.
@@ -53,6 +58,7 @@ public:
         f.add("sequence_player", &Cutscene::sequence_player);
         f.add("sequence", &Cutscene::sequence).asset(nos::AssetKind::Sequence);
         f.add("play_on_start", &Cutscene::play_on_start);
+        f.add("seen_flag", &Cutscene::seen_flag);
         f.add("contexts_off", &Cutscene::contexts_off);
         f.add("hide_player", &Cutscene::hide_player);
         f.add("skip_key", &Cutscene::skip_key);

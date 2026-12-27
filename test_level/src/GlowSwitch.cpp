@@ -1,30 +1,11 @@
 #include "GlowSwitch.h"
 
 void GlowSwitch::on_begin() {
-    if (start_off) {
-        waiting = true;
-        start_dark(30);
-    }
-}
-
-void GlowSwitch::start_dark(int tries) {
-    // A stopgap until play begins once the level's files are read (roadmap item 48):
-    // then on_begin can go dark at once, and this goes.
-    if (!waiting) return;
-    // Read when it gives its glow or colour; a material neither glowing nor with a
-    // colour parameter goes dark after the last try all the same.
-    bool known = rendering.material_number(self, slot, glow_parameter) > 0.0f
-        || rendering.material_colour(self, slot, colour_parameter).a > 0.0f;
-    if (known || tries <= 0) {
-        waiting = false;
-        set_on(false);
-        return;
-    }
-    timers.after(0.1f, [this, tries] { start_dark(tries - 1); });
+    on = true;
+    if (start_off) set_on(false);
 }
 
 void GlowSwitch::on_event(const std::string& name, nos::Entity /*from*/) {
-    if (name == "turn_on" || name == "turn_off" || name == "toggle") waiting = false;
     if (name == "turn_on") set_on(true);
     else if (name == "turn_off") set_on(false);
     else if (name == "toggle") set_on(!on);
@@ -43,8 +24,8 @@ void GlowSwitch::set_on(bool glows) {
         }
         return;
     }
-    // Its colour as it glows now, before the glow goes (none while its file is being
-    // read: then only the glow goes, the colour as it is).
+    // Its colour as it glows now, before the glow goes (none if its material has no
+    // colour parameter: then only the glow goes).
     nos::Colour lit = rendering.material_colour(self, slot, colour_parameter);
     if (!rendering.set_material_number(self, slot, glow_parameter, 0.0f)) {
         log.warning("GlowSwitch: its material has no number parameter \"" + glow_parameter + "\"");

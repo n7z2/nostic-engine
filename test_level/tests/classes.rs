@@ -7,13 +7,14 @@ use nos_engine::{
     level::{collect_level, replace_level},
     prelude::*,
     project::ProjectSettings,
-    testing::{check_sounds, floor, key, player_camera, run, solid, stop},
+    testing::{check_sounds, floor, key, player_camera, run, solid, stop, until_loaded},
 };
 
 mod clips;
 mod conditions;
 mod cutscene;
 mod items;
+mod menus;
 
 /// A test app with the Apartment's classes and its project settings (its keys:
 /// Project Settings > Input in `project.ron`), as the game starts.
@@ -641,6 +642,7 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     }
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
     run(&mut app, 1.0);
     let light = object_named(&mut app, "Ceiling Tube Light");
     let stool = transform_of(&mut app, "Stool 2");
@@ -678,8 +680,8 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(glows.unlit && again == shared, "at Stop it glows again, sharing its material");
 }
 
-/// The kitchen's GlowSwitch set to start dark goes dark once its material file is read
-/// (not before, when it couldn't know its lit glow), and a "toggle" lights it again
+/// The kitchen's GlowSwitch set to start dark is dark as play begins (once its material
+/// file is read, so it knows its lit glow), and a "toggle" lights it again
 /// as its file has it: the scare's Tell changed to toggle it.
 #[test]
 fn apartment_glow_switch_started_dark_lights_again() {
@@ -701,7 +703,7 @@ fn apartment_glow_switch_started_dark_lights_again() {
     }
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
-    run(&mut app, 1.0);
+    until_loaded(&mut app);
     let tube = object_named(&mut app, "Ceiling Tube");
     let (_, dark) = drawn_material(&mut app, tube);
     assert!(!dark.unlit && (dark.base_color.to_srgba().red - 0.9 * 0.6).abs() < 0.01, "dark from the start: {:?}", dark.base_color);
@@ -712,8 +714,7 @@ fn apartment_glow_switch_started_dark_lights_again() {
     assert!(lit.unlit && (colour.red - 0.9).abs() < 0.01 && (colour.green - 1.0).abs() < 0.01, "lit again, as its file: {colour:?}");
 }
 
-/// The kitchen's GlowSwitch turned off and on again as play starts, while its material
-/// file may still be being read: it glows as its file has it (on, its slot is given its
+/// The kitchen's GlowSwitch turned off and on again as play begins: it glows as its file has it (on, its slot is given its
 /// file again; nothing it remembered). The scare's zone set to fire at once.
 #[test]
 fn apartment_glow_switch_turned_off_early_lights_again() {
@@ -740,6 +741,7 @@ fn apartment_glow_switch_turned_off_early_lights_again() {
     }
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
     run(&mut app, 0.5);
     assert_eq!(text_of(&mut app, "Zone Text"), "Something moved behind you.", "the zone fired");
     run(&mut app, 0.5);
@@ -1432,6 +1434,7 @@ fn apartment_plays_with_its_navigation_mesh_and_the_stalker_comes_for_the_player
     app.init_asset::<bevy::gltf::Gltf>().init_resource::<nos_engine::bake::BakeCountdown>();
     app.world_mut().send_event(nos_engine::level::LevelCommand::Load(level_path("Apartment")));
     app.update();
+    until_loaded(&mut app);
     let kept = app.world().resource::<nos_engine::nav::Navigation>().shown();
     assert!(kept.is_some_and(|mesh| mesh.polygon_count() > 10), "ready as play starts, not built again");
     // Its intro skipped, as a player would.
@@ -1719,6 +1722,7 @@ fn apartment_stalker_opens_the_storage_door_on_its_way() {
     app.init_asset::<bevy::gltf::Gltf>();
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
     let shut = position(&mut app, "Storage Door");
     let (mut opened, mut out, mut caught) = (false, false, false);
     for _ in 0..200 {

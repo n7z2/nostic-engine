@@ -13,11 +13,14 @@
 #include "Inventory.h"
 #include "Item.h"
 #include "Keypad.h"
+#include "LoadingScreen.h"
+#include "MainMenu.h"
 #include "MoveBetweenPoints.h"
 #include "Music.h"
 #include "NightPassing.h"
 #include "Notice.h"
 #include "OpenClose.h"
+#include "PauseMenu.h"
 #include "Pickup.h"
 #include "PlayerCharacter.h"
 #include "RoomSwitch.h"
@@ -43,11 +46,14 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Hands),
     NOS_CLASS(Inventory),
     NOS_CLASS(Keypad),
+    NOS_CLASS(LoadingScreen),
+    NOS_CLASS(MainMenu),
     NOS_CLASS(MoveBetweenPoints),
     NOS_CLASS(Music),
     NOS_CLASS(NightPassing),
     NOS_CLASS(Notice),
     NOS_CLASS(OpenClose),
+    NOS_CLASS(PauseMenu),
     NOS_CLASS(Pickup),
     NOS_CLASS(PlayerCharacter),
     NOS_CLASS(RoomSwitch),

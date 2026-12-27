@@ -5,6 +5,66 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 207, levels opened from game code once read, the Apartment's menus, loading screen and saves (item 48 part 1)
+
+**Done**
+- Item 48 planned in 3 parts (`docs/roadmap/SHIPPING.md`, "Roadmap item 48 in parts"): 1 level loading, saving
+  values and the Apartment's menus; 2 the build (Export > Export Game, its top-bar button, the final kind without
+  `profiler`, the voice line); 3 the player's settings kept, packed assets, name, icon, crash log, ending and credits.
+- Engine `level::opening`: a level's play begins once its files are read (models, material files with their parents
+  and block groups, their textures; at most 10 s), so `on_begin` reads a material's values (Unreal `BeginPlay` after
+  the map loads). `world.load_level` (Unreal `OpenLevel`): in the editor's Play the old level's objects end and hide,
+  the new one's are marked made in play, Stop puts the editor's level back (settings, name, generation);
+  `keep_across_levels` (Unity `DontDestroyOnLoad`) keeps an object, its attachments and its screen widgets;
+  `LevelClosedInPlay` ends a pause, sequences, a camera view, and puts the input mode and mapping contexts back as
+  at play start. Also `world.level`, `start_level`, `name_of`, `quit`, `is_loading_level`,
+  `level_loading_progress`; `game.set_number` / `number` / `set_text` / `text`, saved with flags and counts; a Level
+  field kind (C API 82).
+- Apartment: `levels/MainMenu.level.ron` (`MainMenu`: START, CONTINUE, OPTIONS, QUIT over the TV's static), a
+  `PauseMenu` (Escape: RESUME, OPTIONS, MAIN MENU, QUIT), a `LoadingScreen` kept across levels; `ScreenOptions` opened
+  from both; `SaveSlot` keeps the level and the player's place, `Inventory` what it carries, `Cutscene` the intro
+  seen; `GlowSwitch` without its polling.
+- Tests: engine (play waits for an instance and its parent, a missing file doesn't hold it up, load_level in the
+  editor's Play and Stop, on its own, quit, the C table); Apartment `tests/menus.rs` (START through the loading screen,
+  CONTINUE back where saved and carrying, the pause menu and its options and MAIN MENU); the Apartment's tests that
+  opened it and expected play at once wait for it to be read (`testing::until_loaded`: a test app can't read models).
+- Editor: the last level noted only while editing (a level opened by game code in Play was opened next time); a
+  class's Level field offers the game's levels (it offered the sounds). `Apartment.navmesh` written again by the
+  editor on a copy (only its fingerprint differs), as the level's objects changed.
+
+- Review fixes: the old level's sounds fade out on `load_level` (not those a kept object placed or played: `MadeBy`
+  on voices too); the wait asks for every material file it counts and skips what can't come (a missing model with a
+  slot material, a slot that isn't a material, a model with no file: play began after 10 s), counted in real time; a
+  game on its own removes the objects destroyed earlier with their level; a kept object is let go of what it's
+  attached to; a level asked for outside Play is forgotten; renamed `load_level` (rule 13's table).
+
+**Checked by eye** (`target/s128/i48p1`, hidden runs on a project copy whose start level is the main menu)
+- The game on its own: the main menu over the TV's static (`main_menu2.png`, the first try had it at the top with boxed
+  buttons: moved to the bottom left, plain words); the pause menu over the paused intro (`pause_menu.png`).
+- The editor's Play: the main menu, START clicked: LOADING and its bar over black while the Apartment is read, the
+  Scene listing its objects (`editor_loading.png`); Escape: the main menu's 9 objects back, 0 to save
+  (`editor_after_stop.png`); the Pause Menu's Main Menu Level picker (`pause_menu_level_picker.png`, taken before the
+  levels were offered: it showed the file as missing; `pause_menu_level_picker2.png` after: the level's icon, found).
+
+**Unverified**
+- The project's start level is still the Apartment: `test_level/project.ron` is the user's to change (a QUESTION
+  in the report); until then the main menu opens from the pause menu's MAIN MENU or Play on its level.
+- Clicking through the menus by hand (hover colours, OPTIONS from the main menu, CONTINUE in the real game), the
+  loading screen's fade, Escape in the editor's Play (it stops Play, as Unreal's does, before the pause menu can open:
+  the pause menu is for the game on its own and Play in its own window). The first level's own loading shows no
+  loading screen (nothing of it has begun yet).
+- `bake::tests::bakes_work_on_their_own_threads_not_the_frames` failed once in the fix round's full run (a thread
+  named "lighting bake", another test's bake, ran its work: the bake pool's `scope` lets any caller run what's
+  queued; under load the caller can also run all of it). Made steady: the work may run on the caller, a bake pool
+  thread or a "lighting bake" thread but never on Bevy's pools, and what the bake pool runs itself is on its own
+  "Light bake" threads; `nos_engine --lib` then passed 3 times in a row.
+- Sound wasn't heard: the runs are silent, and the tests count the voices that go on and fade (the Apartment's music
+  and the intro's sounds stopping as MAIN MENU opens the main menu).
+- After Stop the Apartment's "Lighting baked" toast from Play stays up a few seconds over the main menu's level.
+
+**Next**
+- Item 48 part 2: the build.
+
 ## 2026-12-27: Session 206, the game and release builds on both cards, moving objects' light, bakes off the frame's threads (item 47 part 2, item 47 done)
 
 **Done**

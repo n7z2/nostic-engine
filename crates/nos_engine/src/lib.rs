@@ -85,6 +85,13 @@ pub enum EngineMode {
     Playing,
 }
 
+/// There when the game plays on its own, not in the editor's Play: a level opened while
+/// playing removes the old one for good, as there's no Stop to bring it back
+/// (`level::opening`), and `world.quit` ends the program. Unreal: a game world, not
+/// Play In Editor's.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct PlayingOnItsOwn;
+
 /// Adds every runtime system of the engine.
 #[derive(Default)]
 pub struct NosEnginePlugin {
@@ -121,6 +128,7 @@ impl Plugin for NosEnginePlugin {
         // A game started on its own opens its start level (the editor opens
         // its own: the last one, or the project's editor start level).
         if self.start_mode == EngineMode::Playing {
+            app.insert_resource(PlayingOnItsOwn);
             app.add_systems(Startup, level::open_start_level);
             // Now: play starts, and reads them, before any startup system runs.
             let args: Vec<String> = std::env::args().collect();

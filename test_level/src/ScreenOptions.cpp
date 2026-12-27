@@ -17,6 +17,7 @@ void ScreenOptions::on_begin() {
     // Alt+Enter stays two keys read as they are (a chord, which actions don't
     // have yet).
     open = false;
+    opener = nos::Entity();
     make_menu();
     if (start_open) {
         open_menu();
@@ -317,11 +318,24 @@ void ScreenOptions::open_menu() {
     input.set_mouse_cursor_visible(true);
 }
 
+void ScreenOptions::on_event(const std::string& name, nos::Entity from) {
+    if (name != "open" || open) return;
+    opener = from;
+    open_menu();
+}
+
 void ScreenOptions::close_menu() {
     open = false;
     listening = -1;
     widgets.set_visible(menu, false);
     widgets.set_visible(controls_panel, false);
+    if (opener) {
+        // Back to the menu that opened it, which keeps the game paused and the mouse.
+        nos::Entity back_to = opener;
+        opener = nos::Entity();
+        events.send(back_to, "options_closed");
+        return;
+    }
     input.set_mouse_cursor_visible(false);
     input.set_mode(nos::InputMode::Game);
     world.set_paused(false);

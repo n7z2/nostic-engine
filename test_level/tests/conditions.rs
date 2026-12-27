@@ -269,6 +269,7 @@ fn the_apartment_with(at: Vec3, yaw: f32, folder: &Path, mut change: impl FnMut(
     app.insert_resource(SaveFolder(Some(folder.to_path_buf())));
     app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
     replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
     run(&mut app, 1.0);
     app
 }
