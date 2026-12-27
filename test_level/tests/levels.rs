@@ -113,12 +113,13 @@ fn a_broken_apartment_says_what_is_broken() {
 /// it, names a texture that's there, and is shown by more than one of its objects, which
 /// keep the same texture of their own (so they look the same where it's left out). Its
 /// Neon names the parameters its instance (the kitchen tube's) changes and its GlowSwitch
-/// sets. Its Neon Buzz is built from blocks, with nothing wrong in them.
+/// sets. Its Neon Buzz and Storage Vignette (a screen effect) are built from blocks, with
+/// nothing wrong in them, sharing the block group Flicker; its Tape Band is a widget's.
 #[test]
 fn the_apartments_materials_are_files_its_objects_share() {
     use nos_engine::{
         level::ObjectKind,
-        material::{Found, MaterialAsset, MaterialSetting, SHAPE_SLOT},
+        material::{Found, MaterialAsset, MaterialKind, MaterialSetting, SHAPE_SLOT},
     };
     let level = nos_engine::level::Level::from_ron(&apartment_text()).unwrap();
     let folder = asset_root().join("Materials");
@@ -131,15 +132,43 @@ fn the_apartments_materials_are_files_its_objects_share() {
         assert_eq!(material.to_text(), text, "{name}: as the Material tab writes it");
         let path = format!("Materials/{name}");
         let users: Vec<_> = level.objects.iter().filter(|object| object.materials.get(SHAPE_SLOT) == Some(&path)).collect();
-        // Built from blocks: the bedroom's neon strip, its glow buzzing along it.
-        if let Some(blocks) = &material.graph {
-            let compiled = blocks.compile();
+        // Built from blocks: the bedroom's neon strip, its glow buzzing along it, and the
+        // storage room's screen effect, both flickering as their shared block group says.
+        if material.graph.is_some() {
+            let find = |at: &str| MaterialAsset::load(&asset_root().join(at)).map_or(Found::Missing, Found::Read);
+            let drawn = material.resolve(&path, find).unwrap().material;
+            let compiled = drawn.compiled_graph().unwrap();
             assert!(compiled.is_usable(), "{name}: {:?} {:?}", compiled.mistakes, compiled.trouble);
             assert!(compiled.textures.iter().flatten().all(|texture| asset_root().join(texture).is_file()), "{name}: its textures there");
-            assert!(compiled.code.contains("globals.time") && compiled.code.contains("nos_noise"), "{name}: moving and flickering");
+            assert!(compiled.code.contains("time"), "{name}: moving");
             let named: Vec<String> = material.named_parameters().into_iter().map(|parameter| parameter.name).collect();
-            assert_eq!(named, ["Colour", "Brightness"], "{name}: what game code may change");
-            assert_eq!(users.iter().map(|user| user.name.as_str()).collect::<Vec<_>>(), ["Neon Strip Bedroom"], "{name}");
+            let groups: Vec<&str> = material.graph.as_ref().unwrap().groups().collect();
+            match material.kind {
+                MaterialKind::BlockGroup => {
+                    assert_eq!(name, "Flicker.blocks.ron");
+                    assert!(named.is_empty() && users.is_empty(), "{name}: only its inputs, and only in materials");
+                }
+                MaterialKind::Widget => {
+                    assert_eq!(name, "Tape Band.material.ron");
+                    assert_eq!(named, ["Colour", "Strength"], "{name}");
+                    let band = level.objects.iter().find(|object| object.name == "Storage Camera").and_then(|object| object.actor.as_ref());
+                    assert!(band.is_some_and(|overlay| overlay.fields.contains_key("band")), "{name}: the storage camera's tracking band");
+                }
+                MaterialKind::ScreenEffect => {
+                    assert_eq!(name, "Storage Vignette.material.ron");
+                    assert_eq!(named, ["Desaturate", "Strength", "Edge Colour"], "{name}: its settings");
+                    assert_eq!(groups, ["Materials/Flicker.blocks.ron"], "{name}");
+                    assert!(users.is_empty(), "{name}: on the storage room's Post Process Volume, not a mesh");
+                    assert!(compiled.code.contains("nos_noise"), "{name}: flickering, from its group");
+                }
+                kind => {
+                    assert_eq!((name.as_str(), kind), ("Neon Buzz.material.ron", MaterialKind::Surface));
+                    assert_eq!(named, ["Colour", "Brightness"], "{name}: what game code may change");
+                    assert_eq!(groups, ["Materials/Flicker.blocks.ron"], "{name}");
+                    assert_eq!(users.iter().map(|user| user.name.as_str()).collect::<Vec<_>>(), ["Neon Strip Bedroom"], "{name}");
+                    assert!(compiled.code.contains("nos_noise"), "{name}: flickering, from its group");
+                }
+            }
             continue;
         }
         if name.starts_with("Neon") {

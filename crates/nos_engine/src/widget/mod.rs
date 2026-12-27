@@ -18,6 +18,7 @@ mod build;
 mod edit;
 pub(crate) mod element;
 pub(crate) mod input;
+pub(crate) mod material;
 pub(crate) mod model;
 pub(crate) mod world;
 #[cfg(test)]

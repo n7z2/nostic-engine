@@ -24,8 +24,16 @@
 //!   place of its colour, texture and glow settings, turned into its own shader. Its
 //!   numbers, colours and textures marked as parameters are changed as a setting's are.
 //!   Unreal: the Material Editor's graph.
+//! - **Kinds** ([`MaterialKind`]): a material is for surfaces, a screen effect (its file
+//!   put on a camera as a `.wgsl` effect is, [`crate::render::screen_effect`]) or a
+//!   widget's picture (an Image widget showing its file). Blocks kept in a `.blocks.ron`
+//!   file of their own (a block group) are used by many materials' Group blocks, put in
+//!   their place as the material is read ([`MaterialAsset::resolve`]). Unreal: Material
+//!   Domain, Material Functions.
 
 pub mod graph;
+
+pub use graph::MaterialKind;
 
 use std::collections::BTreeMap;
 
@@ -58,11 +66,24 @@ pub fn is_material_file(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(&format!(".{MATERIAL_EXTENSION}"))
 }
 
+/// The ending of a block group's file: `Flicker.blocks.ron`, blocks that materials' Group
+/// blocks use. Unreal: a Material Function asset.
+pub const BLOCK_GROUP_EXTENSION: &str = "blocks.ron";
+
+/// Whether `path` is a block group's file, by its ending.
+pub fn is_block_group_file(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(&format!(".{BLOCK_GROUP_EXTENSION}"))
+}
+
 /// A material's file: how a surface looks. Unreal: a Material asset's settings (Base Color,
 /// Emissive, Blend Mode, Two Sided, a texture's Filter).
 #[derive(Asset, TypePath, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaterialAsset {
+    /// What it's for: surfaces, a screen effect or a widget (a block group's file is one
+    /// too). Not written for a surface. Unreal: Material Domain.
+    #[serde(skip_serializing_if = "is_surface")]
+    pub kind: MaterialKind,
     /// sRGB, times its texture. The last of the four is how solid it is, where it's
     /// see-through.
     pub colour: [f32; 4],
@@ -244,9 +265,14 @@ pub enum VertexColours {
     Tint,
 }
 
+fn is_surface(kind: &MaterialKind) -> bool {
+    *kind == MaterialKind::Surface
+}
+
 impl Default for MaterialAsset {
     fn default() -> Self {
         Self {
+            kind: MaterialKind::Surface,
             colour: [1.0; 4],
             texture: None,
             tiling: [1.0; 2],
@@ -289,8 +315,16 @@ impl MaterialAsset {
             values: &'a BTreeMap<String, MaterialValue>,
         }
         let pretty = ron::ser::PrettyConfig::new().struct_names(false).indentor("    ".to_owned()).new_line("\n".to_owned());
+        /// What a block group's, a screen effect's or a widget's file has: its blocks make
+        /// all of it.
+        #[derive(Serialize)]
+        struct Group<'a> {
+            kind: MaterialKind,
+            graph: &'a Option<graph::MaterialGraph>,
+        }
         let text = match &self.parent {
             Some(parent) => ron::ser::to_string_pretty(&Instance { parent: Some(parent), values: &self.values }, pretty),
+            None if self.kind != MaterialKind::Surface => ron::ser::to_string_pretty(&Group { kind: self.kind, graph: &self.graph }, pretty),
             None => ron::ser::to_string_pretty(self, pretty),
         };
         text.unwrap_or_default() + "\n"
@@ -312,10 +346,12 @@ impl MaterialAsset {
     }
 
     /// It as it's drawn: with no parent, itself; an instance, its parent as that's drawn
-    /// (and so on up), with its values for the parameters there. `own` is its own path
-    /// ("" if it has none), `find` gives each parent's file by its path. None while a
-    /// parent is still being read. A parent that's missing, or one that comes round again,
-    /// is said in [`Resolved::trouble`], and what's above it left out.
+    /// (and so on up), with its values for the parameters there; its blocks with each
+    /// Group block's group put in its place ([`graph::MaterialGraph::expanded`]). `own` is
+    /// its own path ("" if it has none), `find` gives each parent's and group's file by its
+    /// path. None while a parent or group is still being read. A parent that's missing, or
+    /// one that comes round again, is said in [`Resolved::trouble`], and what's above it
+    /// left out; a group that's missing, on its Group block when compiled.
     pub fn resolve(&self, own: &str, mut find: impl FnMut(&str) -> Found) -> Option<Resolved> {
         let mut chain: Vec<Self> = vec![self.clone()];
         let mut paths: Vec<String> = vec![own.to_owned()];
@@ -350,6 +386,20 @@ impl MaterialAsset {
             }
         }
         (material.parent, material.values) = (None, BTreeMap::new());
+        if let Some(blocks) = material.graph.as_ref().filter(|blocks| blocks.groups().next().is_some()) {
+            let mut group = |path: &str| -> Option<graph::GroupFile> {
+                if !is_block_group_file(path) {
+                    return Some(Err(format!("{path} isn't a block group's file (.{BLOCK_GROUP_EXTENSION})")));
+                }
+                match find(path) {
+                    Found::Read(Self { kind: MaterialKind::BlockGroup, graph: Some(blocks), .. }) => Some(Ok(blocks)),
+                    Found::Read(_) => Some(Err(format!("{path} isn't a block group"))),
+                    Found::Reading => None,
+                    Found::Missing => Some(Err(format!("{path} isn't in the game's assets or can't be read"))),
+                }
+            };
+            material.graph = Some(blocks.expanded(&mut group)?);
+        }
         Some(Resolved { material, parents: paths.into_iter().skip(1).collect(), trouble })
     }
 
@@ -404,17 +454,25 @@ impl MaterialAsset {
         named
     }
 
-    /// Built from blocks with nothing wrong in them: what they make. Unreal: a compiled
-    /// material.
+    /// Built from blocks with nothing wrong in them: what they make on a mesh (a widget's
+    /// as it shows on screen, glowing; a group's first output as its colour; a screen
+    /// effect's nothing: it's drawn from its settings there). Unreal: a compiled material.
     pub fn drawn_graph(&self) -> Option<graph::Compiled> {
-        self.compiled_graph().filter(graph::Compiled::is_usable)
+        let compiled = match self.kind {
+            MaterialKind::Surface => self.compiled_graph()?,
+            MaterialKind::Widget => self.graph.as_ref()?.compile_into(MaterialKind::Widget, "NosVertexOutput"),
+            MaterialKind::BlockGroup => self.graph.as_ref()?.compile_as(MaterialKind::BlockGroup),
+            MaterialKind::ScreenEffect => return None,
+        };
+        Some(compiled).filter(graph::Compiled::is_usable)
     }
 
-    /// Built from blocks: what they make and what's wrong, with a block's parameter named
-    /// as one of its settings' (which would never be reached: the setting's is). Unreal:
+    /// Built from blocks: what they make as its kind and what's wrong, with a block's
+    /// parameter named as one of its settings' (which would never be reached: the
+    /// setting's is). Its groups must have been put in ([`Self::resolve`]). Unreal:
     /// compiling a material.
     pub fn compiled_graph(&self) -> Option<graph::Compiled> {
-        let mut compiled = self.graph.as_ref()?.compile();
+        let mut compiled = self.graph.as_ref()?.compile_as(self.kind);
         for (name, block) in self.graph.iter().flat_map(graph::MaterialGraph::parameters) {
             if self.setting_named(name).is_some() {
                 compiled.mistakes.entry(block.id).or_default().push(format!("Its setting's parameter is named \"{name}\" too: give this one another name"));
@@ -431,6 +489,10 @@ impl MaterialAsset {
     /// Unreal: a new material's graph.
     pub fn with_blocks(&self) -> Self {
         use graph::BlockKind;
+        // Another kind has no settings blocks stand for: what a new one of it starts with.
+        if self.kind != MaterialKind::Surface {
+            return Self { graph: Some(graph::MaterialGraph::new_of(self.kind)), ..self.clone() };
+        }
         let named = |setting| self.parameters.get(&setting).cloned();
         // A Texture parameter with no texture: its block all the same, reading white.
         let file = self.texture.clone().or_else(|| named(MaterialSetting::Texture).map(|_| String::new()));
@@ -589,6 +651,10 @@ impl MaterialAsset {
         let texture = textures.first().cloned().flatten();
         let mut surface = self.plain_surface(texture);
         let Some(compiled) = self.drawn_graph() else { return surface };
+        if self.kind == MaterialKind::Widget {
+            // As on screen: how solid it is, whatever its blend.
+            surface.alpha_mode = AlphaMode::Blend;
+        }
         let more = |nth: usize| textures.get(nth).cloned().flatten();
         // Its other textures where a model's maps go (a material file has none).
         (surface.normal_map, surface.metallic_roughness_map) = (more(1), more(2));
@@ -679,7 +745,7 @@ impl MaterialAsset {
     }
 }
 
-/// Reads `.material.ron` files.
+/// Reads `.material.ron` files, and block groups' `.blocks.ron`.
 #[derive(Default)]
 struct MaterialLoader;
 
@@ -695,7 +761,7 @@ impl AssetLoader for MaterialLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &[MATERIAL_EXTENSION]
+        &[MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION]
     }
 }
 

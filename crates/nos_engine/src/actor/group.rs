@@ -592,8 +592,10 @@ impl WidgetsGroup<'_, '_> {
         element::set_colour(self.ctx.ecs, element, colour);
     }
 
-    /// An image's picture, a file in `assets/`; "" for a plain block of its
-    /// colour. Unreal: `UImage::SetBrushFromTexture`.
+    /// An image's picture, a file in `assets/`: an image, or a widget material
+    /// (`.material.ron` of the kind Widget) drawn from its blocks; "" for a plain
+    /// block of its colour. Unreal: `UImage::SetBrushFromTexture`,
+    /// `SetBrushFromMaterial`.
     pub fn set_image(self, element: Entity, image: &str) {
         element::set_image(self.ctx.ecs, element, image);
     }
@@ -1524,7 +1526,8 @@ impl ScreenGroup<'_, '_> {
     }
 
     /// Runs `shader` (a `.wgsl` file in the game's `assets/`, such as
-    /// `"Shaders/Grey.wgsl"`) over the picture of `camera`: the player's view
+    /// `"Shaders/Grey.wgsl"`, or a screen effect material, a `.material.ron` of the
+    /// kind Screen Effect, its parameters its settings) over the picture of `camera`: the player's view
     /// (`ctx.camera().object()`) or a Camera placed in the level. It runs after
     /// the effects already on it; if it's on already, only its weight changes.
     /// `weight` from 0 (off) to 1 (all of the effect's picture) mixes it over

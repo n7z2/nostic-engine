@@ -23,7 +23,7 @@ use nos_engine::{
     nav::NavigationBounds,
     look::{SwayProblem, TextureLayersProblem},
     material::{
-        graph::{BlockKind, Compiled, MaterialGraph},
+        graph::{BlockKind, Compiled, MaterialGraph, MaterialKind, Width},
         Blend, MaterialAsset, MaterialFilter, MaterialSetting, MaterialValue, Resolved, VertexColours, SHAPE_SLOT,
     },
     prelude::*,
@@ -75,7 +75,8 @@ pub(crate) struct Files<'w> {
     textures: Vec<String>,
     videos: Vec<String>,
     models: Vec<String>,
-    /// Screen effects' shaders (`.wgsl`), for Post Process Materials.
+    /// Screen effects' shaders (`.wgsl`) and screen effect materials, for Post Process
+    /// Materials.
     shaders: Vec<String>,
     /// Prefabs (`.prefab.ron`), for class fields that name one.
     prefabs: Vec<String>,
@@ -83,8 +84,10 @@ pub(crate) struct Files<'w> {
     states: Vec<String>,
     /// Sequences (`.sequence.ron`), for a Sequence Player.
     sequences: Vec<String>,
-    /// Materials (`.material.ron`), for a model's slots.
+    /// Materials (`.material.ron`) for surfaces and widgets, for a model's slots.
     materials: Vec<String>,
+    /// Block groups (`.blocks.ron`), for a material's Group blocks.
+    block_groups: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -136,11 +139,12 @@ impl Files<'_> {
             textures: content.files_of(ContentKind::Image),
             videos: content.files_of(ContentKind::Video),
             models: content.files_of(ContentKind::Model),
-            shaders: content.files_of(ContentKind::Shader),
+            shaders: content.files_of(ContentKind::Shader).into_iter().chain(content.materials_of(&[MaterialKind::ScreenEffect])).collect(),
             prefabs: content.files_of(ContentKind::Prefab),
             states: content.files_of(ContentKind::AnimationStates),
             sequences: content.files_of(ContentKind::Sequence),
-            materials: content.files_of(ContentKind::Material),
+            materials: content.materials_of(&[MaterialKind::Surface, MaterialKind::Widget]),
+            block_groups: content.files_of(ContentKind::BlockGroup),
             data: content.data_assets(),
             ..default()
         }
@@ -157,6 +161,7 @@ impl Files<'_> {
             ContentKind::AnimationStates => &self.states,
             ContentKind::Sequence => &self.sequences,
             ContentKind::Material => &self.materials,
+            ContentKind::BlockGroup => &self.block_groups,
             _ => &self.sounds,
         }
     }
@@ -171,7 +176,9 @@ impl Files<'_> {
 
     /// A picker of a material instance's parent: always one.
     pub(crate) fn parent_picker(&self, ui: &mut egui::Ui, chosen: &mut Option<String>, commands: &mut Commands) {
-        let choice = Choice { kind: ContentKind::Material, none: "None", files: &self.materials, required: true, data_kind: "" };
+        // Of any kind: a screen effect's instance too.
+        let every: Vec<String> = self.materials.iter().chain(self.shaders.iter().filter(|file| nos_engine::material::is_material_file(file))).cloned().collect();
+        let choice = Choice { kind: ContentKind::Material, none: "None", files: &every, required: true, data_kind: "" };
         asset_picker(ui, "material parent", chosen, choice, &self.library, commands);
     }
 
@@ -2907,8 +2914,29 @@ fn has_surface(kind: &ObjectKind) -> bool {
 /// Details and the inputs of its main node). One built from blocks has those its blocks
 /// don't make: blend, the PS2 options, and those lit per pixel.
 pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
-    let blocks = material.graph.is_some();
     use crate::import_settings::list;
+    // A block group has only its blocks.
+    if material.kind == MaterialKind::BlockGroup {
+        return;
+    }
+    panel.section("Material", "kind domain surface screen effect post process widget user interface", |ui, _| {
+        grid(ui, "material kind", |ui| {
+            let hint = "What it's for: on meshes of the level (Surface); over a camera's whole picture (Screen Effect, chosen in a camera's \
+                or an Effect Volume's Screen Effects); a widget's picture (Widget, an Image widget showing its file). A screen \
+                effect or a widget is made from blocks";
+            let before = material.kind;
+            list(ui, "Kind", hint, &mut material.kind, &MaterialKind::MATERIALS.map(|kind| (kind, kind.name())));
+            // Those are made from blocks: what a new one of its kind starts with.
+            if material.kind != before && material.kind != MaterialKind::Surface && material.graph.is_none() {
+                material.graph = Some(MaterialGraph::new_of(material.kind));
+            }
+        });
+    });
+    // A screen effect's or widget's blocks make all of it.
+    if material.kind != MaterialKind::Surface {
+        return;
+    }
+    let blocks = material.graph.is_some();
     if !blocks {
         material_plain_rows(panel, material, commands);
     }
@@ -3074,6 +3102,57 @@ pub(crate) fn material_block_rows(panel: &mut Panel, graph: &mut MaterialGraph, 
                 BlockKind::Uv { tiling } => field(ui, "Tiling", "How often a texture read at it repeats", tiling, &[1.0; 2], |ui, t| xyz(ui, t, 0.02, -200.0..=200.0, "")),
                 BlockKind::MovingUv { speed } => field(ui, "Speed", "How far it moves a second, in textures", speed, &[0.1, 0.0], |ui, v| xyz(ui, v, 0.01, -20.0..=20.0, " /s")),
                 BlockKind::Noise { scale } => field(ui, "Size", "How many clouds to a texture's width", scale, &4.0, |ui, v| drop(ui.add(number(ui, v, 0.05, 0.0..=500.0, "")))),
+                BlockKind::Code { inputs, gives, .. } => {
+                    let hint = "The names its code uses for what goes into its pins, each as wide as what goes in (a number with no line)";
+                    ui.label("Inputs").on_hover_text(hint);
+                    ui.vertical(|ui| {
+                        let mut gone = None;
+                        for (nth, name) in inputs.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(name).desired_width(140.0).hint_text("Its name"));
+                                if ui.small_button(icons::X).on_hover_text("Take this input away").clicked() {
+                                    gone = Some(nth);
+                                }
+                            });
+                        }
+                        if let Some(nth) = gone {
+                            inputs.remove(nth);
+                        }
+                        if ui.button(format!("{}  Add Input", icons::PLUS)).on_hover_text(hint).clicked() {
+                            let name = (b'a'..=b'z').map(|c| (c as char).to_string()).find(|name| !inputs.contains(name)).unwrap_or_else(|| format!("in{}", inputs.len()));
+                            inputs.push(name);
+                        }
+                    });
+                    ui.end_row();
+                    crate::import_settings::list(ui, "Gives", "What its code returns", gives, &Width::ALL.map(|width| (width, width.name())));
+                }
+                BlockKind::Group { file } => {
+                    let mut chosen = Some(file.clone()).filter(|file| !file.trim().is_empty());
+                    field(ui, "Group", "A block group in assets/ (.blocks.ron): its Group Inputs and Outputs are this block's pins", &mut chosen, &None, |ui, t| {
+                        files.picker(ui, &key, t, ContentKind::BlockGroup, "None", commands);
+                    });
+                    *file = chosen.unwrap_or_default();
+                    if !file.is_empty() {
+                        ui.label("");
+                        if ui.button(format!("{}  Open", ContentKind::BlockGroup.icon())).on_hover_text(format!("{file}, in the Material tab")).clicked() {
+                            let path = file.clone();
+                            commands.queue(move |world: &mut World| crate::material_tab::open(world, &path));
+                        }
+                        ui.end_row();
+                    }
+                }
+                BlockKind::GroupInput { name, takes } => {
+                    ui.label("Name").on_hover_text("Its pin's name on each Group block using this group");
+                    ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+                    ui.end_row();
+                    let hint = "What it takes: a number, a UV or a colour (with no line: 0, or the mesh's UV)";
+                    crate::import_settings::list(ui, "Takes", hint, takes, &Width::ALL.map(|width| (width, width.name())));
+                }
+                BlockKind::GroupOutput { name } => {
+                    ui.label("Name").on_hover_text("Its pin's name on each Group block using this group");
+                    ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+                    ui.end_row();
+                }
                 _ => {}
             }
             if block.kind.takes_parameter() {
@@ -3092,6 +3171,11 @@ pub(crate) fn material_block_rows(panel: &mut Panel, graph: &mut MaterialGraph, 
                 ui.end_row();
             }
         });
+        // Its code, given the width there is.
+        if let BlockKind::Code { code, .. } = &mut block.kind {
+            ui.label("Code").on_hover_text("WGSL: the body of a function of its inputs that ends with return and what it gives");
+            ui.add(egui::TextEdit::multiline(code).code_editor().desired_rows(6).desired_width(f32::INFINITY));
+        }
         for wrong in compiled.mistakes.get(&id).into_iter().flatten() {
             ui.add(egui::Label::new(egui::RichText::new(format!("{}  {wrong}", icons::WARNING)).color(theme::WARNING)).wrap());
         }

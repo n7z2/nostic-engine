@@ -38,7 +38,7 @@ screen effect's shader is a WGSL file written in a text editor ([Widgets](UI.md)
       noise, and outputs for colour, glow, see-through and cut-out. It's turned into a
       shader for both lighting methods, with mistakes shown on the block. Values marked as
       parameters feed part 3's instances. Our own look for the graph, not Unreal's.
-- [ ] **5. Shared blocks and other kinds.** Groups of blocks saved and reused in many
+- [x] **5. Shared blocks and other kinds.** *(Done: block groups (`.blocks.ron`, Group / Group Input / Group Output), a material's Kind (Surface, Screen Effect, Widget), the Code block checked with naga; the Apartment's Flicker group in Neon Buzz and Storage Vignette; Later lines in EDITOR.md.)* Groups of blocks saved and reused in many
       materials (Unreal: Material Functions). The same tab makes screen-effect materials
       (today's WGSL files, [Widgets](UI.md) 5) and widget materials. A block for your own
       WGSL code.
@@ -58,6 +58,12 @@ faces it shares (z-fighting: a line under the window whose winner flips with dra
 Later (with item 47): game code giving a static (baked) object its own material values and taking
 them back starts a re-bake each time; values set per object (as on Unreal's dynamic instances)
 shouldn't re-bake.
+
+Later (part 5, engine): a widget material's parameters set from game code on one Image
+widget (Unreal's UImage::GetDynamicMaterial and a dynamic instance's Set Scalar / Vector
+Parameter Value), an Image's fade (`play_blink`) reaching one showing a widget material, and
+textures read by a screen effect material (the picture's depth, as Unreal's Scene Depth, and a
+texture block's own texture).
 
 Later (Use Blocks): a glowing material turned into blocks goes black at Glow 0 (the plain one
 keeps its colour), one that starts unlit glows once its Glow is set, and a cut-out with no

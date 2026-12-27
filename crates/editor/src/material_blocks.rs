@@ -10,9 +10,11 @@
 //!   one replaces it. Alt+click a pin to take its lines away (Unreal's).
 //! - Drag with the right or middle button to move round the graph; the wheel zooms.
 //! - What's wrong is written under its block, which is outlined in red.
+//! - The blocks listed are those its kind of material can have (a screen effect's, a
+//!   widget's, a block group's); a Group block's pins are its group's.
 
 use bevy_egui::egui;
-use nos_engine::material::graph::{Block, BlockGroup, BlockKind, Compiled, MaterialGraph, Width};
+use nos_engine::material::graph::{Block, BlockGroup, BlockKind, Compiled, MaterialGraph, MaterialKind, Pins, Width};
 
 use crate::theme;
 
@@ -77,6 +79,25 @@ fn group_colour(kind: &BlockKind) -> egui::Color32 {
         BlockGroup::Inputs => theme::kind::MODEL,
         BlockGroup::Values => theme::kind::DATA,
         BlockGroup::Maths => theme::kind::EVENT,
+        BlockGroup::Groups => theme::kind::SOUND,
+    }
+}
+
+/// The pins of the blocks of the graph shown: as compiled (a Group block's its group's), or
+/// for one added since, as its kind has them.
+#[derive(Clone, Copy)]
+pub(crate) struct PinsOf<'a> {
+    compiled: &'a Compiled,
+    kind: MaterialKind,
+}
+
+impl<'a> PinsOf<'a> {
+    pub(crate) fn new(compiled: &'a Compiled, kind: MaterialKind) -> Self {
+        Self { compiled, kind }
+    }
+
+    fn of(&self, block: &Block) -> Pins {
+        self.compiled.pins.get(&block.id).cloned().unwrap_or_else(|| block.kind.pins(self.kind))
     }
 }
 
@@ -95,13 +116,34 @@ fn summary(block: &Block) -> Option<String> {
         BlockKind::Uv { tiling: [x, y] } => Some(format!("× {}, {}", short(*x), short(*y))),
         BlockKind::MovingUv { speed: [x, y] } => Some(format!("{}, {} /s", short(*x), short(*y))),
         BlockKind::Noise { scale } => Some(format!("size {}", short(*scale))),
+        BlockKind::Code { code, gives, .. } => {
+            let first = code.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+            let first: String = first.chars().take(20).collect();
+            Some(format!("{first}… → {}", gives.name()))
+        }
+        BlockKind::GroupInput { takes, .. } => Some(takes.name().to_owned()),
         _ => None,
     }
 }
 
+/// What a block's name says: its kind, then its parameter's or input's name, or its group.
+fn title_of(block: &Block) -> String {
+    let named = match &block.kind {
+        BlockKind::Group { file } if file.trim().is_empty() => Some("None".to_owned()),
+        BlockKind::Group { file } => Some(crate::content::shown_name(file, Some(crate::content::ContentKind::BlockGroup)).to_owned()),
+        BlockKind::GroupInput { name, .. } | BlockKind::GroupOutput { name } => Some(name.trim().to_owned()),
+        _ => block.parameter.as_deref().map(str::trim).filter(|name| !name.is_empty() && block.kind.takes_parameter()).map(str::to_owned),
+    };
+    match named {
+        Some(name) => format!("{}  ·  {name}", block.kind.name()),
+        None => block.kind.name().to_owned(),
+    }
+}
+
 /// A block's size in the graph.
-fn size_of(block: &Block) -> egui::Vec2 {
-    let rows = block.kind.inputs().len().max(block.kind.outputs().len()) + usize::from(summary(block).is_some());
+fn size_of(block: &Block, pins: PinsOf) -> egui::Vec2 {
+    let own = pins.of(block);
+    let rows = own.inputs.len().max(own.outputs.len()) + usize::from(summary(block).is_some());
     egui::vec2(width_of(block), TITLE + rows as f32 * ROW + 6.0)
 }
 
@@ -114,11 +156,11 @@ fn pin_place(block: &Block, pin: Pin) -> egui::Pos2 {
     }
 }
 
-/// Every pin of `block`, with the width of what goes along it.
-fn pins_of(block: &Block) -> Vec<(Pin, Option<Width>)> {
-    let ins = block.kind.inputs().iter().enumerate().map(|(nth, input)| (Pin::In(block.id, nth), input.width));
-    let same = matches!(block.kind, BlockKind::Add | BlockKind::Multiply | BlockKind::Mix);
-    let outs = block.kind.outputs().iter().enumerate().map(|(nth, (_, width))| (Pin::Out(block.id, nth), (!same).then_some(*width)));
+/// Every pin of `block`, with the width of what goes along it and its name.
+fn pins_of(block: &Block, pins: PinsOf) -> Vec<(Pin, Option<Width>, String)> {
+    let own = pins.of(block);
+    let ins = own.inputs.into_iter().enumerate().map(|(nth, input)| (Pin::In(block.id, nth), input.width, input.name));
+    let outs = own.outputs.into_iter().enumerate().map(|(nth, output)| (Pin::Out(block.id, nth), output.width, output.name));
     ins.chain(outs).collect()
 }
 
@@ -144,8 +186,8 @@ impl GraphView {
     }
 
     /// The pin under `at` (on the screen), if any.
-    fn pin_at(&self, graph: &MaterialGraph, rect: egui::Rect, at: egui::Pos2) -> Option<Pin> {
-        on_top(graph, self.selected).rev().flat_map(pins_of).map(|(pin, _)| pin).find(|pin| {
+    fn pin_at(&self, graph: &MaterialGraph, pins: PinsOf, rect: egui::Rect, at: egui::Pos2) -> Option<Pin> {
+        on_top(graph, self.selected).rev().flat_map(|block| pins_of(block, pins)).map(|(pin, ..)| pin).find(|pin| {
             let block = graph.block(match pin {
                 Pin::In(id, _) | Pin::Out(id, _) => *id,
             });
@@ -154,16 +196,16 @@ impl GraphView {
     }
 
     /// The block under `at` (on the screen), the one drawn last first.
-    fn block_at(&self, graph: &MaterialGraph, rect: egui::Rect, at: egui::Pos2) -> Option<u32> {
+    fn block_at(&self, graph: &MaterialGraph, pins: PinsOf, rect: egui::Rect, at: egui::Pos2) -> Option<u32> {
         let at = self.to_graph(rect, at);
-        on_top(graph, self.selected).rev().find(|block| egui::Rect::from_min_size(egui::pos2(block.at[0], block.at[1]), size_of(block)).contains(at)).map(|block| block.id)
+        on_top(graph, self.selected).rev().find(|block| egui::Rect::from_min_size(egui::pos2(block.at[0], block.at[1]), size_of(block, pins)).contains(at)).map(|block| block.id)
     }
 
     /// Sees all its blocks, at zoom 1 if they fit.
-    fn frame(&mut self, graph: &MaterialGraph, rect: egui::Rect) {
+    fn frame(&mut self, graph: &MaterialGraph, pins: PinsOf, rect: egui::Rect) {
         let mut bounds = egui::Rect::NOTHING;
         for block in &graph.blocks {
-            bounds = bounds.union(egui::Rect::from_min_size(egui::pos2(block.at[0], block.at[1]), size_of(block)));
+            bounds = bounds.union(egui::Rect::from_min_size(egui::pos2(block.at[0], block.at[1]), size_of(block, pins)));
         }
         if !bounds.is_positive() {
             (self.pan, self.zoom) = (egui::vec2(40.0, 40.0), 1.0);
@@ -175,12 +217,14 @@ impl GraphView {
     }
 }
 
-/// Draws the graph where `ui` has room and takes the mouse there, changing `graph` as it's
-/// edited. `compiled`: what's wrong with it, shown on its blocks. `keys`: Delete is ours.
-pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut GraphView, compiled: &Compiled, keys: bool) {
+/// Draws the graph where `ui` has room and takes the mouse there, changing `graph` (of a
+/// material of `kind`) as it's edited. `compiled`: what's wrong with it, shown on its
+/// blocks, and their pins. `keys`: Delete is ours.
+pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut GraphView, compiled: &Compiled, kind: MaterialKind, keys: bool) {
+    let pins = PinsOf::new(compiled, kind);
     let (rect, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     if !view.framed {
-        view.frame(graph, rect);
+        view.frame(graph, pins, rect);
         view.framed = true;
     }
     let painter = ui.painter_at(rect);
@@ -200,7 +244,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
         }
     }
 
-    mouse(ui, rect, graph, view);
+    mouse(ui, rect, graph, view, pins);
     if keys && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Delete)) {
         if let Some(id) = view.selected.take() {
             graph.remove(id);
@@ -218,17 +262,17 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
     };
     for line in &graph.lines {
         let (Some(from), Some(to)) = (graph.block(line.from), graph.block(line.to)) else { continue };
-        if line.output >= from.kind.outputs().len() || line.input >= to.kind.inputs().len() {
+        if line.output >= pins.of(from).outputs.len() || line.input >= pins.of(to).inputs.len() {
             continue;
         }
-        let width = pins_of(from).into_iter().find(|(pin, _)| *pin == Pin::Out(from.id, line.output)).and_then(|(_, width)| width);
+        let width = pins_of(from, pins).into_iter().find(|(pin, ..)| *pin == Pin::Out(from.id, line.output)).and_then(|(_, width, _)| width);
         let (a, b) = (view.to_screen(rect, pin_place(from, Pin::Out(from.id, line.output))), view.to_screen(rect, pin_place(to, Pin::In(to.id, line.input))));
         curve(&painter, a, b, pin_colour(width), zoom);
     }
     // The blocks.
     for block in on_top(graph, view.selected) {
         let at = view.to_screen(rect, egui::pos2(block.at[0], block.at[1]));
-        let body = egui::Rect::from_min_size(at, size_of(block) * zoom);
+        let body = egui::Rect::from_min_size(at, size_of(block, pins) * zoom);
         let wrong = compiled.mistakes.get(&block.id);
         let edge = group_colour(&block.kind);
         let radius = (6.0 * zoom) as u8;
@@ -242,13 +286,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
             (false, false) => egui::Stroke::new(1.0_f32, theme::BG_HOVER),
         };
         painter.rect_stroke(body, radius, stroke, egui::StrokeKind::Outside);
-        let title = match block.parameter.as_deref().map(str::trim).filter(|name| !name.is_empty() && block.kind.takes_parameter()) {
-            Some(name) => format!("{}  ·  {name}", block.kind.name()),
-            None => block.kind.name().to_owned(),
-        };
+        let title = title_of(block);
         painter.text(body.min + egui::vec2(10.0, TITLE / 2.0) * zoom, egui::Align2::LEFT_CENTER, title, font(12.5), edge);
         // Its pins and their names.
-        for (pin, width) in pins_of(block) {
+        for (pin, width, name) in pins_of(block, pins) {
             let middle = view.to_screen(rect, pin_place(block, pin));
             let square = egui::Rect::from_center_size(middle, egui::Vec2::splat(PIN * zoom));
             let colour = pin_colour(width);
@@ -256,16 +297,17 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
                 true => painter.rect_filled(square, (2.0 * zoom) as u8, colour),
                 false => painter.rect_stroke(square, (2.0 * zoom) as u8, egui::Stroke::new(1.5_f32, colour), egui::StrokeKind::Inside),
             };
-            let (name, align, by) = match pin {
-                Pin::In(_, nth) => (block.kind.inputs()[nth].name, egui::Align2::LEFT_CENTER, 10.0),
-                Pin::Out(_, nth) => (block.kind.outputs()[nth].0, egui::Align2::RIGHT_CENTER, -10.0),
+            let (align, by) = match pin {
+                Pin::In(..) => (egui::Align2::LEFT_CENTER, 10.0),
+                Pin::Out(..) => (egui::Align2::RIGHT_CENTER, -10.0),
             };
             if !name.is_empty() {
                 painter.text(middle + egui::vec2(by * zoom, 0.0), align, name, font(11.5), theme::TEXT);
             }
         }
         if let Some(text) = summary(block) {
-            let rows = block.kind.inputs().len().max(block.kind.outputs().len()) as f32;
+            let own = pins.of(block);
+            let rows = own.inputs.len().max(own.outputs.len()) as f32;
             let left = body.min + egui::vec2(10.0, TITLE + (rows + 0.5) * ROW) * zoom;
             match &block.kind {
                 BlockKind::Colour { value: [r, g, b, _] } => {
@@ -295,7 +337,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
         };
         if let Some(block) = graph.block(id) {
             let pin = view.to_screen(rect, pin_place(block, from));
-            let colour = pins_of(block).into_iter().find(|(p, _)| *p == from).and_then(|(_, width)| width);
+            let colour = pins_of(block, pins).into_iter().find(|(p, ..)| *p == from).and_then(|(_, width, _)| width);
             let (a, b) = if out { (pin, pointer) } else { (pointer, pin) };
             curve(&painter, a, b, pin_colour(colour), zoom);
         }
@@ -306,7 +348,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, graph: &mut MaterialGraph, view: &mut Grap
     let hint = "Right-click to add a block · drag from an output to an input to join them · Alt+click a pin to take its lines away";
     let hint = painter.layout(hint.to_owned(), egui::FontId::proportional(11.0), theme::TEXT_DIM, (rect.width() - 20.0).max(40.0));
     painter.galley(rect.left_bottom() + egui::vec2(10.0, -10.0 - hint.size().y), hint, theme::TEXT_DIM);
-    add_menu(ui, graph, view);
+    add_menu(ui, graph, view, kind);
 }
 
 /// A line from an output at `a` to an input at `b`, curving out of and into them.
@@ -317,7 +359,7 @@ fn curve(painter: &egui::Painter, a: egui::Pos2, b: egui::Pos2, colour: egui::Co
 }
 
 /// What the mouse does in the graph.
-fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut GraphView) {
+fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut GraphView, pins: PinsOf) {
     use egui::PointerButton::{Middle, Primary, Secondary};
     let pointer = ui.input(|i| i.pointer.clone());
     let alt = ui.input(|i| i.modifiers.alt);
@@ -333,13 +375,13 @@ fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut 
     // The left button: a pin, a block or nothing.
     if let (Some(at), true) = (over, pointer.button_pressed(Primary)) {
         view.menu = None;
-        match view.pin_at(graph, rect, at) {
+        match view.pin_at(graph, pins, rect, at) {
             Some(pin) if alt => match pin {
                 Pin::In(id, nth) => graph.lines.retain(|line| !(line.to == id && line.input == nth)),
                 Pin::Out(id, nth) => graph.lines.retain(|line| !(line.from == id && line.output == nth)),
             },
             Some(pin) => view.drag = Some(Drag::Line { from: pin }),
-            None => match view.block_at(graph, rect, at) {
+            None => match view.block_at(graph, pins, rect, at) {
                 Some(id) => {
                     view.selected = Some(id);
                     let block = graph.block(id).map_or([0.0; 2], |block| block.at);
@@ -361,7 +403,7 @@ fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut 
         }
         (Some(Drag::Line { from }), Some(at)) if !pointer.button_down(Primary) => {
             view.drag = None;
-            match (from, view.pin_at(graph, rect, at)) {
+            match (from, view.pin_at(graph, pins, rect, at)) {
                 (Pin::Out(from, output), Some(Pin::In(to, input))) | (Pin::In(to, input), Some(Pin::Out(from, output))) if from != to => graph.join(from, output, to, input),
                 _ => {}
             }
@@ -382,7 +424,7 @@ fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut 
         if !pointer.button_down(Secondary) && !pointer.button_down(Middle) {
             let (at, moved) = (*at, *moved);
             view.pressed = None;
-            if moved <= CLICK && pointer.button_released(Secondary) && view.block_at(graph, rect, at).is_none() {
+            if moved <= CLICK && pointer.button_released(Secondary) && view.block_at(graph, pins, rect, at).is_none() {
                 let in_graph = view.to_graph(rect, at);
                 view.menu = Some((at, [in_graph.x.round(), in_graph.y.round()]));
             }
@@ -390,19 +432,19 @@ fn mouse(ui: &egui::Ui, rect: egui::Rect, graph: &mut MaterialGraph, view: &mut 
     }
 }
 
-/// The list of blocks to add, where it was asked for (Unreal: the graph's right-click
-/// palette).
-fn add_menu(ui: &egui::Ui, graph: &mut MaterialGraph, view: &mut GraphView) {
+/// The list of blocks to add, where it was asked for: those a material of `kind` can have
+/// (Unreal: the graph's right-click palette).
+fn add_menu(ui: &egui::Ui, graph: &mut MaterialGraph, view: &mut GraphView, kind: MaterialKind) {
     let Some((screen, at)) = view.menu else { return };
     let area = egui::Area::new(ui.id().with("add block")).fixed_pos(screen).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::menu(ui.style()).show(ui, |ui| {
             ui.set_min_width(170.0);
             let mut chosen = None;
-            for (group, title) in [(BlockGroup::Inputs, "INPUTS"), (BlockGroup::Values, "VALUES"), (BlockGroup::Maths, "MATHS")] {
+            for (group, title) in [(BlockGroup::Inputs, "INPUTS"), (BlockGroup::Values, "VALUES"), (BlockGroup::Maths, "MATHS"), (BlockGroup::Groups, "GROUPS")] {
                 ui.weak(title);
-                for kind in BlockKind::every_new().into_iter().filter(|kind| kind.group() == group) {
-                    if ui.button(kind.name()).on_hover_text(kind.about()).clicked() {
-                        chosen = Some(kind);
+                for block in BlockKind::every_new().into_iter().filter(|block| block.group() == group && block.is_allowed_in(kind)) {
+                    if ui.button(block.name()).on_hover_text(block.about()).clicked() {
+                        chosen = Some(block);
                     }
                 }
             }
@@ -427,19 +469,21 @@ mod tests {
         let graph = MaterialGraph::from_settings([1.0; 4], Some("a.png".into()), [1.0; 2], [0.0; 2], false);
         let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(800.0, 600.0));
         let mut view = GraphView { zoom: 1.5, pan: egui::vec2(-30.0, 20.0), ..default() };
+        let compiled = graph.compile();
+        let pins = PinsOf::new(&compiled, MaterialKind::Surface);
         for block in &graph.blocks {
-            for (pin, _) in pins_of(block) {
+            for (pin, ..) in pins_of(block, pins) {
                 let at = view.to_screen(rect, pin_place(block, pin));
-                assert_eq!(view.pin_at(&graph, rect, at), Some(pin));
+                assert_eq!(view.pin_at(&graph, pins, rect, at), Some(pin));
                 assert_eq!(view.to_graph(rect, at), pin_place(block, pin));
             }
-            let middle = view.to_screen(rect, egui::pos2(block.at[0], block.at[1]) + size_of(block) / 2.0);
-            assert_eq!(view.block_at(&graph, rect, middle), Some(block.id));
+            let middle = view.to_screen(rect, egui::pos2(block.at[0], block.at[1]) + size_of(block, pins) / 2.0);
+            assert_eq!(view.block_at(&graph, pins, rect, middle), Some(block.id));
         }
-        view.frame(&graph, rect);
+        view.frame(&graph, pins, rect);
         for block in &graph.blocks {
             let corner = view.to_screen(rect, egui::pos2(block.at[0], block.at[1]));
-            assert!(rect.contains(corner) && rect.contains(corner + size_of(block) * view.zoom), "all of it seen");
+            assert!(rect.contains(corner) && rect.contains(corner + size_of(block, pins) * view.zoom), "all of it seen");
         }
     }
 

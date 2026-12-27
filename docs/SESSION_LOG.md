@@ -5,6 +5,78 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-26: Session 203, block groups, screen effect and widget materials, code blocks (item 46 part 5)
+
+**Done**
+- Engine `material::graph`: a material's Kind (`MaterialKind`: Surface, Screen Effect, Widget, and Block Group for
+  `.blocks.ron` files; Unreal: Material Domain, Material Functions). Block groups: Group Input / Group Output blocks
+  in the group, a Group block in a material whose pins are the group's; groups are put into the material as it's
+  drawn (`MaterialGraph::expanded`, groups in groups 8 deep), so Check Level, the tab and the engine all see them;
+  what's wrong inside is said on the Group block ("In its group, Mix: …", "Its Speed takes …"), as is a missing,
+  unread or looping group. The Code block (Unreal: Custom): WGSL that's the body of a function of its inputs, checked
+  before it goes in (names, braces and comments, `return`, nothing but one function, naga parse and validate with the
+  line), its mistakes on the block, never in the shader. Screen Colour block. A screen effect material is made into a
+  full screen effect shader (`screen_effect_source`: parameters as its Settings, others written in); a widget
+  material into a UI shader (`widget_source`), shown as glow on a mesh. Non-surface files keep only kind and blocks.
+- Engine: `screen.add_effect` / Post Process Materials take a screen effect material (`make_material_shaders`; its
+  parameters set by name, `"Edge Colour"` or `edge_colour`); an Image widget takes a widget material
+  (`widget/material.rs`, a Bevy `UiMaterial` with the blocks' shader per key); `ModelLook::effects` for previews.
+  No new C API (same functions take the new files; docs in `actor.hpp` / `group.rs`).
+- Editor: Assets' New Block Group (icon, "Block Group", opened in the Material tab, no instances or parameters);
+  Material > Kind (Surface / Screen Effect / Widget: a screen effect previewed over the shape, a widget on a plane
+  seen from the front, only blocks); the add menu lists what the kind can have (GROUPS: Group, Group Input, Group
+  Output); a Group block's group picker and Open; a Code block's Inputs (Add Input), Gives and a code box; Group
+  Input's Name / Takes; screen effect materials offered in Screen Effects, not in mesh slots. Later line in EDITOR.md.
+- The Apartment: `Materials/Flicker.blocks.ron` used by Neon Buzz (its flicker) and by the new screen effect material
+  `Storage Vignette` (Screen Colour, two Code blocks, Desaturate / Strength / Edge Colour) on the storage room's Post
+  Process Volume in place of `Shaders/Vignette.wgsl`; the widget material `Tape Band` drawn over the Storage Camera's
+  picture by `CctvOverlay`'s new `band` field (C++). `Apartment.navmesh` written again by the editor on the copy (only
+  its fingerprint, bytes 13 to 20, differs), as the level's objects changed.
+- Fixed from the pictures and the first full run: the widget materials' system asked for its component twice (B0001,
+  the editor wouldn't start; now a test runs it), the group's tab named with its ending, a group offered Parameters,
+  the widget preview's plane seen from the side; the Kind hint used Unreal's names.
+- Review round 1: an instance is of its parent's kind in Assets (`content::material_kind`) and the Material tab (an
+  instance of a screen effect listed in Screen Effects, not in mesh slots, and previewed over the shape); a screen
+  effect parameter whose setting would be a WGSL word (`Filter`, `Type`, `Loop`...) or an imported name
+  (`screen_colour`) is a mistake on its block; a Code block's `//` comment ends at every WGSL line break; groups put
+  at most `MOST_GROUP_BLOCKS` (2048) blocks into a material, more said on the Group block; the Code block's tooltip
+  says an endless loop hangs the GPU; the engine gaps moved from EDITOR.md's Later line to MATERIALS.md's.
+- Tests: graph (groups and pins, mistakes in groups, code checks and naga, screen effect / widget shaders validated),
+  screen effect material drawn and its settings, widget material image (node, shader, wrong kind), editor (New Block
+  Group, Group block pins, a missing group said, the group's add menu, Kind and preview effects, Code rows and a
+  breaking code said), Apartment (materials and kinds, the storage volume's settings, CctvOverlay's band).
+
+**Checked by eye** (`target/s128/i46p5`, copies with the committed `project.ron` and their own `last_level`; `play`
+also without the intro's class): `1_storage_vignette.png` (the screen effect's blocks, Code and Group blocks, Kind
+Screen Effect; the preview's corners darker than a surface's: 25 against 37), `2_neon_buzz_group_block.png` (Group ·
+Flicker with Speed / Low and Flicker pins, its picker and Open), `3_flicker_group.png` (the group: Group Inputs Speed
+and Low, Group Output Flicker, no Parameters, Used By both materials), `4_tape_band_code.png` (Code block's Inputs,
+Gives and code; the band on the plane from the front), `6_game_cctv_monitor.png` (the game: the living room's monitor
+showing the storage camera with the torn band under the writing), `5c_game_storage_red_edges_test.png` (on `play`
+the volume set to red edges at full strength by the names "Strength" / "Edge Colour": red edges in the game).
+`5_game_storage_room.png` / `5b_…_old_wgsl.png` (same place with the material and with the old `.wgsl`: the same
+pixels, too dark to judge by eye).
+
+Full check on the final code: build and the game's C++ fine; engine lib 840 passed (2 ignored), editor lib 558,
+Apartment classes 161, levels 4, editor_speed 2, own_names 6, all others passing. The first full run failed own_names
+(the Kind hint said Post Process) and the navigation mesh test (the level changed), both fixed above. editor_speed
+alone 3 times, awake (last Kernel-Power 507 at 19:20:03, none since): 40.9 s, 40.4 s, 38.7 s, all passed.
+
+After review round 1 (full check on the final code): build and the game's C++ fine; engine lib 840 passed (2
+ignored), editor lib 559, Apartment classes 161, levels 4, own_names 6, all others passing except editor_speed, which
+ran with Windows in standby (Kernel-Power 506 at 01:08:19, no 507 since; awake from 01:02:59 only during the build).
+It failed 2 of 2 with one frame stalling for 467 ms. Run alone 3 times, still in standby (01:51 to 01:52): failed 2 of 2 each
+time (443/440 ms, 472/471 ms, 470/470 ms on one frame), the standby picture; not run again awake after these fixes.
+
+**Unverified**
+- editor_speed awake after review round 1 (Windows stayed in standby).
+- By hand: typing in the Code box and the Kind dropdown with the mouse, Add Input, the group picker, New Block Group
+  from the Assets menu (tested in code, not clicked in the real editor); the flicker moving over time in the game.
+- A widget material's fade with `play_blink` and parameters from game code don't reach it (Later line in MATERIALS.md).
+
+**Next**
+- Item 46 part 6 (extras, each when a game needs it), or the next roadmap item.
+
 ## 2026-12-26: Session 202, materials from connected blocks (item 46 part 4)
 
 **Done**

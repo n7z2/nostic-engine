@@ -85,6 +85,10 @@ pub struct ModelLook {
     pub materials: std::collections::BTreeMap<String, String>,
     /// Lit this way whatever the picture is lit with; `None`: as the Lighting Method in use.
     pub lighting: Option<LightingMethod>,
+    /// Screen effects over its picture, in this order, at full weight: a `.wgsl` file or a
+    /// screen effect material ([`crate::render::screen_effect`]); a screen effect
+    /// material's preview.
+    pub effects: Vec<String>,
 }
 
 /// What a stage showing `shape` is made for: a shape of another size is made anew.
@@ -130,6 +134,7 @@ impl Default for ModelLook {
             tried: None,
             shape: None,
             materials: default(),
+            effects: Vec::new(),
             lighting: None,
         }
     }

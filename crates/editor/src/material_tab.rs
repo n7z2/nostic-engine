@@ -16,6 +16,10 @@
 //! - A change shows at once, in the preview and in the level (the engine's copy of the file
 //!   is changed as it's edited), and is written to its file once it's let go of; Undo and
 //!   Redo are its own while it has the keys. A file changed outside is read again.
+//! - A material's Kind (Unreal: Material Domain) makes it a screen effect, previewed over the
+//!   picture of the shape, or a widget's picture, previewed on a plane facing the camera; a
+//!   block group (Unreal: a Material Function) opens here too, its first output previewed
+//!   as a colour. A Group block's pins are its group's as the group is now.
 //! - Nothing is drawn for one that isn't shown.
 
 use std::{collections::BTreeMap, path::Path, time::SystemTime};
@@ -24,7 +28,10 @@ use bevy::{asset::LoadState, ecs::world::CommandQueue, prelude::*};
 use bevy_egui::{egui, EguiUserTextures};
 use nos_engine::{
     level::{write_safely, LevelObject, Shape},
-    material::{graph::MaterialGraph, Found, MaterialAsset, MaterialSlots, ParentTrouble, Resolved, MATERIAL_EXTENSION, SHAPE_SLOT},
+    material::{
+        graph::{Compiled, MaterialGraph},
+        Found, MaterialAsset, MaterialKind, MaterialSlots, ParentTrouble, Resolved, BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION, SHAPE_SLOT,
+    },
     render::lighting::LightingMethod,
     widget::{
         look::{LookedAt, ModelLook},
@@ -143,6 +150,8 @@ struct OpenMaterial {
     used_by: Vec<(String, String)>,
     /// How its blocks are seen, if it's built from them.
     blocks: GraphView,
+    /// Its kind as it's drawn: an instance's its parent's ([`kind_drawn`]).
+    kind: MaterialKind,
 }
 
 /// The materials open in the editor.
@@ -184,7 +193,9 @@ pub(crate) fn write_new(root: &Path, folder: &str, name: &str, material: &Materi
     let name: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = if name.is_empty() { "New Material".to_owned() } else { name };
-    let first = join(folder, &format!("{name}.{MATERIAL_EXTENSION}"));
+    // A block group's file has its own ending.
+    let ending = if material.kind == MaterialKind::BlockGroup { BLOCK_GROUP_EXTENSION } else { MATERIAL_EXTENSION };
+    let first = join(folder, &format!("{name}.{ending}"));
     let taken = |path: &str| root.join(path).exists();
     let path = if taken(&first) { copy_name(&first, taken) } else { first };
     write_safely(&root.join(&path), material.to_text()).map_err(|why| format!("Can't create {why}"))?;
@@ -242,7 +253,9 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             }
         };
         let file = world.get_resource::<AssetServer>().map(|server| server.load(path.to_owned()));
-        let preview = Preview::Sphere;
+        let kind = kind_drawn(world, root, path, &material);
+        // A widget's picture faces the camera, flat.
+        let preview = if kind == MaterialKind::Widget { Preview::Plane } else { Preview::Sphere };
         let lighting = world.get_resource::<nos_engine::render::lighting::ActiveLightingMethod>().map_or_else(default, |method| method.0);
         let look = ModelLook {
             background: theme::bevy_colour(theme::BG_THUMB),
@@ -252,6 +265,11 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             materials: BTreeMap::from([(SHAPE_SLOT.to_owned(), path.to_owned())]),
             lighting: Some(lighting),
             ..default()
+        };
+        // A widget's plane seen from straight in front, as on the screen.
+        let look = match kind {
+            MaterialKind::Widget => ModelLook { around: 0.0, above: 89.0, ..look },
+            _ => look,
         };
         let look = world.spawn((Name::new("Material Tab"), EditorHidden, ModelView::default(), look)).id();
         let used_by = referencers(world, root, path).iter().map(describe).collect();
@@ -274,6 +292,7 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             drag: None,
             used_by,
             blocks: GraphView::default(),
+            kind,
         };
         world.resource_mut::<EditorState>().materials.open.push(one);
     }
@@ -408,6 +427,10 @@ fn models_using(world: &mut World, path: &str) -> Vec<Preview> {
 
 /// What Undo of a change from `before` to `after` says it takes back.
 fn what_changed(before: &MaterialAsset, after: &MaterialAsset) -> &'static str {
+    // (Its blocks too, for one that had none.)
+    if before.kind != after.kind {
+        return "Change Kind";
+    }
     if before.graph != after.graph {
         let count = |m: &MaterialAsset| m.graph.as_ref().map_or(0, |g| g.blocks.len());
         let moved_only = |a: &MaterialGraph, b: &MaterialGraph| a.lines == b.lines && a.blocks.iter().zip(&b.blocks).all(|(x, y)| (x.id, &x.kind, &x.parameter) == (y.id, &y.kind, &y.parameter));
@@ -508,6 +531,11 @@ impl OpenMaterial {
         }
         let Some(mut look) = world.get::<ModelLook>(self.look).cloned() else { return };
         (look.shape, look.materials, look.lighting) = (shape, slots, Some(self.lighting));
+        // A screen effect: over the picture of what it's shown on.
+        look.effects = match self.kind {
+            MaterialKind::ScreenEffect => vec![self.path.clone()],
+            _ => Vec::new(),
+        };
         if let Some(mut at) = world.get_mut::<ModelLook>(self.look) {
             at.set_if_neq(look);
         }
@@ -547,15 +575,36 @@ enum Act {
 /// material.
 fn parent_of(world: &World, root: &Path, path: &str, material: &MaterialAsset) -> Option<Resolved> {
     let parent = material.parent.as_ref()?;
+    MaterialAsset::instance_of(parent).resolve(path, finder(world, root))
+}
+
+/// The kind `material` (the file `path`) is drawn as: an instance's is its parent's.
+fn kind_drawn(world: &World, root: &Path, path: &str, material: &MaterialAsset) -> MaterialKind {
+    match material.is_instance() {
+        true => parent_of(world, root, path, material).map_or(MaterialKind::Surface, |parent| parent.material.kind),
+        false => material.kind,
+    }
+}
+
+/// Finds a material's or group's file: the engine's copy where it's read, so a change in
+/// another tab shows at once, else from the disk.
+fn finder<'a>(world: &'a World, root: &'a Path) -> impl FnMut(&str) -> Found + 'a {
     let (server, files) = (world.get_resource::<AssetServer>(), world.get_resource::<Assets<MaterialAsset>>());
-    let find = |at: &str| {
+    move |at: &str| {
         let read = server.zip(files).and_then(|(server, files)| files.get(&server.get_handle::<MaterialAsset>(at)?));
         match read {
             Some(read) => Found::Read(read.clone()),
             None => MaterialAsset::load(&root.join(at)).map_or(Found::Missing, Found::Read),
         }
-    };
-    MaterialAsset::instance_of(parent).resolve(path, find)
+    }
+}
+
+/// What `material`'s blocks make and what's wrong, its groups as they are now; with each
+/// block's pins (a Group block's its group's).
+fn compiled_of(world: &World, root: &Path, path: &str, material: &MaterialAsset) -> Compiled {
+    let plain = MaterialAsset { parent: None, ..material.clone() };
+    let resolved = plain.resolve(path, finder(world, root)).map_or(plain, |resolved| resolved.material);
+    resolved.compiled_graph().unwrap_or_default()
 }
 
 /// The Material tab.
@@ -604,10 +653,11 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         act = opened.map(Act::Open).or(act);
         match blocks {
             true => {
-                let compiled = one.now.compiled_graph().unwrap_or_default();
+                let compiled = compiled_of(world, root, &one.path, &one.now);
                 let OpenMaterial { now, blocks, .. } = one;
+                let kind = now.kind;
                 if let Some(graph) = now.graph.as_mut() {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| material_blocks::draw(ui, graph, blocks, &compiled, focused));
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| material_blocks::draw(ui, graph, blocks, &compiled, kind, focused));
                 }
             }
             false => drop(egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, focused))),
@@ -620,6 +670,7 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         if !busy {
             failed = one.finish(root).err();
         }
+        one.kind = kind_drawn(world, root, &one.path, &one.now);
         one.show(world);
     }
     let path = open.shown().map(|one| one.path.clone()).unwrap_or_default();
@@ -658,7 +709,8 @@ fn strip(ui: &mut egui::Ui, open: &OpenMaterials) -> Option<Act> {
     ui.horizontal_wrapped(|ui| {
         for (at, one) in open.open.iter().enumerate() {
             let unsaved = if one.held.is_some() { "*" } else { "" };
-            let name = format!("{}  {}{unsaved}", ContentKind::Material.icon(), shown_name(&one.path, Some(ContentKind::Material)));
+            let kind = crate::content::kind_of(&one.path);
+            let name = format!("{}  {}{unsaved}", kind.icon(), shown_name(&one.path, Some(kind)));
             let chip = theme::toggle(ui, at == open.shown, name, &one.path);
             if chip.clicked() {
                 act = Some(Act::Show(at));
@@ -681,7 +733,9 @@ fn bar(ui: &mut egui::Ui, one: &mut OpenMaterial, models: &[Preview]) -> Option<
         if theme::icon_button(ui, icons::MAGNIFYING_GLASS, "Show in Assets").clicked() {
             act = Some(Act::Reveal);
         }
-        if theme::icon_button(ui, icons::STACK_PLUS, "New Instance: a material based on this one that changes some of its parameters").clicked() {
+        // (A block group has no instances.)
+        let group = one.now.kind == MaterialKind::BlockGroup;
+        if !group && theme::icon_button(ui, icons::STACK_PLUS, "New Instance: a material based on this one that changes some of its parameters").clicked() {
             act = Some(Act::NewInstance);
         }
         // (An instance is its parent's blocks, or none.)
@@ -748,6 +802,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let parent = parent_of(world, root, &one.path, &one.now);
     let drawn = parent.as_ref().map_or_else(|| one.now.clone(), |parent| with_values(&parent.material, &one.now));
+    let compiled = compiled_of(world, root, &one.path, &one.now);
     let textures: Vec<(String, Option<TextureFacts>)> = drawn.textures().into_iter().flatten().map(|path| {
         let facts = texture_facts(world, root, &path);
         (path, facts)
@@ -768,12 +823,14 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
             match one.now.is_instance() {
                 true => open |= details::material_instance_rows(panel, &mut one.now, parent.as_ref(), &mut commands),
                 false => {
-                    let compiled = one.now.compiled_graph().unwrap_or_default();
                     if let Some(graph) = one.now.graph.as_mut() {
                         details::material_block_rows(panel, graph, one.blocks.selected, &compiled, &mut commands);
                     }
                     details::material_file_rows(panel, &mut one.now, &mut commands);
-                    details::material_parameter_rows(panel, &mut one.now);
+                    // (A group's blocks are never parameters: its Group Inputs are what changes.)
+                    if one.now.kind != MaterialKind::BlockGroup {
+                        details::material_parameter_rows(panel, &mut one.now);
+                    }
                 }
             }
             about(panel, &textures, &drawn);

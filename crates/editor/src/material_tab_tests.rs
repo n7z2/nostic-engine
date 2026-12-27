@@ -42,7 +42,9 @@ fn click_beside(desk: &mut Desk, name: &str) {
 #[test]
 fn a_material_opens_with_its_settings_in_groups_and_a_preview() {
     let mut desk = desk("material_shown");
-    for what in ["COLOUR AND TEXTURE", "TILING AND MOVEMENT", "GLOW", "SEE-THROUGH AND CUT-OUT", "PS2 LOOK", "LIT PER PIXEL", "TEXTURE MEMORY", "USED BY"] {
+    // (All of them on the screen.)
+    desk.screen = egui::vec2(700.0, 1000.0);
+    for what in ["MATERIAL", "Kind", "Surface", "COLOUR AND TEXTURE", "TILING AND MOVEMENT", "GLOW", "SEE-THROUGH AND CUT-OUT", "PS2 LOOK", "LIT PER PIXEL", "TEXTURE MEMORY", "USED BY"] {
         assert!(says(&mut desk, what), "{what}");
     }
     for what in ["Blend", "Up Close", "Vertex Colours", "Both sides", "Roughness", "Sphere", "Per-vertex", "Brick", "Nothing uses it"] {
@@ -364,4 +366,149 @@ fn a_blocks_parameter_is_its_instances_to_change() {
     assert_eq!(drawn.material.value_of("Brightness"), Some(MaterialValue::Number(0.5)));
     let compiled = drawn.material.drawn_graph().expect("its parent's blocks");
     assert!(compiled.values.contains(&[0.5, 0.0, 0.0, 0.0]) && !compiled.values.contains(&[2.0, 0.0, 0.0, 0.0]), "the value the shader is given");
+}
+
+const GROUP: &str = "Materials/Flicker.blocks.ron";
+
+/// A block group taking a Speed and giving it on, and the brick's blocks using it, open in
+/// the tab.
+fn group_desk(test: &str) -> Desk {
+    use nos_engine::material::graph::{BlockKind, Width};
+    let mut desk = wide(test);
+    let mut group = MaterialGraph::new_of(MaterialKind::BlockGroup);
+    group.block_mut(0).unwrap().kind = BlockKind::GroupInput { name: "Speed".into(), takes: Width::Number };
+    group.block_mut(1).unwrap().kind = BlockKind::GroupOutput { name: "Flicker".into() };
+    let file = MaterialAsset { kind: MaterialKind::BlockGroup, graph: Some(group), ..default() };
+    write_safely(&desk.root.join(GROUP), file.to_text()).unwrap();
+    desk.click(&format!("{}  Use Blocks", icons::GRAPH), draw);
+    let mut graph = blocks_of(&mut desk);
+    let uses = graph.add(BlockKind::Group { file: GROUP.into() }, [0.0, 400.0]);
+    graph.join(uses, 0, 0, 1);
+    desk.state().materials.open[0].now.graph = Some(graph);
+    desk.state().materials.open[0].blocks.selected = Some(uses);
+    desk.draw(vec![], draw);
+    desk
+}
+
+#[test]
+fn a_block_group_is_made_in_assets_and_is_a_group_blocks_pins() {
+    let desk = Desk::new("material_new_group");
+    let root = desk.root.clone();
+    let made = crate::content::new_block_group_asset(&root, "Materials").unwrap();
+    assert_eq!(made, "Materials/New Block Group.blocks.ron");
+    assert_eq!(crate::content::kind_of(&made), ContentKind::BlockGroup);
+    assert_eq!(shown_name(&made, Some(ContentKind::BlockGroup)), "New Block Group");
+    let file = MaterialAsset::load(&root.join(&made)).unwrap();
+    assert_eq!((file.kind, file.graph.map(|graph| graph.blocks.len())), (MaterialKind::BlockGroup, Some(2)), "an input going out as it came");
+    assert!(crate::content::new_block_group_asset(&root, "levels").is_err(), "a fixed folder");
+
+    // Used by a material: a Group block with its pins, and its file to choose and open.
+    let mut desk = group_desk("material_group_used");
+    for what in ["Group  ·  Flicker", "Speed", "Flicker", "Group", "Open"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    let now = desk.state().materials.open[0].now.clone();
+    let compiled = compiled_of(desk.app.world(), &desk.root, FILE, &now);
+    assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+    let uses = desk.state().materials.open[0].blocks.selected.unwrap();
+    let pins = &compiled.pins[&uses];
+    assert_eq!((pins.inputs[0].name.as_str(), pins.outputs[0].name.as_str()), ("Speed", "Flicker"), "its group's");
+    // A group that isn't there: said on its block.
+    std::fs::remove_file(desk.root.join(GROUP)).unwrap();
+    assert!(says(&mut desk, "can't be read"), "said under its block");
+    // Opened, a group has its blocks and no Kind, Output or New Instance.
+    let root = desk.root.clone();
+    let made = crate::content::new_block_group_asset(&root, "Materials").unwrap();
+    open_in(desk.app.world_mut(), &root, &made);
+    for what in ["Group Input  ·  In", "Group Output  ·  Out"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    assert!(!says(&mut desk, "Kind") && !says(&mut desk, "SEE-THROUGH AND CUT-OUT"));
+    let output = desk.place_of("Group Output  ·  Out", draw);
+    click_at(&mut desk, output + egui::vec2(0.0, 300.0), egui::PointerButton::Secondary);
+    let drawn = desk.draw(vec![], draw);
+    let listed = |name: &str| drawn.iter().any(|(text, _)| text == name);
+    assert!(listed("Group Input") && listed("Screen Colour") && !listed("Output"), "a group's blocks to add: {drawn:?}");
+}
+
+#[test]
+fn a_materials_kind_makes_it_a_screen_effect_or_a_widget() {
+    let mut desk = wide("material_kinds");
+    assert!(says(&mut desk, "Kind") && says(&mut desk, "Surface"));
+    desk.click("Surface", draw);
+    desk.click("Screen Effect", draw);
+    desk.draw(vec![], draw);
+    let now = file(&desk);
+    assert_eq!(now.kind, MaterialKind::ScreenEffect, "written");
+    assert!(now.graph.is_some_and(|graph| graph.compile_as(MaterialKind::ScreenEffect).is_usable()), "its blocks, the screen as it is");
+    assert_eq!(desk.state().materials.steps().0.as_deref(), Some("Change Kind"));
+    // Previewed over the shape's picture; only blocks make it.
+    let look = desk.state().materials.open[0].look;
+    assert_eq!(desk.app.world().get::<ModelLook>(look).unwrap().effects, [FILE]);
+    for gone in ["COLOUR AND TEXTURE", "SEE-THROUGH AND CUT-OUT", "PS2 LOOK", "Use Blocks"] {
+        assert!(!says(&mut desk, gone), "{gone}");
+    }
+    assert!(says(&mut desk, "Screen Colour"));
+    // The add menu has only what a screen effect can have.
+    let output = desk.place_of("Output", draw);
+    click_at(&mut desk, output + egui::vec2(0.0, 300.0), egui::PointerButton::Secondary);
+    let drawn = desk.draw(vec![], draw);
+    let listed = |name: &str| drawn.iter().any(|(text, _)| text == name);
+    assert!(listed("Code") && listed("Group") && !listed("Vertex Colour") && !listed("Group Input"), "{drawn:?}");
+    desk.draw(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: default() }], draw);
+    // A widget: no screen effect over it.
+    desk.state().materials.open[0].now.kind = MaterialKind::Widget;
+    desk.draw(vec![], draw);
+    assert!(desk.app.world().get::<ModelLook>(look).unwrap().effects.is_empty());
+    assert!(says(&mut desk, "Opacity"), "a widget's Output");
+}
+
+#[test]
+fn a_code_blocks_inputs_result_and_mistakes_are_in_its_settings() {
+    use nos_engine::material::graph::{BlockKind, Width};
+    let mut desk = wide("material_code");
+    desk.click(&format!("{}  Use Blocks", icons::GRAPH), draw);
+    let mut graph = blocks_of(&mut desk);
+    let code = graph.add(BlockKind::Code { code: "return a * 2.0;".into(), inputs: vec!["a".into()], gives: Width::Number }, [0.0, 400.0]);
+    graph.join(code, 0, 0, 1);
+    desk.state().materials.open[0].now.graph = Some(graph);
+    desk.state().materials.open[0].blocks.selected = Some(code);
+    for what in ["Inputs", &format!("{}  Add Input", icons::PLUS), "Gives", "Number", "Code"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    desk.click(&format!("{}  Add Input", icons::PLUS), draw);
+    let inputs = |desk: &mut Desk| match &blocks_of(desk).block(code).unwrap().kind {
+        BlockKind::Code { inputs, .. } => inputs.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(inputs(&mut desk), ["a", "b"], "a name of its own");
+    assert!(says(&mut desk, "b"), "its pin");
+    // Code that would break the shader: said under it, and drawn from its settings.
+    let mut graph = blocks_of(&mut desk);
+    graph.block_mut(code).unwrap().kind = BlockKind::Code { code: "return a; } fn evil() {".into(), inputs: vec!["a".into()], gives: Width::Number };
+    desk.state().materials.open[0].now.graph = Some(graph);
+    let drawn = desk.draw(vec![], draw);
+    assert!(drawn.iter().any(|(text, _)| text.contains("Its code")), "{drawn:?}");
+}
+
+/// An instance is of its parent's kind: one of a screen effect is offered as a screen
+/// effect, not on meshes, and previewed as one.
+#[test]
+fn an_instance_of_a_screen_effect_is_a_screen_effect() {
+    let mut desk = wide("material_effect_instance");
+    let (effect, instance) = ("Materials/Grey.material.ron", "Materials/Grey Soft.material.ron");
+    let grey = MaterialAsset { kind: MaterialKind::ScreenEffect, graph: Some(MaterialGraph::new_of(MaterialKind::ScreenEffect)), ..default() };
+    write_safely(&desk.root.join(effect), grey.to_text()).unwrap();
+    write_safely(&desk.root.join(instance), MaterialAsset::instance_of(effect).to_text()).unwrap();
+    let mut content = crate::content::Content::default();
+    content.scan(&desk.root);
+    let effects = content.materials_of(&[MaterialKind::ScreenEffect]);
+    assert!(effects.contains(&effect.to_owned()) && effects.contains(&instance.to_owned()), "{effects:?}");
+    let on_meshes = content.materials_of(&[MaterialKind::Surface, MaterialKind::Widget]);
+    assert!(!on_meshes.contains(&instance.to_owned()) && on_meshes.contains(&FILE.to_owned()), "{on_meshes:?}");
+    let root = desk.root.clone();
+    open_in(desk.app.world_mut(), &root, instance);
+    desk.draw(vec![], draw);
+    let look = desk.state().materials.open.iter().find(|one| one.path == instance).unwrap().look;
+    assert_eq!(desk.app.world().get::<ModelLook>(look).unwrap().effects, [instance], "previewed over the shape");
 }

@@ -955,6 +955,7 @@ fn cctv_overlay_gives_its_camera_the_tape_look_and_writing() {
     let fields = [
         ("text", "\"INTRUDER\""),
         ("look", "\"Shaders/VHS.wgsl\""),
+        ("band", "\"Materials/Tape Band.material.ron\""),
         ("noise", "0.3"),
         ("label", "\"CAM 9\""),
         ("start", "\"23:59:59\""),
@@ -974,6 +975,11 @@ fn cctv_overlay_gives_its_camera_the_tape_look_and_writing() {
     assert_eq!(animations_of(&app, dot), [Change::Blink { every: 1.0, shown: 0.6 }], "the red dot blinks");
     assert_eq!(text_of(&mut app, "Clock"), "23:59:59");
     assert_eq!(text_of(&mut app, "Date"), "01-01-2000");
+    // The tracking band: a widget material over the whole picture, under the writing.
+    let (_, band) = element(&mut app, "Band").expect("its band");
+    let nos_engine::widget::ElementKind::Image { path, .. } = &band.kind else { panic!("{:?}", band.kind) };
+    assert_eq!(path, "Materials/Tape Band.material.ron");
+    assert_eq!(band.layout.anchor, nos_engine::widget::Anchor::Stretch);
     run(&mut app, 1.0);
     assert_eq!(text_of(&mut app, "Clock"), "00:00:00", "the clock runs, round midnight");
 
@@ -997,6 +1003,7 @@ fn cctv_overlay_gives_its_camera_the_tape_look_and_writing() {
     run(&mut app, 0.2);
     assert!(app.world().get::<ScreenEffects>(plain).is_none());
     assert!(element(&mut app, "Clock").is_none() && element(&mut app, "Label").is_some());
+    assert!(element(&mut app, "Band").is_none(), "no band unless chosen");
 }
 
 #[test]
@@ -1046,6 +1053,7 @@ fn the_storage_cameras_tape_look_is_its_own_post_process_material() {
     assert!(tint[1] > tint[0] && tint[1] > tint[2], "a security camera's green: {tint:?}");
     let overlay = camera.actor.as_ref().expect("its CctvOverlay");
     assert!(!overlay.fields.contains_key("look"), "its writing only: the look isn't put on again from code");
+    let overlay_fields = overlay.fields.clone();
 
     // On the camera and its lens (what a TV shows, in the editor too), and after play.
     let mut app = game_app((GamePlugin, nos_engine::widget::WidgetPlugin, CctvPlugin));
@@ -1067,6 +1075,9 @@ fn the_storage_cameras_tape_look_is_its_own_post_process_material() {
     // CctvOverlay's look, for one from code, is picked as a shader in Details.
     let registry = app.world().resource::<ActorRegistry>();
     assert_eq!(registry.0["CctvOverlay"].info("look").asset, Some(AssetKind::Shader));
+    // Its tracking band, a widget material, picked as a material.
+    assert_eq!(registry.0["CctvOverlay"].info("band").asset, Some(AssetKind::Material));
+    assert!(overlay_fields.contains_key("band"), "the storage camera's band, set in the level");
 }
 
 /// The Apartment's PS2 colour (16-bit, dithered) is its own, in an Effect Volume
@@ -1103,26 +1114,38 @@ fn the_apartments_colour_levels_are_an_effect_volume_everywhere() {
 
 #[test]
 fn the_storage_room_has_its_own_post_process_volume() {
-    use nos_engine::render::{
-        post_process_volume::{final_effects, PostProcessVolume},
-        screen_effect::read_settings,
+    use nos_engine::{
+        material::{Found, MaterialAsset, MaterialKind},
+        render::{
+            post_process_volume::{final_effects, PostProcessVolume},
+            screen_effect::read_settings,
+        },
     };
     let level = Level::load(&level_path("Apartment")).unwrap();
     let object = level.objects.iter().find(|o| o.name == "Effect Volume: Storage").expect("the storage room's volume");
     let ObjectKind::PostProcessVolume(volume) = &object.kind else { panic!("{:?}", object.kind) };
     let shaders: Vec<(&str, f32)> = volume.effects.iter().map(|e| (e.shader.as_str(), e.weight)).collect();
-    assert_eq!(shaders, [("Shaders/Vignette.wgsl", 0.6)], "subtle: a low weight");
+    assert_eq!(shaders, [("Materials/Storage Vignette.material.ron", 0.6)], "subtle: a low weight");
     assert!(volume.enabled && !volume.unbound && volume.blend_radius > 0.0, "{volume:?}");
     assert_eq!(volume.priority, PostProcessVolume::default().priority);
 
-    // Its shader's settings can be read, each with its tooltip.
-    let source = std::fs::read_to_string(asset_root().join("Shaders/Vignette.wgsl")).unwrap();
+    // A screen effect material, made from blocks: its parameters are its settings, each
+    // with its tooltip.
+    let find = |at: &str| MaterialAsset::load(&asset_root().join(at)).map_or(Found::Missing, Found::Read);
+    let material = MaterialAsset::load(&asset_root().join(&volume.effects[0].shader)).unwrap();
+    assert_eq!(material.kind, MaterialKind::ScreenEffect);
+    let drawn = material.resolve(&volume.effects[0].shader, find).unwrap().material;
+    let compiled = drawn.compiled_graph().unwrap();
+    assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+    let source = compiled.screen_effect_source();
     let settings = read_settings(&source).unwrap();
     let names: Vec<&str> = settings.settings.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["strength", "desaturate", "edge_colour", "centre"]);
+    assert_eq!(names, ["desaturate", "edge_colour", "strength"], "by name");
     assert!(settings.settings.iter().all(|s| !s.tooltip.is_empty()));
-    assert!(settings.get("edge_colour").unwrap().colour, "picked with a swatch in Details");
-    assert_eq!(settings.get("centre").unwrap().default, [0.5, 0.5, 0.0, 0.0]);
+    assert!(settings.get("Edge Colour").unwrap().colour, "picked with a swatch in Details");
+    assert_eq!(settings.get("strength").unwrap().default, [0.5, 0.0, 0.0, 0.0]);
+    // Its edges breathe a little, as the neon strip buzzes: the same block group.
+    assert!(source.contains("nos_noise") && source.contains("screen_info.time"), "{source}");
     // The room's edges go a cold dark blue, set in Details (a colour as the picker shows it).
     let edge = volume.effects[0].vector("edge_colour").expect("set in the level");
     assert!(edge[2] > edge[0] && edge[2] < 0.2, "{edge:?}");

@@ -85,7 +85,8 @@ pub enum AssetKind {
     Video,
     /// A model's file (`.glb`, `.gltf`).
     Model,
-    /// A screen effect's shader (`.wgsl`), for `screen.add_effect`. Unreal: a
+    /// A screen effect: its shader (`.wgsl`) or a screen effect material, for
+    /// `screen.add_effect`. Unreal: a
     /// `TSoftObjectPtr<UMaterialInterface>` used as a post-process material.
     Shader,
     /// A prefab (`.prefab.ron`), for `world.spawn_prefab`. Unreal: a

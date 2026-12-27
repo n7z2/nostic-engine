@@ -1,0 +1,90 @@
+(
+    kind: BlockGroup,
+    graph: Some((
+        blocks: [
+            (
+                id: 0,
+                kind: GroupInput(
+                    name: "Speed",
+                    takes: Number,
+                ),
+                at: (0.0, 0.0),
+            ),
+            (
+                id: 1,
+                kind: GroupInput(
+                    name: "Low",
+                    takes: Number,
+                ),
+                at: (0.0, 200.0),
+            ),
+            (
+                id: 2,
+                kind: Time,
+                at: (0.0, 100.0),
+            ),
+            (
+                id: 3,
+                kind: Multiply,
+                at: (200.0, 40.0),
+            ),
+            (
+                id: 4,
+                kind: Noise(
+                    scale: 1.0,
+                ),
+                at: (380.0, 40.0),
+            ),
+            (
+                id: 5,
+                kind: Mix,
+                at: (560.0, 120.0),
+            ),
+            (
+                id: 6,
+                kind: GroupOutput(
+                    name: "Flicker",
+                ),
+                at: (760.0, 120.0),
+            ),
+        ],
+        lines: [
+            (
+                from: 0,
+                output: 0,
+                to: 3,
+                input: 0,
+            ),
+            (
+                from: 2,
+                output: 0,
+                to: 3,
+                input: 1,
+            ),
+            (
+                from: 3,
+                output: 0,
+                to: 4,
+                input: 0,
+            ),
+            (
+                from: 1,
+                output: 0,
+                to: 5,
+                input: 0,
+            ),
+            (
+                from: 4,
+                output: 0,
+                to: 5,
+                input: 2,
+            ),
+            (
+                from: 5,
+                output: 0,
+                to: 6,
+                input: 0,
+            ),
+        ],
+    )),
+)

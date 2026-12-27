@@ -17,6 +17,13 @@ void CctvOverlay::on_begin() {
         screen.set_effect_value(self, look, "colour", colour);
     }
 
+    // Under the writing: added first.
+    if (!band.empty()) {
+        nos::Entity over = widgets.add(root, nos::WidgetType::Image, "Band");
+        widgets.set_anchor(over, nos::Anchor::Stretch);
+        widgets.set_image(over, band);
+    }
+
     nos::Entity name = add_text(root, "Label", label);
     widgets.set_anchor(name, nos::Anchor::TopLeft);
     widgets.set_position(name, 22.0f, 22.0f);

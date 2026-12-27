@@ -7,7 +7,9 @@
 /// "HH:MM:SS") and `date` at the bottom left, and a red warning, `text`,
 /// blinking at the bottom right. Sizes are in pixels of a 480-line picture.
 /// The tape look itself is the camera's own (its Post Process Materials, in
-/// Details); `look` puts one on from code instead, while playing.
+/// Details); `look` puts one on from code instead, while playing; `band`
+/// draws a widget material over the whole picture, under the writing (a
+/// tracking band rolling down it).
 class CctvOverlay : public nos::Actor {
 public:
     /// A screen effect put on the camera from code when play starts, with its
@@ -17,6 +19,9 @@ public:
     float noise = 0.45f;
     /// 0 is black and white, 1 full colour.
     float colour = 0.15f;
+    /// A widget material over the whole picture, under the writing; empty
+    /// for none.
+    std::string band;
     /// At the top left.
     std::string label = "CAM 1";
     /// Where the clock starts, "HH:MM:SS"; empty for no clock.
@@ -32,6 +37,7 @@ public:
         f.add("look", &CctvOverlay::look).asset(nos::AssetKind::Shader);
         f.add("noise", &CctvOverlay::noise).clamp_min(0).clamp_max(1);
         f.add("colour", &CctvOverlay::colour).clamp_min(0).clamp_max(1);
+        f.add("band", &CctvOverlay::band).asset(nos::AssetKind::Material);
         f.add("label", &CctvOverlay::label);
         f.add("start", &CctvOverlay::start);
         f.add("date", &CctvOverlay::date);

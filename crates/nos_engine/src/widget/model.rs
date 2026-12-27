@@ -66,7 +66,7 @@ use crate::{
 pub(super) fn build(app: &mut App) {
     app.init_resource::<PipelinesWaiting>().add_systems(PostUpdate, look::pose_looks.before(bevy::app::Animation)).add_systems(
         PostUpdate,
-        (move_on, build_stages, change_clips, dress_stages, dress_slots.run_if(resource_exists::<Assets<MaterialAsset>>), look::look_at_models.run_if(look::looks_to_do), draw_stages)
+        (move_on, build_stages, change_clips, dress_stages, dress_slots.run_if(resource_exists::<Assets<MaterialAsset>>), look::look_at_models.run_if(look::looks_to_do), look_effects, draw_stages)
             .chain()
             .run_if(any_with_component::<ModelView>)
             .after(UiSystem::Layout)
@@ -736,6 +736,19 @@ fn parts_of(
 
 fn textures(material: &NosMaterial) -> impl Iterator<Item = AssetId<Image>> + '_ {
     [&material.texture, &material.normal_map, &material.metallic_roughness_map].into_iter().flatten().map(Handle::id)
+}
+
+/// Puts a tool's screen effects ([`look::ModelLook::effects`]) on its stage's camera.
+fn look_effects(mut commands: Commands, stages: Query<(&Stage, &StageFor)>, looks: Query<&look::ModelLook>, effects: Query<Option<&crate::render::screen_effect::ScreenEffects>>) {
+    use crate::render::screen_effect::{ScreenEffect, ScreenEffects};
+    for (stage, of) in &stages {
+        let Ok(look) = looks.get(of.0) else { continue };
+        let wanted = ScreenEffects(look.effects.iter().map(|shader| ScreenEffect { shader: shader.clone(), ..default() }).collect());
+        let now = effects.get(stage.camera).ok().flatten();
+        if now.map_or(!wanted.0.is_empty(), |now| *now != wanted) {
+            commands.entity(stage.camera).insert(wanted);
+        }
+    }
 }
 
 /// Turns, frames and lights each model as its element says, draws it if that

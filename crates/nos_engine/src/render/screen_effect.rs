@@ -42,6 +42,13 @@
 //! and drawn again at once (hot reload); one with a mistake isn't drawn, the
 //! last version that worked stays on screen and [`EffectShaders::problem`]
 //! says what's wrong, as Unreal keeps the last compiled material.
+//!
+//! An effect can also be a screen effect material (a `.material.ron` of the kind Screen
+//! Effect, made from blocks in the Material tab): its blocks are turned into such a shader
+//! ([`crate::material::graph::Compiled::screen_effect_source`]), made again as the material
+//! (or a parent or group of it) changes, its parameters its settings by their names in
+//! lower case with `_` between words (`edge_colour` for "Edge Colour"; either is taken).
+//! Unreal: a post-process material made in the Material Editor.
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,7 +78,10 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use super::post_process_volume::FinalScreenEffects;
-use crate::level::{LevelObject, ObjectKind};
+use crate::{
+    level::{LevelObject, ObjectKind},
+    material::{graph::setting_name, is_material_file, MaterialAsset, MaterialFiles, MaterialKind},
+};
 
 /// `nos::screen_effect`, which a game's effect imports.
 const IMPORT_SHADER: Handle<Shader> = weak_handle!("6f1c2d4e-8a3b-4c5d-9e7f-0a1b2c3d4e5f");
@@ -91,7 +101,16 @@ impl Plugin for ScreenEffectPlugin {
         let old_name = Shader::from_wgsl(old_name, "nos_engine/render/screen_effect.wgsl (old name)");
         app.world_mut().resource_mut::<Assets<Shader>>().insert(OLD_NAME_IMPORT_SHADER.id(), old_name);
         app.init_resource::<EffectShaders>()
-            .add_systems(PostUpdate, (load_effect_shaders, check_effect_shaders).chain());
+            .add_systems(
+                PostUpdate,
+                (
+                    load_effect_shaders,
+                    // (Where materials are read.)
+                    make_material_shaders.run_if(resource_exists::<Assets<MaterialAsset>>),
+                    check_effect_shaders,
+                )
+                    .chain(),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .init_resource::<SpecializedRenderPipelines<ScreenEffectPipeline>>()
@@ -139,41 +158,53 @@ impl Default for ScreenEffect {
     }
 }
 
+/// Whether `set`, a setting's name as it was set, is `name`: the same, or the same in
+/// lower case with `_` between words (a material's parameter "Edge Colour" is its
+/// setting `edge_colour`).
+fn same_setting(set: &str, name: &str) -> bool {
+    set == name || setting_name(set) == setting_name(name)
+}
+
+/// Where `name` is in `set`: by its own name first, then as [`same_setting`].
+fn find_setting<T>(set: &[(String, T)], name: &str) -> Option<usize> {
+    set.iter().position(|(n, _)| n == name).or_else(|| set.iter().position(|(n, _)| same_setting(n, name)))
+}
+
 impl ScreenEffect {
     /// The value set from code for `name`, if one was.
     pub fn value(&self, name: &str) -> Option<f32> {
-        self.values.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+        find_setting(&self.values, name).map(|at| self.values[at].1)
     }
 
     /// Sets `name` to `value`.
     pub fn set_value(&mut self, name: &str, value: f32) {
-        match self.values.iter_mut().find(|(n, _)| n == name) {
-            Some((_, v)) => *v = value,
+        match find_setting(&self.values, name) {
+            Some(at) => self.values[at].1 = value,
             None => self.values.push((name.to_owned(), value)),
         }
     }
 
     /// `name` back to the shader's default: its value no longer set.
     pub fn reset_value(&mut self, name: &str) {
-        self.values.retain(|(n, _)| n != name);
+        self.values.retain(|(n, _)| !same_setting(n, name));
     }
 
     /// The vector or colour set for `name`, if one was.
     pub fn vector(&self, name: &str) -> Option<[f32; 4]> {
-        self.vectors.iter().find(|(n, _)| n == name).map(|(_, v)| *v)
+        find_setting(&self.vectors, name).map(|at| self.vectors[at].1)
     }
 
     /// Sets the vector or colour `name` to `value`.
     pub fn set_vector(&mut self, name: &str, value: [f32; 4]) {
-        match self.vectors.iter_mut().find(|(n, _)| n == name) {
-            Some((_, v)) => *v = value,
+        match find_setting(&self.vectors, name) {
+            Some(at) => self.vectors[at].1 = value,
             None => self.vectors.push((name.to_owned(), value)),
         }
     }
 
     /// The vector or colour `name` back to the shader's default.
     pub fn reset_vector(&mut self, name: &str) {
-        self.vectors.retain(|(n, _)| n != name);
+        self.vectors.retain(|(n, _)| !same_setting(n, name));
     }
 
     /// No settings set: every one at the shader's default.
@@ -350,9 +381,10 @@ pub struct EffectSettings {
 }
 
 impl EffectSettings {
-    /// The setting called `name`, if the shader has one.
+    /// The setting called `name`, if the shader has one (a material's parameter's name is
+    /// taken too: [`same_setting`]).
     pub fn get(&self, name: &str) -> Option<&EffectSetting> {
-        self.settings.iter().find(|s| s.name == name)
+        self.settings.iter().find(|s| s.name == name).or_else(|| self.settings.iter().find(|s| same_setting(&s.name, name)))
     }
 
     /// The bytes of the `Settings` uniform: the defaults, with the effect's
@@ -704,6 +736,12 @@ struct EffectShader {
     reads: HashMap<AssetId<Shader>, u64>,
     /// How many times it was checked, for tests.
     checks: u32,
+    /// A screen effect material's file, whose blocks `file` is made from
+    /// ([`make_material_shaders`]).
+    material: Option<Handle<MaterialAsset>>,
+    /// Why a screen effect material can't be made into a shader now (it's of another kind,
+    /// has no blocks or a mistake in them): said in place of a shader's problem.
+    material_problem: Option<String>,
 }
 
 impl EffectShaders {
@@ -726,6 +764,7 @@ fn load_effect_shaders(
     effects: Query<&ScreenEffects, Changed<ScreenEffects>>,
     volumes: Query<&LevelObject, Changed<LevelObject>>,
     server: Res<AssetServer>,
+    assets: Res<Assets<Shader>>,
     mut shaders: ResMut<EffectShaders>,
 ) {
     // A Post Process Volume's too, also while no view is in it (for Details).
@@ -736,10 +775,68 @@ fn load_effect_shaders(
     // An element of Post Process Materials with no shader chosen yet has none to load.
     for effect in effects.iter().flat_map(|e| &e.0).chain(in_volumes).filter(|e| !e.shader.trim().is_empty()) {
         if !shaders.shaders.contains_key(&effect.shader) {
-            let file = server.load(&effect.shader);
-            let shader = EffectShader { file, drawn: None, settings: None, problem: None, checked: false, reads: HashMap::new(), checks: 0 };
+            // A material's: a shader of its own, made from its blocks once they're read.
+            let (file, material) = match is_material_file(&effect.shader) {
+                true => (assets.reserve_handle(), Some(server.load(&effect.shader))),
+                false => (server.load(&effect.shader), None),
+            };
+            let shader = EffectShader { file, drawn: None, settings: None, problem: None, checked: false, reads: HashMap::new(), checks: 0, material, material_problem: None };
             shaders.shaders.insert(effect.shader.clone(), shader);
         }
+    }
+}
+
+/// Makes each screen effect material's shader from its blocks as it's read, and again as
+/// it (or one of its parents or groups) changes: put in as its `file`, which is then
+/// checked as a `.wgsl` file is ([`check_effect_shaders`]). One of another kind, with no
+/// blocks or a mistake in them has a problem said instead, and the last that worked stays.
+fn make_material_shaders(
+    mut events: EventReader<AssetEvent<MaterialAsset>>,
+    files_read: Option<Res<Assets<MaterialAsset>>>,
+    files: Option<ResMut<MaterialFiles>>,
+    server: Res<AssetServer>,
+    mut assets: ResMut<Assets<Shader>>,
+    mut shaders: ResMut<EffectShaders>,
+    mut made: Local<HashMap<String, String>>,
+) {
+    let changed = events.read().count() > 0;
+    let (Some(files_read), Some(mut files)) = (files_read, files) else { return };
+    for (path, effect) in &mut shaders.shaders {
+        let Some(material) = &effect.material else { continue };
+        if !changed && made.contains_key(path) {
+            continue;
+        }
+        let Some(file) = files_read.get(material) else {
+            if matches!(server.get_load_state(material), Some(bevy::asset::LoadState::Failed(_))) {
+                effect.material_problem = Some(format!("{path} can't be read"));
+            }
+            continue;
+        };
+        // (While a parent or group is read: wait for it.)
+        let Some((resolved, _)) = files.resolve(file, path, &files_read, &server) else { continue };
+        let material = resolved.material;
+        let problem = match (material.kind, material.compiled_graph()) {
+            (MaterialKind::ScreenEffect, Some(compiled)) if compiled.is_usable() => {
+                let source = compiled.screen_effect_source();
+                if made.get(path) != Some(&source) {
+                    assets.insert(effect.file.id(), Shader::from_wgsl(source.clone(), format!("{path} (its blocks)")));
+                    made.insert(path.clone(), source);
+                }
+                None
+            }
+            (MaterialKind::ScreenEffect, Some(compiled)) => {
+                let first = compiled.trouble.iter().chain(compiled.mistakes.values().flatten()).next().cloned().unwrap_or_default();
+                Some(format!("its blocks have a mistake ({first})"))
+            }
+            (MaterialKind::ScreenEffect, None) => Some("it has no blocks: it's made from them (Use Blocks in the Material tab)".to_owned()),
+            (kind, _) => Some(format!("it's a {} material, not a screen effect's", kind.name().to_lowercase())),
+        };
+        made.entry(path.clone()).or_default();
+        if problem.is_none() && effect.material_problem.is_some() {
+            // Fixed: checked again, even as it was.
+            effect.checked = false;
+        }
+        effect.material_problem = problem;
     }
 }
 
@@ -772,6 +869,14 @@ pub(super) fn check_effect_shaders(
         } else {
             !changed.is_empty()
         };
+        if let Some(problem) = &effect.material_problem {
+            if effect.problem.as_ref() != Some(problem) {
+                let kept = if effect.drawn.is_some() { "the last version that worked is drawn" } else { "it isn't drawn" };
+                warn!("Screen effect {path}: {problem}; {kept}");
+                effect.problem = Some(problem.clone());
+            }
+            continue;
+        }
         if effect.checked && !again {
             continue;
         }
@@ -1370,6 +1475,63 @@ mod tests {
         assert!(shaders.problem("Shaders/Test.wgsl").unwrap().contains("isn't f32"));
         assert!(shaders.settings("Shaders/Test.wgsl").is_none(), "none worked: nothing drawn");
         assert_eq!(drawn_source(&app), None);
+    }
+
+    #[test]
+    fn a_screen_effect_material_is_drawn_from_its_blocks_with_its_parameters_as_settings() {
+        use crate::material::graph::{BlockKind, MaterialGraph};
+        let mut app = crate::testing::screen_effect_app();
+        crate::material::build(&mut app);
+        let path = "Materials/Grey.material.ron";
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        assert!(add_effect(app.world_mut(), camera, path, 1.0));
+        app.update();
+        let handle = app.world().resource::<EffectShaders>().shaders[path].material.clone().expect("a material's file read");
+        // The picture so far, mixed to a colour by a parameter.
+        let mut blocks = MaterialGraph::new_of(MaterialKind::ScreenEffect);
+        let screen = blocks.blocks.iter().find(|b| b.kind == BlockKind::ScreenColour).unwrap().id;
+        let grey = blocks.add(BlockKind::Colour { value: [0.5, 0.5, 0.5, 1.0] }, [0.0; 2]);
+        let amount = blocks.add(BlockKind::Number { value: 1.0 }, [0.0; 2]);
+        blocks.block_mut(amount).unwrap().parameter = Some("Grey Amount".into());
+        let mix = blocks.add(BlockKind::Mix, [0.0; 2]);
+        (blocks.join(screen, 0, mix, 0), blocks.join(grey, 0, mix, 1), blocks.join(amount, 0, mix, 2), blocks.join(mix, 0, 0, 0));
+        let material = MaterialAsset { kind: MaterialKind::ScreenEffect, graph: Some(blocks), ..default() };
+        let put = |app: &mut App, material: &MaterialAsset| {
+            app.world_mut().resource_mut::<Assets<MaterialAsset>>().insert(handle.id(), material.clone());
+            (0..3).for_each(|_| app.update());
+        };
+        put(&mut app, &material);
+        let shaders = app.world().resource::<EffectShaders>();
+        assert_eq!(shaders.problem(path), None);
+        assert_eq!(shaders.settings(path).map(|s| s.settings.iter().map(|s| s.name.clone()).collect::<Vec<_>>()), Some(vec!["grey_amount".to_owned()]));
+        let drawn = |app: &App| app.world().resource::<EffectShaders>().shaders[path].drawn.clone().and_then(|d| Some(app.world().resource::<Assets<Shader>>().get(&d)?.source.as_str().to_owned()));
+        assert!(drawn(&app).is_some_and(|source| source.contains("screen_colour(")));
+        // Set by the parameter's name or the setting's.
+        assert!(set_effect_value(app.world_mut(), camera, path, "Grey Amount", 0.25));
+        assert_eq!(effect_value(app.world(), camera, path, "grey_amount"), 0.25);
+        assert_eq!(app.world().get::<ScreenEffects>(camera).unwrap().get(path).unwrap().values.len(), 1);
+        assert!(set_effect_value(app.world_mut(), camera, path, "grey_amount", 0.5));
+        assert_eq!(app.world().get::<ScreenEffects>(camera).unwrap().get(path).unwrap().values, [("Grey Amount".to_owned(), 0.5)], "one value, set again");
+        // Changed (the Material tab, a file saved): made again.
+        let mut changed = material.clone();
+        let graph = changed.graph.as_mut().unwrap();
+        graph.block_mut(grey).unwrap().parameter = Some("Tint".into());
+        put(&mut app, &changed);
+        let names = app.world().resource::<EffectShaders>().settings(path).map(|s| s.settings.len());
+        assert_eq!(names, Some(2), "Tint a setting too");
+        // A mistake, or another kind: said, the last that worked stays drawn.
+        let mut wrong = changed.clone();
+        let graph = wrong.graph.as_mut().unwrap();
+        let vertex = graph.add(BlockKind::VertexColour, [0.0; 2]);
+        graph.join(vertex, 0, mix, 1);
+        put(&mut app, &wrong);
+        let problem = app.world().resource::<EffectShaders>().problem(path).map(str::to_owned);
+        assert!(problem.as_deref().is_some_and(|p| p.contains("mistake") && p.contains("screen effect")), "{problem:?}");
+        assert!(drawn(&app).is_some_and(|source| source.contains("Tint")));
+        put(&mut app, &MaterialAsset { kind: MaterialKind::Surface, ..changed.clone() });
+        assert!(app.world().resource::<EffectShaders>().problem(path).is_some_and(|p| p.contains("surface material")));
+        put(&mut app, &changed);
+        assert_eq!(app.world().resource::<EffectShaders>().problem(path), None, "fixed: as it was");
     }
 
     #[test]

@@ -2824,7 +2824,7 @@
                 unbound: false,
                 effects: [
                     (
-                        shader: "Shaders/Vignette.wgsl",
+                        shader: "Materials/Storage Vignette.material.ron",
                         weight: 0.6,
                         vectors: [
                             ("edge_colour", (0.04, 0.07, 0.12, 0.0)),
@@ -3236,6 +3236,7 @@
             actor: Some((
                 class: "CctvOverlay",
                 fields: {
+                    "band": "Materials/Tape Band.material.ron",
                     "date": "12-12-1999",
                     "label": "CAM 2  STORAGE",
                     "start": "03:14:00",

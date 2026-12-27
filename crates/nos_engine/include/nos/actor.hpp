@@ -1333,7 +1333,9 @@ public:
     void set_colour(Entity element, Colour colour) {
         api().widgets_set_colour(ctx(), element.bits(), {colour.r, colour.g, colour.b, colour.a});
     }
-    /// A file in assets/, or "" for a plain block. Unreal: UImage::SetBrushFromTexture.
+    /// A file in assets/: an image, or a widget material (.material.ron of the
+    /// kind Widget) drawn from its blocks; "" for a plain block. Unreal:
+    /// UImage::SetBrushFromTexture, SetBrushFromMaterial.
     void set_image(Entity element, const std::string& image) {
         api().widgets_set_image(ctx(), element.bits(), image.c_str());
     }
@@ -2486,8 +2488,9 @@ public:
     /// until play stops.
     void set_show_flag(ShowFlag flag, bool on) { api().screen_set_show_flag(ctx(), static_cast<uint32_t>(flag), on); }
     bool show_flag(ShowFlag flag) const { return api().screen_show_flag(ctx(), static_cast<uint32_t>(flag)); }
-    /// Runs `shader` (a .wgsl file in the game's assets, "Shaders/Grey.wgsl")
-    /// over the picture of `camera`: the player's view (camera.object()) or a
+    /// Runs `shader` (a .wgsl file in the game's assets, "Shaders/Grey.wgsl",
+    /// or a screen effect material, "Materials/Grey.material.ron") over the
+    /// picture of `camera`: the player's view (camera.object()) or a
     /// Camera placed in the level, after the effects already on it; if it's on
     /// already, only its weight changes. `weight` 0 (off) to 1 mixes it over
     /// the picture before it. Until remove_effect or play stops. False if
@@ -3584,7 +3587,8 @@ enum class AssetKind : uint32_t {
     Texture = NOS_ASSET_TEXTURE,
     Video = NOS_ASSET_VIDEO,
     Model = NOS_ASSET_MODEL,
-    /// A screen effect's shader (.wgsl), for screen.add_effect.
+    /// A screen effect: its shader (.wgsl) or a screen effect material, for
+    /// screen.add_effect.
     Shader = NOS_ASSET_SHADER,
     /// A prefab (.prefab.ron), for world.spawn_prefab. Unreal: a TSubclassOf<AActor>.
     Prefab = NOS_ASSET_PREFAB,

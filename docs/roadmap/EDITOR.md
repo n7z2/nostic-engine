@@ -2338,3 +2338,12 @@ a game needs them:
       editor is open, the light a bake bounces off it taking what its blocks make (now its
       first texture's colour, and a change to its blocks doesn't bake again), and turning a
       material of blocks back into plain settings (Undo does it after Use Blocks)
+- [ ] Block groups and other kinds (left out of roadmap item 46 part 5): Unreal's Make Function
+      from the blocks chosen, a group's inputs given a default value (Preview Value) and a sort
+      order of their own (now by when they were added), a group's description and its own
+      folder in the add-block list (Unreal's Expose to Library), a Code block's text with WGSL
+      colours, its line numbers and a code box in its block, its own functions (Unreal's
+      Additional Code) and more outputs than one (engine gaps: MATERIALS.md's Later line for
+      part 5), a material's Kind changed with its old settings kept,
+      Check Level saying a mesh's slot showing a screen effect material or a widget's (now drawn
+      as a surface's or as glow), and the Assets thumbnails of block groups and screen effects

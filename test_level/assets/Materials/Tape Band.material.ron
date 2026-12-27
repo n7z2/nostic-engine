@@ -1,0 +1,95 @@
+(
+    kind: Widget,
+    graph: Some((
+        blocks: [
+            (
+                id: 0,
+                kind: Output,
+                at: (760.0, 80.0),
+            ),
+            (
+                id: 1,
+                kind: Colour(
+                    value: (0.9, 0.92, 0.85, 1.0),
+                ),
+                at: (400.0, 0.0),
+                parameter: Some("Colour"),
+            ),
+            (
+                id: 2,
+                kind: Uv(
+                    tiling: (1.0, 1.0),
+                ),
+                at: (0.0, 140.0),
+            ),
+            (
+                id: 3,
+                kind: Time,
+                at: (0.0, 240.0),
+            ),
+            (
+                id: 4,
+                kind: Code(
+                    code: "// A band rolling down the picture, every 7 seconds, torn at its edges.\nlet y = fract(uv.y - t / 7.0);\nlet band = smoothstep(0.0, 0.03, y) * (1.0 - smoothstep(0.03, 0.09, y));\nlet torn = 0.6 + 0.4 * sin(uv.x * 140.0 + t * 31.0);\nreturn band * torn;",
+                    inputs: [
+                        "uv",
+                        "t",
+                    ],
+                    gives: Number,
+                ),
+                at: (180.0, 160.0),
+            ),
+            (
+                id: 5,
+                kind: Number(
+                    value: 0.22,
+                ),
+                at: (400.0, 280.0),
+                parameter: Some("Strength"),
+            ),
+            (
+                id: 6,
+                kind: Multiply,
+                at: (580.0, 200.0),
+            ),
+        ],
+        lines: [
+            (
+                from: 1,
+                output: 0,
+                to: 0,
+                input: 0,
+            ),
+            (
+                from: 2,
+                output: 0,
+                to: 4,
+                input: 0,
+            ),
+            (
+                from: 3,
+                output: 0,
+                to: 4,
+                input: 1,
+            ),
+            (
+                from: 4,
+                output: 0,
+                to: 6,
+                input: 0,
+            ),
+            (
+                from: 5,
+                output: 0,
+                to: 6,
+                input: 1,
+            ),
+            (
+                from: 6,
+                output: 0,
+                to: 0,
+                input: 1,
+            ),
+        ],
+    )),
+)

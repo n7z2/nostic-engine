@@ -1,7 +1,8 @@
 //! Materials built from blocks joined by lines: textures, UVs and moving UVs, time, vertex
-//! colour, the camera's distance and angle, numbers and colours, add / multiply / mix and
-//! noise, into an Output with a colour, a glow and how solid it is. Unreal: the Material
-//! Editor's graph, its material expressions and main material node.
+//! colour, the camera's distance and angle, numbers and colours, add / multiply / mix,
+//! noise, code of one's own and groups of blocks kept in a file of their own, into an
+//! Output with a colour, a glow and how solid it is. Unreal: the Material Editor's graph,
+//! its material expressions, Material Functions and the main material node.
 //!
 //! - A [`MaterialGraph`] is part of a material's file ([`super::MaterialAsset::graph`]).
 //! - [`MaterialGraph::compile`] turns it into the WGSL function the engine's own shader
@@ -9,13 +10,27 @@
 //!   method, with the PS2's colour levels, dither and fog after it as on any material. What
 //!   is wrong (a loop, a colour where a UV goes) is said on the block it's on, and the
 //!   material is then drawn without its blocks.
+//! - A material is of a [`MaterialKind`]: a surface (on meshes), a screen effect (over a
+//!   camera's picture, [`Compiled::screen_effect_source`]), a widget's picture
+//!   ([`Compiled::widget_source`]), or a group of blocks for other materials to use. Each
+//!   kind has its own Output and the blocks that make sense in it (Unreal: Material Domain).
+//! - A **block group** (`<name>.blocks.ron`, Unreal: a Material Function) is blocks with
+//!   named Group Inputs and Group Outputs; a material's Group block uses one, its pins being
+//!   the group's. [`MaterialGraph::expanded`] puts the group's blocks in its place before
+//!   it's compiled, so a group changed changes every material using it.
+//! - A **Code** block is WGSL of one's own (Unreal: Custom): the body of a function of its
+//!   named inputs, checked alone before it goes into the shader, so it can't reach outside
+//!   its function or break the shader around it.
 //! - The shader depends only on which blocks there are and how they're joined: the values
 //!   of numbers, colours, tiling, speeds and noise sizes are given to it as it's drawn
 //!   ([`Compiled::values`]), so changing one changes nothing to compile, and a number,
 //!   colour or texture marked as a parameter is changed by instances and game code as a
-//!   setting's is (Unreal: scalar, vector and texture parameters).
+//!   setting's is (Unreal: scalar, vector and texture parameters). A screen effect's
+//!   parameters are its settings (`screen.set_effect_value`); its other values are written
+//!   into its shader.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,12 +45,85 @@ pub const MOST_VALUES: usize = 16;
 /// shader calls with its fragment's input.
 pub const SURFACE_FUNCTION: &str = "nos_graph_surface";
 
+/// The deepest groups can be inside groups.
+const DEEPEST: usize = 8;
+
+/// The most blocks a material's groups can put into it, all in all (each Group block's
+/// counted too): groups of many Group blocks inside each other grow fast.
+pub const MOST_GROUP_BLOCKS: usize = 2048;
+
+/// What a material is for, which decides its Output and the blocks it can have. Unreal: a
+/// material's Material Domain (Surface, Post Process, User Interface), and a Material
+/// Function for a group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MaterialKind {
+    /// On the meshes of the level: lit, with a colour, a glow and how solid it is.
+    #[default]
+    Surface,
+    /// Over a camera's whole picture, after it's drawn: a camera's or a Post Process
+    /// Volume's effect, as a `.wgsl` file's (`screen.add_effect`). Its Output is the
+    /// picture's colour; Screen Colour reads the picture so far.
+    ScreenEffect,
+    /// A widget's picture (an Image widget showing the material's file): a colour and how
+    /// solid it is, unlit. On a mesh it shows as it would on screen, glowing.
+    Widget,
+    /// Blocks kept in a file of their own (`.blocks.ron`) for materials to use with a Group
+    /// block: Group Inputs and Group Outputs in place of an Output.
+    BlockGroup,
+}
+
+impl MaterialKind {
+    /// The kinds a material file can be (a group is a file of its own).
+    pub const MATERIALS: [Self; 3] = [Self::Surface, Self::ScreenEffect, Self::Widget];
+
+    /// Its name in the editor (Surface, Screen Effect, Widget, Block Group), as the editor
+    /// lists the kind of a material file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Surface => "Surface",
+            Self::ScreenEffect => "Screen Effect",
+            Self::Widget => "Widget",
+            Self::BlockGroup => "Block Group",
+        }
+    }
+
+    /// What it's for, for a tooltip.
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Surface => "On meshes of the level, lit by its lights",
+            Self::ScreenEffect => "Over a camera's whole picture: a camera's or an Effect Volume's screen effect",
+            Self::Widget => "A widget's picture: an Image widget showing this file",
+            Self::BlockGroup => "Blocks other materials use with a Group block",
+        }
+    }
+
+    /// The WGSL type of what its shader's fragment is given.
+    fn input_type(self) -> &'static str {
+        match self {
+            Self::Surface | Self::BlockGroup => "NosVertexOutput",
+            Self::ScreenEffect => "FullscreenVertexOutput",
+            Self::Widget => "UiVertexOutput",
+        }
+    }
+}
+
 /// The blocks of a material and the lines that join them. Unreal: a Material's graph.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaterialGraph {
     pub blocks: Vec<Block>,
     pub lines: Vec<Line>,
+    /// [`Self::expanded`]: the Group block each block put in from a group stands for, by
+    /// its id, so what's wrong with it is said there. Not in a file.
+    #[serde(skip)]
+    pub inside: BTreeMap<u32, u32>,
+    /// [`Self::expanded`]: each Group block's pins, as its group has them. Not in a file.
+    #[serde(skip)]
+    pub group_pins: BTreeMap<u32, Pins>,
+    /// [`Self::expanded`]: what's wrong with a Group block's group (it can't be read, it
+    /// uses itself). Not in a file.
+    #[serde(skip)]
+    pub group_trouble: BTreeMap<u32, Vec<String>>,
 }
 
 /// A block of a material's graph. Unreal: a material expression (a node).
@@ -71,8 +159,9 @@ pub struct Line {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum BlockKind {
     /// What the material is: its colour, its glow, how solid it is where it's see-through
-    /// or added, and where it's cut out. One in each graph. Unreal: the main material node
-    /// (Base Color, Emissive Color, Opacity, Opacity Mask).
+    /// or added, and where it's cut out (a screen effect: the picture's colour; a widget:
+    /// its colour and how solid it is). One in each graph but a group's. Unreal: the main
+    /// material node (Base Color, Emissive Color, Opacity, Opacity Mask).
     Output,
     /// A texture at a UV (the mesh's own if none goes in): its colour and alpha. Unreal:
     /// Texture Sample.
@@ -82,7 +171,8 @@ pub enum BlockKind {
         file: Option<String>,
     },
     /// The mesh's UVs (with the material's and object's own tiling and movement), times
-    /// `tiling`. Unreal: Texture Coordinate.
+    /// `tiling`; in a screen effect, across and down the picture, 0 to 1; in a widget,
+    /// across and down it. Unreal: Texture Coordinate, Screen Position.
     Uv { tiling: [f32; 2] },
     /// A UV moving by `speed` (UVs a second): water, smoke, static. Unreal: Panner.
     MovingUv { speed: [f32; 2] },
@@ -109,10 +199,41 @@ pub enum BlockKind {
     /// Soft random clouds, 0 to 1, across a UV (or a number, with time), `scale` blobs to a
     /// UV. Unreal: Noise.
     Noise { scale: f32 },
+    /// A screen effect's picture as the camera and the effects before it left it, at a UV
+    /// (the pixel's own if none goes in): its colour and alpha. Unreal: SceneTexture
+    /// (PostProcessInput0).
+    ScreenColour,
+    /// WGSL of one's own: the body of a function of `inputs` (each as wide as what goes
+    /// in; a number with none) that returns `gives`. It sees only its inputs and WGSL's
+    /// own functions, and is checked alone first, so it can't break the shader around it.
+    /// Unreal: Custom.
+    Code {
+        #[serde(default)]
+        code: String,
+        /// Its inputs' names, as its code calls them.
+        #[serde(default)]
+        inputs: Vec<String>,
+        /// What it returns.
+        gives: Width,
+    },
+    /// The blocks of a block group (`file`, a `.blocks.ron` in `assets/`), its pins its
+    /// Group Inputs and Group Outputs. Unreal: Material Function Call.
+    Group { file: String },
+    /// A group's input, a pin of each Group block using it: what goes in there, as wide as
+    /// `takes` (with no line: 0, or the mesh's UV). Unreal: Function Input.
+    GroupInput { name: String, takes: Width },
+    /// A group's output, a pin of each Group block using it: what goes into it. Unreal:
+    /// Function Output.
+    GroupOutput { name: String },
+    /// What goes in, as `takes` if that's given: where a group's inputs and outputs were,
+    /// once it's put in a material ([`MaterialGraph::expanded`]), with the pin's `name`.
+    /// Never in a file.
+    #[serde(skip)]
+    Pass { takes: Option<Width>, name: String },
 }
 
 /// What goes along a line: one number, two (a UV) or three (a colour).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Width {
     Number = 1,
     Uv = 2,
@@ -120,6 +241,9 @@ pub enum Width {
 }
 
 impl Width {
+    /// Every width, as chosen for a Code block's result or a group's input.
+    pub const ALL: [Self; 3] = [Self::Number, Self::Uv, Self::Colour];
+
     fn wgsl(self) -> &'static str {
         match self {
             Self::Number => "f32",
@@ -136,6 +260,23 @@ impl Width {
             Self::Colour => "a colour",
         }
     }
+
+    /// Its name in the editor.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Number => "Number",
+            Self::Uv => "UV",
+            Self::Colour => "Colour",
+        }
+    }
+
+    /// What an input of it takes with no line.
+    fn unjoined(self) -> Unjoined {
+        match self {
+            Self::Uv => Unjoined::MeshUv,
+            _ => Unjoined::Value(0.0),
+        }
+    }
 }
 
 /// What an input takes when no line goes into it.
@@ -148,31 +289,52 @@ pub enum Unjoined {
 
 /// An input of a block: its name, what it takes (`None`: any, as its other inputs) and
 /// what it is with no line.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Input {
-    pub name: &'static str,
+    pub name: String,
     pub width: Option<Width>,
     pub unjoined: Unjoined,
 }
 
-const fn input(name: &'static str, width: Option<Width>, unjoined: Unjoined) -> Input {
-    Input { name, width, unjoined }
+fn input(name: &str, width: Option<Width>, unjoined: Unjoined) -> Input {
+    Input { name: name.to_owned(), width, unjoined }
+}
+
+/// An output of a block: its name and what comes out (`None`: as wide as what goes in).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub name: String,
+    pub width: Option<Width>,
+}
+
+fn output(name: &str, width: Option<Width>) -> Output {
+    Output { name: name.to_owned(), width }
+}
+
+/// A block's pins, in order: what lines go into and come out of.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pins {
+    pub inputs: Vec<Input>,
+    pub outputs: Vec<Output>,
 }
 
 /// Which group a block is listed in, and the colour of its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockGroup {
     Output,
-    /// What a surface is given: textures, UVs, time, the camera.
+    /// What a surface is given: textures, UVs, time, the camera, the picture so far.
     Inputs,
     /// Numbers and colours.
     Values,
-    /// Add, multiply, mix, noise.
+    /// Add, multiply, mix, noise, code of one's own.
     Maths,
+    /// Groups of blocks, and a group's own inputs and outputs.
+    Groups,
 }
 
 impl BlockKind {
-    /// One of each kind that can be added, in the order they're listed.
+    /// One of each kind that can be added, in the order they're listed (those a material
+    /// of a kind can have: [`Self::is_allowed_in`]).
     pub fn every_new() -> Vec<Self> {
         vec![
             Self::Texture { file: None },
@@ -182,13 +344,31 @@ impl BlockKind {
             Self::VertexColour,
             Self::CameraDistance,
             Self::Facing,
+            Self::ScreenColour,
             Self::Number { value: 1.0 },
             Self::Colour { value: [1.0; 4] },
             Self::Add,
             Self::Multiply,
             Self::Mix,
             Self::Noise { scale: 4.0 },
+            Self::Code { code: "return a;".into(), inputs: vec!["a".into()], gives: Width::Number },
+            Self::Group { file: String::new() },
+            Self::GroupInput { name: "In".into(), takes: Width::Number },
+            Self::GroupOutput { name: "Out".into() },
         ]
+    }
+
+    /// Whether a material of `kind` can have it.
+    pub fn is_allowed_in(&self, kind: MaterialKind) -> bool {
+        use MaterialKind::{BlockGroup, ScreenEffect, Surface};
+        match self {
+            Self::Output => kind != BlockGroup,
+            Self::GroupInput { .. } | Self::GroupOutput { .. } => kind == BlockGroup,
+            Self::ScreenColour => matches!(kind, ScreenEffect | BlockGroup),
+            Self::VertexColour | Self::CameraDistance | Self::Facing => matches!(kind, Surface | BlockGroup),
+            Self::Texture { .. } => kind != ScreenEffect,
+            _ => true,
+        }
     }
 
     /// Its name in the editor.
@@ -208,6 +388,12 @@ impl BlockKind {
             Self::Multiply => "Multiply",
             Self::Mix => "Mix",
             Self::Noise { .. } => "Noise",
+            Self::ScreenColour => "Screen Colour",
+            Self::Code { .. } => "Code",
+            Self::Group { .. } => "Group",
+            Self::GroupInput { .. } => "Group Input",
+            Self::GroupOutput { .. } => "Group Output",
+            Self::Pass { .. } => "Pass",
         }
     }
 
@@ -215,9 +401,10 @@ impl BlockKind {
     pub fn about(&self) -> &'static str {
         match self {
             Self::Output => "What the material is: its colour (lit), its glow (added, whatever the light), how solid it is where it's \
-                see-through or added, and where it's cut out (under a half: nothing)",
+                see-through or added, and where it's cut out (under a half: nothing). A screen effect's is the picture's colour, \
+                a widget's its colour and how solid it is",
             Self::Texture { .. } => "A texture's colour and alpha at a UV (the mesh's own if none goes in)",
-            Self::Uv { .. } => "The mesh's UVs, times its tiling",
+            Self::Uv { .. } => "The mesh's UVs, times its tiling (a screen effect's: across and down the picture, 0 to 1)",
             Self::MovingUv { .. } => "A UV moving by its speed, in UVs a second: water, smoke, static",
             Self::Time => "Seconds since the game started (back to 0 each hour)",
             Self::VertexColour => "The colour painted on the mesh's corners, and its alpha",
@@ -229,6 +416,12 @@ impl BlockKind {
             Self::Multiply => "A times B",
             Self::Mix => "From A to B as Alpha goes from 0 to 1",
             Self::Noise { .. } => "Soft random clouds from 0 to 1 across a UV; a number (Time) makes it flicker",
+            Self::ScreenColour => "The picture so far at a UV (the pixel's own if none goes in): its colour and alpha",
+            Self::Code { .. } => "WGSL of your own: a function's body that uses its inputs by name and returns what it gives (a loop that never ends hangs the graphics card)",
+            Self::Group { .. } => "The blocks of a block group file: its pins are the group's inputs and outputs",
+            Self::GroupInput { .. } => "An input of this group: a pin of each Group block using it",
+            Self::GroupOutput { .. } => "An output of this group: a pin of each Group block using it",
+            Self::Pass { .. } => "What goes in",
         }
     }
 
@@ -236,47 +429,49 @@ impl BlockKind {
         match self {
             Self::Output => BlockGroup::Output,
             Self::Number { .. } | Self::Colour { .. } => BlockGroup::Values,
-            Self::Add | Self::Multiply | Self::Mix | Self::Noise { .. } => BlockGroup::Maths,
+            Self::Add | Self::Multiply | Self::Mix | Self::Noise { .. } | Self::Code { .. } | Self::Pass { .. } => BlockGroup::Maths,
+            Self::Group { .. } | Self::GroupInput { .. } | Self::GroupOutput { .. } => BlockGroup::Groups,
             _ => BlockGroup::Inputs,
         }
     }
 
-    /// What goes into it.
-    pub fn inputs(&self) -> &'static [Input] {
+    /// Its pins in a material of `kind`. A Group block's are its group's
+    /// ([`MaterialGraph::group_pins`] once [`MaterialGraph::expanded`]): none here.
+    pub fn pins(&self, kind: MaterialKind) -> Pins {
         use Unjoined::{MeshUv, Value};
-        const OUTPUT: [Input; 4] = [
-            input("Colour", Some(Width::Colour), Value(0.0)),
-            input("Glow", Some(Width::Colour), Value(0.0)),
-            input("See-through", Some(Width::Number), Value(1.0)),
-            input("Cut-out", Some(Width::Number), Value(1.0)),
-        ];
-        const UV: [Input; 1] = [input("UV", Some(Width::Uv), MeshUv)];
-        const ADD: [Input; 2] = [input("A", None, Value(0.0)), input("B", None, Value(0.0))];
-        const MULTIPLY: [Input; 2] = [input("A", None, Value(1.0)), input("B", None, Value(1.0))];
-        const MIX: [Input; 3] = [input("A", None, Value(0.0)), input("B", None, Value(1.0)), input("Alpha", None, Value(0.5))];
-        match self {
-            Self::Output => &OUTPUT,
-            Self::Texture { .. } | Self::MovingUv { .. } | Self::Noise { .. } => &UV,
-            Self::Add => &ADD,
-            Self::Multiply => &MULTIPLY,
-            Self::Mix => &MIX,
-            _ => &[],
-        }
-    }
-
-    /// What comes out of it, with what each is when its inputs are of `width` (for those
-    /// whose output is as wide as what goes in).
-    pub fn outputs(&self) -> &'static [(&'static str, Width)] {
-        const COLOUR: [(&str, Width); 2] = [("Colour", Width::Colour), ("Alpha", Width::Number)];
-        const NUMBER: [(&str, Width); 1] = [("", Width::Number)];
-        const UV: [(&str, Width); 1] = [("", Width::Uv)];
-        match self {
-            Self::Output => &[],
-            Self::Texture { .. } | Self::VertexColour | Self::Colour { .. } => &COLOUR,
-            Self::Uv { .. } | Self::MovingUv { .. } => &UV,
-            // (Add, Multiply and Mix: as wide as what goes in; said by `compile`.)
-            _ => &NUMBER,
-        }
+        let uv = || vec![input("UV", Some(Width::Uv), MeshUv)];
+        let colour = || vec![output("Colour", Some(Width::Colour)), output("Alpha", Some(Width::Number))];
+        let one = |width| vec![output("", Some(width))];
+        let (inputs, outputs) = match self {
+            Self::Output => (
+                match kind {
+                    MaterialKind::ScreenEffect => vec![input("Colour", Some(Width::Colour), Value(0.0))],
+                    MaterialKind::Widget => vec![input("Colour", Some(Width::Colour), Value(1.0)), input("Opacity", Some(Width::Number), Value(1.0))],
+                    _ => vec![
+                        input("Colour", Some(Width::Colour), Value(0.0)),
+                        input("Glow", Some(Width::Colour), Value(0.0)),
+                        input("See-through", Some(Width::Number), Value(1.0)),
+                        input("Cut-out", Some(Width::Number), Value(1.0)),
+                    ],
+                },
+                Vec::new(),
+            ),
+            Self::Texture { .. } | Self::ScreenColour => (uv(), colour()),
+            Self::MovingUv { .. } => (uv(), one(Width::Uv)),
+            Self::Noise { .. } => (uv(), one(Width::Number)),
+            Self::Uv { .. } => (Vec::new(), one(Width::Uv)),
+            Self::VertexColour | Self::Colour { .. } => (Vec::new(), colour()),
+            Self::Add => (vec![input("A", None, Value(0.0)), input("B", None, Value(0.0))], vec![output("", None)]),
+            Self::Multiply => (vec![input("A", None, Value(1.0)), input("B", None, Value(1.0))], vec![output("", None)]),
+            Self::Mix => (vec![input("A", None, Value(0.0)), input("B", None, Value(1.0)), input("Alpha", None, Value(0.5))], vec![output("", None)]),
+            Self::Code { inputs, gives, .. } => (inputs.iter().map(|name| input(name.trim(), None, Value(0.0))).collect(), one(*gives)),
+            Self::Group { .. } => (Vec::new(), Vec::new()),
+            Self::GroupInput { takes, .. } => (Vec::new(), one(*takes)),
+            Self::GroupOutput { .. } => (vec![input("", None, Value(0.0))], Vec::new()),
+            Self::Pass { takes, name } => (vec![input(name, *takes, takes.map_or(Value(0.0), Width::unjoined))], vec![output("", *takes)]),
+            Self::Time | Self::CameraDistance | Self::Facing | Self::Number { .. } => (Vec::new(), one(Width::Number)),
+        };
+        Pins { inputs, outputs }
     }
 
     /// Whether it can be a parameter: a number, colour, texture, or a UV's tiling or a Moving
@@ -325,12 +520,60 @@ impl BlockKind {
             _ => None,
         }
     }
+
+    /// As a screen effect's setting (a parameter): its WGSL type, how it's written after
+    /// `// ` with its default, and how it's read as four numbers from `settings.<field>`.
+    fn as_setting(&self) -> Option<(&'static str, String, fn(&str) -> String)> {
+        let numbers = |values: &[f32]| values.iter().map(|value| format!("{}", finite(*value))).collect::<Vec<_>>().join(", ");
+        match self {
+            Self::Number { value } => Some(("f32", format!("= {}", numbers(&[*value])), |at| format!("vec4<f32>({at}, 0.0, 0.0, 0.0)"))),
+            Self::Colour { value } => Some(("vec4<f32>", format!("colour = {}", numbers(value)), |at| at.to_owned())),
+            Self::Uv { tiling: pair } | Self::MovingUv { speed: pair } => Some(("vec2<f32>", format!("= {}", numbers(pair)), |at| format!("vec4<f32>({at}, 0.0, 0.0)"))),
+            _ => None,
+        }
+    }
+}
+
+/// A number as WGSL can be given it: 0 for none.
+fn finite(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// Four numbers written into a shader.
+fn literal(numbers: [f32; 4]) -> String {
+    let [a, b, c, d] = numbers.map(finite);
+    format!("vec4<f32>({a:?}, {b:?}, {c:?}, {d:?})")
+}
+
+/// A screen effect's setting's name for a parameter's: in lower case, words joined by `_`
+/// ("Edge Colour" is `edge_colour`), which `screen.set_effect_value` also takes.
+pub fn setting_name(parameter: &str) -> String {
+    let mut name = String::new();
+    for word in parameter.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
+        if !name.is_empty() {
+            name.push('_');
+        }
+        name.push_str(&word.to_ascii_lowercase());
+    }
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        name.insert_str(0, "p_");
+    }
+    name
+}
+
+/// Words a screen effect's setting can't be called: the ones WGSL keeps for itself
+/// (`filter`, `type`, `loop`...), and the ones its shader imports, which naga_oil would take
+/// for the import wherever they're written.
+fn setting_name_taken(field: &str) -> bool {
+    const IMPORTED: [&str; 6] = ["screen_colour", "screen_info", "nos", "screen_effect", "bevy_core_pipeline", "fullscreen_vertex_shader"];
+    field.starts_with("__") || IMPORTED.contains(&field) || naga::keywords::wgsl::RESERVED.contains(&field)
 }
 
 /// A graph as the shader draws it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Compiled {
-    /// The WGSL function [`SURFACE_FUNCTION`], which the engine's shader calls.
+    /// The WGSL function [`SURFACE_FUNCTION`], which the engine's shader calls, after its
+    /// Code blocks' functions.
     pub code: String,
     /// The same for the same code: which shader it is.
     pub key: u64,
@@ -338,10 +581,14 @@ pub struct Compiled {
     pub values: [[f32; 4]; MOST_VALUES],
     /// The textures it reads, in the order it reads them (none: white).
     pub textures: Vec<Option<String>>,
+    /// A screen effect's `struct Settings` (its parameters) and its binding; "" for none.
+    pub settings: String,
     /// What's wrong, by block. With any, it isn't drawn from its blocks.
     pub mistakes: BTreeMap<u32, Vec<String>>,
     /// What's wrong with it as a whole (no Output).
     pub trouble: Vec<String>,
+    /// Each block's pins, a Group block's as its group has them.
+    pub pins: BTreeMap<u32, Pins>,
 }
 
 impl Compiled {
@@ -349,6 +596,58 @@ impl Compiled {
     pub fn is_usable(&self) -> bool {
         self.mistakes.is_empty() && self.trouble.is_empty()
     }
+
+    /// A screen effect material's shader, as a `.wgsl` screen effect's file is
+    /// ([`crate::render::screen_effect`]): its parameters its `Settings`, its fragment the
+    /// picture's colour from its blocks.
+    pub fn screen_effect_source(&self) -> String {
+        format!(
+            "#import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput\n\
+             #import nos::screen_effect::{{screen_colour, screen_info}}\n\n\
+             {settings}\n{helpers}\n{code}\n\
+             @fragment\nfn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {{\n    \
+             return vec4<f32>({SURFACE_FUNCTION}(in).glow, 1.0);\n}}\n",
+            settings = self.settings,
+            helpers = helpers(),
+            code = self.code,
+        )
+    }
+
+    /// A widget material's shader, drawn by an Image widget showing its file
+    /// ([`crate::widget`]): its blocks' colour and how solid it is, times the widget's
+    /// colour. Its values at `@group(1) @binding(0)`, its textures at 1, 3 and 4 with the
+    /// first's sampler at 2, the widget's colour at 5.
+    pub fn widget_source(&self) -> String {
+        format!(
+            "#import bevy_render::globals::Globals\n\
+             #import bevy_ui::ui_vertex_output::UiVertexOutput\n\n\
+             @group(0) @binding(1) var<uniform> globals: Globals;\n\
+             {helpers}\n\
+             @group(1) @binding(0) var<uniform> graph: NosGraphValues;\n\
+             @group(1) @binding(1) var base_texture: texture_2d<f32>;\n\
+             @group(1) @binding(2) var base_sampler: sampler;\n\
+             @group(1) @binding(3) var normal_texture: texture_2d<f32>;\n\
+             @group(1) @binding(4) var metallic_roughness_texture: texture_2d<f32>;\n\
+             @group(1) @binding(5) var<uniform> tint: vec4<f32>;\n\n\
+             {code}\n\
+             @fragment\nfn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {{\n    \
+             let surface = {SURFACE_FUNCTION}(in);\n    \
+             return vec4<f32>(surface.glow, clamp(surface.see_through, 0.0, 1.0)) * tint;\n}}\n",
+            helpers = helpers(),
+            code = self.code,
+        )
+    }
+}
+
+/// What a material's shader has for its blocks, whatever its kind: what their function
+/// gives (`NosGraphSurface`), the values' struct (`NosGraphValues`) and noise. From the
+/// engine's own shader, between its GRAPH HELPERS markers.
+pub fn helpers() -> &'static str {
+    const SHADER: &str = include_str!("../render/nos_vertex_lit.wgsl");
+    const MARKS: (&str, &str) = ("// GRAPH HELPERS START", "// GRAPH HELPERS END");
+    let start = SHADER.find(MARKS.0).map_or(0, |at| at + SHADER[at..].find('\n').map_or(0, |end| end + 1));
+    let end = SHADER.find(MARKS.1).unwrap_or(start);
+    &SHADER[start..end.max(start)]
 }
 
 /// An output of a block, as the shader has it: its WGSL and its width.
@@ -367,12 +666,15 @@ fn fit(value: &Value, to: Width) -> Option<String> {
     }
 }
 
+/// What a group's file gives [`MaterialGraph::expanded`]: its blocks, or why it can't.
+pub type GroupFile = Result<MaterialGraph, String>;
+
 impl MaterialGraph {
     /// A graph drawn as a plain material would be: `texture` (if any) times `colour` into
     /// the Output's colour, or its glow if it `glows`; repeating `tiling` times and moving
     /// by `moves`. What the Material tab's Use Blocks starts with.
     pub fn from_settings(colour: [f32; 4], texture: Option<String>, tiling: [f32; 2], moves: [f32; 2], glows: bool) -> Self {
-        let mut graph = Self { blocks: vec![Block { id: 0, kind: BlockKind::Output, at: [520.0, 40.0], parameter: None }], lines: Vec::new() };
+        let mut graph = Self { blocks: vec![Block { id: 0, kind: BlockKind::Output, at: [520.0, 40.0], parameter: None }], ..default() };
         let into = if glows { 1 } else { 0 };
         let colour_block = graph.add(BlockKind::Colour { value: colour }, [40.0, 230.0]);
         let Some(texture) = texture else {
@@ -393,6 +695,33 @@ impl MaterialGraph {
                 graph.blocks.iter_mut().find(|block| block.id == texture_block).into_iter().for_each(|block| block.at = [200.0, 60.0]);
             }
             graph.join(last, 0, texture_block, 0);
+        }
+        graph
+    }
+
+    /// What a new material of `kind` starts with: a surface as [`Self::from_settings`]
+    /// makes it, a screen effect the picture as it is, a widget white, a group one input
+    /// going out as it came.
+    pub fn new_of(kind: MaterialKind) -> Self {
+        let mut graph = Self::default();
+        match kind {
+            MaterialKind::Surface => return Self::from_settings([1.0; 4], None, [1.0; 2], [0.0; 2], false),
+            MaterialKind::ScreenEffect => {
+                let output = graph.add(BlockKind::Output, [360.0, 40.0]);
+                let screen = graph.add(BlockKind::ScreenColour, [40.0, 40.0]);
+                graph.join(screen, 0, output, 0);
+            }
+            MaterialKind::Widget => {
+                let output = graph.add(BlockKind::Output, [360.0, 40.0]);
+                let colour = graph.add(BlockKind::Colour { value: [1.0; 4] }, [40.0, 40.0]);
+                graph.join(colour, 0, output, 0);
+                graph.join(colour, 1, output, 1);
+            }
+            MaterialKind::BlockGroup => {
+                let into = graph.add(BlockKind::GroupInput { name: "In".into(), takes: Width::Number }, [40.0, 40.0]);
+                let out = graph.add(BlockKind::GroupOutput { name: "Out".into() }, [360.0, 40.0]);
+                graph.join(into, 0, out, 0);
+            }
         }
         graph
     }
@@ -428,10 +757,18 @@ impl MaterialGraph {
         self.blocks.iter_mut().find(|block| block.id == id)
     }
 
-    /// The textures it uses, for moving and renaming them with their files.
+    /// The files it uses (textures, groups), for moving and renaming them with their files.
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut String> {
         self.blocks.iter_mut().filter_map(|block| match &mut block.kind {
-            BlockKind::Texture { file: Some(file) } if !file.is_empty() => Some(file),
+            BlockKind::Texture { file: Some(file) } | BlockKind::Group { file } if !file.is_empty() => Some(file),
+            _ => None,
+        })
+    }
+
+    /// The block groups its Group blocks use.
+    pub fn groups(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().filter_map(|block| match &block.kind {
+            BlockKind::Group { file } if !file.trim().is_empty() => Some(file.trim()),
             _ => None,
         })
     }
@@ -456,45 +793,218 @@ impl MaterialGraph {
         set
     }
 
-    /// The shader its blocks make, what they give it, and what's wrong. Only what reaches
-    /// the Output counts; a parameter's name is checked on every block.
+    /// It with each Group block's group put in its place: the group's blocks (given new
+    /// ids, none a parameter), its Group Inputs and Outputs passing on what the Group
+    /// block's lines brought and took ([`BlockKind::Pass`]), groups in groups too.
+    /// `find` gives a group's file by its path: `None` while it's being read (then this is
+    /// `None` too). What's wrong with a group (it can't be read, it uses itself) is said on
+    /// its Group block when compiled, and what's wrong inside it too ([`Self::inside`]).
+    /// Unreal: a Material Function Call's function, compiled into the material.
+    pub fn expanded(&self, find: &mut dyn FnMut(&str) -> Option<GroupFile>) -> Option<Self> {
+        self.expanded_in(find, &mut Vec::new(), &mut 0)
+    }
+
+    /// `made`: how many blocks groups have put in so far, with their Group blocks.
+    fn expanded_in(&self, find: &mut dyn FnMut(&str) -> Option<GroupFile>, within: &mut Vec<String>, made: &mut usize) -> Option<Self> {
+        let is_group = |id: u32| self.block(id).is_some_and(|block| matches!(block.kind, BlockKind::Group { .. }));
+        let mut out = Self {
+            blocks: self.blocks.iter().filter(|block| !matches!(block.kind, BlockKind::Group { .. })).cloned().collect(),
+            lines: self.lines.iter().filter(|line| !is_group(line.from) && !is_group(line.to)).copied().collect(),
+            ..default()
+        };
+        let mut next = self.blocks.iter().map(|block| block.id + 1).max().unwrap_or(0);
+        // Where each Group block's pins went: the Pass blocks in place of its group's inputs and outputs.
+        let (mut ins_at, mut outs_at): (BTreeMap<(u32, usize), u32>, BTreeMap<(u32, usize), u32>) = default();
+        for group in self.blocks.iter().filter(|block| matches!(block.kind, BlockKind::Group { .. })) {
+            let BlockKind::Group { file } = &group.kind else { continue };
+            let file = file.trim().replace('\\', "/");
+            let read = if file.is_empty() {
+                Err("It has no block group chosen".to_owned())
+            } else if within.contains(&file) || within.len() >= DEEPEST {
+                Err(format!("Its group {file} uses itself, or groups go too deep"))
+            } else if *made >= MOST_GROUP_BLOCKS {
+                Err(format!("Its groups put more than {MOST_GROUP_BLOCKS} blocks into the material in all: too many to draw"))
+            } else {
+                find(&file)?
+            };
+            out.group_pins.insert(group.id, Pins::default());
+            let inner = match read {
+                Ok(inner) => inner,
+                Err(why) => {
+                    out.group_trouble.entry(group.id).or_default().push(why);
+                    continue;
+                }
+            };
+            *made += 1;
+            within.push(file.clone());
+            let inner = inner.expanded_in(find, within, made);
+            within.pop();
+            let inner = inner?;
+            let mut ids: BTreeMap<u32, u32> = BTreeMap::new();
+            for block in &inner.blocks {
+                ids.insert(block.id, next);
+                next += 1;
+            }
+            let mut ins: Vec<&Block> = inner.blocks.iter().filter(|block| matches!(block.kind, BlockKind::GroupInput { .. })).collect();
+            let mut outs: Vec<&Block> = inner.blocks.iter().filter(|block| matches!(block.kind, BlockKind::GroupOutput { .. })).collect();
+            ins.sort_by_key(|block| block.id);
+            outs.sort_by_key(|block| block.id);
+            let pins = Pins {
+                inputs: ins
+                    .iter()
+                    .map(|block| match &block.kind {
+                        BlockKind::GroupInput { name, takes } => input(name.trim(), Some(*takes), takes.unjoined()),
+                        _ => unreachable!(),
+                    })
+                    .collect(),
+                outputs: outs
+                    .iter()
+                    .map(|block| match &block.kind {
+                        BlockKind::GroupOutput { name } => output(name.trim(), None),
+                        _ => unreachable!(),
+                    })
+                    .collect(),
+            };
+            out.group_pins.insert(group.id, pins);
+            *made += inner.blocks.len();
+            if *made > MOST_GROUP_BLOCKS {
+                out.group_trouble.entry(group.id).or_default().push(format!("Its groups put more than {MOST_GROUP_BLOCKS} blocks into the material in all: too many to draw"));
+                continue;
+            }
+            ins_at.extend(ins.iter().enumerate().map(|(nth, block)| ((group.id, nth), ids[&block.id])));
+            outs_at.extend(outs.iter().enumerate().map(|(nth, block)| ((group.id, nth), ids[&block.id])));
+            for block in &inner.blocks {
+                let kind = match &block.kind {
+                    BlockKind::GroupInput { takes, name } => BlockKind::Pass { takes: Some(*takes), name: name.trim().to_owned() },
+                    BlockKind::GroupOutput { name } => BlockKind::Pass { takes: None, name: name.trim().to_owned() },
+                    BlockKind::Output => continue,
+                    other => other.clone(),
+                };
+                out.blocks.push(Block { id: ids[&block.id], kind, at: block.at, parameter: None });
+                out.inside.insert(ids[&block.id], group.id);
+            }
+            if inner.blocks.iter().any(|block| block.kind == BlockKind::Output) {
+                out.group_trouble.entry(group.id).or_default().push(format!("Its group {file} has an Output, which isn't used: a group gives what goes into its Group Outputs"));
+            }
+            for (_, troubles) in inner.group_trouble {
+                for why in troubles {
+                    out.group_trouble.entry(group.id).or_default().push(format!("In its group {file}: {why}"));
+                }
+            }
+            for line in &inner.lines {
+                if let (Some(&from), Some(&to)) = (ids.get(&line.from), ids.get(&line.to)) {
+                    out.lines.push(Line { from, to, ..*line });
+                }
+            }
+            for line in self.lines.iter().filter(|line| line.to == group.id && !is_group(line.from)) {
+                if let Some(into) = ins.get(line.input) {
+                    out.lines.push(Line { to: ids[&into.id], input: 0, ..*line });
+                }
+            }
+            for line in self.lines.iter().filter(|line| line.from == group.id && !is_group(line.to)) {
+                if let Some(from) = outs.get(line.output) {
+                    out.lines.push(Line { from: ids[&from.id], output: 0, ..*line });
+                }
+            }
+        }
+        // A line from one Group block straight into another: between the Pass blocks of both.
+        for line in self.lines.iter().filter(|line| is_group(line.from) && is_group(line.to)) {
+            if let (Some(&from), Some(&to)) = (outs_at.get(&(line.from, line.output)), ins_at.get(&(line.to, line.input))) {
+                out.lines.push(Line { from, output: 0, to, input: 0 });
+            }
+        }
+        Some(out)
+    }
+
+    /// The shader its blocks make as a surface, what they give it, and what's wrong. Only
+    /// what reaches the Output counts; a parameter's name is checked on every block.
     pub fn compile(&self) -> Compiled {
+        self.compile_as(MaterialKind::Surface)
+    }
+
+    /// The shader its blocks make as a material of `kind` (a group's: its first Group
+    /// Output's as a surface's colour, for its preview).
+    pub fn compile_as(&self, kind: MaterialKind) -> Compiled {
+        self.compile_into(kind, kind.input_type())
+    }
+
+    /// As [`Self::compile_as`], its function given `input` (the WGSL type of a shader's
+    /// fragment's input): a widget's drawn on a mesh by the engine's own shader.
+    pub fn compile_into(&self, kind: MaterialKind, input: &str) -> Compiled {
         let mut compiled = Compiled::default();
-        fn mistake(compiled: &mut Compiled, id: u32, text: String) {
-            compiled.mistakes.entry(id).or_default().push(text);
+        // What's wrong with a block put in from a group is said on its Group block.
+        let say = |compiled: &mut Compiled, id: u32, text: String| {
+            let (at, text) = match (self.inside.get(&id), self.block(id).map(|block| &block.kind)) {
+                // What goes into one of its pins: said as the pin's ("Its Speed takes…").
+                (Some(group), Some(BlockKind::Pass { .. })) => (*group, text),
+                (Some(group), kind) => (*group, format!("In its group, {}: {text}", kind.map_or("a block", BlockKind::name))),
+                (None, _) => (id, text),
+            };
+            let said = compiled.mistakes.entry(at).or_default();
+            if !said.contains(&text) {
+                said.push(text);
+            }
+        };
+        for block in &self.blocks {
+            compiled.pins.insert(block.id, block.kind.pins(kind));
         }
-        let outputs: Vec<usize> = (0..self.blocks.len()).filter(|&at| self.blocks[at].kind == BlockKind::Output).collect();
-        for &other in outputs.iter().skip(1) {
-            mistake(&mut compiled, self.blocks[other].id, "Only one Output is used: this one isn't".into());
+        for (id, pins) in &self.group_pins {
+            compiled.pins.insert(*id, pins.clone());
         }
-        let Some(&output) = outputs.first() else {
-            compiled.trouble.push("It has no Output block".into());
-            return compiled;
+        for (id, troubles) in &self.group_trouble {
+            for why in troubles {
+                say(&mut compiled, *id, why.clone());
+            }
+        }
+        let roots: Vec<usize> = match kind {
+            MaterialKind::BlockGroup => {
+                let mut outs: Vec<usize> = (0..self.blocks.len()).filter(|&at| matches!(self.blocks[at].kind, BlockKind::GroupOutput { .. })).collect();
+                outs.sort_by_key(|&at| self.blocks[at].id);
+                if outs.is_empty() {
+                    compiled.trouble.push("It has no Group Output block".into());
+                }
+                outs
+            }
+            _ => {
+                let outputs: Vec<usize> = (0..self.blocks.len()).filter(|&at| self.blocks[at].kind == BlockKind::Output).collect();
+                for &other in outputs.iter().skip(1) {
+                    say(&mut compiled, self.blocks[other].id, "Only one Output is used: this one isn't".into());
+                }
+                let Some(&output) = outputs.first() else {
+                    compiled.trouble.push("It has no Output block".into());
+                    return compiled;
+                };
+                vec![output]
+            }
         };
         // What goes into each input of each block: the block and output it comes from.
         let at_id: BTreeMap<u32, usize> = self.blocks.iter().enumerate().map(|(at, block)| (block.id, at)).collect();
-        let mut into: Vec<Vec<Option<(usize, usize)>>> = self.blocks.iter().map(|block| vec![None; block.kind.inputs().len()]).collect();
+        let pins_at: Vec<&Pins> = self.blocks.iter().map(|block| &compiled.pins[&block.id]).collect();
+        let mut into: Vec<Vec<Option<(usize, usize)>>> = pins_at.iter().map(|pins| vec![None; pins.inputs.len()]).collect();
         for line in &self.lines {
             let (Some(&from), Some(&to)) = (at_id.get(&line.from), at_id.get(&line.to)) else { continue };
-            // (Add, Multiply and Mix have one output whatever its width.)
-            let outputs = self.blocks[from].kind.outputs().len();
-            if line.output < outputs && line.input < into[to].len() {
+            if line.output < pins_at[from].outputs.len() && line.input < into[to].len() {
                 into[to][line.input] = Some((from, line.output));
             }
         }
+        let pins_at: Vec<Pins> = pins_at.into_iter().cloned().collect();
         // Those reaching the Output, each after what goes into it.
         let mut order = Vec::new();
         let mut state = vec![0u8; self.blocks.len()];
         let mut looping = Vec::new();
-        visit(output, &into, &mut state, &mut order, &mut looping);
+        for &root in &roots {
+            if state[root] == 0 {
+                visit(root, &into, &mut state, &mut order, &mut looping);
+            }
+        }
         for at in looping {
-            mistake(&mut compiled, self.blocks[at].id, "Makes a loop: what it gives comes back into it".into());
+            say(&mut compiled, self.blocks[at].id, "Makes a loop: what it gives comes back into it".into());
         }
         // Parameters: a name, one kind to a name.
         let mut kinds: BTreeMap<&str, Vec<&Block>> = BTreeMap::new();
         for block in self.blocks.iter().filter(|block| block.kind.takes_parameter()) {
             match block.parameter.as_deref().map(str::trim) {
-                Some("") => mistake(&mut compiled, block.id, "A parameter needs a name".into()),
+                Some("") => say(&mut compiled, block.id, "A parameter needs a name".into()),
                 Some(name) => kinds.entry(name).or_default().push(block),
                 None => {}
             }
@@ -502,52 +1012,95 @@ impl MaterialGraph {
         for (name, blocks) in kinds {
             if blocks.iter().any(|block| std::mem::discriminant(&block.kind) != std::mem::discriminant(&blocks[0].kind)) {
                 for block in blocks {
-                    mistake(&mut compiled, block.id, format!("Another block's parameter \"{name}\" is of another kind"));
+                    say(&mut compiled, block.id, format!("Another block's parameter \"{name}\" is of another kind"));
                 }
             }
         }
 
         // Each block's outputs, as the shader has them.
+        let time = if kind == MaterialKind::ScreenEffect { "screen_info.time" } else { "globals.time" };
         let mut lines: Vec<String> = Vec::new();
+        let mut functions: Vec<String> = Vec::new();
+        // A screen effect's settings: each field once, with its type and how it's written.
+        let mut settings: Vec<(String, &'static str, String, String)> = Vec::new();
         let mut made: Vec<Vec<Value>> = vec![Vec::new(); self.blocks.len()];
         let (mut values, mut textures) = (0usize, 0usize);
         for &at in &order {
             let block = &self.blocks[at];
+            let pins = &pins_at[at];
             let name = format!("b{}", block.id);
             let given: Vec<Option<Value>> = into[at].iter().map(|from| from.and_then(|(from, output)| made[from].get(output).cloned())).collect();
             let mut wrong = Vec::new();
+            if !block.kind.is_allowed_in(kind) {
+                let what = match kind {
+                    MaterialKind::BlockGroup => "a block group".to_owned(),
+                    other => format!("a {} material", other.name().to_lowercase()),
+                };
+                wrong.push(format!("Can't be used in {what}"));
+            }
             // An input as `width`, or what it is with no line.
             let take = |nth: usize, width: Width, wrong: &mut Vec<String>| -> String {
-                let spec = block.kind.inputs()[nth];
-                match &given[nth] {
+                let Some(spec) = pins.inputs.get(nth) else { return default_of(Unjoined::Value(0.0), width) };
+                match given.get(nth).and_then(Option::as_ref) {
                     Some(value) => fit(value, width).unwrap_or_else(|| {
-                        wrong.push(format!("Its {} takes {}, not {}", spec.name, width.said(), value.width.said()));
+                        let named = if spec.name.is_empty() { "input".to_owned() } else { spec.name.clone() };
+                        wrong.push(format!("Its {named} takes {}, not {}", width.said(), value.width.said()));
                         default_of(spec.unjoined, width)
                     }),
                     None => default_of(spec.unjoined, width),
                 }
             };
-            let uniform = block.kind.uniform().map(|numbers| {
-                let slot = values;
-                if slot < MOST_VALUES {
-                    compiled.values[slot] = numbers;
+            let values_at = match block.kind.uniform() {
+                None => String::new(),
+                Some(numbers) if kind == MaterialKind::ScreenEffect => {
+                    let named = block.parameter.as_deref().map(str::trim).filter(|name| !name.is_empty() && block.kind.takes_parameter());
+                    match (named, block.kind.as_setting()) {
+                        (Some(parameter), Some((ty, default, read))) => {
+                            let field = setting_name(parameter);
+                            if setting_name_taken(&field) {
+                                wrong.push(format!("Its parameter's setting would be called {field}, a word the shader can't use: call it something else"));
+                            }
+                            match settings.iter().find(|(named, ..)| *named == field) {
+                                Some((_, other, ..)) if *other != ty => wrong.push(format!("Its setting {field} is another parameter's too, of another kind")),
+                                Some(_) => {}
+                                None => settings.push((field.clone(), ty, default, parameter.to_owned())),
+                            }
+                            read(&format!("settings.{field}"))
+                        }
+                        _ => literal(numbers),
+                    }
                 }
-                values += 1;
-                (slot, format!("graph.values[{slot}]"))
-            });
-            if let Some((slot, _)) = &uniform {
-                if *slot >= MOST_VALUES {
-                    wrong.push(format!("One material's blocks can have {MOST_VALUES} values (numbers, colours, UVs, noise) at most: this is the {}th", slot + 1));
+                Some(numbers) => {
+                    let slot = values;
+                    values += 1;
+                    if slot < MOST_VALUES {
+                        compiled.values[slot] = numbers;
+                    } else {
+                        wrong.push(format!("One material's blocks can have {MOST_VALUES} values (numbers, colours, UVs, noise) at most: this is the {}th", slot + 1));
+                    }
+                    format!("graph.values[{}]", slot.min(MOST_VALUES - 1))
                 }
-            }
-            let values_at = uniform.map(|(_, code)| code).unwrap_or_default();
+            };
             let outputs = match &block.kind {
                 BlockKind::Output => {
-                    let colour = take(0, Width::Colour, &mut wrong);
-                    let glow = take(1, Width::Colour, &mut wrong);
-                    let see_through = take(2, Width::Number, &mut wrong);
-                    let cut_out = take(3, Width::Number, &mut wrong);
-                    lines.push(format!("    out.colour = {colour};\n    out.glow = {glow};\n    out.see_through = {see_through};\n    out.cut_out = {cut_out};"));
+                    match kind {
+                        MaterialKind::ScreenEffect => {
+                            let colour = take(0, Width::Colour, &mut wrong);
+                            lines.push(format!("    out.glow = {colour};"));
+                        }
+                        MaterialKind::Widget => {
+                            let colour = take(0, Width::Colour, &mut wrong);
+                            let opacity = take(1, Width::Number, &mut wrong);
+                            lines.push(format!("    out.glow = {colour};\n    out.see_through = {opacity};"));
+                        }
+                        _ => {
+                            let colour = take(0, Width::Colour, &mut wrong);
+                            let glow = take(1, Width::Colour, &mut wrong);
+                            let see_through = take(2, Width::Number, &mut wrong);
+                            let cut_out = take(3, Width::Number, &mut wrong);
+                            lines.push(format!("    out.colour = {colour};\n    out.glow = {glow};\n    out.see_through = {see_through};\n    out.cut_out = {cut_out};"));
+                        }
+                    }
                     Vec::new()
                 }
                 BlockKind::Texture { file } => {
@@ -564,6 +1117,15 @@ impl MaterialGraph {
                     lines.push(format!("    let {name} = textureSample({texture}, base_sampler, {uv});"));
                     four(&name)
                 }
+                BlockKind::ScreenColour => {
+                    let uv = take(0, Width::Uv, &mut wrong);
+                    match kind {
+                        // (A group's preview, as a surface: a grey picture.)
+                        MaterialKind::ScreenEffect => lines.push(format!("    let {name} = screen_colour({uv});")),
+                        _ => lines.push(format!("    let {name} = vec4<f32>(0.5, 0.5, 0.5, 1.0) + 0.0 * vec4<f32>({uv}, 0.0, 0.0);")),
+                    }
+                    four(&name)
+                }
                 BlockKind::Uv { .. } => {
                     lines.push(format!("    let {name} = in.uv * {values_at}.xy;"));
                     vec![Value { code: name, width: Width::Uv }]
@@ -572,10 +1134,10 @@ impl MaterialGraph {
                     let uv = take(0, Width::Uv, &mut wrong);
                     // Not wrapped to 0–1: what it feeds (noise) needn't repeat each 1 (Bevy's time
                     // itself wraps each hour).
-                    lines.push(format!("    let {name} = {uv} + {values_at}.xy * globals.time;"));
+                    lines.push(format!("    let {name} = {uv} + {values_at}.xy * {time};"));
                     vec![Value { code: name, width: Width::Uv }]
                 }
-                BlockKind::Time => vec![Value { code: "globals.time".into(), width: Width::Number }],
+                BlockKind::Time => vec![Value { code: time.into(), width: Width::Number }],
                 BlockKind::VertexColour => {
                     lines.push(format!("    let {name} = in.graph_colour;"));
                     four(&name)
@@ -624,23 +1186,188 @@ impl MaterialGraph {
                     lines.push(format!("    let {name} = nos_noise({uv} * {values_at}.x);"));
                     vec![Value { code: name, width: Width::Number }]
                 }
+                BlockKind::Code { code, inputs, gives } => {
+                    let widths: Vec<Width> = (0..inputs.len()).map(|nth| given.get(nth).and_then(Option::as_ref).map_or(Width::Number, |value| value.width)).collect();
+                    let function = format!("nos_code_{name}");
+                    let parameters: Vec<String> = inputs.iter().zip(&widths).map(|(input, width)| format!("{}: {}", input.trim(), width.wgsl())).collect();
+                    let source = format!("fn {function}({}) -> {} {{\n{code}\n}}\n", parameters.join(", "), gives.wgsl());
+                    match check_code(code, inputs, &source) {
+                        Ok(()) => functions.push(source),
+                        Err(why) => wrong.push(why),
+                    }
+                    let arguments: Vec<String> = widths.iter().enumerate().map(|(nth, width)| take(nth, *width, &mut wrong)).collect();
+                    lines.push(format!("    let {name}: {} = {function}({});", gives.wgsl(), arguments.join(", ")));
+                    vec![Value { code: name, width: *gives }]
+                }
+                BlockKind::Group { .. } => {
+                    wrong.push("Its group isn't read yet".into());
+                    Vec::new()
+                }
+                BlockKind::GroupInput { takes, .. } => {
+                    // In its own group's preview: what it is with no line.
+                    lines.push(format!("    let {name}: {} = {};", takes.wgsl(), default_of(takes.unjoined(), *takes)));
+                    vec![Value { code: name, width: *takes }]
+                }
+                BlockKind::GroupOutput { .. } | BlockKind::Pass { .. } => {
+                    let takes = match &block.kind {
+                        BlockKind::Pass { takes: Some(width), .. } => *width,
+                        _ => given.first().and_then(Option::as_ref).map_or(Width::Number, |value| value.width),
+                    };
+                    let value = take(0, takes, &mut wrong);
+                    lines.push(format!("    let {name}: {} = {value};", takes.wgsl()));
+                    vec![Value { code: name, width: takes }]
+                }
             };
             made[at] = outputs;
             for text in wrong {
-                mistake(&mut compiled, block.id, text);
+                say(&mut compiled, block.id, text);
             }
         }
+        // A group's preview: its first output as a colour.
+        if kind == MaterialKind::BlockGroup {
+            if let Some(first) = roots.first().and_then(|&at| made[at].first()) {
+                let colour = match first.width {
+                    Width::Uv => format!("vec3<f32>({}, 0.0)", first.code),
+                    _ => fit(first, Width::Colour).unwrap_or_default(),
+                };
+                lines.push(format!("    out.colour = {colour};"));
+            }
+        }
+        if !settings.is_empty() {
+            let fields: Vec<String> = settings.iter().map(|(field, ty, default, parameter)| format!("    /// Its parameter \"{parameter}\".\n    {field}: {ty}, // {default}")).collect();
+            compiled.settings = format!("struct Settings {{\n{}\n}}\n@group(0) @binding(3) var<uniform> settings: Settings;\n", fields.join("\n"));
+        }
         let body = lines.join("\n");
-        compiled.code = format!("fn {SURFACE_FUNCTION}(in: NosVertexOutput) -> NosGraphSurface {{\n    var out: NosGraphSurface;\n{body}\n    return out;\n}}\n");
+        let functions = functions.concat();
+        compiled.code = format!(
+            "{functions}fn {SURFACE_FUNCTION}(in: {input}) -> NosGraphSurface {{\n    var out: NosGraphSurface;\n    out.colour = vec3<f32>(0.0);\n    \
+             out.glow = vec3<f32>(0.0);\n    out.see_through = 1.0;\n    out.cut_out = 1.0;\n{body}\n    return out;\n}}\n"
+        );
         compiled.key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             compiled.code.hash(&mut hasher);
+            compiled.settings.hash(&mut hasher);
             // Never 0: that's no graph.
             hasher.finish().max(1)
         };
         compiled
     }
+}
+
+/// Whether a Code block's `code` (its function's body, with its `inputs`, all of which is
+/// `source`) can go into a shader: its braces close only what they open and its comments
+/// end, so it stays inside its function; alone, it compiles to one function that uses
+/// nothing but its inputs and WGSL's own (naga checks it, as the graphics card's compiler
+/// would). Checked once for each source.
+fn check_code(code: &str, inputs: &[String], source: &str) -> Result<(), String> {
+    static CHECKED: OnceLock<Mutex<HashMap<String, Result<(), String>>>> = OnceLock::new();
+    let checked = CHECKED.get_or_init(default);
+    if let Some(known) = checked.lock().ok().and_then(|known| known.get(source).cloned()) {
+        return known;
+    }
+    let result = check_code_now(code, inputs, source);
+    if let Ok(mut known) = checked.lock() {
+        if known.len() > 512 {
+            known.clear();
+        }
+        known.insert(source.to_owned(), result.clone());
+    }
+    result
+}
+
+fn check_code_now(code: &str, inputs: &[String], source: &str) -> Result<(), String> {
+    for (nth, name) in inputs.iter().map(|name| name.trim()).enumerate() {
+        let word = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !word || name == "_" || name.starts_with("__") {
+            return Err(format!("Its input \"{name}\" needs a name of letters, digits and _, starting with a letter"));
+        }
+        if inputs[..nth].iter().any(|other| other.trim() == name) {
+            return Err(format!("Two of its inputs are called {name}"));
+        }
+    }
+    stays_inside(code)?;
+    if !code.contains("return") {
+        return Err("Its code gives nothing: end it with return and what it gives".into());
+    }
+    // Its own line numbers: one line comes before it.
+    let at = |line: u32| if line > 1 { format!("line {}: ", line - 1) } else { String::new() };
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| {
+        let line = e.location(source).map_or(0, |place| place.line_number);
+        format!("Its code, {}{}", at(line), e.message())
+    })?;
+    let lone = module.functions.len() == 1 && module.entry_points.is_empty() && module.global_variables.is_empty() && module.constants.is_empty() && module.overrides.is_empty();
+    // (WGSL's own result types, as frexp's, have names starting __.)
+    if !lone || module.types.iter().any(|(_, ty)| ty.name.as_deref().is_some_and(|name| !name.starts_with("__"))) {
+        return Err("Its code must stay inside its function: no declarations of its own around it".into());
+    }
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).map_err(|e| {
+        let line = e.location(source).map_or(0, |place| place.line_number);
+        let mut why = e.as_inner().to_string();
+        let mut inner: Option<&dyn std::error::Error> = std::error::Error::source(e.as_inner());
+        while let Some(cause) = inner {
+            why = cause.to_string();
+            inner = cause.source();
+        }
+        format!("Its code, {}{why}", at(line))
+    })?;
+    Ok(())
+}
+
+/// Whether `code`'s braces close only what it opens and all it opens, and its comments end:
+/// what's put around it stays as it is.
+fn stays_inside(code: &str) -> Result<(), String> {
+    let bytes = code.as_bytes();
+    let (mut at, mut depth) = (0usize, 0i32);
+    while at < bytes.len() {
+        if bytes[at..].starts_with(b"//") {
+            // To the line's end, as WGSL reads it: at any of its line breaks.
+            let rest = &code[at..];
+            at += rest.find(['\n', '\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}']).unwrap_or(rest.len());
+            continue;
+        }
+        if bytes[at..].starts_with(b"/*") {
+            // WGSL's block comments nest.
+            let mut inside = 0;
+            loop {
+                if at >= bytes.len() {
+                    return Err("Its code has a /* it doesn't close with */".into());
+                }
+                if bytes[at..].starts_with(b"/*") {
+                    inside += 1;
+                    at += 2;
+                } else if bytes[at..].starts_with(b"*/") {
+                    inside -= 1;
+                    at += 2;
+                    if inside == 0 {
+                        break;
+                    }
+                } else {
+                    at += 1;
+                }
+            }
+            continue;
+        }
+        match bytes[at] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("Its code closes a } it didn't open".into());
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    match depth {
+        0 => Ok(()),
+        _ => Err("Its code opens a { it doesn't close".into()),
+    }
+}
+
+fn default<T: Default>() -> T {
+    T::default()
 }
 
 /// The two outputs of a block whose result is a colour and its alpha (`name`, a `vec4`).
@@ -727,7 +1454,7 @@ mod tests {
 
     /// A graph of every kind of block, joined.
     fn every_block() -> MaterialGraph {
-        let mut graph = MaterialGraph { blocks: vec![Block { id: 0, kind: BlockKind::Output, at: [0.0; 2], parameter: None }], lines: Vec::new() };
+        let mut graph = MaterialGraph { blocks: vec![Block { id: 0, kind: BlockKind::Output, at: [0.0; 2], parameter: None }], ..default() };
         let uv = graph.add(BlockKind::Uv { tiling: [2.0, 3.0] }, [0.0; 2]);
         let moving = graph.add(BlockKind::MovingUv { speed: [0.5, 0.0] }, [0.0; 2]);
         let texture = graph.add(BlockKind::Texture { file: Some("a.png".into()) }, [0.0; 2]);
@@ -784,15 +1511,15 @@ mod tests {
         // The number left unjoined isn't read.
         assert!(!compiled.values.contains(&[0.25, 0.0, 0.0, 0.0]));
         // Each kind's on its own, joined to the Output, makes a shader too.
-        for kind in BlockKind::every_new() {
-            for output in 0..kind.outputs().len() {
+        for kind in BlockKind::every_new().into_iter().filter(|kind| kind.is_allowed_in(MaterialKind::Surface)) {
+            for output in 0..kind.pins(MaterialKind::Surface).outputs.len() {
                 for input in 0..4 {
                     let mut one = MaterialGraph::from_settings([1.0; 4], None, [1.0; 2], [0.0; 2], false);
                     one.lines.clear();
                     let id = one.add(kind.clone(), [0.0; 2]);
                     one.join(id, output, 0, input);
                     let compiled = one.compile();
-                    let width = kind.outputs()[output].1;
+                    let width = kind.pins(MaterialKind::Surface).outputs[output].width.unwrap_or(Width::Number);
                     let fits = if input < 2 { width != Width::Uv } else { width == Width::Number };
                     assert_eq!(compiled.is_usable(), fits, "{kind:?} {output} into {input}: {:?}", compiled.mistakes);
                     if fits {
@@ -938,5 +1665,277 @@ mod tests {
         assert!(!graph.set_value("Time", &MaterialValue::Number(1.0)));
         assert_eq!((graph.value_of("Brightness"), graph.value_of("Picture")), (Some(MaterialValue::Number(0.5)), Some(MaterialValue::Texture("b.png".into()))));
         assert_eq!(graph.files_mut().map(|f| f.clone()).collect::<Vec<_>>(), ["b.png"]);
+    }
+
+    /// `source`, a screen effect's or widget's whole shader, with what it imports from Bevy
+    /// and the engine given as they have it: checked by naga.
+    fn validate_whole(source: &str) -> Result<(), String> {
+        let stub = "
+            struct FullscreenVertexOutput { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
+            @group(0) @binding(0) var screen_texture: texture_2d<f32>;
+            @group(0) @binding(1) var screen_sampler: sampler;
+            struct ScreenInfo { size: vec2<f32>, time: f32, delta: f32 };
+            @group(0) @binding(2) var<uniform> screen_info: ScreenInfo;
+            fn screen_colour(uv: vec2<f32>) -> vec4<f32> { return textureSample(screen_texture, screen_sampler, uv); }
+            struct Globals { time: f32 };
+            struct UiVertexOutput { @location(0) uv: vec2<f32>, @builtin(position) position: vec4<f32> };
+        ";
+        let screen = source.contains("fullscreen_vertex_shader");
+        let kept: Vec<&str> = source.lines().filter(|line| !line.starts_with("#import")).collect();
+        let stub = if screen { stub.replace("struct Globals { time: f32 };", "") } else { stub.replace("@group(0) @binding(1) var screen_sampler: sampler;", "").replace("textureSample(screen_texture, screen_sampler, uv)", "vec4<f32>(uv, 0.0, 1.0)").replace("@group(0) @binding(0) var screen_texture: texture_2d<f32>;", "") };
+        let source = format!("{stub}\n{}", kept.join("\n"));
+        let module = naga::front::wgsl::parse_str(&source).map_err(|e| format!("{}\n{source}", e.emit_to_string(&source)))?;
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .map_err(|e| format!("{e:?}\n{source}"))?;
+        Ok(())
+    }
+
+    /// A graph of an Output and a Code block of `code` taking a number and a colour,
+    /// giving a colour, into its Colour.
+    fn with_code(code: &str, inputs: &[&str]) -> (MaterialGraph, u32) {
+        let mut graph = MaterialGraph::from_settings([1.0; 4], None, [1.0; 2], [0.0; 2], false);
+        graph.lines.clear();
+        let colour = colour_of(&graph);
+        let time = graph.add(BlockKind::Time, [0.0; 2]);
+        let code = graph.add(BlockKind::Code { code: code.into(), inputs: inputs.iter().map(|name| name.to_string()).collect(), gives: Width::Colour }, [0.0; 2]);
+        graph.join(time, 0, code, 0);
+        graph.join(colour, 0, code, 1);
+        graph.join(code, 0, 0, 0);
+        (graph, code)
+    }
+
+    #[test]
+    fn code_of_ones_own_goes_into_the_shader_and_what_could_break_it_is_said_on_its_block() {
+        let (graph, _) = with_code("const k = 2.0;\nlet wave = sin(t * k) * 0.5 + 0.5;\nreturn tint * wave;", &["t", "tint"]);
+        let compiled = graph.compile();
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        assert!(compiled.code.contains("fn nos_code_b") && compiled.code.contains("t: f32, tint: vec3<f32>"), "{}", compiled.code);
+        validate(&compiled.code).unwrap();
+        let wrong = |code: &str, inputs: &[&str]| {
+            let (graph, block) = with_code(code, inputs);
+            let compiled = graph.compile();
+            assert!(!compiled.is_usable(), "{code}");
+            compiled.mistakes[&block].join(" | ")
+        };
+        // Out of its function, or the shader around it changed.
+        assert!(wrong("return tint; }\nfn more() -> f32 { return 1.0;", &["t", "tint"]).contains("closes a } it didn't open"));
+        assert!(wrong("return tint; /* the rest", &["t", "tint"]).contains("/* it doesn't close"));
+        // A // comment ends where WGSL ends it, at any line break.
+        for end in ['\r', '\u{0B}', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            let code = format!("return tint; // done{end}}}\nfn more() -> f32 {{ return 1.0;");
+            assert!(wrong(&code, &["t", "tint"]).contains("closes a } it didn't open"), "{end:?}");
+        }
+        assert!(wrong("if t > 0.0 { return tint;", &["t", "tint"]).contains("opens a { it doesn't close"));
+        // What isn't its own: the engine's shader's view, a binding of its own.
+        assert!(wrong("return tint * view.world_position;", &["t", "tint"]).starts_with("Its code, line 1:"));
+        assert!(wrong("#ifdef PER_PIXEL\nreturn tint;\n#endif", &["t", "tint"]).contains("Its code"));
+        // Mistakes of WGSL, with their line.
+        let said = wrong("let a = 1.0;\nreturn tint * b;", &["t", "tint"]);
+        assert!(said.starts_with("Its code, line 2:"), "{said}");
+        assert!(wrong("return t;", &["t", "tint"]).contains("Its code"), "a number given where a colour is");
+        assert!(wrong("let a = tint;", &["t", "tint"]).contains("gives nothing"));
+        assert!(wrong("return tint;", &["t", "my tint"]).contains("\"my tint\" needs a name"));
+        assert!(wrong("return tint;", &["tint", "tint"]).contains("Two of its inputs"));
+        // A mistake leaves it drawn from its settings: no line of it reaches the shader.
+        let (graph, _) = with_code("return tint; }", &["t", "tint"]);
+        assert!(graph.compile().code.lines().all(|line| !line.contains("return tint; }")));
+    }
+
+    /// A block group: Speed and Low in; Noise of Time times Speed, from Low to 1, out (a
+    /// flicker), and the time it read out too.
+    fn flicker() -> MaterialGraph {
+        let mut group = MaterialGraph::default();
+        let speed = group.add(BlockKind::GroupInput { name: "Speed".into(), takes: Width::Number }, [0.0; 2]);
+        let low = group.add(BlockKind::GroupInput { name: "Low".into(), takes: Width::Number }, [0.0; 2]);
+        let time = group.add(BlockKind::Time, [0.0; 2]);
+        let times = group.add(BlockKind::Multiply, [0.0; 2]);
+        let noise = group.add(BlockKind::Noise { scale: 1.0 }, [0.0; 2]);
+        let mix = group.add(BlockKind::Mix, [0.0; 2]);
+        let out = group.add(BlockKind::GroupOutput { name: "Flicker".into() }, [0.0; 2]);
+        let again = group.add(BlockKind::GroupOutput { name: "Time".into() }, [0.0; 2]);
+        group.join(time, 0, times, 0);
+        group.join(speed, 0, times, 1);
+        group.join(times, 0, noise, 0);
+        group.join(low, 0, mix, 0);
+        let one = group.add(BlockKind::Number { value: 1.0 }, [0.0; 2]);
+        group.join(one, 0, mix, 1);
+        group.join(noise, 0, mix, 2);
+        group.join(mix, 0, out, 0);
+        group.join(time, 0, again, 0);
+        group
+    }
+
+    #[test]
+    fn a_group_of_blocks_is_put_in_each_material_using_it_with_its_inputs_and_outputs_as_pins() {
+        let group = flicker();
+        let preview = group.compile_as(MaterialKind::BlockGroup);
+        assert!(preview.is_usable(), "{:?}", preview.mistakes);
+        validate(&preview.code).unwrap();
+        // A material using it twice, and a group in a group.
+        let mut outer = MaterialGraph::default();
+        let into = outer.add(BlockKind::GroupInput { name: "Speed".into(), takes: Width::Number }, [0.0; 2]);
+        let inner = outer.add(BlockKind::Group { file: "Groups/Flicker.blocks.ron".into() }, [0.0; 2]);
+        let out = outer.add(BlockKind::GroupOutput { name: "Out".into() }, [0.0; 2]);
+        outer.join(into, 0, inner, 0);
+        outer.join(inner, 0, out, 0);
+        let mut graph = MaterialGraph::from_settings([1.0; 4], None, [1.0; 2], [0.0; 2], false);
+        graph.lines.clear();
+        let fast = graph.add(BlockKind::Number { value: 6.0 }, [0.0; 2]);
+        graph.block_mut(fast).unwrap().parameter = Some("Speed".into());
+        let first = graph.add(BlockKind::Group { file: "Groups/Flicker.blocks.ron".into() }, [0.0; 2]);
+        let second = graph.add(BlockKind::Group { file: "Groups/Outer.blocks.ron".into() }, [0.0; 2]);
+        let colour = colour_of(&graph);
+        let times = graph.add(BlockKind::Multiply, [0.0; 2]);
+        graph.join(fast, 0, first, 0);
+        graph.join(first, 0, second, 0);
+        graph.join(colour, 0, times, 0);
+        graph.join(second, 0, times, 1);
+        graph.join(times, 0, 0, 1);
+        let mut asked = Vec::new();
+        let mut find = |path: &str| -> Option<GroupFile> {
+            asked.push(path.to_owned());
+            match path {
+                "Groups/Flicker.blocks.ron" => Some(Ok(group.clone())),
+                "Groups/Outer.blocks.ron" => Some(Ok(outer.clone())),
+                _ => Some(Err(format!("{path} can't be read"))),
+            }
+        };
+        let expanded = graph.expanded(&mut find).unwrap();
+        let compiled = expanded.compile();
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        validate(&compiled.code).unwrap();
+        assert_eq!(compiled.code.matches("nos_noise(").count(), 2, "the group's noise, once for each use: {}", compiled.code);
+        assert!(asked.contains(&"Groups/Outer.blocks.ron".to_owned()) && asked.iter().filter(|path| path.contains("Flicker")).count() == 2);
+        // Its pins are the group's, in their order.
+        let pins = &compiled.pins[&first];
+        assert_eq!(pins.inputs.iter().map(|pin| pin.name.as_str()).collect::<Vec<_>>(), ["Speed", "Low"]);
+        assert_eq!(pins.outputs.iter().map(|pin| pin.name.as_str()).collect::<Vec<_>>(), ["Flicker", "Time"]);
+        assert_eq!(compiled.pins[&second].inputs.len(), 1);
+        // A group's blocks aren't parameters; the material's own still is.
+        assert_eq!(expanded.parameters().map(|(name, _)| name).collect::<Vec<_>>(), ["Speed"]);
+        // Its values are given as it's drawn: the group's 1 and its noise's size.
+        assert!(compiled.values.contains(&[6.0, 0.0, 0.0, 0.0]) && compiled.values.contains(&[1.0, 0.0, 0.0, 0.0]));
+
+        // What's wrong in a group is said on the Group block.
+        let mut broken = group.clone();
+        let uv = broken.add(BlockKind::Uv { tiling: [1.0; 2] }, [0.0; 2]);
+        let mix = broken.blocks.iter().find(|b| b.kind == BlockKind::Mix).unwrap().id;
+        let colour = broken.add(BlockKind::Colour { value: [1.0; 4] }, [0.0; 2]);
+        broken.join(uv, 0, mix, 0);
+        broken.join(colour, 0, mix, 1);
+        let mut find = |path: &str| -> Option<GroupFile> { Some(Ok(if path == "Groups/Flicker.blocks.ron" { broken.clone() } else { outer.clone() })) };
+        let compiled = graph.expanded(&mut find).unwrap().compile();
+        assert!(compiled.mistakes[&first][0].starts_with("In its group, Mix: Its A and B don't go together"), "{:?}", compiled.mistakes);
+        assert!(compiled.mistakes[&second].iter().any(|said| said.starts_with("In its group, Mix:")), "inside its group's group too: {:?}", compiled.mistakes);
+        assert!(compiled.mistakes[&second].contains(&"Its Speed takes a number, not a colour".to_owned()), "said as its pin's: {:?}", compiled.mistakes);
+        // One that can't be read, isn't chosen, or uses itself.
+        let mut lonely = graph.clone();
+        lonely.block_mut(second).unwrap().kind = BlockKind::Group { file: "Groups/Gone.blocks.ron".into() };
+        let none = lonely.add(BlockKind::Group { file: String::new() }, [0.0; 2]);
+        lonely.join(none, 0, 0, 0);
+        let mut find = |path: &str| -> Option<GroupFile> {
+            match path {
+                "Groups/Flicker.blocks.ron" => Some(Ok(group.clone())),
+                _ => Some(Err(format!("{path} can't be read"))),
+            }
+        };
+        let compiled = lonely.expanded(&mut find).unwrap().compile();
+        assert_eq!(compiled.mistakes[&second], ["Groups/Gone.blocks.ron can't be read"]);
+        assert_eq!(compiled.mistakes[&none], ["It has no block group chosen"]);
+        let mut itself = group.clone();
+        let again = itself.add(BlockKind::Group { file: "Groups/Flicker.blocks.ron".into() }, [0.0; 2]);
+        let out = itself.blocks.iter().find(|b| matches!(&b.kind, BlockKind::GroupOutput { name } if name == "Time")).unwrap().id;
+        itself.join(again, 0, out, 0);
+        let mut find = |_: &str| -> Option<GroupFile> { Some(Ok(itself.clone())) };
+        let compiled = graph.expanded(&mut find).unwrap().compile();
+        assert!(compiled.mistakes[&first].iter().any(|why| why.contains("uses itself")), "{:?}", compiled.mistakes);
+        // While one's being read, nothing.
+        assert!(graph.expanded(&mut |_: &str| None).is_none());
+        // Groups of many Group blocks in each other stop at so many blocks, said on the Group block.
+        let wide = |deeper: &str| {
+            let mut wide = MaterialGraph::new_of(MaterialKind::BlockGroup);
+            for _ in 0..8 {
+                wide.add(BlockKind::Group { file: deeper.into() }, [0.0; 2]);
+            }
+            wide.add(BlockKind::Number { value: 1.0 }, [0.0; 2]);
+            wide
+        };
+        let mut top = MaterialGraph::new_of(MaterialKind::Surface);
+        let first = top.add(BlockKind::Group { file: "Wide/0.blocks.ron".into() }, [0.0; 2]);
+        let mut find = |path: &str| -> Option<GroupFile> {
+            let depth: usize = path.trim_start_matches("Wide/").trim_end_matches(".blocks.ron").parse().unwrap();
+            Some(Ok(wide(&format!("Wide/{}.blocks.ron", depth + 1))))
+        };
+        let expanded = top.expanded(&mut find).unwrap();
+        assert!(expanded.blocks.len() <= MOST_GROUP_BLOCKS + top.blocks.len(), "{}", expanded.blocks.len());
+        assert!(expanded.group_trouble[&first].iter().any(|why| why.contains("too many to draw")), "{:?}", expanded.group_trouble);
+        // A group alone isn't a material: it has no Output.
+        assert_eq!(group.compile().trouble, ["It has no Output block"]);
+    }
+
+    #[test]
+    fn a_screen_effect_of_blocks_is_a_screen_effects_shader_with_its_parameters_as_settings() {
+        let mut graph = MaterialGraph::new_of(MaterialKind::ScreenEffect);
+        let screen = graph.blocks.iter().find(|b| b.kind == BlockKind::ScreenColour).unwrap().id;
+        let edge = graph.add(BlockKind::Colour { value: [0.0, 0.0, 1.0, 1.0] }, [0.0; 2]);
+        graph.block_mut(edge).unwrap().parameter = Some("Edge Colour".into());
+        let amount = graph.add(BlockKind::Number { value: 0.25 }, [0.0; 2]);
+        graph.block_mut(amount).unwrap().parameter = Some("Strength".into());
+        let mix = graph.add(BlockKind::Mix, [0.0; 2]);
+        let uv = graph.add(BlockKind::Uv { tiling: [2.0, 2.0] }, [0.0; 2]);
+        graph.join(uv, 0, screen, 0);
+        graph.join(screen, 0, mix, 0);
+        graph.join(edge, 0, mix, 1);
+        graph.join(amount, 0, mix, 2);
+        graph.join(mix, 0, 0, 0);
+        let compiled = graph.compile_as(MaterialKind::ScreenEffect);
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        let source = compiled.screen_effect_source();
+        validate_whole(&source).unwrap();
+        assert!(source.contains("screen_colour(") && source.contains("vec4<f32>(2.0, 2.0, 0.0, 0.0)"), "{source}");
+        let settings = crate::render::screen_effect::read_settings(&source).unwrap();
+        let names: Vec<&str> = settings.settings.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["edge_colour", "strength"]);
+        let edge_colour = settings.get("edge_colour").unwrap();
+        assert!(edge_colour.colour && edge_colour.default == [0.0, 0.0, 1.0, 1.0] && edge_colour.tooltip.contains("Edge Colour"));
+        assert_eq!(settings.get("strength").unwrap().default[0], 0.25);
+        assert_eq!(setting_name("Edge Colour"), "edge_colour");
+        assert_eq!(setting_name("3 bands!"), "p_3_bands");
+        // One called as WGSL or the shader's imports already use a word is a mistake on it.
+        for taken in ["Filter", "Type", "Loop", "Override", "Screen Colour"] {
+            graph.block_mut(amount).unwrap().parameter = Some(taken.into());
+            let compiled = graph.compile_as(MaterialKind::ScreenEffect);
+            assert!(compiled.mistakes[&amount][0].contains("a word the shader can't use"), "{taken}: {:?}", compiled.mistakes);
+        }
+        graph.block_mut(amount).unwrap().parameter = Some("Strength".into());
+        // Its Output is only a colour; what a surface has isn't there.
+        assert_eq!(compiled.pins[&0].inputs.len(), 1);
+        let vertex = graph.add(BlockKind::VertexColour, [0.0; 2]);
+        graph.join(vertex, 0, mix, 1);
+        let compiled = graph.compile_as(MaterialKind::ScreenEffect);
+        assert_eq!(compiled.mistakes[&vertex], ["Can't be used in a screen effect material"]);
+        // Nothing to set: no Settings.
+        let plain = MaterialGraph::new_of(MaterialKind::ScreenEffect).compile_as(MaterialKind::ScreenEffect);
+        assert!(plain.settings.is_empty());
+        validate_whole(&plain.screen_effect_source()).unwrap();
+    }
+
+    #[test]
+    fn a_widget_of_blocks_is_a_widgets_shader_and_shows_on_a_mesh_as_it_glows() {
+        let mut graph = MaterialGraph::new_of(MaterialKind::Widget);
+        let moving = graph.add(BlockKind::MovingUv { speed: [0.0, 0.5] }, [0.0; 2]);
+        let noise = graph.add(BlockKind::Noise { scale: 12.0 }, [0.0; 2]);
+        let texture = graph.add(BlockKind::Texture { file: Some("a.png".into()) }, [0.0; 2]);
+        graph.join(moving, 0, noise, 0);
+        graph.join(noise, 0, 0, 1);
+        graph.join(texture, 0, 0, 0);
+        let compiled = graph.compile_as(MaterialKind::Widget);
+        assert!(compiled.is_usable(), "{:?}", compiled.mistakes);
+        validate_whole(&compiled.widget_source()).unwrap();
+        assert_eq!(compiled.textures, [Some("a.png".to_owned())]);
+        let on_mesh = graph.compile_into(MaterialKind::Widget, "NosVertexOutput");
+        validate(&on_mesh.code).unwrap();
+        assert!(on_mesh.code.contains("out.glow = b") && on_mesh.code.contains("out.see_through = b"), "{}", on_mesh.code);
     }
 }

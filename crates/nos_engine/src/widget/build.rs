@@ -200,6 +200,9 @@ impl Builder<'_, '_, '_> {
                 let node = stack(node);
                 if path.is_empty() {
                     self.commands.spawn((node, BackgroundColor(colour(*tint)), common)).id()
+                } else if crate::material::is_material_file(path) {
+                    // A widget material: drawn with its blocks ([`super::material`]).
+                    self.commands.spawn((node, super::material::MaterialImage::new(path, *tint), common)).id()
                 } else {
                     let image = ImageNode { image: self.assets.load(path), color: colour(*tint), ..default() };
                     self.commands.spawn((node, image, common)).id()

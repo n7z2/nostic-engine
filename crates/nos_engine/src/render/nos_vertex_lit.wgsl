@@ -219,6 +219,7 @@ struct NosMaterial {
 #endif
 #ifdef NOS_GRAPH
 // GRAPH INPUTS START
+// GRAPH HELPERS START (also in screen-effect and widget materials' shaders)
 // What a material's blocks make (`nos_graph_surface`).
 struct NosGraphSurface {
     colour: vec3<f32>,
@@ -231,7 +232,6 @@ struct NosGraphSurface {
 struct NosGraphValues {
     values: array<vec4<f32>, 16>,
 };
-@group(2) @binding(114) var<uniform> graph: NosGraphValues;
 // Its textures are `base_texture`, `normal_texture` and
 // `metallic_roughness_texture`, each read with `base_sampler`.
 // A random number from 0 to 1 for each corner of the grid: from whole numbers (a
@@ -254,6 +254,8 @@ fn nos_noise(at: vec2<f32>) -> f32 {
     let high = mix(nos_noise_corner(corner + vec2<f32>(0.0, 1.0)), nos_noise_corner(corner + vec2<f32>(1.0, 1.0)), smooth_by.x);
     return mix(low, high, smooth_by.y);
 }
+// GRAPH HELPERS END
+@group(2) @binding(114) var<uniform> graph: NosGraphValues;
 // GRAPH INPUTS END
 // GRAPH CODE START
 // (Each material's own, from its blocks: this one only for the vertex stage.)
