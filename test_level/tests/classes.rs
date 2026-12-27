@@ -3814,7 +3814,9 @@ fn the_apartment_starts_in_its_project_start_level() {
     let project = ProjectSettings::load(&project_file());
     assert_eq!(project.name(), "Apartment", "Project Settings > Description");
     let start = nos_engine::level::level_to_start(&project, &["apartment".to_owned()]).expect("a start level");
-    assert_eq!(start, level_path("Apartment"), "Project Settings > Levels");
+    // The game's main menu, or the flat itself while it's being tried (the project's
+    // owner chooses in Project Settings > Levels).
+    assert!([level_path("MainMenu"), level_path("Apartment")].contains(&start), "Project Settings > Levels: {}", start.display());
     assert!(Level::load(&start).is_ok(), "{} opens", start.display());
     assert_eq!(project.editor_start_level(), Some(start), "the editor opens the same one first");
     // As the editor's Project Settings window saves it: the file is unchanged.

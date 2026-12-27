@@ -1,6 +1,6 @@
 [package]
 name = "apartment_tests"
-description = "The Apartment's automatic tests, which play its levels with the engine's test functions (Rust). Only tests: the game itself is C++ and assets, opened by the engine's own editor and game exes (rule 9)."
+description = "The Apartment's automatic tests, which play its levels with the engine's test functions (Rust). Only tests: the game itself is its C++ classes, its Rust game code (the apartment package, roadmap item 49) and assets, opened by the engine's own editor and game exes (rule 9)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -36,6 +36,10 @@ name = "new_class"
 path = "new_class.rs"
 
 [[test]]
+name = "swing"
+path = "swing.rs"
+
+[[test]]
 name = "woods"
 path = "woods.rs"
 
@@ -53,6 +57,8 @@ nos_engine = { workspace = true }
 editor = { workspace = true }
 
 [dev-dependencies]
+# The game's Rust code (../src/*.rs, roadmap item 49), for swing.rs.
+apartment = { path = ".." }
 # Reads the models' glTF in the tests of the woods.
 serde_json = "1"
 # Makes a class as Tools > New C++ Class does and builds it (new_class.rs).

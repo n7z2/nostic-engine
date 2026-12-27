@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
-# The engine, the editor and the game exe, then the test level's tests. Deleting
-# test_level/ means deleting its name here too; nothing else names it (rule 9).
-members = ["crates/*", "test_level/tests"]
+# The engine, the editor and the game exe, then the test level's Rust game code and
+# its tests. Deleting test_level/ means deleting their names here too; nothing else
+# names it (rule 9).
+members = ["crates/*", "test_level", "test_level/tests"]
 
 [workspace.package]
 version = "0.1.0"

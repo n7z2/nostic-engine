@@ -499,3 +499,189 @@ and leaving the Apartment working:
       or play stops (Unreal's `EndPlay`); `cast_ray` leaves out the actor itself
       like `overlap_box`. C API version 10
 
+
+## Roadmap item 49 in parts
+
+Game code as plain Bevy (asked by the user, 2026-12-27): components, systems, queries,
+typed events, observers and resources, learned from the Rust and Bevy docs; no C++
+classes and no `Actor` / `ActorContext` layer at the end, every feature kept, the
+editor's behaviour the same. On the `native-ecs` branch; the old layer keeps working
+beside the new until part d deletes it, so every part builds, passes and leaves the
+Apartment playing. New game-code functions are Rust only (no C API, no `actor.hpp`)
+and named as Bevy would; each still gets its test and a line in
+[DOCS_TODO.md](../DOCS_TODO.md).
+
+### Every feature game code reaches today (nothing may be dropped)
+
+Each line is ticked once its plain-Bevy form exists and the Apartment uses it; the
+part in brackets gives it.
+
+Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Component` /
+`nos::Pawn` / `nos::Character`, `ActorData` in levels, `ActorRegistry`):
+- [ ] A class on a level object, saved with the level, put back by Stop (a1; shown and
+      changed in Properties, a3)
+- [ ] Field kinds Float, Int, Bool, Text (a1 saved, a3 shown)
+- [ ] Object fields (`ObjectRef`, saved by name, renamed with its object) (a4)
+- [ ] Data fields (`DataRef<T>` to a data asset) (a4)
+- [ ] EventCall fields (an object and one of its events) (b1)
+- [ ] Arrays of each kind (a3)
+- [ ] Per-field info: tooltip from the `///` comment, display name, units, clamp
+      min / max, edit condition (a4)
+- [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
+      Sequence / Material / Level, found by Where It's Used and renamed with their file
+      (a4)
+- [ ] A field dropped or changed kind after the code changed (`ActorClass::fit`) (a1)
+- [ ] `COMPONENT` classes on an object's components, + Add (a3 on objects, a4 on an
+      object's components)
+- [ ] `#[require(Pawn)]` / `Character` making a pawn (b4)
+- [ ] `TICKS`, `TICKS_WHEN_PAUSED` (b1: system sets that run or not while paused)
+- [ ] `answers`: the events a class offers to event-call dropdowns (b1)
+- [ ] Data assets: `DataAsset`, `add_data`, `GameData`, Assets > New data (b5)
+
+Events of a class:
+- [ ] `on_begin`, `on_end` (b1)
+- [ ] `on_tick(dt)` (b1: a system)
+- [ ] `on_event(name, from)` and event calls (b1)
+- [ ] A model clip's events (Model tab) (b1)
+- [ ] `on_move_done`, `on_move_reached_link` (b1)
+- [ ] `on_overlap_begin` / `end`, `on_component_overlap_begin` / `end` (b1)
+- [ ] `on_hit` (b1)
+- [ ] `on_fell_out_of_level`, by default removed (b1)
+- [ ] `on_noise_heard`, `on_perception_changed` (b1)
+- [ ] `on_sequence_finished`, `on_subtitle` (b1)
+
+The groups (`ctx.` in Rust, members in C++, the C API's families):
+- [ ] `world` (spawn, despawn, find, time, pause, load_level, keep_across_levels, quit),
+      `tags`, `components` (attach), `timers`, `routines` (b2)
+- [ ] `transform` (b2)
+- [ ] `physics` (rays, overlaps, forces, collision), `camera` (view, see_through),
+      `light`, `sky`, `rendering` (was_drawn, materials), `screen` (effects) (b3)
+- [ ] `input`, `motion`, `movement`, `nav`, `animation` (b4)
+- [ ] `sight`, `hearing`, `perception` (b4)
+- [ ] `sound`, `widgets`, `sequences` (b5)
+- [ ] `settings`, `game` (flags, counts, numbers, texts), `saves` (b5)
+- [ ] `log`, `console` (commands), `data` (b5)
+- [ ] `events` (b1)
+
+Play and the editor:
+- [ ] Stop puts back what play changed: values, components added and taken off,
+      resources, what was spawned (a1; the engine's own `BeforePlay`,
+      `PartBeforePlay`, `SpawnedInPlay`, destroyed objects revived, kept as they are)
+- [ ] Undo of Properties, Duplicate, prefabs keeping game components (a1 through the
+      level's data; Properties' own rows a3)
+- [ ] Start Here and Keep Changes with game components (a5)
+- [ ] Level Settings > Game's rules, player and HUD classes (`GameClasses`) (a5)
+- [ ] Messages: a class that can't be made, and a level naming a game component this
+      program doesn't have or can't read (a5; a1 only logs it)
+- [ ] The profiler's time per class: each game system's time (b1)
+- [ ] Where It's Used and renames for the files and objects fields name (a4)
+
+Building game code:
+- [ ] The editor and game exes with the game's code in them (a2)
+- [ ] Build > C++'s counterpart: Build > Game Code, rebuilding the game and starting
+      again in the same level, also as Hot Reload's place (a5)
+- [ ] Tools > New C++ Class's counterpart: a New Component writing a component's file
+      and its registration (a5)
+- [ ] The header tool's tooltips (a4: from `///` by reflection)
+- [ ] Export Game with the game's code (a2)
+
+### The parts
+
+- [ ] **a. Plain components and resources** in levels, Properties, undo and Play / Stop.
+  - [x] a1. The engine side (done): `app.register_game_component::<T>()` for a
+        `#[derive(Component, Reflect, Default)]` type, saved in a level object's
+        `game_components` (Bevy's reflection, `TypedReflectSerializer`; one the program
+        doesn't have, or can't read, kept as written; a field the type lost left out),
+        read as the level opens, put back by Stop as play found it (values, ones added
+        or taken off, `#[reflect(ignore)]` fields back to their default);
+        `app.init_game_resource::<T>()` put back by Stop; both kept before any
+        `OnEnter(EngineMode::Playing)` system and put back after every
+        `OnExit(EngineMode::Playing)` one; Bevy's `StateScoped(EngineMode::Playing)` for
+        what game code spawns. The Apartment's
+        first Rust: `test_level/Cargo.toml` (package `apartment`, `ApartmentPlugin`),
+        its `Swing` component and `swing` system, for part c's Door; tests in the engine
+        and `test_level/tests/swing.rs`.
+  - [ ] a2. The editor and game exes built with a game's Rust code (a game's own
+        `main.rs` adding its plugin to the engine's editor or game app, as a Bevy game
+        is built; `--project` still opens its files), so the real editor has the
+        Apartment's components.
+  - [ ] a3. Properties shows a selected object's game components from the type
+        registry (numbers, bools, texts, enums as dropdowns, `Vec3`, colours, lists;
+        the same rows as class fields), each change undoable; + Add offers the game's
+        components and a row's menu removes one. Checked by eye.
+  - [ ] a4. Field info from reflection: tooltips from `///` comments (Bevy's
+        `documentation` feature), units, limits, display names and asset kinds as
+        `#[reflect(@...)]` attributes; an asset field's file found by Where It's Used and
+        renamed with it (until then a game component's text is never taken for a path);
+        an `Entity` field saved by its object's name and renamed with it; data asset
+        fields; game components on an object's components (a light, a model under it).
+  - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
+        kept change also changes what Stop's last step puts back, which comes after
+        Keep Changes today);
+        Level Settings > Game's rules, player and HUD classes as components chosen
+        there; Messages > Level saying a level names a game component this program
+        doesn't have or can't read (as for a class that can't be made); Build > Game
+        Code (rebuild and start again in the same level, Hot Reload's place) and Tools >
+        New Component, so the editor works as now once d1 removes Build > C++ and New
+        C++ Class.
+- [ ] **b. The engine's features as components, systems and events** (what the groups
+  give, each turned into what a Bevy user reaches for, the old group calling the same
+  code until part d):
+  - [ ] b1. Lifecycle and events: begin / end as observers (`Trigger<OnAdd, T>` at
+        play start), typed events and `trigger_targets` for `on_event` and event calls
+        (the answers list as type data), a model clip's events, moves done and links
+        reached (`on_move_done`, `on_move_reached_link`), overlaps, hits, falling out of
+        the level, noises, perception, sequence finished and subtitles as events; system
+        sets for game code (playing, not paused, the level read, and while paused); each
+        game system's time in the profiler, as each class's is.
+  - [ ] b2. The world: spawning, despawning, finding by name and tag, time, pause,
+        levels (`load_level`, kept across levels, quit), attachments, tags, timers (Bevy's
+        `Timer`) and routines.
+  - [ ] b3. Physics, camera, light, sky, rendering and screen effects as system
+        params and components (rays and overlaps through a `SystemParam`).
+  - [ ] b4. Input, motion, movement, navigation, animation, sight, hearing and
+        perception.
+  - [ ] b5. Sound, widgets, sequences, subtitles, settings, the game's values and
+        saves, console commands, logging, data assets.
+- [ ] **c. The Apartment's classes in Rust**, each checked by its existing test
+  scenarios (`test_level/tests`), its levels' `actor:` turned into `game_components:`
+  (a one-off conversion, re-saved by the editor):
+  - [ ] c1. Door first (on `Swing`), with OpenClose, Spin, FloatUpDown,
+        MoveBetweenPoints.
+  - [ ] c2. Hands, Pickup, Item, Inventory, Placing, Keypad, Notice, EventZone,
+        RoomSwitch, GlowSwitch, Flashlight, Clock, NightPassing.
+  - [ ] c3. PlayerCharacter, Stalker, Music, Camcorder, CctvOverlay.
+  - [ ] c4. MainMenu, PauseMenu, ScreenOptions, LoadingScreen, SaveSlot, Subtitles,
+        Cutscene.
+- [ ] **d. The old layers deleted, last:**
+  - [ ] d1. The C++ bridge: `actor/cpp.rs`, `cpp_game.rs`, `hot_reload.rs`,
+        `include/nos`, `nos_header_tool`, the C++ part of `nos_build_tool`, the
+        editor's Build C++ / New C++ Class; Hot Reload becomes rebuild and restart into
+        the same level.
+  - [ ] d2. The `Actor` layer: `Actor`, `ActorContext` and its groups, `ActorData`,
+        `add_actor`, class fields, `ActorRegistry`; the Class row of Properties.
+  - [ ] d3. The docs: the remaining and future items (48 parts 2 and 3, 50 on,
+        FUTURE_MILESTONES.md, open items of `roadmap/*.md`) rewritten for Bevy's ECS
+        style without C++; README, CLAUDE.md, RULES.md (rules 11, 14, 15 and 16
+        rewritten), CODING.md, the manual, DOCS_TODO and the `.claude` instructions.
+- [ ] **Final check, last, before `native-ecs` is merged into main:** every tracked
+  file searched, each hit left listed with its reason. It passes when none of these
+  remain:
+  - Files: no `.cpp`, `.h`, `.hpp` or `CMakeLists.txt`; no `nos_header_tool`,
+    `cpp_game`, `hot_reload`, nor the `NosApi` / `NOS_*` C interface; no C++ build
+    steps in `nos_build_tool`, `run.cmd`, `run.sh` or `Cargo.toml`.
+  - Code: no `Actor` trait, `ActorContext`, `ActorRegistry`, `ActorData` or
+    `add_actor`, and no wrapper keeping the old style under a new name; comments,
+    error messages and tests count too.
+  - Editor: no New C++ Class, Build C++ or C++ Classes folder, with a native
+    replacement wherever the feature still makes sense.
+  - Docs and `.claude` instructions: no C++, Unreal or old-system wording.
+
+  Left alone: old SESSION_LOG entries (history), git history, and the `last-cpp` tag
+  on main's last C++ commit.
+
+Decided (the user, 2026-12-27): play state goes in components and resources, which
+Stop resets; a system's `Local` keeps its value between runs, as in plain Bevy (it
+lives in the system, not the world, so Stop doesn't reset it). A game component is written in
+the level as text (`"Swing": "(open: false, ...)"`): RON 0.8 has no raw values, and
+reading it into `ron::Value` would lose enum variants' names.

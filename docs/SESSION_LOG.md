@@ -5,6 +5,55 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 208, game code as plain Bevy: components and resources kept by levels and Stop (item 49 part a1)
+
+**Done**
+- Item 49 planned on the `native-ecs` branch (`docs/roadmap/GAME_CODE.md`, "Roadmap item 49 in parts"): the
+  checklist of every feature game code reaches today (class fields and their kinds and info, every event, the 30
+  groups, Play / Stop and the editor's class features, building game code), each line given its part; a in five
+  (a1 the engine side, a2 the exes built with a game's Rust, a3 Properties and undo, a4 field info, entity, asset
+  and data fields, a5 Start Here, Keep Changes, Level Settings' classes, Messages, Build > Game Code, New
+  Component), b in five, c in four
+  (Door first), d in three, and a final check of every tracked file before merging into main.
+- Engine `game_state`: `app.register_game_component::<T>()` for a `#[derive(Component, Reflect, Default)]` type,
+  saved in a level object's new `game_components` (by Bevy's `TypedReflectSerializer`, one text per component,
+  not written when there are none), read as the level opens (a field the type lost left out with a warning; a
+  component the program doesn't have, or can't read, kept as written so saving loses nothing), put back by Stop
+  as play found it (values, components added or taken off, `#[reflect(ignore)]` fields back to their default);
+  `app.init_game_resource::<T>()` put back by Stop; `EngineMode` is `#[states(scoped_entities)]`, so Bevy's
+  `StateScoped(EngineMode::Playing)` takes what game code spawned away on Stop. Kept as play starts, before any
+  `OnEnter(EngineMode::Playing)` system (the level's objects' `BeforePlay` too, in every app, whether or not
+  the game registered anything), and put back as it stops, after
+  every `OnExit(EngineMode::Playing)` one, so a game's own `OnEnter` / `OnExit` changes are undone (Bevy's
+  `StateTransitionSteps::TransitionSchedules`). A change seen in the editor: what an engine `OnEnter(Playing)`
+  system changes on a level object is now undone by Stop too (before, `BeforePlay` was taken in the first
+  frame's `PlaySet::Begin` and kept it). Editor: a game component's text is never taken for a
+  file's path when a file moves or Where It's Used looks (`references.rs`; until part a4's asset fields).
+- Apartment: its first Rust, package `apartment` (`test_level/Cargo.toml`, `src/lib.rs`, `ApartmentPlugin`) beside
+  its C++, with `Swing` (`open`, `angle`, `speed`, `hinge`, `is_fully_open`) and the `swing` system turning an
+  object round a hinge at its side, for part c's Door; workspace member `test_level`.
+- Tests: engine `game_state` (written and read back, enum variant and quoted text kept, a tuple struct; a missing
+  field default, a lost field left out, an unknown or unreadable component kept; old objects write no new line;
+  Stop puts back values, added and removed components, ignored fields, a resource, despawns `StateScoped`; a game's
+  `OnEnter` / `OnExit` changes undone); editor `references` (a path in a game component's text not found nor moved);
+  `classes.rs`'s start-level test takes the main menu or the flat (the project now starts on the main menu);
+  `test_level/tests/swing.rs` (a level with a Swing opened, saved and opened again the same; opening while playing
+  round its hinge, Stop putting it back, twice).
+
+**Checked by eye**
+- Nothing: this part changes nothing on screen (Properties doesn't show game components until a3, and the editor
+  exe doesn't have the Apartment's Rust until a2).
+
+**Unverified**
+- The real editor and game with a level naming a game component (only the tests' apps have `ApartmentPlugin`).
+- A level naming a game component this program doesn't have only says so in the log, not Messages (part a5).
+- Undo and Duplicate with game components: they go through `object_data` / `spawn_object` / `apply_object`, but
+  aren't tested on their own. Keep Changes doesn't keep a game component's values (Stop's last step puts them
+  back after it; part a5).
+
+**Next**
+- Item 49 part a2: the editor and game exes built with a game's Rust code.
+
 ## 2026-12-27: Session 207, levels opened from game code once read, the Apartment's menus, loading screen and saves (item 48 part 1)
 
 **Done**

@@ -97,6 +97,8 @@ pub struct ActorPlugin;
 impl Plugin for ActorPlugin {
     fn build(&self, app: &mut App) {
         attach::build(app);
+        // The level remembered for Stop as play starts, the game's state kept and put back.
+        crate::game_state::build(app);
         event_call::build(app);
         app.add_plugins(data::DataPlugin);
         game_values::build(app);
@@ -724,6 +726,14 @@ pub(crate) struct ClassFailed;
 #[derive(Component)]
 pub(crate) struct TicksWhenPaused;
 
+/// Keeps each level object as it is for Stop ([`BeforePlay`]) now: as play starts,
+/// before any `OnEnter(EngineMode::Playing)` system ([`crate::game_state`]).
+pub(crate) fn remember_level_now(world: &mut World) {
+    let _ = world.run_system_cached(remember_level);
+}
+
+/// Keeps each level object as it is for Stop ([`BeforePlay`]), once: every frame of
+/// play for objects that come, and as play starts ([`remember_level_now`]).
 #[allow(clippy::type_complexity)]
 fn remember_level(
     world: &mut World,

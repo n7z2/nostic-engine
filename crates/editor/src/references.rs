@@ -288,6 +288,12 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
         if one.is_name {
             return false;
         }
+        // The game's own components on an object (`game_components: {"Hatch": "(...)"}`),
+        // their text Bevy's reflection's: none is a path until their fields can say they
+        // are one (roadmap item 49 part a4).
+        if one.place.iter().any(|(_, name)| name == "game_components") {
+            return false;
+        }
         // A field of a class (`class: "Door", fields: {...}`) or of a data asset.
         if let Some(fields) = one.place.iter().position(|(_, name)| *name == "fields") {
             let field = one.place.get(fields + 1).map_or("", |(_, name)| name);
@@ -626,6 +632,20 @@ mod tests {
         assert_eq!(uses_in("A.level.ron", level, "Characters/Man.states.ron", &not), 2);
         let moved = retarget("A.level.ron", level, "Characters/Man.states.ron", "Characters/Walker.states.ron", &not);
         assert_eq!(moved.matches("Characters/Walker.states.ron").count(), 2);
+    }
+
+    /// A game component's text on a level's object (`game_components`) is Bevy's
+    /// reflection's, never taken for a file's path: a path in it (its name, a text field)
+    /// isn't found by Where It's Used nor changed when the file moves, while the object's
+    /// own model still is.
+    #[test]
+    fn a_game_components_text_is_never_taken_for_a_path() {
+        let level = r#"(name: "Door", kind: Model(path: "Meshes/Door.glb"), game_components: {"Meshes/Door.glb": "(open: false, model: \"Meshes/Door.glb\")", "Swing": "(note: \"Meshes/Door.glb\")"})"#;
+        let not = NotPaths::default();
+        assert_eq!(uses_in("A.level.ron", level, "Meshes/Door.glb", &not), 1, "only its model");
+        assert_eq!(uses_in("A.level.ron", level, "Meshes", &not), 1, "only its model's folder");
+        let moved = retarget("A.level.ron", level, "Meshes/Door.glb", "Models/Door.glb", &not);
+        assert_eq!(moved, level.replacen(r#"path: "Meshes/Door.glb""#, r#"path: "Models/Door.glb""#, 1));
     }
 
     /// A material made from a model's own names a texture packed in it

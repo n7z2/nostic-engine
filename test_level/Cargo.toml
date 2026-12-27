@@ -1,0 +1,18 @@
+[package]
+name = "apartment"
+description = "The Apartment's game code written as plain Bevy: its components, resources and systems, added to an app with ApartmentPlugin. Its C++ classes (src/*.cpp) stay beside it until they are rewritten here (roadmap item 49)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# tests/ is a package of its own (apartment_tests), not this one's tests.
+autotests = false
+autobins = false
+autoexamples = false
+autobenches = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+bevy = { workspace = true }
+nos_engine = { workspace = true }

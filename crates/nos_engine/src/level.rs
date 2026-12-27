@@ -1089,6 +1089,12 @@ pub struct LevelObjectData {
     /// written when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<ObjectComponentData>,
+    /// The game's own components on it ([`crate::game_state`]), by their type's name
+    /// (`Hatch`), each written as Bevy's reflection writes it: `"(open: false, angle:
+    /// 95.0)"`. Not written when there are none (older levels read as before). Unreal:
+    /// the `UPROPERTY` values of an actor's components saved with the map.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub game_components: std::collections::BTreeMap<String, String>,
 }
 
 impl LevelObjectData {
@@ -1170,6 +1176,7 @@ impl LevelObjectData {
             tags: Vec::new(),
             volume: None,
             components: Vec::new(),
+            game_components: default(),
         }
     }
 
@@ -1663,6 +1670,9 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     if !data.components.is_empty() {
         components::set_components(world, id, &data.components);
     }
+    if !data.game_components.is_empty() {
+        crate::game_state::set_game_components(world, id, &data.game_components);
+    }
     if data.attach.is_some() {
         crate::actor::set_level_attach(world, id, data.attach.as_ref(), transform);
     }
@@ -1918,6 +1928,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         tags: entity.get::<Tags>().map(|t| t.0.clone()).unwrap_or_default(),
         volume: entity.get::<CollisionVolume>().cloned(),
         components: entity.get::<ObjectComponents>().map(|c| c.0.clone()).unwrap_or_default(),
+        game_components: crate::game_state::game_components_of(entity),
     })
 }
 
@@ -2046,6 +2057,9 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_light_groups(&mut entity, data.light_groups);
     set_distances(&mut entity, data);
     components::set_components(world, id, &data.components);
+    if current.game_components != data.game_components {
+        crate::game_state::set_game_components(world, id, &data.game_components);
+    }
     crate::actor::set_level_attach(world, id, data.attach.as_ref(), Transform::from(&data.transform));
     true
 }

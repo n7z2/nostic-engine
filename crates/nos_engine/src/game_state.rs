@@ -1,0 +1,597 @@
+//! Game code written as plain Bevy: a game's own components on the level's objects
+//! and its own resources, kept by the engine the way it keeps its own.
+//!
+//! ```ignore
+//! #[derive(Component, Reflect, Default)]
+//! #[reflect(Component, Default)]
+//! pub struct Hatch { pub open: bool, pub angle: f32 }
+//!
+//! app.register_game_component::<Hatch>()
+//!     .init_game_resource::<Score>()
+//!     .add_systems(Update, open_hatches.in_set(PlaySet::Actors));
+//! ```
+//!
+//! A game component is saved with the level (its object's `game_components`, each
+//! written by Bevy's reflection, `TypedReflectSerializer`), read into the component as
+//! the level opens, and put back by Stop as play found it: values changed, components
+//! added or taken off while playing. A level naming a component this program doesn't
+//! have keeps its text, so saving loses nothing. A game resource is put back by Stop
+//! too. What game code spawns while playing goes on Stop when it's spawned with
+//! `StateScoped(EngineMode::Playing)` (Bevy's own). Unreal: an actor component's
+//! `UPROPERTY` values saved with the map, and Play In Editor playing a copy of the
+//! world; Unity: a `MonoBehaviour`'s serialized fields and Play Mode's reset.
+//!
+//! The level's files are read and written where no `World` is at hand
+//! ([`crate::level::object_data`] has only the entity), so the types game components
+//! are made of are kept here for the whole program, beside the app's own
+//! `AppTypeRegistry` (where they're registered too, for tools).
+
+use std::{
+    any::TypeId,
+    collections::BTreeMap,
+    sync::{LazyLock, RwLock},
+};
+
+use bevy::{
+    ecs::world::EntityRef,
+    prelude::*,
+    state::state::{StateTransition, StateTransitionSteps},
+    reflect::{
+        serde::{TypedReflectDeserializer, TypedReflectSerializer},
+        DynamicStruct, GetTypeRegistration, StructInfo, TypeInfo, TypeRegistry, Typed,
+    },
+};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
+
+use crate::EngineMode;
+
+/// The game's own components and resources, kept by the engine.
+pub trait GameStateAppExt {
+    /// Makes `T` one of the game's components: saved with the level's objects that
+    /// have it, read back as the level opens, and put back by Stop as play found it
+    /// (its values, and whether the object has it at all). Registers `T` with Bevy's
+    /// type registry, as `register_type` does. `T` derives `Component`, `Reflect` and
+    /// `Default`; fields marked `#[reflect(ignore)]` aren't saved and are their
+    /// default again after Stop (what's only for play). The level's objects' are kept
+    /// before any `OnEnter(EngineMode::Playing)` system runs and put back after every
+    /// `OnExit(EngineMode::Playing)` one. Unreal: a `UActorComponent`
+    /// class with `UPROPERTY(EditAnywhere)` fields; Unity: a `MonoBehaviour`'s
+    /// serialized fields.
+    fn register_game_component<T>(&mut self) -> &mut Self
+    where
+        T: Component + Reflect + FromReflect + GetTypeRegistration + Typed + Default;
+
+    /// Adds the game's resource `T` as `init_resource` does, which Stop puts back as
+    /// play found it (removed if play began without it), so each Play starts the same.
+    /// It's kept before any `OnEnter(EngineMode::Playing)` system runs and put back
+    /// after every `OnExit(EngineMode::Playing)` one, so what a game's own do to it is
+    /// undone too.
+    /// Registers `T` with Bevy's type registry. Unreal: a game mode's or game state's
+    /// values, made anew for each Play In Editor; Unity: a static reset on entering
+    /// Play Mode.
+    fn init_game_resource<T>(&mut self) -> &mut Self
+    where
+        T: Resource + FromReflect + GetTypeRegistration + Typed + Default;
+}
+
+impl GameStateAppExt for App {
+    fn register_game_component<T>(&mut self) -> &mut Self
+    where
+        T: Component + Reflect + FromReflect + GetTypeRegistration + Typed + Default,
+    {
+        self.register_type::<T>();
+        let mut types = GAME_TYPES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        types.registry.register::<T>();
+        if !types.components.iter().any(|known| known.type_id == TypeId::of::<T>()) {
+            let name = T::type_info().type_path_table().short_path();
+            if types.components.iter().any(|known| known.name == name) {
+                warn!("The game has two components called {name}: levels keep the first one's values");
+            }
+            types.components.push(GameComponentType {
+                type_id: TypeId::of::<T>(),
+                name,
+                save: save_component::<T>,
+                load: load_component::<T>,
+                insert: |entity, value| {
+                    if let Ok(value) = value.downcast::<T>() {
+                        entity.insert(*value);
+                    }
+                },
+                remove: |entity| {
+                    entity.remove::<T>();
+                },
+            });
+        }
+        self
+    }
+
+    fn init_game_resource<T>(&mut self) -> &mut Self
+    where
+        T: Resource + FromReflect + GetTypeRegistration + Typed + Default,
+    {
+        self.world_mut().get_resource_or_init::<GameResources>().0.push((keep_resource::<T>, put_back_resource::<T>));
+        self.register_type::<T>().init_resource::<T>()
+    }
+}
+
+/// How to keep each game resource as play starts and put it back as it stops.
+#[derive(Resource, Default)]
+struct GameResources(Vec<(fn(&mut World), fn(&mut World))>);
+
+/// The game's components on a level's object as play found them, for Stop.
+#[derive(Component)]
+struct GameComponentsBeforePlay(BTreeMap<String, String>);
+
+/// Keeps what play changes as it starts and puts it back as it stops
+/// ([`play_starts_and_stops`]), whether or not the game registered anything, so the
+/// level's objects are always remembered at the same moment. Once, by the engine's
+/// `ActorPlugin`.
+pub(crate) fn build(app: &mut App) {
+    app.init_resource::<GameResources>()
+        .add_systems(StateTransition, play_starts_and_stops.in_set(StateTransitionSteps::TransitionSchedules));
+}
+
+/// Keeps the game's components and resources as play starts, and puts them back as it
+/// stops. Between Bevy's exit and enter schedules (`StateTransitionSteps::
+/// TransitionSchedules`): as play starts, after `OnExit(EngineMode::Editing)` and
+/// before every `OnEnter(EngineMode::Playing)` system, so what a game's `OnEnter` does
+/// is play's; as it stops, after every `OnExit(EngineMode::Playing)` system (the
+/// engine's `StopSet`s and a game's own), so what those do is undone too, and before
+/// `OnEnter(EngineMode::Editing)`. The level's objects are remembered here too
+/// (`BeforePlay`, which `StopSet::Restore` puts back), before any `OnEnter`.
+fn play_starts_and_stops(world: &mut World, mut was: Local<Option<EngineMode>>) {
+    let Some(now) = world.get_resource::<State<EngineMode>>().map(|mode| *mode.get()) else { return };
+    let before = was.replace(now);
+    if before == Some(now) {
+        return;
+    }
+    let resources: Vec<_> = world.resource::<GameResources>().0.clone();
+    if now == EngineMode::Playing {
+        crate::actor::remember_level_now(world);
+        let mut objects = world.query_filtered::<Entity, (crate::level::InLevel, Without<crate::actor::SpawnedInPlay>)>();
+        let objects: Vec<Entity> = objects.iter(world).collect();
+        for object in objects {
+            let kept = game_components_of(world.entity(object));
+            world.entity_mut(object).insert(GameComponentsBeforePlay(kept));
+        }
+        resources.iter().for_each(|(keep, _)| keep(world));
+    } else if before == Some(EngineMode::Playing) {
+        let mut kept = world.query::<(Entity, &GameComponentsBeforePlay)>();
+        let kept: Vec<(Entity, BTreeMap<String, String>)> = kept.iter(world).map(|(object, kept)| (object, kept.0.clone())).collect();
+        for (object, components) in kept {
+            world.entity_mut(object).remove::<GameComponentsBeforePlay>();
+            set_game_components(world, object, &components);
+        }
+        resources.iter().for_each(|(_, put_back)| put_back(world));
+    }
+}
+
+/// One of the game's component types, as the level's files read and write it.
+struct GameComponentType {
+    type_id: TypeId,
+    /// What the level calls it: its type's name without its module (`Hatch`).
+    name: &'static str,
+    save: fn(EntityRef, &TypeRegistry) -> Option<Result<String, String>>,
+    load: fn(&str, &TypeRegistry) -> Result<(Box<dyn Reflect>, Vec<String>), String>,
+    insert: fn(&mut EntityWorldMut, Box<dyn Reflect>),
+    remove: fn(&mut EntityWorldMut),
+}
+
+#[derive(Default)]
+struct GameTypes {
+    /// Every type the game's components are made of, with Bevy's own for the
+    /// numbers and texts in them.
+    registry: TypeRegistry,
+    components: Vec<GameComponentType>,
+}
+
+static GAME_TYPES: LazyLock<RwLock<GameTypes>> =
+    LazyLock::new(|| RwLock::new(GameTypes { registry: TypeRegistry::new(), components: Vec::new() }));
+
+/// The game components a level named that this program doesn't have, by name, as the
+/// level wrote them: written back as they were, so saving loses none.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub(crate) struct UnknownGameComponents(BTreeMap<String, String>);
+
+/// The game components `entity` has, each as the level writes it, by name; with those
+/// of the level this program doesn't have, as they were read. For
+/// [`crate::level::object_data`].
+pub(crate) fn game_components_of(entity: EntityRef) -> BTreeMap<String, String> {
+    let mut saved = entity.get::<UnknownGameComponents>().map(|unknown| unknown.0.clone()).unwrap_or_default();
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for kind in &types.components {
+        match (kind.save)(entity, &types.registry) {
+            Some(Ok(text)) => {
+                saved.insert(kind.name.to_owned(), text);
+            }
+            Some(Err(why)) => bevy::log::warn_once!("{} on {} can't be saved with the level: {why}", kind.name, entity.id()),
+            None => {}
+        }
+    }
+    saved
+}
+
+/// Gives `entity` the game components `saved` has, read from their text, and takes
+/// off those it doesn't. For [`crate::level::spawn_object`] and
+/// [`crate::level::apply_object`], and Stop.
+pub(crate) fn set_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<String, String>) {
+    let Ok(mut entity) = world.get_entity_mut(entity) else { return };
+    let name = name_of(&entity);
+    // Read with the types locked, put on the entity after: what that sets off may read
+    // the level's objects again.
+    let mut unknown = saved.clone();
+    let mut changes = Vec::new();
+    {
+        let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for kind in &types.components {
+            let Some(text) = unknown.remove(kind.name) else {
+                changes.push(Change::Remove(kind.remove));
+                continue;
+            };
+            match (kind.load)(&text, &types.registry) {
+                Ok((value, dropped)) => {
+                    if !dropped.is_empty() {
+                        warn!("{} on {name} no longer has {}: the rest of it is kept", kind.name, dropped.join(", "));
+                    }
+                    changes.push(Change::Insert(kind.insert, value));
+                }
+                Err(why) => {
+                    error!("{} on {name} can't be read: {why}; kept as it was written", kind.name);
+                    unknown.insert(kind.name.to_owned(), text);
+                }
+            }
+        }
+        let not_here: Vec<&str> =
+            unknown.keys().map(String::as_str).filter(|unknown| !types.components.iter().any(|kind| kind.name == *unknown)).collect();
+        let known_before = entity.get::<UnknownGameComponents>().is_some_and(|before| before.0 == unknown);
+        if !not_here.is_empty() && !known_before {
+            warn!("{name} has game components this program doesn't have ({}): kept as written", not_here.join(", "));
+        }
+    }
+    for change in changes {
+        match change {
+            Change::Remove(remove) => remove(&mut entity),
+            Change::Insert(insert, value) => insert(&mut entity, value),
+        }
+    }
+    if unknown.is_empty() {
+        entity.remove::<UnknownGameComponents>();
+    } else {
+        entity.insert(UnknownGameComponents(unknown));
+    }
+}
+
+/// What [`set_game_components`] does to an entity once the text is read.
+enum Change {
+    Remove(fn(&mut EntityWorldMut)),
+    Insert(fn(&mut EntityWorldMut, Box<dyn Reflect>), Box<dyn Reflect>),
+}
+
+fn name_of(entity: &EntityWorldMut) -> String {
+    entity.get::<Name>().map_or_else(|| entity.id().to_string(), |name| name.as_str().to_owned())
+}
+
+fn save_component<T: Component + Reflect>(entity: EntityRef, registry: &TypeRegistry) -> Option<Result<String, String>> {
+    let component = entity.get::<T>()?;
+    Some(ron::to_string(&TypedReflectSerializer::new(component.as_partial_reflect(), registry)).map_err(|why| why.to_string()))
+}
+
+/// Reads `T` from `text`: what the text leaves out is `T`'s default. Gives the names of
+/// fields the text has that `T` no longer does, left out (as a class's fields are after
+/// a reload, `ActorClass::fit`).
+fn load_component<T>(text: &str, registry: &TypeRegistry) -> Result<(Box<dyn Reflect>, Vec<String>), String>
+where
+    T: Component + Reflect + Typed + Default,
+{
+    let mut value = T::default();
+    let mut reader = ron::Deserializer::from_str(text).map_err(|why| why.to_string())?;
+    let dropped = match T::type_info() {
+        TypeInfo::Struct(info) => {
+            let (fields, dropped) = StructSeed { info, registry }.deserialize(&mut reader).map_err(|why| why.to_string())?;
+            value.try_apply(&fields).map_err(|why| why.to_string())?;
+            dropped
+        }
+        _ => {
+            let read = TypedReflectDeserializer::of::<T>(registry).deserialize(&mut reader).map_err(|why| why.to_string())?;
+            value.try_apply(read.as_ref()).map_err(|why| why.to_string())?;
+            Vec::new()
+        }
+    };
+    reader.end().map_err(|why| why.to_string())?;
+    Ok((Box::new(value), dropped))
+}
+
+/// Reads a struct's fields as Bevy's reflection does (`TypedReflectDeserializer`),
+/// but steps over a field the struct no longer has instead of failing, giving its name.
+struct StructSeed<'a> {
+    info: &'static StructInfo,
+    registry: &'a TypeRegistry,
+}
+
+impl<'de> DeserializeSeed<'de> for StructSeed<'_> {
+    type Value = (DynamicStruct, Vec<String>);
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let name = self.info.type_path_table().ident().unwrap_or_default();
+        deserializer.deserialize_struct(name, self.info.field_names(), self)
+    }
+}
+
+impl<'de> Visitor<'de> for StructSeed<'_> {
+    type Value = (DynamicStruct, Vec<String>);
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(formatter, "the fields of {}", self.info.type_path())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut fields = DynamicStruct::default();
+        let mut dropped = Vec::new();
+        while let Some(FieldName(name)) = map.next_key()? {
+            let Some(field) = self.info.field(&name) else {
+                map.next_value::<IgnoredAny>()?;
+                dropped.push(name);
+                continue;
+            };
+            let Some(registration) = self.registry.get(field.type_id()) else {
+                return Err(serde::de::Error::custom(format!("{} isn't registered (`register_type`)", field.type_path())));
+            };
+            let value = map.next_value_seed(TypedReflectDeserializer::new(registration, self.registry))?;
+            fields.insert_boxed(&name, value);
+        }
+        Ok((fields, dropped))
+    }
+}
+
+/// A field's name, read as an identifier (`open: true`), as serde's derive reads one.
+struct FieldName(String);
+
+impl<'de> serde::Deserialize<'de> for FieldName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Name;
+        impl Visitor<'_> for Name {
+            type Value = FieldName;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a field's name")
+            }
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<FieldName, E> {
+                Ok(FieldName(name.to_owned()))
+            }
+        }
+        deserializer.deserialize_identifier(Name)
+    }
+}
+
+/// A game resource as play found it, for Stop.
+#[derive(Resource)]
+struct AsPlayFoundIt<T>(Option<T>);
+
+fn keep_resource<T: Resource + FromReflect>(world: &mut World) {
+    let kept = world.get_resource::<T>().and_then(|resource| T::from_reflect(resource.as_partial_reflect()));
+    world.insert_resource(AsPlayFoundIt(kept));
+}
+
+fn put_back_resource<T: Resource + FromReflect>(world: &mut World) {
+    let Some(AsPlayFoundIt(kept)) = world.remove_resource::<AsPlayFoundIt<T>>() else { return };
+    match kept {
+        Some(resource) => world.insert_resource(resource),
+        None => {
+            world.remove_resource::<T>();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+    use crate::{
+        level::{object_data, spawn_object, LevelObjectData, ObjectKind},
+        testing::{stop, test_app},
+    };
+
+    /// What a game would write: saved values, and one only for play.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Hatch {
+        open: bool,
+        angle: f32,
+        label: String,
+        style: HatchStyle,
+        #[reflect(ignore)]
+        swung: f32,
+    }
+
+    impl Default for Hatch {
+        fn default() -> Self {
+            Self { open: false, angle: 90.0, label: String::new(), style: HatchStyle::Swing, swung: 0.0 }
+        }
+    }
+
+    #[derive(Reflect, Clone, Copy, Debug, PartialEq)]
+    enum HatchStyle {
+        Swing,
+        Slide { metres: f32 },
+    }
+
+    /// A marker as game code adds one while playing.
+    #[derive(Component, Reflect, Default, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Opening;
+
+    /// One that isn't a struct with named fields.
+    #[derive(Component, Reflect, Default, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Charge(f32);
+
+    #[derive(Resource, Reflect, Default, Debug, PartialEq)]
+    #[reflect(Resource, Default)]
+    struct Score(u32);
+
+    fn game(app: &mut App) {
+        app.register_game_component::<Hatch>()
+            .register_game_component::<Opening>()
+            .register_game_component::<Charge>()
+            .init_game_resource::<Score>();
+    }
+
+    fn hatch_object(text: &str) -> LevelObjectData {
+        let mut data = LevelObjectData::new("Hatch", Transform::IDENTITY, ObjectKind::Empty);
+        data.game_components.insert("Hatch".into(), text.into());
+        data
+    }
+
+    /// A level's object with a game component: the component as the level wrote it,
+    /// written back the same, also through the level's own file text (an enum's
+    /// variant and a text with quotes in it kept).
+    #[test]
+    fn a_game_component_is_read_from_the_level_and_written_back() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let written = r#"(open: true, angle: 45.0, label: "The \"red\" hatch", style: Slide(metres: 1.5))"#;
+        let mut data = hatch_object(written);
+        data.game_components.insert("Charge".into(), "(0.25)".into());
+        let data: LevelObjectData = ron::from_str(&ron::to_string(&data).unwrap()).unwrap();
+        let hatch = spawn_object(app.world_mut(), &data);
+        let wanted = Hatch { open: true, angle: 45.0, label: "The \"red\" hatch".into(), style: HatchStyle::Slide { metres: 1.5 }, swung: 0.0 };
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&wanted));
+        assert_eq!(app.world().get::<Charge>(hatch), Some(&Charge(0.25)));
+        // Written back as Bevy's reflection writes it; read again, the same.
+        let saved = object_data(app.world().entity(hatch)).unwrap();
+        let saved: LevelObjectData = ron::from_str(&ron::to_string(&saved).unwrap()).unwrap();
+        let again = spawn_object(app.world_mut(), &saved);
+        assert_eq!(app.world().get::<Hatch>(again), Some(&wanted));
+        assert_eq!(app.world().get::<Charge>(again), Some(&Charge(0.25)));
+        assert_eq!(object_data(app.world().entity(again)).unwrap().game_components, saved.game_components);
+    }
+
+    /// A field the level leaves out is the component's default; one the component no
+    /// longer has is left out, the rest read; a component this program doesn't have is
+    /// kept as written, and so is one that can't be read.
+    #[test]
+    fn what_a_level_has_that_the_game_doesnt_is_kept_or_left_out() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let mut data = hatch_object("(angle: 30.0, hinge: 2.0)");
+        data.game_components.insert("NotInThisGame".into(), "(speed: Fast)".into());
+        let hatch = spawn_object(app.world_mut(), &data);
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&Hatch { angle: 30.0, ..default() }));
+        let saved = object_data(app.world().entity(hatch)).unwrap().game_components;
+        assert_eq!(saved["NotInThisGame"], "(speed: Fast)");
+        assert!(saved["Hatch"].contains("angle:30.0") || saved["Hatch"].contains("angle: 30.0"), "{saved:?}");
+        assert!(!saved["Hatch"].contains("hinge"), "{saved:?}");
+
+        let broken = spawn_object(app.world_mut(), &hatch_object("(angle: \"wide\")"));
+        assert_eq!(app.world().get::<Hatch>(broken), None);
+        assert_eq!(object_data(app.world().entity(broken)).unwrap().game_components["Hatch"], "(angle: \"wide\")");
+    }
+
+    /// An object without game components writes none (an older level's file reads and
+    /// writes as before).
+    #[test]
+    fn an_object_without_game_components_writes_none() {
+        let data = LevelObjectData::new("Plain", Transform::IDENTITY, ObjectKind::Empty);
+        assert!(!ron::to_string(&data).unwrap().contains("game_components"));
+        let old = ron::to_string(&data).unwrap();
+        let read: LevelObjectData = ron::from_str(&old).unwrap();
+        assert!(read.game_components.is_empty());
+    }
+
+    /// Stop puts back what play changed of game components: a value changed, one only
+    /// for play (`#[reflect(ignore)]`), a component added and one taken off, on the
+    /// level's objects; and a game resource. What game code spawned with
+    /// `StateScoped(EngineMode::Playing)` goes.
+    #[test]
+    fn stop_puts_game_components_and_resources_back_as_play_found_them() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let hatch = spawn_object(app.world_mut(), &hatch_object("(angle: 60.0)"));
+        let marked = spawn_object(app.world_mut(), &LevelObjectData::new("Marked", Transform::IDENTITY, ObjectKind::Empty));
+        app.world_mut().entity_mut(marked).insert(Opening);
+        app.world_mut().resource_mut::<Score>().0 = 3;
+        app.update();
+
+        {
+            let mut playing = app.world_mut().get_mut::<Hatch>(hatch).unwrap();
+            playing.open = true;
+            playing.swung = 20.0;
+        }
+        app.world_mut().entity_mut(hatch).insert(Opening);
+        app.world_mut().entity_mut(marked).remove::<Opening>();
+        app.world_mut().resource_mut::<Score>().0 = 10;
+        let spawned = app.world_mut().spawn(StateScoped(EngineMode::Playing)).id();
+        app.update();
+
+        stop(&mut app);
+        let world = app.world();
+        assert_eq!(world.get::<Hatch>(hatch), Some(&Hatch { angle: 60.0, ..default() }));
+        assert!(!world.entity(hatch).contains::<Opening>());
+        assert!(world.entity(marked).contains::<Opening>());
+        assert_eq!(world.resource::<Score>().0, 3);
+        assert!(world.get_entity(spawned).is_err());
+    }
+
+    /// What a game's own `OnEnter(EngineMode::Playing)` and `OnExit(EngineMode::Playing)`
+    /// systems do to its components and resources is play's: Stop undoes it, back to the
+    /// values set while editing.
+    #[test]
+    fn what_a_games_on_enter_and_on_exit_do_is_undone_by_stop() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let set = |angle: f32, score: u32| {
+            move |mut hatches: Query<&mut Hatch>, mut kept: ResMut<Score>| {
+                hatches.iter_mut().for_each(|mut hatch| hatch.angle = angle);
+                kept.0 = score;
+            }
+        };
+        app.add_systems(OnEnter(EngineMode::Playing), set(10.0, 100)).add_systems(OnExit(EngineMode::Playing), set(20.0, 200));
+        let hatch = spawn_object(app.world_mut(), &hatch_object("(angle: 60.0)"));
+        stop(&mut app);
+        // Set while editing.
+        app.world_mut().get_mut::<Hatch>(hatch).unwrap().angle = 45.0;
+        app.world_mut().resource_mut::<Score>().0 = 7;
+
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        assert_eq!((app.world().get::<Hatch>(hatch).unwrap().angle, app.world().resource::<Score>().0), (10.0, 100), "OnEnter ran");
+        app.update();
+        stop(&mut app);
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&Hatch { angle: 45.0, ..default() }));
+        assert_eq!(app.world().resource::<Score>().0, 7);
+    }
+
+    /// With no game components or resources registered, the level's objects are still
+    /// remembered for Stop before any `OnEnter(EngineMode::Playing)` system: what one
+    /// does to an object's place is undone, as with them.
+    #[test]
+    fn the_level_is_remembered_before_on_enter_without_game_registrations() {
+        let mut app = test_app(60.0);
+        app.add_systems(OnEnter(EngineMode::Playing), |mut places: Query<&mut Transform, With<crate::level::LevelObject>>| {
+            places.iter_mut().for_each(|mut place| place.translation.y = 9.0);
+        });
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Crate", Transform::IDENTITY, ObjectKind::Empty));
+        stop(&mut app);
+        app.world_mut().get_mut::<Transform>(object).unwrap().translation = Vec3::new(1.0, 2.0, 3.0);
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        assert_eq!(app.world().get::<Transform>(object).unwrap().translation.y, 9.0, "OnEnter ran");
+        app.update();
+        stop(&mut app);
+        assert_eq!(app.world().get::<Transform>(object).unwrap().translation, Vec3::new(1.0, 2.0, 3.0));
+    }
+
+    /// A game resource that play began without is gone again after Stop.
+    #[test]
+    fn a_game_resource_made_in_play_goes_on_stop() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin)).insert_state(EngineMode::Editing).init_game_resource::<Score>();
+        build(&mut app);
+        app.world_mut().remove_resource::<Score>();
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        app.world_mut().insert_resource(Score(5));
+        stop(&mut app);
+        assert!(app.world().get_resource::<Score>().is_none());
+    }
+}

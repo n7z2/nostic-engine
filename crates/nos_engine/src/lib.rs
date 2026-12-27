@@ -10,6 +10,7 @@
 //! * [`physics`] – collision for level geometry (`avian3d`).
 //! * [`volume`]  – collision volumes that block nothing and notice what's in them.
 //! * [`actor`]   – game code: actor classes with on_begin / on_tick / on_event / on_end and the engine grouped by system.
+//! * [`game_state`] – game code as plain Bevy: the game's components saved with levels, its resources, both put back by Stop.
 //! * [`character`] – pawns and walking characters, for players and AI.
 //! * [`nav`]     – sending characters to a place or an object.
 //! * [`pause`]   – pausing the game.
@@ -38,6 +39,7 @@ pub mod copies;
 pub mod demo;
 pub mod detached_view;
 pub mod frame_timing;
+pub mod game_state;
 pub mod game_window;
 pub mod import;
 pub mod input_actions;
@@ -77,8 +79,11 @@ use bevy::{
 /// folder beside its `project.ron`, like Unreal's `Content/`.
 pub const ASSET_DIR: &str = "assets";
 
-/// Whether the world is being edited or played.
+/// Whether the world is being edited or played. What game code spawns with
+/// `StateScoped(EngineMode::Playing)` goes when play stops (Bevy's state-scoped
+/// entities).
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[states(scoped_entities)]
 pub enum EngineMode {
     #[default]
     Editing,
@@ -295,5 +300,6 @@ pub mod prelude {
     pub use crate::video::{VideoScreen, VideoSource};
     pub use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision};
     pub use crate::volume::{CollisionVolume, VolumeShape};
+    pub use crate::game_state::GameStateAppExt;
     pub use crate::{asset_root, default_plugins, EngineMode, NosEnginePlugin, ASSET_DIR};
 }
