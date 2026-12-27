@@ -500,9 +500,16 @@ pub fn with_state_restored<T>(world: &mut World, look: impl FnOnce(&mut World) -
 /// Applies the active sequence as it is at its playhead, when it plays or the playhead was
 /// moved: named objects and bones put where its move tracks say, and the models of its
 /// clips posed in them (held there, as a scrub; Unreal: Sequencer evaluating its tracks).
-pub fn drive_active_sequence(world: &mut World) {
-    let dt = world.get_resource::<Time>().map_or(0.0, Time::delta_secs);
-    let Some(mut active) = world.get_resource_mut::<ActiveSequence>() else { return };
+/// An ordinary system that only asks for the world to itself (a command, applied before
+/// the systems ordered after it) in a frame that poses: with no sequence open, or one
+/// that's still, the other systems run beside it, not stopped each frame for it.
+pub fn drive_active_sequence(time: Option<Res<Time>>, active: Option<ResMut<ActiveSequence>>, mut commands: Commands) {
+    let Some(mut active) = active else { return };
+    // (Read without counting as a change.)
+    if !active.playing && !active.scrubbed {
+        return;
+    }
+    let dt = time.map_or(0.0, |time| time.delta_secs());
     let length = active.sequence.length.max(0.001);
     if active.playing {
         active.time += dt;
@@ -514,11 +521,15 @@ pub fn drive_active_sequence(world: &mut World) {
                 active.playing = false;
             }
         }
-    } else if !active.scrubbed {
-        return;
     }
     active.scrubbed = false;
     let time = active.time;
+    commands.queue(move |world: &mut World| pose_at(world, time));
+}
+
+/// The active sequence's moves and clips put as they are at `time`.
+fn pose_at(world: &mut World, time: f32) {
+    let Some(active) = world.get_resource::<ActiveSequence>() else { return };
     if !active.sequence.tracks.is_empty() {
         pose_moves(world, time);
     }
@@ -671,6 +682,25 @@ pub fn cut_view(world: &mut World, own: CameraView, screen: f32) -> Option<(Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Timeline's sequence doesn't stop every other system each frame (an exclusive
+    /// system, roadmap item 47): only a frame that poses takes the world to itself.
+    #[test]
+    fn a_still_sequence_lets_other_systems_run_beside_it() {
+        assert!(!IntoSystem::into_system(drive_active_sequence).is_exclusive());
+        let mut app = App::new();
+        app.init_resource::<Time>().init_resource::<ActiveSequence>().add_systems(Update, drive_active_sequence);
+        let door = app.world_mut().spawn((Name::new("Door"), Transform::from_xyz(5.0, 0.0, 0.0))).id();
+        let mut sequence = Sequence::default();
+        sequence.key_transform("Door", 0.0, &Transform::from_xyz(0.0, 2.0, 0.0));
+        app.world_mut().insert_resource(ActiveSequence { sequence, ..default() });
+        app.update();
+        let at = |app: &App| app.world().get::<Transform>(door).unwrap().translation;
+        assert_eq!((at(&app), app.world().resource::<ActiveSequence>().poses), (Vec3::new(5.0, 0.0, 0.0), 0), "still: nothing posed");
+        app.world_mut().resource_mut::<ActiveSequence>().scrubbed = true;
+        app.update();
+        assert_eq!((at(&app), app.world().resource::<ActiveSequence>().poses), (Vec3::new(0.0, 2.0, 0.0), 1), "scrubbed: posed in the same frame");
+    }
 
     #[test]
     fn what_it_moved_goes_back_and_is_seen_where_it_was() {

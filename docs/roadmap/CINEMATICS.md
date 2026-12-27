@@ -144,5 +144,8 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
   Apartment; the engine can't say a context's priority yet: Unreal's `HasMappingContext`
   with `OutFoundPriority`); a recorded voice line instead of the speech synthesis; the
   intro not played again after a saved game is continued (item 48)
-- Later (item 47): a `run_if` on `drive_active_sequence`, so the editor's Timeline preview
-  doesn't stop every other system each frame (an exclusive system) while nothing is open
+- [x] (item 47 part 1) `drive_active_sequence` no longer an exclusive system: an ordinary one
+  that takes the world to itself (a command) only in a frame that poses, so the Timeline's
+  preview doesn't stop every other system each frame while nothing plays or is scrubbed
+  (a `run_if` alone wouldn't: Bevy 0.16 still waits for every running system before it
+  looks at an exclusive system's condition)

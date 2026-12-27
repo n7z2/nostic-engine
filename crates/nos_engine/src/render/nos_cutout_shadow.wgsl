@@ -39,32 +39,13 @@ struct NosMaterial {
     // Lit per pixel: x roughness, y metalness, z the share of each point light
     // bounced back from the room.
     surface: vec4<f32>,
-    ambient: vec4<f32>,
-    // xyz: unit vector pointing TOWARDS the sun, w: the spot light's Light groups
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    // rgb: the fog's colour, a: the height it thins out from
-    fog_color: vec4<f32>,
-    // x: start, y: end, z: how much it hides at most, 0 for no fog, w: how fast
-    // it thins out higher up, a metre (0 as thick at every height)
-    fog_params: vec4<f32>,
+    // A light of its own (NOS_OWN_LIGHT), else 0: from all around, a unit vector
+    // TOWARDS it, its colour. The level's light is `NosLevelLight`.
+    own_ambient: vec4<f32>,
+    own_sun_dir: vec4<f32>,
+    own_sun_color: vec4<f32>,
     // xy: how often the texture repeats, zw: how far it moves per second
     tiling: vec4<f32>,
-    // xyz: world position, w: range
-    point_pos: array<vec4<f32>, 8>,
-    // rgb: colour * intensity, w: its Light groups
-    point_color: array<vec4<f32>, 8>,
-    // xyz: from the middle of a tube light to its end, w: its Fade curve
-    point_axis: array<vec4<f32>, 8>,
-    // xyz: direction a spot light shines, w: cosine of its edge, below -1 for none
-    point_dir: array<vec4<f32>, 8>,
-    // xyz: world position, w: range
-    spot_pos: vec4<f32>,
-    // xyz: direction it shines, w: cosine of the cone's edge
-    spot_dir: vec4<f32>,
-    // rgb: colour * intensity, w: its Fade curve, 0 for no spot light
-    spot_color: vec4<f32>,
-    light_count: u32,
     flags: u32,
     color_levels: f32,
     dither: f32,

@@ -1800,6 +1800,42 @@ times`, `stats off` and `time_scale` (rule 15).
       the log's load / bake / navigation / import warnings and files that couldn't be read);
       Messages' pages Level, C++ Build, Build Output; Check Level there and in Build
 
+### Roadmap item 47 in parts (planned 2026-12-27)
+Speed 2, the whole engine before a finished game, after item 32 with everything added
+since. Unreal: Unreal Insights, `stat unit`, `stat gpu`, scalability settings. Measured
+with `--frame-times` (item 32) and the stats and Profiler (item 45), each fix with numbers
+before and after (session log). In 2 parts:
+- [x] **Part 1: the known slowdowns, and timing runs that show a new one.** The level's
+      light (sun, ambient, fog, per-vertex lights, flashlight) in one buffer all materials
+      share (`render::level_light`), so a moving moon or a flickering light no longer
+      changes every material and has every mesh sent again (render world of the
+      Apartment's game: 8.3 to 5.1 ms per vertex, 22 to 14 per pixel; frames per pixel
+      22.9 to 15.2); the Timeline's `drive_active_sequence` an ordinary system (it stopped
+      every other system each frame); `bevy_egui`'s textures measured again (not seen:
+      15 to 17 font-atlas updates in 600 frames, all while it opens, with the Profiler,
+      Console and stats open); a static object's own material values from game code no
+      longer bake its light again; `editor_speed.rs` plays the Apartment in both lighting
+      methods (moon, flickering lights, the intro, the Stalker's animation, navigation and
+      senses) with the Profiler and stats open: no hitch over 100 ms, the middle frame
+      within 16.7 ms per vertex and 33.3 per pixel
+- [ ] **Part 2: the rest measured and the slowest fixed.** The game in its own program
+      and a release build, on both of this laptop's cards (the Intel Arc as the low-end
+      stand-in: `WGPU_POWER_PREF=low`), the test levels, opening a level, baking (vertex
+      light and lightmaps, the lightmaps in the per-pixel timing run), memory; the main
+      world's PostUpdate per vertex (about 4 of the game's 10 ms, 6 of the editor's 14)
+      looked at with the `profiler` feature; a timing run of the game itself (its own exe);
+      the targets below checked on both cards and fixed until met
+
+Targets (written 2026-12-27; met or not in the session log):
+- Playing, in the game and the editor: no hitch (a frame over 100 ms) once the level is
+  loaded and lit
+- Per pixel on a mid-range card (this laptop's RTX 4070): 60 frames a second in the game
+  (its middle frame within 16.7 ms)
+- Per vertex on a low-end laptop (this laptop's Intel Arc graphics): 60 frames a second in
+  the game
+- In the editor while playing, with its Profiler and stats open: 60 per vertex, 30 per pixel
+  on the mid-range card (`editor_speed.rs`)
+
 ### Roadmap item 32 in parts (planned 2026-12-18)
 Speed in the editor, measured first. Unreal: `stat unit` (Frame, Game, Draw), its
 hitch log, the CSV profiler (`-csvCaptureFrames`) and Unreal Insights; a setting

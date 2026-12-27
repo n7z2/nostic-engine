@@ -5,6 +5,79 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 205, the level's light shared by all materials, the Timeline's system, timing runs while playing (item 47 part 1)
+
+**Done** (item 47 split in 2, the split and the targets in EDITOR.md, "Roadmap item 47 in parts")
+- Engine `render::level_light`: the level's light as every surface sees it (ambient, sun, fog, the per-vertex lights,
+  the flashlight; `NosLevelLight`, resource `LevelLight`) in one storage buffer all `NosMaterial`s share (binding
+  115, written to the graphics card each frame as the wind's is); `sync_material_uniforms` gathers it and changes a
+  material only when its own values differ (view mode, lighting method, quality). A material's uniform keeps only a
+  light of its own (`own_ambient` / `own_sun_dir` / `own_sun_color`, `OwnLight`); both shaders' structs follow
+  (`nos_vertex_lit.wgsl` reads it through `ambient_light`, `towards_sun`, `sun_light`, `dynamic_light_count`,
+  `fog_colour`, `fog_settings`; none of it with NOS_OWN_LIGHT). A moving moon (Passing Night) or a flickering light
+  no longer changes every material, which had Bevy prepare each again and send every mesh showing one each frame
+  (RENDERING.md 9 Later). Unreal: the view uniform buffer.
+- `anim::sequence::drive_active_sequence` an ordinary system, its posing (moves, clips) a command only in a frame
+  that plays or was scrubbed, so it no longer stops every other system each frame (a `run_if` alone wouldn't: Bevy
+  0.16 waits for every running system before it looks at an exclusive system's condition; CINEMATICS.md Later).
+- `bevy_egui`'s `update_egui_textures_system` (14 ms of 35 in item 45): measured again with a throwaway log of the
+  texture changes (taken out again), the editor playing with the Profiler, the Console and all stats open: 15 to 17
+  font-atlas updates in 600 frames, all in the first 83 (glyphs added as it opens), none later; not seen. The new
+  timing run plays with those open, so it would show.
+- `material::fill_slots`: game code giving a static object whose light is baked values of its own
+  (`rendering.set_material_number` / `_colour` / `_texture`), its copy made again, or the file given back, no longer
+  bakes the light again (in a game each was a wait for the bake); another file in the slot still does (MATERIALS.md
+  Later "with item 47").
+- `test_level/tests/editor_speed.rs`: the runs take turns (one graphics card); a new run plays the Apartment in the
+  editor in both lighting methods for 600 frames (the moon passing, flickering lights, the intro cutscene, the
+  Stalker's animation, navigation and senses) with the Profiler, Console and stats open: no hitch over 100 ms from
+  frame 150, the middle frame within 16.7 ms per vertex and 33.3 per pixel.
+- Tests: the shared light follows a turning sun and a flickering light while no material changes (and an own light
+  stays in its material); a still sequence poses nothing, a scrub poses in the same frame, the system isn't
+  exclusive; a static baked object's own values and their removal don't bake, another file does.
+
+**Numbers** (medians of frames 120 / 150 to 600, ms; dev build; `--frame-times`; `target/s128/i47p1`)
+- Before, awake (08:26 UTC, HEAD 369ff8e): the game per vertex 11.9 (render world 9.8), per pixel 25.9 (24.8); the
+  editor playing per vertex 14.8 (9.8), per pixel 24.1 (23.0).
+- Before and after back to back (HEAD built in a worktree, removed since), both in Windows' standby (Kernel-Power 506
+  at 08:58, no 507 since: a frame of about 450 ms now and then; medians): RTX 4070 Laptop: game per vertex 10.3 ->
+  11.6 (render world 8.3 -> 5.1: the main world, about 10 ms, is what's left), per pixel 22.9 -> 15.2 (22.0 -> 13.9);
+  the editor playing with Profiler and stats per vertex 14.2 -> 14.0 (9.2 -> 5.3), per pixel 25.2 -> 17.0 (23.9 ->
+  14.4). Intel Arc (`WGPU_POWER_PREF=low`), game: per vertex 15.1 -> 12.9 (14.2 -> 7.7), per pixel 44.0 / 42.3 -> 32.1
+  / 31.6 (two runs each; a first pair, 47.6 -> 38.6 with a burst of 300-700 ms frames in the new one, ran beside a
+  test build and isn't counted).
+- Targets (EDITOR.md): per pixel 60 fps in the game on the RTX 4070 met by the median (15.2), its slowest 5 % at
+  16.3 to 17.4 not quite; per vertex 60 fps on the Intel Arc met (12.9); the editor playing within 16.7 / 33.3 met
+  (14.0 / 17.0); no hitch while playing not known (only measured in standby since the fix). Part 2 measures the rest.
+
+**Checked by eye** (`target/s128/i47p1/cmp`, HEAD's editor and the new one on a copy with the committed
+`project.ron`): the kitchen from two places in both lighting methods, and the Material tab's preview of Steel Shine
+lit by its own light in both: the same pictures (per vertex at most 12 pixels differ by more than 30 of 255, at the
+sink's shine, the rest a dither's speckle; per pixel the same within 10 but the same few; the previews identical
+outside the bake toast's time); the game's intro and the editor playing (`after1_*.png`, `ab1_*.png`) drawn as before.
+
+**Tests** (full run on the final code): `cargo.exe build` and the game's C++ fine; engine lib 848 passed (2 ignored),
+editor lib 559, Apartment classes 162, levels 4, all others passing; editor_speed 0 of 3: each failed on one standby
+frame (483, 451 and 492 ms; Kernel-Power 506 at 08:58:18, no 507 since), so not run alone 3 times awake.
+
+Review round 1: the bake was skipped going from a copy of one file (values of its own) straight to another file
+already made; each copy now knows the file it was made from (`ValueCopies`), the bake is skipped only for a copy of
+the file shown now, and a copy isn't kept for another file; the test covers it for every slot and a named one. The
+level's light is written to the graphics card every frame (a buffer prepared again shows no defaults); the budgets
+in editor_speed said to be this laptop's. Full check after it: build and the game's C++ fine; engine lib 848 passed
+(2 ignored), editor lib 559, Apartment classes 162, all others passing; editor_speed 0 of 3, each on one standby frame (444,
+411 and 453 ms; still in standby since Kernel-Power 506 at 08:58:18).
+
+**Unverified**: editor_speed (the new run and the old two) while awake; numbers after the fix while awake; the
+flashlight (the spot light per vertex) and fog by eye after the change (tested by code: the shared light carries
+them; the pictures had fog but no flashlight); a game whose static object takes values of its own (the Apartment's
+Ceiling Tube isn't static).
+
+**Next**: item 47 part 2 (the game in its own exe and a release build on both cards, opening, baking, memory, the test
+levels, the main world's PostUpdate per vertex, the targets checked again awake).
+
+---
+
 ## 2026-12-27: Session 204, animated textures, fake reflections, Material Quality, cost, material pictures (item 46 part 6, item 46 done)
 
 **Done**

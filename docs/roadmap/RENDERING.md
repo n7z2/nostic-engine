@@ -888,16 +888,13 @@ Later, for item 39 (left out of part 3b, with why):
 - The editor's frames while a bake runs: 100 to 300 ms each now and then (the
   bake takes every core; Unreal's Lightmass runs as a program of its own); a
   bake that leaves a core or two to the editor
-- In the Apartment's game Bevy marks every static mesh changed every frame:
-  Passing Night moves the moon every frame, and `sync_material_uniforms` puts
-  the level's sun direction and colour, ambient and fog colour in every
-  `NosMaterial`'s own uniform, so every material is changed (`get_mut`), and
-  Bevy then marks every mesh using it changed: all materials prepared and all
-  meshes sent to the graphics card again each frame, in both lighting
-  methods. The fix: the level-wide lighting values in one shared uniform (or
-  the view's), not in each material; measure first how much of the 12 / 20 ms
-  it is (for item 47, Speed 2). Part 4 stopped the lightmap lookup that
-  followed it
+- [x] In the Apartment's game Bevy marked every static mesh changed every frame
+  (Passing Night moves the moon, lights flicker): `sync_material_uniforms` put the
+  level's sun, ambient, fog and per-vertex lights in every `NosMaterial`'s own
+  uniform. Done in item 47 part 1: they're in one buffer all materials share
+  (`render::level_light`, `LevelLight`, binding 115, written to the graphics card
+  each frame as the wind's is); a material's own uniform keeps only a light of its
+  own (`OwnLight`). Numbers in the session log (Session 205)
 - A model reimported in place (the same handle, the asset changed) keeps
   showing its old lightmapped copy until the object moves or the lightmaps
   change (it holds the copy, not the original)

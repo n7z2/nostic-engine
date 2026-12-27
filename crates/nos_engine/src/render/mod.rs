@@ -24,6 +24,7 @@ pub mod ambient_occlusion;
 pub mod draw_mode;
 pub mod leaves;
 pub mod lighting;
+mod level_light;
 pub(crate) mod mipmap;
 pub mod picture;
 pub mod post_process_volume;
@@ -99,7 +100,7 @@ impl Plugin for NosRenderPlugin {
         let project = app.world().get_resource::<ProjectSettings>();
         let switches = project.map_or_else(default, |p| NosRenderSettings::from_project(&p.rendering));
 
-        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, world_light::WorldLightPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(crate::widget::material::WidgetMaterialPlugin).add_plugins(MaterialPlugin::<NosMaterial> {
+        app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, world_light::WorldLightPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, level_light::LevelLightPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(crate::widget::material::WidgetMaterialPlugin).add_plugins(MaterialPlugin::<NosMaterial> {
             // Lit per vertex, shadows are baked into vertex colours or drawn as
             // blobs, and there are no Bevy lights, so no shadow maps are drawn;
             // per pixel, the real-time lights whose Shadows are on draw our
@@ -602,7 +603,8 @@ fn linear_vec4(c: Color) -> Vec4 {
 // Material
 // ---------------------------------------------------------------------------
 
-pub use uniform::{NosGraphValues, NosMaterialUniform};
+pub use level_light::LevelLight;
+pub use uniform::{NosGraphValues, NosLevelLight, NosMaterialUniform};
 
 mod uniform {
     // The ShaderType derive generates per-field `check` helpers that newer
@@ -620,28 +622,13 @@ mod uniform {
         /// and, having nothing to do with it, the lightmaps' usual texels a metre
         /// (the Lightmap Texels view mode's).
         pub surface: Vec4,
-        pub ambient: Vec4,
-        /// Towards the sun; and, having nothing to do with it, the Light groups the
-        /// spot light is in, where there's room.
-        pub sun_dir: Vec4,
-        pub sun_color: Vec4,
-        pub fog_color: Vec4,
-        pub fog_params: Vec4,
+        /// A light of its own ([`super::OwnLight`]): from all around, towards it, and
+        /// its colour; all 0 for none (the level's light is [`NosLevelLight`]).
+        pub own_ambient: Vec4,
+        pub own_sun_dir: Vec4,
+        pub own_sun_color: Vec4,
         /// Texture repeats, and how far it moves per second.
         pub tiling: Vec4,
-        pub point_pos: [Vec4; MAX_DYNAMIC_LIGHTS],
-        /// Colour times intensity, and the Light groups it's in
-        /// ([`super::light_groups`]).
-        pub point_color: [Vec4; MAX_DYNAMIC_LIGHTS],
-        pub point_axis: [Vec4; MAX_DYNAMIC_LIGHTS],
-        pub point_dir: [Vec4; MAX_DYNAMIC_LIGHTS],
-        /// Position, range.
-        pub spot_pos: Vec4,
-        /// Direction it shines, cosine of the cone's edge.
-        pub spot_dir: Vec4,
-        /// Black when there is none.
-        pub spot_color: Vec4,
-        pub light_count: u32,
         pub flags: u32,
         pub color_levels: f32,
         pub dither: f32,
@@ -662,6 +649,36 @@ mod uniform {
     #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
     pub struct NosGraphValues {
         pub values: [Vec4; crate::material::graph::MOST_VALUES],
+    }
+
+    /// The level's light as every surface sees it this frame, in one buffer all
+    /// materials share ([`super::level_light`]); must match `NosLevelLight` in
+    /// `nos_vertex_lit.wgsl`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+    pub struct NosLevelLight {
+        pub ambient: Vec4,
+        /// Towards the sun; and, having nothing to do with it, the Light groups the
+        /// spot light is in, where there's room.
+        pub sun_dir: Vec4,
+        pub sun_color: Vec4,
+        /// Its alpha: the height it thins out from.
+        pub fog_color: Vec4,
+        /// Start, end, how much it hides at most (0 for none), how fast it thins out higher up.
+        pub fog_params: Vec4,
+        /// The dynamic lights lit per vertex (none per pixel): position, range.
+        pub point_pos: [Vec4; MAX_DYNAMIC_LIGHTS],
+        /// Colour times intensity, and the Light groups it's in
+        /// ([`super::light_groups`]).
+        pub point_color: [Vec4; MAX_DYNAMIC_LIGHTS],
+        pub point_axis: [Vec4; MAX_DYNAMIC_LIGHTS],
+        pub point_dir: [Vec4; MAX_DYNAMIC_LIGHTS],
+        /// Position, range.
+        pub spot_pos: Vec4,
+        /// Direction it shines, cosine of the cone's edge.
+        pub spot_dir: Vec4,
+        /// Black when there is none.
+        pub spot_color: Vec4,
+        pub light_count: u32,
     }
 }
 
@@ -756,6 +773,10 @@ pub struct NosMaterial {
     #[texture(112, dimension = "2d_array")]
     #[sampler(113)]
     pub lightmaps: Option<Handle<Image>>,
+    /// The level's light this frame, the same for every material ([`LevelLight`]):
+    /// leave it as it is.
+    #[storage(115, read_only, visibility(vertex, fragment))]
+    pub level_light: Handle<ShaderStorageBuffer>,
     /// Built from blocks ([`crate::material::graph`]): the function they make, which its
     /// shader calls for its colour, glow and alpha in place of `texture` times
     /// `base_color`; `None` for a plain material. Unreal: a material's compiled graph.
@@ -907,6 +928,7 @@ impl Default for NosMaterial {
             own_light: None,
             wind: wind::WIND_BUFFER,
             lightmaps: None,
+            level_light: level_light::LEVEL_LIGHT_BUFFER,
             graph: None,
             graph_values: NosGraphValues::default(),
             quality: default(),
@@ -1045,6 +1067,25 @@ struct FrameLighting {
 }
 
 impl FrameLighting {
+    /// What every material reads of it from the buffer they share.
+    fn level_light(&self) -> NosLevelLight {
+        NosLevelLight {
+            ambient: self.ambient,
+            sun_dir: self.sun_dir,
+            sun_color: self.sun_color,
+            fog_color: self.fog_color,
+            fog_params: self.fog_params,
+            point_pos: self.point_pos,
+            point_color: self.point_color,
+            point_axis: self.point_axis,
+            point_dir: self.point_dir,
+            spot_pos: self.spot_pos,
+            spot_dir: self.spot_dir,
+            spot_color: self.spot_color,
+            light_count: self.light_count,
+        }
+    }
+
     /// Only `light`, in the colour levels the level is drawn in.
     fn only(&self, light: &OwnLight) -> Self {
         Self {
@@ -1060,6 +1101,8 @@ impl FrameLighting {
 
 fn build_uniform(frame: &FrameLighting, mat: &NosMaterial) -> NosMaterialUniform {
     let own = mat.own_light.map(|light| frame.only(&light));
+    // The level's light is in the buffer all share: only a light of its own here.
+    let own_light = own.unwrap_or_default();
     let frame = own.as_ref().unwrap_or(frame);
     let mut flags = frame.draw_flags;
     if mat.unlit {
@@ -1085,20 +1128,10 @@ fn build_uniform(frame: &FrameLighting, mat: &NosMaterial) -> NosMaterialUniform
     NosMaterialUniform {
         base_color,
         surface: Vec4::new(mat.roughness.clamp(0.0, 1.0), mat.metallic.clamp(0.0, 1.0), lighting::BOUNCED_LIGHT, frame.lightmap_texels),
-        ambient: frame.ambient,
-        sun_dir: frame.sun_dir,
-        sun_color: frame.sun_color,
-        fog_color: frame.fog_color,
-        fog_params: frame.fog_params,
+        own_ambient: own_light.ambient,
+        own_sun_dir: own_light.sun_dir,
+        own_sun_color: own_light.sun_color,
         tiling: mat.tiling.extend(mat.scroll.x).extend(mat.scroll.y),
-        point_pos: frame.point_pos,
-        point_color: frame.point_color,
-        point_axis: frame.point_axis,
-        point_dir: frame.point_dir,
-        spot_pos: frame.spot_pos,
-        spot_dir: frame.spot_dir,
-        spot_color: frame.spot_color,
-        light_count: frame.light_count,
         flags,
         color_levels: frame.color_levels,
         dither: frame.dither,
@@ -1109,9 +1142,12 @@ fn build_uniform(frame: &FrameLighting, mat: &NosMaterial) -> NosMaterialUniform
     }
 }
 
-/// Pushes environment + dynamic lights into every material's uniform, and the
-/// Lighting Method in use into every material. Lit per pixel, the lights are
-/// Bevy's ([`lighting`]) and none are gathered here.
+/// Gathers the level's light this frame, environment and dynamic lights, into the
+/// buffer every material shares ([`LevelLight`]), and puts the Lighting Method in
+/// use, the view mode and the player's Material Quality into every material, which
+/// changes only those that differ (so a moving sun or a flickering light changes
+/// no material). Lit per pixel, the lights are Bevy's ([`lighting`]) and none are
+/// gathered here.
 ///
 /// NOTE: lights are global (the first 8 visible dynamic lights). For big
 /// levels, replace this with per-object nearest-light selection – see
@@ -1127,6 +1163,7 @@ fn sync_material_uniforms(
     mut materials: ResMut<Assets<NosMaterial>>,
     bake: Option<Res<crate::bake::BakeSettings>>,
     settings: Option<Res<UserSettings>>,
+    level_light: Option<ResMut<LevelLight>>,
 ) {
     let per_pixel = lighting::per_pixel(method);
     let quality = settings.map_or_else(default, |settings| settings.applied().material_quality);
@@ -1189,6 +1226,10 @@ fn sync_material_uniforms(
         bright_light: per_pixel && draw.shows_bright_light(),
         lightmap_texels: bake.map_or(0.0, |b| b.lightmap_texels_per_metre),
     };
+
+    if let Some(mut level_light) = level_light {
+        level_light.set_if_neq(LevelLight(frame.level_light()));
+    }
 
     // Only touch materials whose uniform actually changed (get_mut marks the
     // asset as modified and triggers a GPU re-upload).
@@ -1810,8 +1851,10 @@ mod tests {
             .init_asset::<NosMaterial>()
             .init_resource::<NosEnvironment>()
             .insert_resource(ActiveLightingMethod(LightingMethod::PerVertex))
+            .init_resource::<LevelLight>()
             .add_systems(Update, sync_material_uniforms);
         let material = app.world_mut().resource_mut::<Assets<NosMaterial>>().add(NosMaterial { roughness: 0.8, ..default() });
+        let level = |app: &App| app.world().resource::<LevelLight>().0;
         let shown = (GlobalTransform::default(), InheritedVisibility::VISIBLE);
         app.world_mut().spawn((NosPointLight::default(), shown));
         app.world_mut().spawn((NosSpotLight::default(), shown));
@@ -1819,18 +1862,59 @@ mod tests {
         app.update();
         let lit = get(&app);
         assert!(!lit.per_pixel && !NosMaterialKey::from(&lit).per_pixel, "per vertex: the PS2 shader");
-        assert_eq!((lit.uniform.light_count, lit.uniform.spot_color.w), (1, FADE_CURVE), "the lights per vertex, the spot's Fade curve");
+        assert_eq!((level(&app).light_count, level(&app).spot_color.w), (1, FADE_CURVE), "the lights per vertex, the spot's Fade curve");
 
         app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerPixel;
         app.update();
         let lit = get(&app);
         assert!(lit.per_pixel && NosMaterialKey::from(&lit).per_pixel, "its own shader");
-        assert_eq!((lit.uniform.light_count, lit.uniform.spot_color), (0, Vec4::ZERO), "Bevy's lights instead");
+        assert_eq!((level(&app).light_count, level(&app).spot_color), (0, Vec4::ZERO), "Bevy's lights instead");
         assert_eq!(lit.uniform.surface.x, 0.8, "its roughness");
 
         app.world_mut().resource_mut::<ActiveLightingMethod>().0 = LightingMethod::PerVertex;
         app.update();
-        assert!(!get(&app).per_pixel && get(&app).uniform.light_count == 1, "and back");
+        assert!(!get(&app).per_pixel && level(&app).light_count == 1, "and back");
+    }
+
+    /// A sun that moves and a light that flickers, every frame, change the light all
+    /// materials share ([`LevelLight`]) and no material: Bevy would prepare each one
+    /// again and send every mesh showing one to the graphics card (roadmap item 47).
+    /// A material lit by a light of its own keeps that light in its own uniform.
+    #[test]
+    fn a_moving_sun_and_a_flickering_light_change_no_material() {
+        use lighting::{ActiveLightingMethod, LightingMethod};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<NosMaterial>()
+            .init_resource::<NosEnvironment>()
+            .init_resource::<LevelLight>()
+            .insert_resource(ActiveLightingMethod(LightingMethod::PerVertex))
+            .add_systems(Update, sync_material_uniforms);
+        let mut materials = app.world_mut().resource_mut::<Assets<NosMaterial>>();
+        let plain = materials.add(NosMaterial::default());
+        let light = OwnLight { direction: Vec3::NEG_Y, colour: Vec3::ONE, ambient: Vec3::splat(0.2), method: None };
+        let own = materials.add(NosMaterial { own_light: Some(light), ..default() });
+        let lamp = app.world_mut().spawn((NosPointLight::default(), GlobalTransform::default(), InheritedVisibility::VISIBLE)).id();
+        app.update();
+        let own_uniform = app.world().resource::<Assets<NosMaterial>>().get(&own).unwrap().uniform;
+        assert_eq!((own_uniform.own_sun_dir.y, own_uniform.own_ambient.x), (1.0, 0.2), "its own light, towards it");
+        let plain_uniform = app.world().resource::<Assets<NosMaterial>>().get(&plain).unwrap().uniform;
+        assert_eq!(plain_uniform.own_sun_color, Vec4::ZERO, "the level's light isn't in the material");
+
+        let mut cursor = app.world().resource::<Events<AssetEvent<NosMaterial>>>().get_cursor();
+        let _ = cursor.read(app.world().resource::<Events<AssetEvent<NosMaterial>>>()).count();
+        for frame in 1..=5 {
+            let turned = Quat::from_rotation_z(frame as f32 * 0.1) * Vec3::new(0.3, -1.0, 0.2);
+            app.world_mut().resource_mut::<NosEnvironment>().sun_direction = turned;
+            app.world_mut().get_mut::<NosPointLight>(lamp).unwrap().intensity = frame as f32;
+            let before = app.world().resource::<LevelLight>().0;
+            app.update();
+            let now = app.world().resource::<LevelLight>().0;
+            assert!(now.sun_dir != before.sun_dir && now.point_color[0] != before.point_color[0], "the shared light follows, frame {frame}");
+        }
+        let events = app.world().resource::<Events<AssetEvent<NosMaterial>>>();
+        let changed: Vec<_> = cursor.read(events).filter(|event| matches!(event, AssetEvent::Modified { .. })).collect();
+        assert!(changed.is_empty(), "no material changed: {changed:?}");
     }
 
     /// The player's Material Quality reaches the shader of blocks with By Quality, and

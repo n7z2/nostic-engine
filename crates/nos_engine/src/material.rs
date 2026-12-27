@@ -906,10 +906,14 @@ impl MaterialFiles {
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct MaterialValues(pub BTreeMap<String, BTreeMap<String, MaterialValue>>);
 
-/// On an object with [`MaterialValues`]: its own copy of each slot's material, and the
-/// textures it's made again as one changes.
+/// On an object with [`MaterialValues`]: its own copy of each slot's material, the
+/// textures it's made again as one changes, and the file it's a copy of.
 #[derive(Component, Default)]
-pub(crate) struct ValueCopies(BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)>);
+pub(crate) struct ValueCopies(BTreeMap<String, ValueCopy>);
+
+/// One slot's own copy ([`ValueCopies`]): the material, the textures it follows, and the
+/// path of the file it was made from.
+type ValueCopy = (Handle<NosMaterial>, Vec<Handle<Image>>, String);
 
 /// A material's textures as they're to be shown ([`MaterialAsset::textures`], each as
 /// [`texture_of`]; the first filtered as it says), with those it's to be made again as one
@@ -1145,7 +1149,7 @@ pub(crate) fn fill_slots(
     // Objects' own copies: made again as any file changes (it may be a parent of theirs),
     // or their own textures do (only theirs: not another image, a video's each frame).
     for (root, values, copies) in own_values.iter().filter(|_| !fresh.is_empty() || !textures.is_empty()) {
-        let follows_texture = || copies.is_some_and(|copies| copies.0.values().any(|(_, follows)| follows.iter().any(|t| textures.contains(&t.id()))));
+        let follows_texture = || copies.is_some_and(|copies| copies.0.values().any(|(_, follows, _)| follows.iter().any(|t| textures.contains(&t.id()))));
         if values.is_some() && (!fresh.is_empty() || follows_texture()) {
             roots.insert(root);
         }
@@ -1166,6 +1170,11 @@ pub(crate) fn fill_slots(
 
     for root in roots {
         let slots = all_slots.get(root).ok().map(|(_, slots)| slots);
+        // The copies it showed with values of its own until now.
+        let had: HashMap<AssetId<NosMaterial>, String> = match own_values.get(root) {
+            Ok((_, _, Some(copies))) => copies.0.values().map(|(copy, _, file)| (copy.id(), file.clone())).collect(),
+            _ => HashMap::default(),
+        };
         // Its own copies, for the slots it has values for.
         let copies = match own_values.get_mut(root) {
             Ok((_, Some(values), copies)) => {
@@ -1196,7 +1205,7 @@ pub(crate) fn fill_slots(
             };
             // (One that isn't a material's file is said by the level's checks.)
             let path = slots.and_then(|slots| slots.0.get(slot_name(name))).filter(|path| is_material_file(path));
-            let copy = path.and(copies.get(slot_name(name))).map(|(copy, _)| copy.clone());
+            let copy = path.and(copies.get(slot_name(name))).map(|(copy, ..)| copy.clone());
             let wanted = path.map(|path| files.handle(path, &server)).map(|file| match files.made(file.id()) {
                 Some(made) => copy.clone().unwrap_or_else(|| made.clone()),
                 // Not read yet: as it is until then. Can't be read: its own.
@@ -1212,7 +1221,14 @@ pub(crate) fn fill_slots(
                     }
                     None => drop(commands.entity(part).insert(MeshMaterial3d(wanted.clone()))),
                 }
-                if baked && statics.contains(root) {
+                // Its light baked again for another file, not for values of its own
+                // given or taken back (as Unreal's dynamic instances, which never
+                // change what was baked).
+                let file_shown = path.map(|path| files.handle(path, &server)).and_then(|file| files.made(file.id()).map(Handle::id));
+                // What it showed was the file it shows now, or a copy made over that file.
+                let as_the_file = |material: &Handle<NosMaterial>| file_shown == Some(material.id()) || path.is_some_and(|path| had.get(&material.id()) == Some(path));
+                let values_only = copy.as_ref().is_some_and(|copy| *copy == wanted) || (file_shown == Some(wanted.id()));
+                if baked && statics.contains(root) && !(values_only && as_the_file(base)) {
                     bake.0 = Some(20);
                 }
             } else if fresh.contains(&wanted.id()) && own_material.is_some() {
@@ -1239,13 +1255,13 @@ pub(crate) fn fill_slots(
 #[allow(clippy::type_complexity)]
 fn copy_with_values(
     values: &BTreeMap<String, BTreeMap<String, MaterialValue>>,
-    mut kept: BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)>,
+    mut kept: BTreeMap<String, ValueCopy>,
     slots: Option<&MaterialSlots>,
     files: &mut MaterialFiles,
     (files_read, server): (&Assets<MaterialAsset>, &AssetServer),
     (materials, images): (&mut Assets<NosMaterial>, &mut Assets<Image>),
     remade: &mut HashSet<AssetId<NosMaterial>>,
-) -> BTreeMap<String, (Handle<NosMaterial>, Vec<Handle<Image>>)> {
+) -> BTreeMap<String, ValueCopy> {
     let mut made = BTreeMap::new();
     for (slot, values) in values.iter().filter(|(_, values)| !values.is_empty()) {
         let Some(path) = slots.and_then(|slots| slots.0.get(slot)).filter(|path| is_material_file(path)) else { continue };
@@ -1267,8 +1283,9 @@ fn copy_with_values(
         if let Some(shared) = files.made(file.id()).and_then(|shared| materials.get(shared)) {
             (surface.lightmaps, surface.wind) = (shared.lightmaps.clone(), shared.wind.clone());
         }
-        let copy = match kept.remove(slot) {
-            Some((copy, _)) => {
+        // (One made from another file is made anew: it isn't the same material.)
+        let copy = match kept.remove(slot).filter(|(_, _, file)| file == path) {
+            Some((copy, ..)) => {
                 if materials.get(&copy).is_none_or(|old| !same_surface(old, &surface)) {
                     materials.insert(copy.id(), surface);
                     remade.insert(copy.id());
@@ -1277,7 +1294,7 @@ fn copy_with_values(
             }
             None => materials.add(surface),
         };
-        made.insert(slot.clone(), (copy, follows));
+        made.insert(slot.clone(), (copy, follows, path.clone()));
     }
     made
 }
@@ -1866,6 +1883,70 @@ mod tests {
     fn surface_of(app: &App, object: Entity) -> NosMaterial {
         let handle = &app.world().get::<MeshMaterial3d<NosMaterial>>(object).unwrap().0;
         app.world().resource::<Assets<NosMaterial>>().get(handle).unwrap().clone()
+    }
+
+    /// Game code giving a static object whose light is baked values of its own, and taking
+    /// them back, doesn't bake the level's light again (Unreal's dynamic instances never
+    /// change what was baked; here each was a bake, in a game a wait): another file in the
+    /// slot does (roadmap item 47).
+    #[test]
+    fn values_of_its_own_on_a_baked_static_object_dont_bake_its_light_again() {
+        let dir = folder("baked_values");
+        std::fs::write(dir.join("Neon.material.ron"), neon().to_text()).unwrap();
+        std::fs::write(dir.join("Blue.material.ron"), MaterialAsset { colour: [0.0, 0.0, 1.0, 1.0], ..default() }.to_text()).unwrap();
+        let mut app = app_in(&dir);
+        let shape = |file: &str, x: f32| {
+            let mut data = solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(x, 0.0, 0.0)).with_static();
+            data.materials.insert(SHAPE_SLOT.into(), file.into());
+            data
+        };
+        let walls = [spawn_object(app.world_mut(), &shape("Neon.material.ron", 0.0)), spawn_object(app.world_mut(), &shape("Neon.material.ron", 2.0))];
+        // Blue already made: another object shows it.
+        let other = spawn_object(app.world_mut(), &shape("Blue.material.ron", 4.0));
+        assert!(until(&mut app, |app| walls.iter().all(|wall| near(shown(app, *wall).1, [1.0, 0.0, 0.0])) && near(shown(app, other).1, [0.0, 0.0, 1.0])));
+        assert!(app.world().get::<StaticGeometry>(walls[0]).is_some(), "static");
+        let baking = |app: &App| app.world().resource::<BakeCountdown>().0.is_some();
+        // Their light baked.
+        for wall in walls {
+            app.world_mut().entity_mut(wall).insert(LightBaked);
+        }
+        app.world_mut().resource_mut::<BakeCountdown>().0 = None;
+
+        // Every slot ("") for one, the slot by its name for the other.
+        for (wall, slot) in [(walls[0], ""), (walls[1], SHAPE_SLOT)] {
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+            assert!(ctx.rendering().set_material_colour(wall, slot, "Tint", Color::srgb(0.0, 1.0, 0.0)));
+            assert!(until(&mut app, |app| near(shown(app, wall).1, [0.0, 1.0, 0.0])));
+            assert!(!baking(&app), "values of its own: not baked again ({slot:?})");
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+            assert!(ctx.rendering().set_material_number(wall, slot, "Glow", 0.0));
+            assert!(until(&mut app, |app| !surface_of(app, wall).unlit));
+            assert!(!baking(&app), "its copy made again with more of them: not either ({slot:?})");
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+            assert!(ctx.rendering().set_material(wall, slot, "Neon.material.ron"));
+            assert!(until(&mut app, |app| near(shown(app, wall).1, [1.0, 0.0, 0.0]) && surface_of(app, wall).unlit));
+            assert!(!baking(&app), "taken back: the file as it was baked with ({slot:?})");
+
+            // Values again, then straight to another file that's already made: from a copy of
+            // Neon to Blue is another look, baked again.
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+            assert!(ctx.rendering().set_material_colour(wall, slot, "Tint", Color::srgb(0.0, 1.0, 0.0)));
+            assert!(until(&mut app, |app| near(shown(app, wall).1, [0.0, 1.0, 0.0])));
+            assert!(!baking(&app));
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: wall };
+            assert!(ctx.rendering().set_material(wall, slot, "Blue.material.ron"));
+            assert!(until(&mut app, |app| near(shown(app, wall).1, [0.0, 0.0, 1.0])));
+            assert_eq!(shown(&app, wall).0, shown(&app, other).0, "Blue's own material, shared");
+            assert!(baking(&app), "from its own values to another file: its light baked again ({slot:?})");
+            app.world_mut().resource_mut::<BakeCountdown>().0 = None;
+        }
+
+        // From the file to another (no values): baked again too.
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: walls[0] };
+        assert!(ctx.rendering().set_material(walls[0], "", "Neon.material.ron"));
+        assert!(until(&mut app, |app| near(shown(app, walls[0]).1, [1.0, 0.0, 0.0])));
+        assert!(baking(&app), "another file: its light baked again");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Objects showing an instance follow its parent as that's edited; one given values of

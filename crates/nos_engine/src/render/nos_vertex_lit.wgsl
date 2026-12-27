@@ -150,32 +150,13 @@ struct NosMaterial {
     // Lit per pixel: x roughness, y metalness, z the share of each point light
     // bounced back from the room.
     surface: vec4<f32>,
-    ambient: vec4<f32>,
-    // xyz: unit vector pointing TOWARDS the sun, w: the spot light's Light groups
-    sun_dir: vec4<f32>,
-    sun_color: vec4<f32>,
-    // rgb: the fog's colour, a: the height it thins out from
-    fog_color: vec4<f32>,
-    // x: start, y: end, z: how much it hides at most, 0 for no fog, w: how fast
-    // it thins out higher up, a metre (0 as thick at every height)
-    fog_params: vec4<f32>,
+    // A light of its own (NOS_OWN_LIGHT), else 0: from all around, a unit vector
+    // TOWARDS it, its colour. The level's light is `NosLevelLight`.
+    own_ambient: vec4<f32>,
+    own_sun_dir: vec4<f32>,
+    own_sun_color: vec4<f32>,
     // xy: how often the texture repeats, zw: how far it moves per second
     tiling: vec4<f32>,
-    // xyz: world position, w: range
-    point_pos: array<vec4<f32>, 8>,
-    // rgb: colour * intensity, w: its Light groups
-    point_color: array<vec4<f32>, 8>,
-    // xyz: from the middle of a tube light to its end, w: its Fade curve
-    point_axis: array<vec4<f32>, 8>,
-    // xyz: direction a spot light shines, w: cosine of its edge, below -1 for none
-    point_dir: array<vec4<f32>, 8>,
-    // xyz: world position, w: range
-    spot_pos: vec4<f32>,
-    // xyz: direction it shines, w: cosine of the cone's edge
-    spot_dir: vec4<f32>,
-    // rgb: colour * intensity, w: its Fade curve, 0 for no spot light
-    spot_color: vec4<f32>,
-    light_count: u32,
     flags: u32,
     color_levels: f32,
     dither: f32,
@@ -192,6 +173,84 @@ struct NosMaterial {
 // From 100, clear of Bevy's standard material's, which per-pixel lighting's
 // imports bring.
 @group(2) @binding(100) var<uniform> material: NosMaterial;
+
+// The level's light as every surface sees it this frame, the same for all
+// materials (`level_light.rs`): one buffer written each frame, so a moving sun or
+// a flickering light changes no material.
+struct NosLevelLight {
+    ambient: vec4<f32>,
+    // xyz: unit vector pointing TOWARDS the sun, w: the spot light's Light groups
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    // rgb: the fog's colour, a: the height it thins out from
+    fog_color: vec4<f32>,
+    // x: start, y: end, z: how much it hides at most, 0 for no fog, w: how fast
+    // it thins out higher up, a metre (0 as thick at every height)
+    fog_params: vec4<f32>,
+    // The dynamic lights lit per vertex. xyz: world position, w: range
+    point_pos: array<vec4<f32>, 8>,
+    // rgb: colour * intensity, w: its Light groups
+    point_color: array<vec4<f32>, 8>,
+    // xyz: from the middle of a tube light to its end, w: its Fade curve
+    point_axis: array<vec4<f32>, 8>,
+    // xyz: direction a spot light shines, w: cosine of its edge, below -1 for none
+    point_dir: array<vec4<f32>, 8>,
+    // The flashlight. xyz: world position, w: range
+    spot_pos: vec4<f32>,
+    // xyz: direction it shines, w: cosine of the cone's edge
+    spot_dir: vec4<f32>,
+    // rgb: colour * intensity, w: its Fade curve, 0 for no spot light
+    spot_color: vec4<f32>,
+    light_count: u32,
+};
+@group(2) @binding(115) var<storage, read> level_light: NosLevelLight;
+
+// The light from all around, towards the sun and the sun's colour: with
+// NOS_OWN_LIGHT the material's own light's, else the level's.
+fn ambient_light() -> vec3<f32> {
+#ifdef NOS_OWN_LIGHT
+    return material.own_ambient.rgb;
+#else
+    return level_light.ambient.rgb;
+#endif
+}
+fn towards_sun() -> vec3<f32> {
+#ifdef NOS_OWN_LIGHT
+    return material.own_sun_dir.xyz;
+#else
+    return level_light.sun_dir.xyz;
+#endif
+}
+fn sun_light() -> vec3<f32> {
+#ifdef NOS_OWN_LIGHT
+    return material.own_sun_color.rgb;
+#else
+    return level_light.sun_color.rgb;
+#endif
+}
+// How many of the level's dynamic lights there are: none with a light of its own.
+fn dynamic_light_count() -> u32 {
+#ifdef NOS_OWN_LIGHT
+    return 0u;
+#else
+    return level_light.light_count;
+#endif
+}
+// The fog's colour and settings (`NosLevelLight`): none with a light of its own.
+fn fog_colour() -> vec4<f32> {
+#ifdef NOS_OWN_LIGHT
+    return vec4<f32>(0.0);
+#else
+    return level_light.fog_color;
+#endif
+}
+fn fog_settings() -> vec4<f32> {
+#ifdef NOS_OWN_LIGHT
+    return vec4<f32>(0.0);
+#else
+    return level_light.fog_params;
+#endif
+}
 @group(2) @binding(101) var base_texture: texture_2d<f32>;
 @group(2) @binding(102) var base_sampler: sampler;
 // glTF's: which way the surface faces, in the mesh's tangent space. Built from
@@ -347,8 +406,7 @@ fn object_light(bits: u32, n: vec3<f32>) -> vec3<f32> {
 // Static / "sky" light: ambient + sun (or what a moving object picks up where
 // it stands), unless the vertex colour is baked light, which replaces it.
 fn sky_or_baked_light(vcol: vec4<f32>, n: vec3<f32>, instance_index: u32) -> vec3<f32> {
-    var light = material.ambient.rgb
-        + material.sun_color.rgb * max(dot(n, material.sun_dir.xyz), 0.0);
+    var light = ambient_light() + sun_light() * max(dot(n, towards_sun()), 0.0);
 #ifndef NOS_OWN_LIGHT
     let object_bits = mesh_functions::get_tag(instance_index);
     if object_bits != 0u {
@@ -384,26 +442,26 @@ fn light_at_corner(vcol: vec4<f32>, n: vec3<f32>, at: vec3<f32>, instance_index:
     // Dynamic point lights.
     var dynamic_light = vec3<f32>(0.0, 0.0, 0.0);
     let groups = groups_of(mesh_bindings::mesh[instance_index].flags);
-    for (var i = 0u; i < material.light_count; i = i + 1u) {
-        if (u32(material.point_color[i].w) & groups) == 0u {
+    for (var i = 0u; i < dynamic_light_count(); i = i + 1u) {
+        if (u32(level_light.point_color[i].w) & groups) == 0u {
             continue;
         }
-        let axis = material.point_axis[i].xyz;
-        let middle = material.point_pos[i].xyz;
+        let axis = level_light.point_axis[i].xyz;
+        let middle = level_light.point_pos[i].xyz;
         // The nearest point of a tube.
         let along = clamp(dot(at - middle, axis) / max(dot(axis, axis), 0.0001), -1.0, 1.0);
         let to_light = middle + axis * along - at;
         let dist = length(to_light);
-        let range = max(material.point_pos[i].w, 0.001);
+        let range = max(level_light.point_pos[i].w, 0.001);
         let atten = clamp(1.0 - dist / range, 0.0, 1.0);
         let ndl = max(dot(n, to_light / max(dist, 0.0001)), 0.0);
-        let edge = material.point_dir[i].w;
+        let edge = level_light.point_dir[i].w;
         var cone = 1.0;
         if edge >= -1.0 {
-            let inside = (dot(-to_light / max(dist, 0.0001), material.point_dir[i].xyz) - edge) / max(1.0 - edge, 0.0001);
+            let inside = (dot(-to_light / max(dist, 0.0001), level_light.point_dir[i].xyz) - edge) / max(1.0 - edge, 0.0001);
             cone = smoothstep(0.0, 0.7, inside);
         }
-        dynamic_light = dynamic_light + material.point_color[i].rgb * ndl * faded(atten, material.point_axis[i].w) * cone;
+        dynamic_light = dynamic_light + level_light.point_color[i].rgb * ndl * faded(atten, level_light.point_axis[i].w) * cone;
         if atten * cone > 0.0 {
             *reaching = *reaching + 1u;
         }
@@ -420,13 +478,13 @@ fn light_at_corner(vcol: vec4<f32>, n: vec3<f32>, at: vec3<f32>, instance_index:
 // thickness at its own height: thinner above it, thicker below (the average of
 // e^(-thinning * metres above it) along the way). 1 with no thinning.
 fn fog_thickness(a: f32, b: f32) -> f32 {
-    let thinning = material.fog_params.w;
+    let thinning = fog_settings().w;
     if thinning <= 0.0 {
         return 1.0;
     }
     // At most e^8 times as thick far below it.
-    let at_a = clamp(thinning * (a - material.fog_color.a), -8.0, 80.0);
-    let at_b = clamp(thinning * (b - material.fog_color.a), -8.0, 80.0);
+    let at_a = clamp(thinning * (a - fog_colour().a), -8.0, 80.0);
+    let at_b = clamp(thinning * (b - fog_colour().a), -8.0, 80.0);
     if abs(at_a - at_b) < 1e-4 {
         return exp(-at_a);
     }
@@ -436,13 +494,14 @@ fn fog_thickness(a: f32, b: f32) -> f32 {
 // How much the fog hides of what's at `at`, 0 to 1: from its start to its end
 // away from the eye, as thick as it is on the way there, at most its strength.
 fn distance_fog(at: vec3<f32>) -> f32 {
-    let strength = material.fog_params.z;
+    let fog = fog_settings();
+    let strength = fog.z;
     if strength <= 0.0 {
         return 0.0;
     }
     let d = distance(at, view.world_position);
-    let span = max(material.fog_params.y - material.fog_params.x, 0.001);
-    let by_distance = clamp((d - material.fog_params.x) / span, 0.0, 1.0);
+    let span = max(fog.y - fog.x, 0.001);
+    let by_distance = clamp((d - fog.x) / span, 0.0, 1.0);
     return clamp(by_distance * fog_thickness(view.world_position.y, at.y), 0.0, 1.0) * min(strength, 1.0);
 }
 
@@ -649,24 +708,29 @@ fn turned(normal: vec3<f32>) -> vec3<f32> {
 
 // The flashlight. Per pixel, where the PS2 would have projected a texture.
 fn spot_light(in: NosVertexOutput) -> vec3<f32> {
+#ifdef NOS_OWN_LIGHT
+    // Only its own light reaches it.
+    return vec3<f32>(0.0);
+#else
     let mode = draw_mode();
     let lit = mode == DRAW_LIT || mode == DRAW_LIT_WIREFRAME || mode == DRAW_LIGHTING_ONLY;
-    if !lit || (material.flags & FLAG_UNLIT) != 0u || material.spot_color.a == 0.0 {
+    if !lit || (material.flags & FLAG_UNLIT) != 0u || level_light.spot_color.a == 0.0 {
         return vec3<f32>(0.0);
     }
-    if (u32(material.sun_dir.w) & groups_of(in.mesh_flags)) == 0u {
+    if (u32(level_light.sun_dir.w) & groups_of(in.mesh_flags)) == 0u {
         return vec3<f32>(0.0);
     }
-    let to_light = material.spot_pos.xyz - in.world_position;
+    let to_light = level_light.spot_pos.xyz - in.world_position;
     let dist = max(length(to_light), 0.0001);
     let dir = to_light / dist;
-    let edge = material.spot_dir.w;
+    let edge = level_light.spot_dir.w;
     // 0 at the edge of the cone, 1 in the middle: a soft edge and a hot spot.
-    let inside = clamp((dot(-dir, material.spot_dir.xyz) - edge) / (1.0 - edge), 0.0, 1.0);
+    let inside = clamp((dot(-dir, level_light.spot_dir.xyz) - edge) / (1.0 - edge), 0.0, 1.0);
     let cone = smoothstep(0.0, 0.7, inside) * (0.6 + 0.4 * inside);
-    let fade = clamp(1.0 - dist / material.spot_pos.w, 0.0, 1.0);
+    let fade = clamp(1.0 - dist / level_light.spot_pos.w, 0.0, 1.0);
     let facing = max(dot(turned(normalize(in.normal)), dir), 0.0);
-    return material.spot_color.rgb * cone * faded(fade, material.spot_color.a) * facing;
+    return level_light.spot_color.rgb * cone * faded(fade, level_light.spot_color.a) * facing;
+#endif
 }
 
 #ifdef NOS_LAYERS
@@ -1079,11 +1143,11 @@ const AMBIENT_SHARE: f32 = 0.452;
 // exposure having nothing to do with it.
 fn own_light(input: ptr<function, lighting::LightingInput>) -> vec3<f32> {
     let layer = (*input).layers[lighting::LAYER_BASE];
-    var towards = lighting::derive_lighting_input(layer.N, (*input).V, material.sun_dir.xyz);
+    var towards = lighting::derive_lighting_input(layer.N, (*input).V, towards_sun());
     let direct = ((*input).diffuse_color * lighting::Fd_Burley(input, &towards) + lighting::specular(input, &towards, 1.0)) * towards.NdotL * 3.14159265;
     let matte = lighting::EnvBRDFApprox((*input).diffuse_color, lighting::F_AB(1.0, layer.NdotV));
     let shiny = lighting::EnvBRDFApprox((*input).F0_, (*input).F_ab) * saturate(dot((*input).F0_, vec3<f32>(50.0 * 0.33)));
-    return direct * material.sun_color.rgb + (matte + shiny) * material.ambient.rgb / AMBIENT_SHARE;
+    return direct * sun_light() + (matte + shiny) * ambient_light() / AMBIENT_SHARE;
 }
 #endif
 
@@ -1412,7 +1476,7 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
     let in_front = volumetric_fog(in);
     let hidden = max(fog, in_front.a);
     if in_front.a > 0.0 && (material.flags & FLAG_ADD) == 0u {
-        color = vec4<f32>(color.rgb * (1.0 - hidden) + material.fog_color.rgb * (hidden - in_front.a) + in_front.rgb, color.a);
+        color = vec4<f32>(color.rgb * (1.0 - hidden) + fog_colour().rgb * (hidden - in_front.a) + in_front.rgb, color.a);
         fog = 0.0;
     } else {
         fog = hidden;
@@ -1422,7 +1486,7 @@ fn fragment(in: NosVertexOutput) -> @location(0) vec4<f32> {
         // In fog there's less to add; alpha 0 keeps all of what's behind.
         color = vec4<f32>(color.rgb * color.a * (1.0 - fog), 0.0);
     } else {
-        color = vec4<f32>(mix(color.rgb, material.fog_color.rgb, fog), color.a);
+        color = vec4<f32>(mix(color.rgb, fog_colour().rgb, fog), color.a);
     }
 
 #ifdef HIGH_RANGE

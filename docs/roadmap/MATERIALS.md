@@ -55,9 +55,9 @@ neon's buzz in light). Pictures in both lighting methods; tests for each part.
 Later (Apartment touch-ups): the Window Sill moved out 1 mm from the wall below it, whose
 faces it shares (z-fighting: a line under the window whose winner flips with draw order).
 
-Later (with item 47): game code giving a static (baked) object its own material values and taking
-them back starts a re-bake each time; values set per object (as on Unreal's dynamic instances)
-shouldn't re-bake.
+Done (item 47 part 1): game code giving a static (baked) object its own material values and taking
+them back no longer bakes the level's light again (in a game each was a wait for the bake), as
+Unreal's dynamic instances never change what was baked; another file in the slot still does.
 
 Later (part 5, engine): a widget material's parameters set from game code on one Image
 widget (Unreal's UImage::GetDynamicMaterial and a dynamic instance's Set Scalar / Vector
