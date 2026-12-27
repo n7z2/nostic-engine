@@ -5,6 +5,34 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 209, the VHS sign's tubes set to Both, the user's answer to item 39's question
+
+**Done**
+- "sign: b": the Apartment's four VHS sign lights (`Neon Sign Light V`, `H`, `S`, `Underline`) are Both instead
+  of Baked in `test_level/assets/levels/Apartment.level.ron`, so baked per pixel the board glows again, live
+  (about 5 ms a frame more, item 39's measurement). The tubes stay loose (not attached to the board), so nothing
+  warns. The `Neon Sign VHS` light prefab is unchanged (still Baked).
+- Round trip: the editor opened and saved the edited level on a copy and wrote the same text (only CRLF line
+  endings, which git's `eol=lf` takes away). `Apartment.navmesh` rewritten as the editor writes it (it holds a
+  fingerprint of the level's objects): same polygons, only the fingerprint changed. No lightmaps are kept in git,
+  so nothing else to update.
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built; the full run: every file ok (the Apartment's classes
+165, among them the Apartment playing with its saved navigation mesh; editor_speed 4; editor 562) but one engine
+test, `bake::tests::bakes_work_on_their_own_threads_not_the_frames` (the bake's work run by one of Bevy's compute
+threads while other tests ran beside it; no code changed): alone 3 of 3 passed, `nos_engine --lib` again 866
+passed. A timing-dependent test, to look at if it fails again.
+
+**Checked by eye** (`target/s128/sign_b`, project copies at the user's PerPixel / High settings, baked)
+- `before_pp.png`: the board dark, no glow on it. `after_pp.png`: the pink glow round the letters back on the
+  board, the same as item 39's `sign_b_both_pp.png`; the wall's baked glow as before.
+
+**Unverified**
+- The frame time in the game with the tubes Both was not measured again (item 39: 25.8 against 20.5 ms).
+
+**Next**
+- Item 49 part a2: the editor and game exes built with a game's Rust code.
+
 ## 2026-12-27: Session 208, game code as plain Bevy: components and resources kept by levels and Stop (item 49 part a1)
 
 **Done**
