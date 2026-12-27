@@ -2,19 +2,22 @@
 //! (item 47): the Apartment's editor run hidden, as the screenshot runs are,
 //! pressing G (Hide Editor Shapes), dragging the Ceiling Tube Light's Tube length
 //! in Properties as a hand would, and a static shape's Size (its light baked
-//! again); and the Apartment played in the editor in both lighting methods, with
-//! everything added since (its light settings and flickering lights, the moon
-//! passing, the intro cutscene, the Stalker's animation, navigation and senses),
-//! the Profiler, the Console and the stats over the viewport open. Each frame
-//! timed (`--frame-times`). No frame of theirs may be a freeze, nor while playing
-//! a hitch, and playing has a frame-time budget, so a slowdown shows. On a copy
-//! of the game's folder, so nothing is written into it. Needs a graphics card,
-//! as the editor does. The runs take turns: together they'd share the card.
+//! again); its lightmaps baked (Build > Bake Lighting, lit per pixel); and the
+//! Apartment played in the editor and in the game's own program in both lighting
+//! methods, per pixel with those lightmaps, with everything added since (its light
+//! settings and flickering lights, the moon passing, the intro cutscene, the
+//! Stalker's animation, navigation and senses), in the editor with the Profiler,
+//! the Console and the stats over the viewport open. Each frame timed
+//! (`--frame-times`). No frame of theirs may be a freeze, nor while playing a
+//! hitch, and playing has a frame-time budget, so a slowdown shows. On a copy of
+//! the game's folder, so nothing is written into it. Needs a graphics card, as the
+//! editor does, and the engine's game program built beside the editor (`cargo
+//! build`). The runs take turns: together they'd share the card.
 #![cfg(windows)]
 
 use std::{path::{Path, PathBuf}, sync::Mutex};
 
-use nos_engine::prelude::*;
+use nos_engine::{prelude::*, project::ProjectSettings};
 
 /// What a freeze is: a frame this slow (ms). Frames here take about 15 to 45.
 const FREEZE_MS: f32 = 250.0;
@@ -30,7 +33,17 @@ const HITCH_MS: f32 = 100.0;
 const BUDGET_PER_VERTEX_MS: f32 = 16.7;
 const BUDGET_PER_PIXEL_MS: f32 = 33.3;
 
-/// One run at a time.
+/// The same in the game's own program: 60 frames a second per vertex (its frames
+/// took 8.5 to 10.3 ms). Per pixel the target is the release game's a player gets
+/// (11.2 to 12.4 ms with the lightmaps, met); the dev build the tests run is slower
+/// in its main thread, and its frames there swing with whatever else the laptop
+/// does (13.6 to 18.6 ms in five runs), so its budget is a slowdown's, not the
+/// target's.
+const BUDGET_GAME_PER_VERTEX_MS: f32 = 16.7;
+const BUDGET_GAME_PER_PIXEL_MS: f32 = 22.0;
+
+/// One run at a time, and no copy made while one runs: together they'd share the
+/// graphics card, or the processor and the disk.
 static GRAPHICS_CARD: Mutex<()> = Mutex::new(());
 
 /// The Properties row dragged by its name, which drags its number.
@@ -40,6 +53,7 @@ const TUBE_LENGTH: &str = "Tube length";
 /// as a finished game has them).
 fn copy_of_the_game(name: &str) -> PathBuf {
     let game = apartment_tests::open_the_apartment();
+    let _turn = GRAPHICS_CARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let copy = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&copy);
     for part in ["assets", "Binaries"] {
@@ -162,28 +176,91 @@ fn median(frames: &[&(u32, f32)]) -> f32 {
     times[times.len() / 2]
 }
 
-/// The Apartment played in the editor, lit with `lighting`, with the Profiler, the
-/// Console and every stat shown: steady frames within `budget` (their middle), no
-/// hitch, once it's loaded and its light baked.
-/// The budgets are this laptop's targets (its RTX 4070; EDITOR.md, "Roadmap item 47
-/// in parts"): a slower computer may well fail them.
-fn steady_while_playing(lighting: &str, budget: f32) {
-    let game = copy_of_the_game(&format!("editor-speed-play-{lighting}"));
-    let stats = "stats fps,stats times,stats draw,stats objects,stats sound,stats memory";
-    let args = ["--play", "--frames", "600", "--open-tab", "Profiler,Console", "--run-commands", stats];
-    let (frames, said) = run_the_editor(&game, lighting, &args);
-    assert!(said.contains("Baked vertex lighting") || lighting == "per-pixel", "its light baked:\n{said}");
+/// The level's lightmaps baked in `game` (a copy) by Build > Bake Lighting, lit
+/// per pixel, as a hand would: in the background, without a freeze, and kept
+/// beside the level.
+fn bake_lightmaps(game: &Path) {
+    let (frames, said) = run_the_editor(game, "per-pixel", &["--bake-lighting", "--frames", "120"]);
+    assert!(said.contains("Baked lightmaps"), "the lightmaps baked:\n{said}");
+    assert!(game.join("assets/levels/Apartment.lightmaps").exists(), "kept beside the level:\n{said}");
+    // From the window's first frames (Bevy's surface and pipelines) to the picture,
+    // which waits for them.
+    no_freeze_in(&frames, 8.., 100);
+}
+
+/// Steady frames while playing in `frames` (by number, from the run): no hitch once
+/// the level is loaded and lit, and the middle frame within `budget`.
+fn steady(what: &str, frames: &[(u32, f32)], budget: f32) {
     let timed: Vec<&(u32, f32)> = frames.iter().filter(|(frame, _)| (150..=590).contains(frame)).collect();
     assert!(timed.len() >= 400, "{} frames timed", timed.len());
     let worst = timed.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
     let middle = median(&timed);
-    println!("{lighting} playing: middle frame {middle:.1} ms, worst {:.1} ms (frame {})", worst.1, worst.0);
-    assert!(worst.1 < HITCH_MS, "{lighting}: frame {} took {} ms while playing", worst.0, worst.1);
-    assert!(middle < budget, "{lighting}: the middle frame took {middle} ms while playing, over {budget}");
+    println!("{what}: middle frame {middle:.1} ms, worst {:.1} ms (frame {})", worst.1, worst.0);
+    assert!(worst.1 < HITCH_MS, "{what}: frame {} took {} ms while playing", worst.0, worst.1);
+    assert!(middle < budget, "{what}: the middle frame took {middle} ms while playing, over {budget}");
+}
+
+/// The Apartment in `game` (a copy) played in the editor, lit with `lighting`, with
+/// the Profiler, the Console and every stat shown: steady frames within `budget`
+/// (their middle), no hitch, once it's loaded and its light baked.
+/// The budgets are this laptop's targets (its RTX 4070; EDITOR.md, "Roadmap item 47
+/// in parts"): a slower computer may well fail them.
+fn steady_while_playing(game: &Path, lighting: &str, budget: f32) {
+    let stats = "stats fps,stats times,stats draw,stats objects,stats sound,stats memory";
+    let args = ["--play", "--frames", "600", "--open-tab", "Profiler,Console", "--run-commands", stats];
+    let (frames, said) = run_the_editor(game, lighting, &args);
+    assert!(said.contains("Baked vertex lighting") || lighting == "per-pixel", "its light baked:\n{said}");
+    assert!(lighting == "per-vertex" || said.contains("Lightmaps shown"), "with its lightmaps:\n{said}");
+    steady(&format!("{lighting} playing in the editor"), &frames, budget);
 }
 
 #[test]
 fn playing_the_apartment_has_steady_frames_in_both_lighting_methods() {
-    steady_while_playing("per-vertex", BUDGET_PER_VERTEX_MS);
-    steady_while_playing("per-pixel", BUDGET_PER_PIXEL_MS);
+    steady_while_playing(&copy_of_the_game("editor-speed-play-per-vertex"), "per-vertex", BUDGET_PER_VERTEX_MS);
+    let game = copy_of_the_game("editor-speed-play-per-pixel");
+    bake_lightmaps(&game);
+    steady_while_playing(&game, "per-pixel", BUDGET_PER_PIXEL_MS);
+}
+
+/// The engine's game program, built beside the editor: Play > In Its Own Program's
+/// (`nos_engine::standalone`).
+fn the_game_program() -> PathBuf {
+    let program = Path::new(env!("CARGO_BIN_EXE_apartment-test-editor")).with_file_name(format!("nos_game{}", std::env::consts::EXE_SUFFIX));
+    assert!(program.exists(), "{} isn't built: `cargo build` builds it", program.display());
+    program
+}
+
+/// The game in `game` (a copy) played in the engine's game program, hidden, as a
+/// player starts it (its start level, its project's lighting): each frame's time.
+fn time_the_game(game: &Path) -> Vec<(u32, f32)> {
+    let (times, picture, log) = (game.join("game-frames.csv"), game.join("game.png"), game.join("game.log"));
+    let output = std::fs::File::create(&log).unwrap();
+    let _turn = GRAPHICS_CARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let status = std::process::Command::new(the_game_program())
+        .args([Path::new("--project"), game])
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .args(["--screenshot", &picture.to_string_lossy(), "--frames", "600", "--frame-times", &times.to_string_lossy()])
+        .status()
+        .unwrap();
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(status.success(), "the game ended with {status}:\n{said}");
+    assert!(said.contains("Loaded the game's C++ from"), "the project's library, found in its Binaries/:\n{said}");
+    frame_times(&times)
+}
+
+#[test]
+fn the_game_s_own_program_has_steady_frames_in_both_lighting_methods() {
+    let game = copy_of_the_game("game-speed-per-vertex");
+    let mut project = ProjectSettings::load(&game.join("project.ron"));
+    project.rendering.lighting_method = LightingMethod::PerVertex;
+    project.save(&game.join("project.ron")).unwrap();
+    steady("per-vertex playing in the game", &time_the_game(&game), BUDGET_GAME_PER_VERTEX_MS);
+
+    let game = copy_of_the_game("game-speed-per-pixel");
+    let mut project = ProjectSettings::load(&game.join("project.ron"));
+    project.rendering.lighting_method = LightingMethod::PerPixel;
+    project.save(&game.join("project.ron")).unwrap();
+    bake_lightmaps(&game);
+    steady("per-pixel playing in the game", &time_the_game(&game), BUDGET_GAME_PER_PIXEL_MS);
 }

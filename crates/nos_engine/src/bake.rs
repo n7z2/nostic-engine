@@ -48,7 +48,7 @@ use bevy::{
         primitives::Aabb,
         render_resource::TextureFormat,
     },
-    tasks::{futures_lite::future, ComputeTaskPool, TaskPool},
+    tasks::{TaskPool, TaskPoolBuilder},
 };
 
 use crate::copies::{casts_baked_shadow, ModelCopy};
@@ -728,6 +728,8 @@ impl<T: Send + 'static> BakeJob<T> {
         let (working, ending) = (progress.clone(), end.clone());
         let finish = move |ended: BakeEnd<T>| *ending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ended);
         let thread = std::thread::Builder::new().name("lighting bake".into()).spawn(move || {
+            // It works on the bake's threads too ([`bake_pool`]).
+            behind_the_frame();
             let started = Instant::now();
             let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&working)));
             crate::frame_timing::add_part(crate::frame_timing::PartKind::Job, name, started.elapsed());
@@ -976,18 +978,19 @@ struct Surface<'a> {
 }
 
 /// Works out `light` at every vertex, spread over all processor cores in small
-/// turns, with what the frames need going in between them: the editor keeps
-/// going while it bakes. `None` as soon as the bake is dropped.
+/// turns on the bakes' own threads ([`bake_pool`]), which give way to the
+/// frame's: the editor keeps going while it bakes. `None` as soon as the bake
+/// is dropped.
 pub(crate) fn per_vertex<T: Send + 'static>(
     vertices: &[(Vec3, Vec3)],
     light: impl Fn(Vec3, Vec3) -> T + Sync,
     progress: &BakeProgress,
 ) -> Option<Vec<T>> {
     const TURN: usize = 64;
-    let pool = ComputeTaskPool::get_or_init(TaskPool::default);
+    let pool = bake_pool();
     let turns: Vec<&[(Vec3, Vec3)]> = vertices.chunks(TURN).collect();
     let next = AtomicUsize::new(0);
-    let workers = pool.thread_num().saturating_sub(1).clamp(1, turns.len().max(1));
+    let workers = pool.thread_num().clamp(1, turns.len().max(1));
     let (turns, next, light) = (&turns, &next, &light);
     let done: Vec<Vec<(usize, Vec<T>)>> = pool.scope(|scope| {
         for _ in 0..workers {
@@ -998,8 +1001,6 @@ pub(crate) fn per_vertex<T: Send + 'static>(
                     let Some(turn) = turns.get(i).filter(|_| !progress.is_dropped()) else { return done };
                     done.push((i, turn.iter().map(|(at, normal)| light(*at, *normal)).collect::<Vec<_>>()));
                     progress.done.fetch_add(turn.len(), Ordering::Relaxed);
-                    // Systems the frame started meanwhile go first.
-                    future::yield_now().await;
                 }
             });
         }
@@ -1011,6 +1012,40 @@ pub(crate) fn per_vertex<T: Send + 'static>(
     done.sort_unstable_by_key(|(i, _)| *i);
     Some(done.into_iter().flat_map(|(_, light)| light).collect())
 }
+
+/// The threads bakes work on (vertex light and lightmaps, [`per_vertex`]): one
+/// for each processor core, each below the frame's own in Windows' order, so a
+/// system the frame starts runs as soon as it's ready instead of waiting behind
+/// a bake. Bakes once shared Bevy's compute threads, where its scheduler takes
+/// a thread's own waiting work before the frame's: a frame now and then waited
+/// 200 ms for a bake's turns in the editor (item 47). Unreal: Lightmass and
+/// background work run below the game thread's priority.
+pub(crate) fn bake_pool() -> &'static TaskPool {
+    static POOL: std::sync::OnceLock<TaskPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        TaskPoolBuilder::new().num_threads(cores).thread_name("Light bake".into()).on_thread_spawn(behind_the_frame).build()
+    })
+}
+
+/// Puts the thread it runs on below the frame's threads in Windows' order
+/// (`THREAD_PRIORITY_BELOW_NORMAL`): it runs on cores the frame leaves free.
+#[cfg(windows)]
+fn behind_the_frame() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+    // SAFETY: the current thread's own handle, which needn't be closed.
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) } == 0 {
+        warn!("A light bake's thread couldn't be put behind the frame's: frames may wait for bakes");
+    }
+}
+
+#[cfg(not(windows))]
+fn behind_the_frame() {}
 
 /// The same number for the same light: every vertex's colour, in no order.
 fn fingerprint(mut colors: Vec<[u32; 4]>) -> u64 {
@@ -1492,6 +1527,20 @@ mod tests {
         let going = BakeProgress::new(300);
         assert_eq!(per_vertex(&[(Vec3::ZERO, Vec3::Y); 300], |at, _| at + Vec3::ONE, &going), Some(vec![Vec3::ONE; 300]));
         assert_eq!(going.fraction(), 1.0);
+    }
+
+    /// A bake works on threads of its own, not the ones the frame's systems run on:
+    /// there a frame waited for its turns.
+    #[test]
+    fn bakes_work_on_their_own_threads_not_the_frames() {
+        let _frames = bevy::tasks::ComputeTaskPool::get_or_init(TaskPool::default);
+        let caller = std::thread::current().id();
+        let progress = BakeProgress::new(4000);
+        let on = per_vertex(&[(Vec3::ZERO, Vec3::Y); 4000], |_, _| (std::thread::current().id(), std::thread::current().name().map(str::to_owned)), &progress).unwrap();
+        let theirs = |(id, name): &(std::thread::ThreadId, Option<String>)| *id == caller || name.as_deref().is_some_and(|n| n.starts_with("Light bake"));
+        assert!(on.iter().all(theirs), "{:?}", on.iter().find(|t| !theirs(t)));
+        assert!(on.iter().any(|(id, _)| *id != caller), "on the bake's threads");
+        assert!(bake_pool().thread_num() >= 1);
     }
 
     #[test]

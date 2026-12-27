@@ -190,6 +190,37 @@ pub(crate) fn light_at(
     }
 }
 
+/// How far the sun (or moon) turns before moving objects' light is worked out
+/// again: a degree, less than an object's light can show ([`ObjectLight::pack`]
+/// keeps its direction in steps of about three).
+const SUN_TURN_COS: f32 = 0.999_85;
+
+/// How much of itself the sun's or the sky's light changes before moving
+/// objects' light is worked out again: 2 %, less than the step an object's
+/// packed colour can show (about 6 % of a mid grey), with a little more allowed
+/// near black.
+const LIGHT_SHARE: f32 = 0.02;
+const LIGHT_NEAR_BLACK: f32 = 0.002;
+
+/// Whether the level's light `now` lights moving objects otherwise than `was`,
+/// what their light was worked out with: its sun turned by more than a degree,
+/// it or the sky brighter, darker or another colour by more than [`LIGHT_SHARE`],
+/// or the sun's shadows turned on or off. A moon a Sky's time of day moves a
+/// little each frame then doesn't have every moving object's light worked out
+/// in each (1.5 ms of a 10 ms frame, item 47); the light it gets
+/// fades to the new as it does when the object moves. Fog and the rest don't
+/// light anything. Unreal: lighting caches updated when a light is marked
+/// dirty, not when it changes a little.
+fn lights_otherwise(was: &NosEnvironment, now: &NosEnvironment) -> bool {
+    let light = |colour: Color, intensity: f32| linear_rgb(colour) * intensity;
+    let differ = |a: Vec3, b: Vec3| (a - b).abs().cmpgt(a.max(b) * LIGHT_SHARE + LIGHT_NEAR_BLACK).any();
+    let way = |env: &NosEnvironment| env.sun_direction.normalize_or(Vec3::NEG_Y);
+    was.sun_shadows != now.sun_shadows
+        || way(was).dot(way(now)) < SUN_TURN_COS
+        || differ(light(was.sun_color, was.sun_intensity), light(now.sun_color, now.sun_intensity))
+        || differ(light(was.ambient_color, was.ambient_intensity), light(now.ambient_color, now.ambient_intensity))
+}
+
 #[allow(clippy::type_complexity)]
 fn light_moving_objects(
     mut commands: Commands,
@@ -242,7 +273,7 @@ fn light_moving_objects(
     }
     // What lights them all changed: each worked out again.
     let remembered = &mut *remembered;
-    if occluders.is_changed() || remembered.lamps != lights || remembered.environment.as_ref() != Some(&*env) {
+    if occluders.is_changed() || remembered.lamps != lights || remembered.environment.as_ref().is_none_or(|was| lights_otherwise(was, &env)) {
         remembered.lit.clear();
         remembered.lamps.clone_from(&lights);
         remembered.environment = Some(env.clone());
@@ -361,14 +392,28 @@ mod tests {
         app.world_mut().insert_resource(occluders());
         assert_eq!(run(&mut app).0, 5, "baked again");
         assert_eq!(run(&mut app).0, 5);
+        // A moon moving a little each frame: worked out again only once it has
+        // moved or changed more than an object's light can show.
+        let turned = |degrees: f32| Quat::from_rotation_z(degrees.to_radians()) * NosEnvironment::default().sun_direction;
+        app.world_mut().resource_mut::<NosEnvironment>().sun_direction = turned(0.5);
+        app.world_mut().resource_mut::<NosEnvironment>().ambient_intensity *= 1.01;
+        assert_eq!(run(&mut app).0, 5, "half a degree and 1 % brighter");
+        app.world_mut().resource_mut::<NosEnvironment>().sun_direction = turned(2.0);
+        assert_eq!(run(&mut app).0, 6, "two degrees from where it was worked out");
+        app.world_mut().resource_mut::<NosEnvironment>().ambient_intensity *= 1.05;
+        assert_eq!(run(&mut app).0, 7, "5 % brighter");
+        app.world_mut().resource_mut::<NosEnvironment>().sun_shadows = false;
+        assert_eq!(run(&mut app).0, 8, "the sun's shadows off");
+        app.world_mut().resource_mut::<NosEnvironment>().fog_end += 10.0;
+        assert_eq!(run(&mut app).0, 8, "fog lights nothing");
 
         // In other Light groups, and something attached to it that's in its own.
         app.world_mut().entity_mut(part).insert(GlobalTransform::from_translation(Vec3::X));
         let (_, lit) = run(&mut app);
         app.world_mut().entity_mut(object).insert(LightGroups::new(false, true, false));
         let (worked_out, dark) = run(&mut app);
-        assert!(worked_out == 7 && dark < lit, "{dark} of {lit}");
-        assert_eq!(run(&mut app), (7, dark), "nothing changed");
+        assert!(worked_out == 10 && dark < lit, "{dark} of {lit}");
+        assert_eq!(run(&mut app), (10, dark), "nothing changed");
         let other = app.world_mut().spawn((LevelObject(ObjectKind::Empty), GlobalTransform::IDENTITY, ChildOf(object))).id();
         let of_other = (Mesh3d::default(), MeshMaterial3d::<NosMaterial>::default(), ChildOf(other));
         let of_other = app.world_mut().spawn((of_other, GlobalTransform::from_translation(Vec3::X))).id();

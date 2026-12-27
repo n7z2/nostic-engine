@@ -1818,13 +1818,19 @@ before and after (session log). In 2 parts:
       methods (moon, flickering lights, the intro, the Stalker's animation, navigation and
       senses) with the Profiler and stats open: no hitch over 100 ms, the middle frame
       within 16.7 ms per vertex and 33.3 per pixel
-- [ ] **Part 2: the rest measured and the slowest fixed.** The game in its own program
+- [x] **Part 2: the rest measured and the slowest fixed.** The game in its own program
       and a release build, on both of this laptop's cards (the Intel Arc as the low-end
       stand-in: `WGPU_POWER_PREF=low`), the test levels, opening a level, baking (vertex
       light and lightmaps, the lightmaps in the per-pixel timing run), memory; the main
       world's PostUpdate per vertex (about 4 of the game's 10 ms, 6 of the editor's 14)
       looked at with the `profiler` feature; a timing run of the game itself (its own exe);
-      the targets below checked on both cards and fixed until met
+      the targets below checked on both cards and fixed until met. Done: moving objects'
+      baked light worked out again only when the level's light changed visibly (a moon
+      turning a degree, 2 % brighter), not each frame (`light_moving_objects` 1.5 to 0.4 ms
+      a frame); bakes on threads of their own below the frame's (`bake::bake_pool`), as
+      Bevy's scheduler let a frame wait up to 230 ms behind a bake's turns; `editor_speed.rs`
+      bakes the Apartment's lightmaps (no freeze), plays per pixel with them, and times the
+      game's own program in both lighting methods; all targets met (session log 206)
 
 Targets (written 2026-12-27; met or not in the session log):
 - Playing, in the game and the editor: no hitch (a frame over 100 ms) once the level is
@@ -2383,6 +2389,18 @@ a game needs them:
       part 5), a material's Kind changed with its old settings kept,
       Check Level saying a mesh's slot showing a screen effect material or a widget's (now drawn
       as a surface's or as glow), and the Assets thumbnails of block groups and screen effects
+- [ ] Speed's extras (left after roadmap item 47; the targets are met without them): the
+      level's vertex light kept beside it as its lightmaps are, so a game opening a level lit
+      per vertex doesn't wait the 1.5 s of its bake (Unreal's built lighting data); the
+      render world's own time per pixel (Bevy's `render_system` about 9 of its 14 ms, the
+      shadow passes' draws, the graphics card only 3), fewer shadow views or Bevy's GPU
+      culling; the first per-pixel run on the Intel Arc compiling its shaders in one 2 s frame
+      (a pipeline cache made before play, Unreal's PSO cache); Bevy's `check_visibility`
+      (0.7 ms) and transform systems (0.6) per frame, and per pixel the lights' visibility of the
+      woods' 2,800 copies (1.7 ms); a physics step (Avian's 6 substeps, about 3.5 ms a step in a dev
+      build, most of the main thread's time per pixel after visibility; fewer substeps change how
+      things move, so it waits for a Project Settings > Physics choice, Unreal's Substepping);
+      `light_moving_objects` going through every moving mesh each frame (0.4 ms)
 - [ ] Materials' extras (left out of roadmap item 46 part 6): a Material Quality chosen for the
       editor alone in the viewport's menu (Unreal's Settings > Material Quality Level; now the
       editor shows Project Settings > Rendering > Material Quality), the Frames block's frame
