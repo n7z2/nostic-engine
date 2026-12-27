@@ -19,7 +19,8 @@ the build; the menus, what is saved and when are written in the game.
       options opened from both, a save holding the level, the player's place, what
       they carry and the intro seen.
 - [ ] **Part 2: the build.** Export > Export Game and an Export button on the top bar
-      (Unreal: Platforms > Package Project): a folder with the game's program, its
+      (Unreal: Platforms > Package Project): a folder with the game's program (its own,
+      built with its Rust code, item 49 part a2: the editor's `GameProgram`), its
       `project.ron`, `assets/` and `Binaries/`, without the editor; a final kind built
       without the `profiler` feature; packaging settings (which levels, the start
       level: the main menu's) in Project Settings; the exported game run hidden to

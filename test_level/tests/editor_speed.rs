@@ -11,8 +11,7 @@
 //! (`--frame-times`). No frame of theirs may be a freeze, nor while playing a
 //! hitch, and playing has a frame-time budget, so a slowdown shows. On a copy of
 //! the game's folder, so nothing is written into it. Needs a graphics card, as the
-//! editor does, and the engine's game program built beside the editor (`cargo
-//! build`). The runs take turns: together they'd share the card.
+//! editor does. The runs take turns: together they'd share the card.
 #![cfg(windows)]
 
 use std::{path::{Path, PathBuf}, sync::Mutex};
@@ -222,21 +221,13 @@ fn playing_the_apartment_has_steady_frames_in_both_lighting_methods() {
     steady_while_playing(&game, "per-pixel", BUDGET_PER_PIXEL_MS);
 }
 
-/// The engine's game program, built beside the editor: Play > In Its Own Program's
-/// (`nos_engine::standalone`).
-fn the_game_program() -> PathBuf {
-    let program = Path::new(env!("CARGO_BIN_EXE_apartment-test-editor")).with_file_name(format!("nos_game{}", std::env::consts::EXE_SUFFIX));
-    assert!(program.exists(), "{} isn't built: `cargo build` builds it", program.display());
-    program
-}
-
-/// The game in `game` (a copy) played in the engine's game program, hidden, as a
+/// The game in `game` (a copy) played in the Apartment's own game program, hidden, as a
 /// player starts it (its start level, its project's lighting): each frame's time.
 fn time_the_game(game: &Path) -> Vec<(u32, f32)> {
     let (times, picture, log) = (game.join("game-frames.csv"), game.join("game.png"), game.join("game.log"));
     let output = std::fs::File::create(&log).unwrap();
     let _turn = GRAPHICS_CARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let status = std::process::Command::new(the_game_program())
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_apartment-test-game"))
         .args([Path::new("--project"), game])
         .stdout(output.try_clone().unwrap())
         .stderr(output)

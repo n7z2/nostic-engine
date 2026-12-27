@@ -1,6 +1,6 @@
 [package]
 name = "nos_game"
-description = "The engine's own game exe: runs any project's game on its own, without the editor (Unreal's Game.uproject -game, and the UnrealGame a packaged game is made from)."
+description = "The engine's game app: `nos_game::run(plugins)` plays a project's game on its own, without the editor, with a game's own Rust code; and the engine's own game exe, for a game without (Unreal's Game.uproject -game, a game target, and the UnrealGame a packaged game is made from)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

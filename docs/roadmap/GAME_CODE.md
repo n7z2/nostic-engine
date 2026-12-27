@@ -577,13 +577,14 @@ Play and the editor:
 - [ ] Where It's Used and renames for the files and objects fields name (a4)
 
 Building game code:
-- [ ] The editor and game exes with the game's code in them (a2)
+- [x] The editor and game exes with the game's code in them (a2)
 - [ ] Build > C++'s counterpart: Build > Game Code, rebuilding the game and starting
       again in the same level, also as Hot Reload's place (a5)
 - [ ] Tools > New C++ Class's counterpart: a New Component writing a component's file
       and its registration (a5)
 - [ ] The header tool's tooltips (a4: from `///` by reflection)
-- [ ] Export Game with the game's code (a2)
+- [ ] Export Game with the game's code (a2 gives the game's own program; Export Game
+      itself, which packs it, is item 48 part 2)
 
 ### The parts
 
@@ -601,10 +602,14 @@ Building game code:
         first Rust: `test_level/Cargo.toml` (package `apartment`, `ApartmentPlugin`),
         its `Swing` component and `swing` system, for part c's Door; tests in the engine
         and `test_level/tests/swing.rs`.
-  - [ ] a2. The editor and game exes built with a game's Rust code (a game's own
-        `main.rs` adding its plugin to the engine's editor or game app, as a Bevy game
-        is built; `--project` still opens its files), so the real editor has the
-        Apartment's components.
+  - [x] a2. The editor and game exes built with a game's Rust code (done):
+        `editor::run(plugins, game_program)` and `nos_game::run(plugins)` (the
+        engine's own exes `run((), ...)`, for a game without Rust code), each beside
+        the project's C++ until d1; the Apartment's `src/main.rs` (`apartment`) and
+        `src/bin/apartment_editor.rs`, In Its Own Program playing in the game's own
+        program; `run.cmd` / `run.sh` run them, `run engine` the engine's own editor;
+        `--project` still opens its files. Export Game itself is item 48 part 2,
+        which packs the game's own program.
   - [ ] a3. Properties shows a selected object's game components from the type
         registry (numbers, bools, texts, enums as dropdowns, `Vec3`, colours, lists;
         the same rows as class fields), each change undoable; + Add offers the game's

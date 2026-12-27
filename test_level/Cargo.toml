@@ -1,6 +1,6 @@
 [package]
 name = "apartment"
-description = "The Apartment's game code written as plain Bevy: its components, resources and systems, added to an app with ApartmentPlugin. Its C++ classes (src/*.cpp) stay beside it until they are rewritten here (roadmap item 49)."
+description = "The Apartment's game code written as plain Bevy: its components, resources and systems, added to an app with ApartmentPlugin, and its own game and editor programs with it in them. Its C++ classes (src/*.cpp) stay beside it until they are rewritten here (roadmap item 49)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,26 @@ autobenches = false
 [lib]
 path = "src/lib.rs"
 
+# The Apartment's own programs, the engine's with its Rust code in them, as a Bevy
+# game is built: its game (`cargo run --bin apartment -- --project test_level`) and
+# its editor (`--bin apartment_editor`), which plays In Its Own Program in that game.
+# Both open the project `--project` names, as the engine's own exes do.
+[[bin]]
+name = "apartment"
+path = "src/main.rs"
+
+[[bin]]
+name = "apartment_editor"
+path = "src/bin/apartment_editor.rs"
+
+[features]
+default = []
+# Videos played by FFmpeg, as in the engine's own exes.
+video-ffmpeg = ["nos_engine/video-ffmpeg"]
+
 [dependencies]
 bevy = { workspace = true }
 nos_engine = { workspace = true }
+# The engine's editor and game apps its programs are made from.
+editor = { workspace = true }
+nos_game = { workspace = true }

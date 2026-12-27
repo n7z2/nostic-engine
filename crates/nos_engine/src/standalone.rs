@@ -1,6 +1,6 @@
 //! A project's game run by a tool as a program of its own, beside the tool and
-//! without it: the engine's game program (`nos_game`) on a level that needn't be
-//! saved (the editor's Play > In Its Own Program). Unreal: Standalone Game, what
+//! without it: the game's own game program, or the engine's (`nos_game`) for a game
+//! without Rust code, on a level that needn't be saved (the editor's Play > In Its Own Program). Unreal: Standalone Game, what
 //! `UEditorEngine` does for `EPlaySessionDestinationType::NewProcess`.
 //!
 //! - **The level** is handed over in a temporary copy, under its own name, in a
@@ -67,16 +67,23 @@ pub fn engine_version() -> String {
     format!("nos_engine {}, C++ API {NOS_API_VERSION}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Where the engine's game program is: beside the program running now.
-pub fn game_program() -> PathBuf {
+/// The engine's own game program's name (`crates/nos_game`): the one a project
+/// without Rust code of its own plays in.
+pub const ENGINE_GAME_PROGRAM: &str = "nos_game";
+
+/// Where the game program called `name` is (without `.exe`): beside the program
+/// running now. A game with Rust code has one of its own, built with its editor
+/// (its package's `src/main.rs`); others play in [`ENGINE_GAME_PROGRAM`].
+/// Unreal: the game target built beside the editor target.
+pub fn game_program(name: &str) -> PathBuf {
     let here = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    here.unwrap_or_default().join(format!("nos_game{}", std::env::consts::EXE_SUFFIX))
+    here.unwrap_or_default().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// A game to start: what plays, and how.
 #[derive(Clone, Debug)]
 pub struct StandaloneRun {
-    /// The engine's game program ([`game_program`]).
+    /// The game program ([`game_program`]): the game's own, or the engine's.
     pub program: PathBuf,
     /// The project's folder.
     pub project: PathBuf,
@@ -536,6 +543,15 @@ mod tests {
             assert_eq!(StartAt::in_args(&wrong.iter().map(|a| a.to_string()).collect::<Vec<_>>()), None, "{wrong:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_game_program_is_looked_for_beside_this_one_under_its_name() {
+        let here = std::env::current_exe().unwrap();
+        let own = game_program("my_game");
+        assert_eq!(own.parent(), here.parent());
+        assert_eq!(own.file_name().unwrap().to_string_lossy(), format!("my_game{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(game_program(ENGINE_GAME_PROGRAM).file_stem().unwrap(), "nos_game");
     }
 
     #[test]

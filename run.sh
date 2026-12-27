@@ -13,11 +13,12 @@ if [ "$1" = wsl ]; then
     [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
     # On the Linux disk: faster, and apart from the Windows build in target/.
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cargo-target/custom-engine}"
-    # The engine's own editor opening the game's project, its C++ built first.
+    # The game's own editor (the engine's with its Rust code) opening its project,
+    # its C++ built first, and its own game beside it for In Its Own Program.
     game=test_level
-    cargo build --bin editor --bin nos_game --bin nos_header_tool --bin nos_build_tool || exit
+    cargo build --bin apartment_editor --bin apartment --bin nos_header_tool --bin nos_build_tool || exit
     cargo run -q --bin nos_build_tool -- "$game" || exit
-    exec cargo run --bin editor -- --project "$game" "$@"
+    exec cargo run --bin apartment_editor -- --project "$game" "$@"
 fi
 
 case "$(pwd -P)" in

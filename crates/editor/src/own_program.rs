@@ -1,6 +1,7 @@
 //! Where Play plays ([`PlayIn`], Play's options on the top bar and in Edit > Play,
 //! kept in Preferences), and the one that isn't in the editor: In Its Own Program
-//! (Unreal: Standalone Game), the engine's game program beside the editor, on the
+//! (Unreal: Standalone Game), the game program beside the editor (the game's own,
+//! or the engine's for a game without Rust code: [`GameProgram`]), on the
 //! level as it is now, saved or not. The editor stays in editing meanwhile, and any
 //! number of games can run; closing the game's window ends it.
 //!
@@ -67,12 +68,24 @@ impl PlayIn {
     }
 }
 
+/// The game program In Its Own Program starts, beside the editor: the game's own,
+/// built with its editor, or the engine's ([`crate::run`]'s `game_program`).
+#[derive(Resource, Clone, Debug)]
+pub struct GameProgram(pub std::path::PathBuf);
+
+impl Default for GameProgram {
+    fn default() -> Self {
+        Self(standalone::game_program(standalone::ENGINE_GAME_PROGRAM))
+    }
+}
+
 /// The games started, until each has ended, with the toast of one that's starting.
 #[derive(Resource, Default)]
 struct OwnPrograms(Vec<(StandaloneGame, Option<ToastId>)>);
 
 pub fn build(app: &mut App) {
     app.init_resource::<OwnPrograms>()
+        .init_resource::<GameProgram>()
         // What an editor that closed before its games left behind.
         .add_systems(Startup, || drop(std::thread::spawn(standalone::clear_leftovers)))
         .add_systems(Update, follow);
@@ -125,7 +138,7 @@ fn run_of(world: &mut World, start_at: Option<Transform>) -> StandaloneRun {
     let name = world.resource::<CurrentLevel>().name.clone();
     let project = project_dir();
     StandaloneRun {
-        program: standalone::game_program(),
+        program: world.get_resource::<GameProgram>().cloned().unwrap_or_default().0,
         level: collect_level(world, &name),
         data: world.get_resource::<EditorState>().map(|state| state.data.unsaved_texts()).unwrap_or_default(),
         start_at,
@@ -163,9 +176,11 @@ fn follow(mut games: ResMut<OwnPrograms>, mut state: ResMut<EditorState>) {
 
 const COULDNT: &str = "Couldn't start the game in its own program";
 
-/// How to have a game program that's as new as the editor.
-const HOW: &str =
-    "Close the editor and start it with run.cmd, which builds both. After run engine, which builds only the editor: cargo build --bin nos_game";
+/// How to have the game program `file` as new as the editor.
+fn how(file: &std::path::Path) -> String {
+    let name = file.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("Close the editor and start it with run.cmd, which builds both, or build it: cargo build --bin {name}")
+}
 
 /// The toast for `event`: its kind, text and smaller text; none for one that needs
 /// no words (its window was closed).
@@ -182,10 +197,10 @@ fn words(event: &StandaloneEvent) -> Option<(ToastKind, String, String)> {
         }
         StandaloneEvent::NotStarted(NotStarted::NoProgram(file)) => {
             let folder = file.parent().unwrap_or(file).display();
-            format!("{} isn't beside the editor, in {folder}.\n{HOW}", name(file))
+            format!("{} isn't beside the editor, in {folder}.\n{}", name(file), how(file))
         }
         StandaloneEvent::NotStarted(NotStarted::OtherVersion(file)) => {
-            format!("{} was built from another version of the engine than this editor.\n{HOW}", name(file))
+            format!("{} was built from another version of the engine than this editor.\n{}", name(file), how(file))
         }
         StandaloneEvent::NotStarted(NotStarted::NoProject(why) | NotStarted::Other(why)) => why.clone(),
     };
@@ -291,6 +306,9 @@ mod tests {
         assert!(kind == ToastKind::Fail && text.contains("nos_game.exe isn't beside the editor, in bin") && text.contains("run.cmd"), "{text}");
         let (_, text) = said(StandaloneEvent::NotStarted(NotStarted::OtherVersion(program))).unwrap();
         assert!(text.contains("another version of the engine") && text.contains("cargo build --bin nos_game"), "{text}");
+        // A game's own program, built with its own editor, is named.
+        let (_, text) = said(StandaloneEvent::NotStarted(NotStarted::NoProgram("bin/my_game.exe".into()))).unwrap();
+        assert!(text.contains("my_game.exe isn't beside the editor") && text.contains("cargo build --bin my_game"), "{text}");
         let failed = StandaloneEvent::Failed { how: "crashed (0xC0000005)".into(), log: "runs/1-0/game.log".into() };
         let (kind, text) = said(failed).unwrap();
         assert!(kind == ToastKind::Fail && text.contains("crashed (0xC0000005)") && text.contains("game.log"), "{text}");

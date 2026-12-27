@@ -23,6 +23,7 @@ avian3d = { version = "0.3", default-features = false, features = [
 ] }
 nos_engine = { path = "crates/nos_engine" }
 editor = { path = "crates/editor" }
+nos_game = { path = "crates/nos_game" }
 # Build-time tools: reading C++ headers, building a game's C++ with CMake, and
 # the Rust derive for class fields.
 nos_header_tool = { path = "crates/nos_header_tool" }

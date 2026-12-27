@@ -5,6 +5,48 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 210, the editor and game exes built with a game's Rust code (item 49 part a2)
+
+**Done**
+- `editor::run(plugins, game_program)` opens the project `--project` names with a game's own plugins (beside its
+  C++, until part d1) and plays In Its Own Program in the game program of that name beside it (the editor's
+  `GameProgram` resource; the toast for a missing one names it: `cargo build --bin <it>`); `editor::start()` gone.
+  `nos_game` is a library too: `nos_game::run(plugins)` plays the project with them. The engine's own exes are
+  `run((), ...)`: `--bin editor` and `--bin nos_game` still open any project, with C++ and without Rust code
+  (the woods, a new project). `standalone::game_program(name)`, `ENGINE_GAME_PROGRAM`.
+- Apartment: `test_level/src/main.rs` (bin `apartment`, `nos_game::run(ApartmentPlugin)`) and
+  `src/bin/apartment_editor.rs` (`editor::run(ApartmentPlugin, "apartment")`), as a Bevy game is built; the
+  engine and editor never name it (the game depends on them). `run.cmd` / `run.sh` build and run these
+  (`GAME_EDITOR`, `GAME_PROGRAM`); `run engine` is still the engine's own editor. The tests' editor
+  (`apartment-test-editor`) and a new `apartment-test-game` are the same files, so `editor_speed.rs` times the
+  Apartment's real editor and game.
+- Export Game itself is item 48 part 2 (it doesn't exist yet): noted there that it packs the game's own program;
+  the checklist line stays open.
+- Tests: `test_level/tests/programs.rs` (the Apartment's game and editor open a project whose level has a `Swing`
+  and play it, without the "game components this program doesn't have" warning); engine `standalone` (a game
+  program looked for beside this one under its name); editor `own_program` (the toast names a game's own program).
+
+**Checked by eye** (`target/s128/i49a2`, hidden runs on a copy of the Apartment whose Storage Door has a `Swing`,
+open, instead of its Door class)
+- `edit_a.png`: the Apartment's editor opens it, the door shut. `simulate_a.png`: Simulate, the door swung open
+  (rotation -180, the storage room seen through it), nothing in the log. `engine_simulate_a.png`: the engine's own
+  editor on the same copy, the door shut and the log's warning that it hasn't `Swing`.
+- `own_game.png`: Play > In Its Own Program from the Apartment's editor plays the Apartment (the intro); a copy
+  of that editor alone in a folder says `apartment.exe isn't beside the editor ... cargo build --bin apartment`
+  (`lone_toast.png`). The small project of `programs.rs` by hand: `nos_game` warns of `Swing`, `apartment` doesn't.
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built; the full run: all 43 test results ok (the Apartment's
+classes 165, editor_speed 4, programs 2, swing 2; editor 562; nos_engine 867 and 2 ignored; nos_game's project 3).
+
+**Unverified**
+- `run.cmd` and `run.sh` themselves weren't run (they'd open a visible window); the commands they run were, by
+  hand. The user's own `target/debug/editor.exe` is the engine's editor: it opens the Apartment as before but
+  without its Rust components (`run.cmd` now builds and runs `apartment_editor.exe`).
+- `--features video-ffmpeg` on the Apartment's exes not built.
+
+**Next**
+- Item 49 part a3: Properties shows and changes game components, with undo.
+
 ## 2026-12-27: Session 209, the VHS sign's tubes set to Both, the user's answer to item 39's question
 
 **Done**

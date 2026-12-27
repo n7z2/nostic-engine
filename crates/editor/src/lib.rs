@@ -1,12 +1,13 @@
 //! Unreal-style editor for nos_engine.
 //!
-//! The engine's own editor (`main.rs`, [`start`]) opens any project, like
-//! `UnrealEditor.exe Game.uproject`: `cargo run --bin editor -- --project my_game`.
-//! Without one it has no game classes, and is on `crates/editor/assets/`. A game
-//! with classes in Rust makes an editor of its own with them:
+//! The engine's own editor (`main.rs`, [`run`] with no game code) opens any project,
+//! like `UnrealEditor.exe Game.uproject`: `cargo run --bin editor -- --project my_game`.
+//! Without one it has no game, and is on `crates/editor/assets/`. A game with Rust
+//! code builds an editor of its own with it, beside its own game program (Unreal: a
+//! game's Editor target), and opens its project with `--project` all the same:
 //!
 //! ```ignore
-//! fn main() { editor::run(my_game::GamePlugin) }
+//! fn main() -> std::process::ExitCode { editor::run(my_game::MyGamePlugin, "my_game") }
 //! ```
 //!
 //! Layout, as Unreal's (`layout`): menu bar (`menu`), main toolbar (`toolbar`), then
@@ -134,22 +135,28 @@ fn watch_assets(app: &mut App, folder: &str) {
     app.register_asset_source(AssetSourceId::Default, source);
 }
 
-/// The engine's own editor, as its exe runs it: opens the project the command
-/// line names (`--project folder`, [`nos_engine::project::open_project_in_args`])
-/// with its C++, or no game without one. A project that can't be opened is
-/// said, and nothing opens. Gives the program's exit code.
-pub fn start() -> std::process::ExitCode {
+/// Opens the editor on the project the command line names (`--project folder`,
+/// [`nos_engine::project::open_project_in_args`]), or no game without one, with
+/// `game`: the game's own plugins, its components, resources and systems (`()` for
+/// none), beside the project's C++. `game_program` is the name of the game program
+/// built with it, beside this exe, that Play > In Its Own Program starts: the game's
+/// own (its package's `src/main.rs`, `nos_game::run` with the same plugins), or
+/// [`nos_engine::standalone::ENGINE_GAME_PROGRAM`]. A project that can't be opened
+/// is said, and nothing opens. Assets come from the open project's `assets/`, else
+/// from the crate being run's. Gives the program's exit code. Unreal: a game's
+/// Editor target, the engine's editor with the game's modules in it.
+pub fn run<M>(game: impl Plugins<M>, game_program: &str) -> std::process::ExitCode {
     if let Err(why) = nos_engine::project::open_project_in_args(&screenshot::args()) {
         eprintln!("{}: {why}", status_bar::EDITOR_TITLE);
         return std::process::ExitCode::FAILURE;
     }
-    run(nos_engine::actor::cpp::ProjectCppPlugin);
+    open(game, nos_engine::standalone::game_program(game_program));
     std::process::ExitCode::SUCCESS
 }
 
-/// Opens the editor with `game`: the game's plugins (its actor classes), or `()`.
-/// Assets come from the open project's `assets/`, else from the crate being run's.
-pub fn run<M>(game: impl Plugins<M>) {
+/// The editor's app with `game`, whose game program is `game_program`, run until
+/// it's closed.
+fn open<M>(game: impl Plugins<M>, game_program: std::path::PathBuf) {
     let mut app = App::new();
     watch_assets(&mut app, &editor_asset_plugin().file_path);
     app.add_plugins(default_plugins(status_bar::EDITOR_TITLE).set(WindowPlugin {
@@ -169,7 +176,10 @@ pub fn run<M>(game: impl Plugins<M>) {
         .insert_resource(nos_engine::bake::BakeSettings { in_background: true, ..default() })
         // The open level's navigation mesh kept up to date as it's edited (Show > Navigation).
         .init_resource::<nos_engine::nav::UpdateNavigationWhileEditing>()
+        // The game's C++, until its classes are all in Rust (roadmap item 49).
+        .add_plugins(nos_engine::actor::cpp::ProjectCppPlugin)
         .add_plugins(game)
+        .insert_resource(own_program::GameProgram(game_program))
         .init_resource::<EditorState>()
         .insert_resource(colour_picker::SavedColours::load())
         // The user's own, as Unreal's per-user editor settings.

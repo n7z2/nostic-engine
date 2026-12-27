@@ -226,7 +226,9 @@ name = "apartment"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "editor",
  "nos_engine",
+ "nos_game",
 ]
 
 [[package]]
@@ -239,6 +241,7 @@ dependencies = [
  "editor",
  "nos_build_tool",
  "nos_engine",
+ "nos_game",
  "nos_header_tool",
  "serde_json",
 ]
