@@ -41,7 +41,8 @@
 //! * **Properties:** `--scale-lock` turns on Transform > Scale's padlock (Keep
 //!   Proportions); `--properties-menu "Mass"` shows the right-click menu of the
 //!   first row with that name, `--properties-section-menu "Transform"` that of a
-//!   section's title; `--properties-search "object"` types that into Search
+//!   section's title, `--properties-scroll "Swing"` scrolls till that section is at
+//!   the top; `--properties-search "object"` types that into Search
 //!   settings, `--properties-only-changed` turns on Only Changed Settings,
 //!   `--properties-settings` opens its settings dropdown;
 //!   `--properties-pin "Transform/Location,Game Class > Lamp/Range"` pins those
@@ -55,7 +56,8 @@
 //!   `sky_above`, `particles_first`, `fog_colour`..., the ids in `details`);
 //!   `--properties-item-menu "tags,1"` opens the dropdown (Insert, Delete,
 //!   Duplicate) of that list's item (`array_field`; a class field's list is
-//!   `class.<field>`: `"class.lines,3"`).
+//!   `class.<field>`: `"class.lines,3"`), `--properties-unfold "class.stops,0,2"`
+//!   unfolds those items of a list of structs.
 //! * **Assets / Asset Tray:** `--folder "Meshes/Props"` opens a folder,
 //!   `--asset-menu "Meshes/sofa.glb"` shows the right-click menu of a file or
 //!   folder and `--delete-asset "Meshes/sofa.glb"` its Delete from Assets
@@ -345,6 +347,8 @@ struct AutoScreenshot {
     scale_lock: bool,
     properties_menu: Option<String>,
     properties_section_menu: Option<String>,
+    /// `--properties-scroll`: the section scrolled to.
+    properties_scroll: Option<String>,
     properties_search: Option<String>,
     properties_only_changed: bool,
     properties_settings: bool,
@@ -353,6 +357,8 @@ struct AutoScreenshot {
     properties_eyedropper: Option<String>,
     properties_colour: Option<String>,
     properties_item_menu: Option<String>,
+    /// `--properties-unfold`: the list's items unfolded.
+    properties_unfold: Option<String>,
     project_settings: Option<String>,
     project_settings_listen: Option<String>,
     project_settings_row: Option<String>,
@@ -420,6 +426,7 @@ impl AutoScreenshot {
             scale_lock: args.iter().any(|a| a == "--scale-lock"),
             properties_menu: value_after("--properties-menu"),
             properties_section_menu: value_after("--properties-section-menu"),
+            properties_scroll: value_after("--properties-scroll"),
             properties_search: value_after("--properties-search"),
             properties_only_changed: args.iter().any(|a| a == "--properties-only-changed"),
             properties_settings: args.iter().any(|a| a == "--properties-settings"),
@@ -428,6 +435,7 @@ impl AutoScreenshot {
             properties_eyedropper: value_after("--properties-eyedropper"),
             properties_colour: value_after("--properties-colour"),
             properties_item_menu: value_after("--properties-item-menu"),
+            properties_unfold: value_after("--properties-unfold"),
             project_settings: value_after("--project-settings"),
             project_settings_listen: value_after("--project-settings-listen"),
             project_settings_row: value_after("--project-settings-row"),
@@ -789,6 +797,9 @@ fn auto_screenshot(
         if let (Some(ctx), Some(title)) = (contexts.try_ctx_mut(), &auto.properties_section_menu) {
             crate::property_menu::open_section_menu_of(ctx, title);
         }
+        if let (Some(ctx), Some(title)) = (contexts.try_ctx_mut(), &auto.properties_scroll) {
+            crate::property_menu::scroll_to_section(ctx, title);
+        }
         if let Some(ctx) = contexts.try_ctx_mut().filter(|_| auto.properties_settings) {
             crate::details_view::open_settings(ctx);
         }
@@ -806,6 +817,15 @@ fn auto_screenshot(
             match index.trim().parse() {
                 Ok(index) => crate::array_field::open_element_menu_of(ctx, array.trim(), index),
                 Err(_) => warn!("--properties-item-menu wants a list and an index: \"tags,1\""),
+            }
+        }
+        if let (Some(ctx), Some(unfold)) = (contexts.try_ctx_mut(), &auto.properties_unfold) {
+            let (array, items) = unfold.split_once(',').unwrap_or((unfold.as_str(), ""));
+            for index in items.split(',') {
+                match index.trim().parse() {
+                    Ok(index) => ctx.data_mut(|d| d.insert_temp(crate::array_field::element_open_id(array.trim(), index), true)),
+                    Err(_) => warn!("--properties-unfold wants a list and its items' indices: \"class.stops,0,2\""),
+                }
             }
         }
         let tabs = |names: &Option<String>| {

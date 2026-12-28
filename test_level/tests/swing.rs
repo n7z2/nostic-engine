@@ -2,7 +2,7 @@
 //! `Swing` component saved with a level and read back as the editor opens and saves
 //! it, swinging its object while playing, and put back by Stop.
 
-use apartment::{ApartmentPlugin, Swing, SwingEase};
+use apartment::{ApartmentPlugin, Swing, SwingCreak, SwingEase};
 use apartment_tests::test_app_with;
 use bevy::prelude::*;
 use nos_engine::{
@@ -159,6 +159,40 @@ fn a_swings_sound_starts_as_it_sets_off() {
     let heard = &app.world().resource::<Heard>().0;
     assert_eq!(heard.len(), 2, "{heard:?}");
     assert!(heard.iter().all(|(sound, place)| sound == "Sounds/Doors/Open" && *place == SoundPlace::On(door)), "{heard:?}");
+}
+
+/// Each creak is heard from it as it passes its angle, opening and again shutting, read
+/// from the level's list; its files found by Where It's Used.
+#[test]
+fn a_swings_creaks_are_heard_as_it_passes_their_angles() {
+    use nos_engine::sound::Voice;
+    let mut app = editor_app();
+    app.init_resource::<Heard>().add_observer(|added: Trigger<OnAdd, Voice>, voices: Query<&Voice>, mut heard: ResMut<Heard>| {
+        let voice = voices.get(added.target()).unwrap();
+        heard.0.push((voice.source().sound.clone(), voice.place()));
+    });
+    let mut level = door_level();
+    let door = level.objects.iter_mut().find(|object| object.name == "Door").unwrap();
+    let creaks = r#"creaks: [(at: 30.0, sound: "Sounds/Creaks/creak_1.wav"), (at: 80.0, sound: "Sounds/Creaks/creaky_hinge.wav"), (at: 120.0, sound: "Sounds/Creaks/creak_2.wav")]"#;
+    door.game_components.insert("Swing".into(), format!("(angle: 90.0, speed: 180.0, {creaks})"));
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let (door, mut swing, _) = swing_of(&mut app);
+    assert_eq!(swing.creaks[1], SwingCreak { at: 80.0, sound: "Sounds/Creaks/creaky_hinge.wav".into() }, "read from the level");
+    let mut files = Vec::new();
+    nos_engine::game_state::for_each_asset_path(&mut swing, |_, at, path| files.push(format!("{at} {path}")));
+    assert_eq!(files[1..], ["creaks.sound Sounds/Creaks/creak_1.wav", "creaks.sound Sounds/Creaks/creaky_hinge.wav", "creaks.sound Sounds/Creaks/creak_2.wav"], "{files:?}");
+
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = true;
+    run(&mut app, 1.0);
+    let sounds = |app: &App| app.world().resource::<Heard>().0.iter().map(|(sound, _)| sound.clone()).collect::<Vec<_>>();
+    assert_eq!(sounds(&app), ["Sounds/Creaks/creak_1.wav", "Sounds/Creaks/creaky_hinge.wav"], "opening, not past 90");
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = false;
+    run(&mut app, 1.0);
+    assert_eq!(sounds(&app)[2..], ["Sounds/Creaks/creaky_hinge.wav", "Sounds/Creaks/creak_1.wav"], "shutting");
 }
 
 /// A double door: each half's partner is the other, named in the level by its name

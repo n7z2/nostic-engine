@@ -4,7 +4,8 @@
 //! and a bin (remove all), and folds open to a row per element, **[0]**,
 //! **[1]**... (Unreal's "[0]"), each with its own value, a
 //! dropdown (**Insert**, **Delete**, **Duplicate**) and a handle to drag it to
-//! another place. Right-click on the array's row or an element's is Details' own
+//! another place; an array of structs' elements fold, their members' rows under
+//! them ([`array_of_folded`]). Right-click on the array's row or an element's is Details' own
 //! menu (`property_menu`: Copy, Paste, Copy Name, Reset to Default); the
 //! array takes part in its section's Copy All and Paste All as one value.
 //!
@@ -22,9 +23,53 @@ use serde::{de::DeserializeOwned, Serialize};
 
 use crate::{
     details::{row_indent, row_rect},
-    property_menu,
+    property_menu::{self, RowValue},
     theme::{self, icons},
 };
+
+/// An array's element as its row copies and pastes it ([`RowValue`]), and the whole
+/// array as its own row does: as the level's files keep a list (`[1.0,2.0]`) for any
+/// value they keep, or by what the element is (a game component's struct).
+pub(crate) trait Element: RowValue {
+    /// The elements `items` as clipboard text.
+    fn items_text(items: &[Self]) -> String;
+    /// `text` read as elements of the same kind as `like`, if it's a list of them.
+    fn read_items(like: &Self, text: &str) -> Option<Vec<Self>>;
+}
+
+impl<T: Serialize + DeserializeOwned + Clone + PartialEq> Element for T {
+    fn items_text(items: &[Self]) -> String {
+        ron::to_string(items).unwrap_or_default()
+    }
+
+    fn read_items(_: &Self, text: &str) -> Option<Vec<Self>> {
+        property_menu::value_from_text(text)
+    }
+}
+
+/// An array's elements, as its own row copies and pastes them; `new` is what an
+/// element is, for reading them.
+#[derive(Clone)]
+struct Whole<T> {
+    items: Vec<T>,
+    new: T,
+}
+
+impl<T: PartialEq> PartialEq for Whole<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T: Element> RowValue for Whole<T> {
+    fn clipboard_text(&self) -> String {
+        T::items_text(&self.items)
+    }
+
+    fn from_clipboard(&self, text: &str) -> Option<Self> {
+        Some(Whole { items: T::read_items(&self.new, text)?, new: self.new.clone() })
+    }
+}
 
 /// What's done to an array, from its row or an element's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,10 +164,7 @@ pub(crate) fn count_text(count: usize) -> String {
 /// The array `items` as rows of a two-column grid (`details::grid`): its own row,
 /// then, while it's open, a row per element drawn by `element` (given the
 /// element's own id). Gives true if it changed.
-pub(crate) fn array<T>(ui: &mut egui::Ui, array: Array<T>, items: &mut Vec<T>, element: impl FnMut(&mut egui::Ui, egui::Id, &mut T)) -> bool
-where
-    T: Clone + PartialEq + Serialize + DeserializeOwned,
-{
+pub(crate) fn array<T: Element>(ui: &mut egui::Ui, array: Array<T>, items: &mut Vec<T>, element: impl FnMut(&mut egui::Ui, egui::Id, &mut T)) -> bool {
     array_with_children(ui, array, items, element, |_, _, _| {})
 }
 
@@ -131,16 +173,48 @@ where
 /// struct's members under its element: a camera's Post Process Materials show
 /// each shader's settings. They're part of the element: copied, pasted and
 /// reset with it.
-pub(crate) fn array_with_children<T>(
+pub(crate) fn array_with_children<T: Element>(
+    ui: &mut egui::Ui,
+    array: Array<T>,
+    items: &mut Vec<T>,
+    element: impl FnMut(&mut egui::Ui, egui::Id, &mut T),
+    mut children: impl FnMut(&mut egui::Ui, egui::Id, &mut T),
+) -> bool {
+    elements(ui, array, items, element, |ui, id, _, item| children(ui, id, item), false)
+}
+
+/// [`array_with_children`] whose elements fold, as Unreal's array of structs: a fold
+/// arrow before each element's name, its rows (drawn by `children`, given its id and
+/// place) under it only while it's unfolded. Folded or not for every object, as the
+/// array.
+pub(crate) fn array_of_folded<T: Element>(
+    ui: &mut egui::Ui,
+    array: Array<T>,
+    items: &mut Vec<T>,
+    element: impl FnMut(&mut egui::Ui, egui::Id, &mut T),
+    children: impl FnMut(&mut egui::Ui, egui::Id, usize, &mut T),
+) -> bool {
+    elements(ui, array, items, element, children, true)
+}
+
+/// How far the rows under a folded element ([`array_of_folded`]) are indented past
+/// the array's own name: as far as the element's name, past its handle and fold arrow.
+pub(crate) const FOLDED_ELEMENT_INDENT: f32 = 47.0;
+
+/// The id of whether element `index` of the array called `name` is unfolded
+/// ([`array_of_folded`]).
+pub(crate) fn element_open_id(name: &str, index: usize) -> egui::Id {
+    egui::Id::new(("details array element open", name, index))
+}
+
+fn elements<T: Element>(
     ui: &mut egui::Ui,
     array: Array<T>,
     items: &mut Vec<T>,
     mut element: impl FnMut(&mut egui::Ui, egui::Id, &mut T),
-    mut children: impl FnMut(&mut egui::Ui, egui::Id, &mut T),
-) -> bool
-where
-    T: Clone + PartialEq + Serialize + DeserializeOwned,
-{
+    mut children: impl FnMut(&mut egui::Ui, egui::Id, usize, &mut T),
+    folds: bool,
+) -> bool {
     let before = items.clone();
     // The same array in Details' Favorites section has its own (`details_view`).
     let id = crate::details_view::scoped(ui.ctx(), array_id(array.id, array.of));
@@ -205,7 +279,8 @@ where
     ui.end_row();
     let rect = row_rect(ui, name.rect.union(cells.rect));
     let default = array.default.to_vec();
-    if let Some(new) = property_menu::row_with_id(ui, id, array.label, rect, items, Some(&default), editable, true) {
+    let (whole, usual) = (Whole { items: items.clone(), new: array.new.clone() }, Whole { items: default.clone(), new: array.new.clone() });
+    if let Some(Whole { items: new, .. }) = property_menu::row_with_id(ui, id, array.label, rect, &whole, Some(&usual), editable, true) {
         // A paste kept within the limits; Reset to Default as the default is.
         *items = match array.within {
             Some(within) if new != default => new.into_iter().map(within).collect(),
@@ -220,6 +295,8 @@ where
         for i in 0..items.len() {
             let row = id.with(("element", i));
             let shown = element_name(i);
+            let open_id = element_open_id(array.id, i);
+            let mut unfolded = folds && ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
             // Indented under the array's name, the drag handle before it.
             let name = cell(ui, enabled, |ui| {
                 ui.add_space(14.0 + indent);
@@ -235,6 +312,15 @@ where
                     handle.dnd_set_drag_payload(Dragged { array: id, from: i });
                     if handle.dragged() && dragged.is_some() {
                         theme::drag_label(ui, icons::DOTS_SIX_VERTICAL, &shown);
+                    }
+                }
+                if folds {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let caret = if unfolded { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+                    let arrow = egui::Button::new(egui::RichText::new(caret).size(11.0).color(theme::TEXT_DIM)).frame(false);
+                    if ui.add(arrow).on_hover_text(if unfolded { "Fold" } else { "Unfold" }).clicked() {
+                        unfolded = !unfolded;
+                        ui.data_mut(|d| d.insert_temp(open_id, unfolded));
                     }
                 }
                 ui.label(&shown);
@@ -268,7 +354,9 @@ where
                 let line = egui::Stroke::new(2.0_f32, theme::ACCENT);
                 ui.painter().hline(name.rect.left()..=rect.right(), y, line);
             }
-            children(ui, row, &mut items[i]);
+            if !folds || unfolded {
+                children(ui, row, i, &mut items[i]);
+            }
         }
         let released = ui.input(|i| i.pointer.any_released());
         if let (Some(dragged), Some(to), true) = (dragged, drop_at, released) {

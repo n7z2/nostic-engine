@@ -528,8 +528,8 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
       doors, is part of a4c)
 - [ ] Data fields (`DataRef<T>` to a data asset) (a4)
 - [ ] EventCall fields (an object and one of its events) (b1)
-- [ ] Arrays of each kind (a3: of numbers, bools and texts; a4b2: of objects; of data
-      and event calls with those kinds, a4c and b1)
+- [ ] Arrays of each kind (a3: of numbers, bools and texts; a4b2: of objects; a4b3: of
+      structs; of data and event calls with those kinds, a4c and b1)
 - [x] Per-field info: tooltip from the `///` comment, display name, units, clamp
       min / max, edit condition (a4a)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
@@ -645,7 +645,7 @@ Building game code:
           degrees; `apply_whole` also into enum variants, tuples, arrays, maps and sets.
           The Apartment's `Swing` says its units, limits and Hinge Offset, and has
           `ease: SwingEase` (`Steady`, `SlowDown { over }`).
-    - [ ] a4b. Asset and `Entity` fields, in three:
+    - [x] a4b. Asset and `Entity` fields, in three:
       - [x] a4b1. Asset fields (done): `#[reflect(@AssetKind::Sound)]` on a `String`
             (a list, array or `Option` of them too; `AssetKind` moved to `game_state`,
             `Reflect`) an asset picker as a class's; found by Where It's Used (files,
@@ -661,12 +661,20 @@ Building game code:
             copies name each other's copies (`rename_objects`). Also an asset kind
             into enum variants' rows, as Where It's Used. The Apartment's `Swing` has
             a `partner` (a double door).
-      - [ ] a4b3. A list of structs (now "set in code"): an array whose items are
-            folded structs with their rows, added, removed, moved and duplicated as a
-            class array's items.
+      - [x] a4b3. A list of structs (done): a `Vec` of structs an array as a class's
+            (`array_field::array_of_folded`), its items `[0]`, `[1]`... folded with their
+            fields' rows under them, added (its type's default, of its own type),
+            inserted, deleted, duplicated, dragged and emptied, an item and the whole
+            list copied and pasted as the level writes them (`property_menu::RowValue`),
+            its rows apart from its other items' and out of Copy All
+            (`property_menu::set_item`); `apply_whole` adds items of their own type.
+            The Apartment's `Swing` has `creaks` (a sound at an angle). Left: a list of
+            vectors, colours or enums, and a map, still "set in code" (a4c).
     - [ ] a4c. Data asset fields and game components on an object's components (a
           light, a model under it), + Add on them; an `Entity` field taking only objects
-          with a given component (as `ObjectRef<Door>`), said by an attribute.
+          with a given component (as `ObjectRef<Door>`), said by an attribute; a list of
+          vectors, colours or enums (each item shown whole on its row) and a map, now
+          "set in code".
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);

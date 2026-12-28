@@ -6,8 +6,8 @@ use nos_engine::prelude::*;
 
 /// Turns its object round its own up, about a hinge `hinge` metres to its side,
 /// towards `angle` degrees open while `open` is true and back shut while it's false,
-/// at `speed` degrees a second, `sound` heard as it starts to; `partner`, another
-/// swing, opens and shuts with it. Where it's shut is where play found it. What a door,
+/// at `speed` degrees a second, `sound` heard as it starts to and each of `creaks` as
+/// it passes its angle; `partner`, another swing, opens and shuts with it. Where it's shut is where play found it. What a door,
 /// a gate or a lid swings with: game code sets `open`.
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Component, Default)]
@@ -29,6 +29,8 @@ pub struct Swing {
     /// them (a different one each time). None for silence.
     #[reflect(@AssetKind::Sound)]
     pub sound: String,
+    /// Sounds heard from it as it passes an angle, opening or shutting: a creak halfway.
+    pub creaks: Vec<SwingCreak>,
     /// Another object's swing that opens and shuts with this one: the other half of a
     /// double door. None for none.
     pub partner: Option<Entity>,
@@ -56,6 +58,7 @@ impl Default for Swing {
             hinge: 0.5,
             ease: SwingEase::Steady,
             sound: String::new(),
+            creaks: Vec::new(),
             partner: None,
             opened: 0.0,
             swinging: false,
@@ -78,6 +81,24 @@ pub enum SwingEase {
     },
 }
 
+/// A sound a [`Swing`] makes as it passes an angle, either way.
+#[derive(Reflect, Clone, Debug, PartialEq)]
+#[reflect(Default)]
+pub struct SwingCreak {
+    /// How far open it is as it's heard; less than 0 for a swing the other way.
+    #[reflect(@Unit::Degrees, @-180.0..=180.0)]
+    pub at: f32,
+    /// A sound file, or a folder of them (a different one each time). None for silence.
+    #[reflect(@AssetKind::Sound)]
+    pub sound: String,
+}
+
+impl Default for SwingCreak {
+    fn default() -> Self {
+        Self { at: 45.0, sound: String::new() }
+    }
+}
+
 impl SwingEase {
     /// How much of its speed it swings at with `left` degrees to go.
     fn part_of_speed(self, left: f32) -> f32 {
@@ -96,7 +117,8 @@ impl Swing {
 }
 
 /// Moves every [`Swing`] a frame's way towards open or shut, starting its sound as it
-/// sets off. One opened or shut since last frame opens or shuts its partner too.
+/// sets off and a creak's as it passes its angle. One opened or shut since last frame
+/// opens or shuts its partner too.
 pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transform)>, mut commands: Commands) {
     let mut told = Vec::new();
     for (_, mut swing, _) in &mut swings {
@@ -116,19 +138,25 @@ pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transf
             swing.swinging = false;
             continue;
         }
+        let mut heard = Vec::new();
         if !swing.swinging {
             swing.swinging = true;
-            if !swing.sound.is_empty() {
-                let sound = SoundSource::once(swing.sound.clone());
-                commands.queue(move |world: &mut World| {
-                    nos_engine::sound::play(world, sound, SoundPlace::On(object));
-                });
-            }
+            heard.push(swing.sound.clone());
         }
         let shut = *swing.shut.get_or_insert(*transform);
         let left = target - swing.opened;
         let step = swing.speed.abs() * swing.ease.part_of_speed(left) * time.delta_secs();
+        let was = swing.opened;
         swing.opened = if left.abs() <= step { target } else { swing.opened + step.copysign(left) };
+        // Passed since last frame, or reached: from shut, not at it.
+        let passed = |at: f32| at != was && (at - was) * (at - swing.opened) <= 0.0;
+        heard.extend(swing.creaks.iter().filter(|creak| passed(creak.at)).map(|creak| creak.sound.clone()));
+        for sound in heard.into_iter().filter(|sound| !sound.is_empty()) {
+            let sound = SoundSource::once(sound);
+            commands.queue(move |world: &mut World| {
+                nos_engine::sound::play(world, sound, SoundPlace::On(object));
+            });
+        }
         let hinge = shut.transform_point(Vec3::X * swing.hinge);
         let mut place = shut;
         place.rotate_around(hinge, Quat::from_axis_angle(*shut.up(), swing.opened.to_radians()));

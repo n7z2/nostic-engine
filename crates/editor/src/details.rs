@@ -4062,8 +4062,14 @@ pub(crate) fn row_indent(ctx: &egui::Context) -> f32 {
 /// Draws `rows` with their names indented one step further than the rows around
 /// them, as Unreal indents a struct's members under it.
 pub(crate) fn indented<R>(ui: &mut egui::Ui, rows: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    indented_by(ui, ROW_INDENT, rows)
+}
+
+/// [`indented`] by `by` points: under a folded array element's name, past its drag
+/// handle and fold arrow (`array_field::FOLDED_ELEMENT_INDENT`).
+pub(crate) fn indented_by<R>(ui: &mut egui::Ui, by: f32, rows: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let was = row_indent(ui.ctx());
-    ui.data_mut(|d| d.insert_temp(row_indent_id(), was + ROW_INDENT));
+    ui.data_mut(|d| d.insert_temp(row_indent_id(), was + by));
     let drawn = rows(ui);
     ui.data_mut(|d| d.insert_temp(row_indent_id(), was));
     drawn

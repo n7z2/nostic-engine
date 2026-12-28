@@ -380,10 +380,24 @@ mod tests {
         }
     }
 
+    /// One with a list of structs, each naming an object and a file.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Component, Default)]
+    struct Winch {
+        ropes: Vec<Rope>,
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+    struct Rope {
+        to: Option<Entity>,
+        #[reflect(@crate::game_state::AssetKind::Sound)]
+        creak: String,
+    }
+
     fn game() -> App {
         use crate::game_state::GameStateAppExt;
         let mut app = crate::testing::test_app(60.0);
-        app.register_game_component::<Pulley>();
+        app.register_game_component::<Pulley>().register_game_component::<Winch>();
         crate::testing::stop(&mut app);
         app
     }
@@ -471,6 +485,36 @@ mod tests {
         let lamps: Vec<String> = read.lamps.iter().filter_map(|lamp| missing_object_name(*lamp)).collect();
         assert_eq!(lamps, ["Lamp 2", "Lamp 3", "Porch"]);
         assert!(!rename_objects(&mut components, |_| None), "nothing renamed");
+    }
+
+    /// The objects a list of structs names are saved by name and found as the level
+    /// opens, renamed with their copies, and its files found by Where It's Used.
+    #[test]
+    fn a_list_of_structs_names_objects_by_name_and_files() {
+        use crate::level::{level_objects, spawn_object};
+        let mut app = game();
+        let text = r#"(ropes: [(to: Some("Hatch"), creak: "Sounds/a.wav"), (to: Some("Lamp"), creak: "")])"#;
+        let mut winch = object("Winch", None);
+        winch.game_components.insert("Winch".into(), text.into());
+        for data in [winch, object("Hatch", None), object("Lamp", None)] {
+            spawn_object(app.world_mut(), &data);
+        }
+        let (winch, hatch, lamp) = (named(&mut app, "Winch"), named(&mut app, "Hatch"), named(&mut app, "Lamp"));
+        let ropes = &app.world().get::<Winch>(winch).unwrap().ropes;
+        assert_eq!(ropes.iter().map(|rope| rope.to).collect::<Vec<_>>(), [Some(hatch), Some(lamp)]);
+        let saved = level_objects(app.world_mut()).into_iter().find(|object| object.name == "Winch").unwrap().game_components;
+        assert!(saved["Winch"].contains(r#"to:Some("Hatch")"#) && saved["Winch"].contains(r#"to:Some("Lamp")"#), "{saved:?}");
+
+        let mut copied = saved.clone();
+        assert!(rename_objects(&mut copied, |name| (name == "Lamp").then(|| "Lamp 2".to_owned())));
+        let read = super::super::read_game_component("Winch", &copied["Winch"]).unwrap();
+        let read = read.downcast_ref::<Winch>().unwrap();
+        assert_eq!(read.ropes[1].to.and_then(missing_object_name).as_deref(), Some("Lamp 2"));
+
+        let mut value = super::super::read_game_component("Winch", &saved["Winch"]).unwrap();
+        let mut files = Vec::new();
+        super::super::for_each_asset_path(value.as_partial_reflect_mut(), |_, at, path| files.push((at.to_owned(), path.clone())));
+        assert_eq!(files, [("ropes.creak".to_owned(), "Sounds/a.wav".to_owned()), ("ropes.creak".to_owned(), String::new())]);
     }
 
     /// A name the level hasn't got is the same entity each time, no object's, and gives

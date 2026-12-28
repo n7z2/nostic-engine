@@ -8,7 +8,7 @@ use nos_engine::prelude::*;
 
 pub mod swing;
 
-pub use swing::{Swing, SwingEase};
+pub use swing::{Swing, SwingCreak, SwingEase};
 
 /// Everything of the Apartment's that's written in Rust: add it to the app as any
 /// Bevy plugin.

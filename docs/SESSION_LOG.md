@@ -5,6 +5,63 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 215, game components' lists of structs (item 49 part a4b3)
+
+**Done**
+- Editor: a `Vec` of structs in a game component is an array as a class's (Unreal: a `TArray` of a `USTRUCT`):
+  its row (N items, +, the bin, reset), its items `[0]`, `[1]`... each with a fold arrow, "N fields", the dropdown
+  (Insert, Delete, Duplicate) and the drag handle, its fields' rows indented under its name once unfolded (every
+  kind a4a and a4b built, asset and object pickers too). `array_field::array_of_folded` (folded elements,
+  `element_open_id`, `FOLDED_ELEMENT_INDENT`); `details::indented_by`. An item added is its type's default
+  (`ReflectDefault`, else made of its fields' types' defaults), always of its own type (`of_own_type`: a clone or
+  `ReflectFromReflect`, never `to_dynamic`); the list is set back only from items of its own type, so Bevy's
+  `Vec::push` can't panic. Found by its items' fields' names in Search. Vectors, rotations, colours, enums and maps
+  in a list are still "set in code" (left for a4c in the plan).
+- Copy / Paste: rows copy and paste through `property_menu::RowValue` (`clipboard_text`, `from_clipboard`; any
+  serde value as before, by a blanket impl), and arrays through `array_field::Element`, so a list item (`ListItem`)
+  is copied and pasted as the level writes it, by reflection (`TypedReflectSerializer` / `Deserializer` with the
+  program's types), the whole list as `[item,item]`. `property_menu::set_item` scopes the rows drawn inside an item:
+  their ids apart from the other items' rows of the same names, and not lines of the section's Copy All / Paste All
+  (the list is one line).
+- Engine: `apply_whole` adds a list's new items as clones of their own type (a dynamic copy only where that fails).
+- The Apartment's `Swing` has `creaks: Vec<SwingCreak>` (`at` in degrees, a `sound` with `@AssetKind::Sound`), each
+  heard from its object as it passes its angle, opening or shutting.
+- Screenshot flags, added because `--scroll` and `--click` did nothing in this session's hidden runs (not looked
+  into: the wheel and click events were written, the panel didn't move): `--properties-scroll "Swing"` keeps
+  Properties scrolled to that section, `--properties-unfold "class.creaks,0,1"` unfolds those items.
+- Tests: editor `game_components` (an array of folded items: + adds the type's default, unfold, rows under the
+  item's name, paste into an item's row only changing that item, Insert / Duplicate / Delete, the bin; an item and
+  the whole list copied and pasted as the level writes them, a shorter list, a wrong paste toasted, Copy All with the
+  list and not the item's rows, Reset, the others selected made as short; search words), `property_menu` (a section
+  scrolled to); engine `game_state` (`apply_whole` longer again and into a dynamic list), `object_names` (a list of
+  structs' `Entity` fields saved by name, found, renamed with copies, its files found by `for_each_asset_path`);
+  the Apartment's `swing.rs` (creaks heard opening and shutting, read from the level, their files found).
+
+**Checked by eye** (`target/s128/i49a4b3/shots`, the Apartment's own editor on a copy whose Storage Door has a
+`Swing` with two creaks instead of its Door class; nothing typed in Properties' search box)
+- `swing_crop.png`: the SWING section: Creaks "2 items" with +, bin and reset arrow, `[0]` and `[1]` folded, each
+  "2 fields" with its dropdown, between Sound and Partner.
+- `unfolded_crop.png`: both unfolded: At `30.0°` / `70.0°` and Sound as asset pickers with their waveforms
+  (creak_1.wav, creaky_hinge.wav), each with its reset arrow, names lined up under `[0]` / `[1]`.
+- `item_menu_crop.png`, `item_menu_bottom.png`: `[1]`'s dropdown open: Insert, Delete, Duplicate.
+
+**Tests** (all on the final code): `cargo.exe build` (finished in 4m 25s) and the Apartment's C++ built
+(Apartment.dll); then `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` (13:18 to 13:55): all
+43 test results ok (editor 581; nos_engine 880 and 2 ignored; the Apartment's classes 165, editor_speed 4, programs
+2, swing 7).
+
+**Unverified**
+- By hand: dragging an item by its handle (array_field's drag is tested on tags, not on folded items), clicking a
+  fold arrow, pasting with the keyboard's clipboard, undo of a list edit in the real editor (Properties' edits go
+  through the level text as before; not tested for lists of structs on their own).
+- No picture of a wrong paste's toast, of Show Only Changed with a list, or of a list of structs greyed out.
+- The creaks heard (tested through the voices started; nothing heard in a hidden run).
+- Why `--scroll` and `--click` did nothing this session (they worked in a3 and a4b2).
+
+**Next**
+- Item 49 part a4c: data asset fields, game components on an object's components, an `Entity` field taking only
+  objects with a given component, lists of vectors, colours and enums.
+
 ## 2026-12-28: Session 214, game components' `Entity` fields (item 49 part a4b2)
 
 **Done**

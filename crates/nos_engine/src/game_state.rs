@@ -383,7 +383,9 @@ pub fn apply_whole(target: &mut dyn PartialReflect, value: &dyn PartialReflect) 
             for (i, item) in from.iter().enumerate() {
                 match target.get_mut(i) {
                     Some(own) => apply_whole(own, item)?,
-                    None => target.push(item.to_dynamic()),
+                    // Of its own type where it can be: a dynamic copy goes into a list
+                    // that's itself dynamic as it is (a `Vec3` in it a dynamic struct).
+                    None => target.push(item.reflect_clone().map(|clone| clone.into_partial_reflect()).unwrap_or_else(|_| item.to_dynamic())),
                 }
             }
             Ok(())
@@ -822,6 +824,13 @@ mod tests {
         let value = vec![Row { cells: vec![7] }];
         apply_whole(&mut rows, &value).unwrap();
         assert_eq!(rows, value);
+        // Longer again, and into a dynamic list: the items added are of their own type.
+        let longer = vec![Row { cells: vec![] }, Row { cells: vec![8, 9] }];
+        apply_whole(&mut rows, &longer).unwrap();
+        assert_eq!(rows, longer);
+        let mut dynamic = bevy::reflect::DynamicList::default();
+        apply_whole(&mut dynamic, &longer).unwrap();
+        assert!(bevy::reflect::List::get(&dynamic, 1).and_then(|item| item.try_downcast_ref::<Row>()) == Some(&longer[1]), "{dynamic:?}");
         let mut hatch = Hatch { swung: 5.0, ..default() };
         apply_whole(&mut hatch, &Hatch { marks: vec![], ..default() }).unwrap();
         assert_eq!(hatch, Hatch { marks: vec![], swung: 5.0, ..default() }, "ignored fields kept");

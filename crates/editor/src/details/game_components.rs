@@ -7,9 +7,10 @@
 //! and colours as a swatch, each with its reset arrow and right-click menu (Copy,
 //! Paste, Reset to Default), pinned per component and shown by Show Only Changed. What
 //! changes is written back as the level writes it, so it's undone, saved and copied to
-//! the others selected as the rest of the object. The section's menu has Remove
-//! Component; + Add in the Components list offers the game's components. As Unreal's
-//! Details shows an actor component's `UPROPERTY`s.
+//! the others selected as the rest of the object. A list of structs is an array as a
+//! class's: its items `[0]`, `[1]`... each folded with its fields' rows under it. The
+//! section's menu has Remove Component; + Add in the Components list offers the game's
+//! components. As Unreal's Details shows an actor component's `UPROPERTY`s.
 
 use std::{
     any::TypeId,
@@ -19,8 +20,9 @@ use std::{
 use bevy::{
     prelude::*,
     reflect::{
-        DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, NamedField, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry,
-        UnnamedField, VariantInfo,
+        serde::{TypedReflectDeserializer, TypedReflectSerializer},
+        DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, NamedField, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistration,
+        TypeRegistry, UnnamedField, VariantInfo,
     },
 };
 use bevy_egui::egui;
@@ -30,12 +32,14 @@ use nos_engine::{
     level::LevelObjectData,
 };
 use ron::{Number, Value};
+use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 
-use super::{class_field_row, field_row, greyed_unless, indented, note, row_indent, unit_of, xyz, ClassLabel, Files, Panel};
+use super::{class_field_row, field_row, greyed_unless, indented, indented_by, note, row_indent, unit_of, xyz, ClassLabel, Files, Panel};
 use crate::{
+    array_field::{self, Array, Element},
     colour_picker, details_view,
     object_picker::Candidate,
-    property_menu,
+    property_menu::{self, RowValue},
     theme::{self, icons},
 };
 
@@ -83,6 +87,15 @@ fn field_words(value: &dyn PartialReflect, words: &mut Vec<String>, depth: usize
         }
         if let Some(field) = field_at(value, i).filter(|field| has_rows_inside(*field) && depth < MOST_DEPTH) {
             field_words(field, words, depth + 1);
+        }
+        // A list of structs' items' fields, also while it has none.
+        if let Some(Some(TypeInfo::List(list))) = field_at(value, i).map(PartialReflect::get_represented_type_info) {
+            if let Some(TypeInfo::Struct(item)) = list.item_info() {
+                for field in item.iter() {
+                    words.push(field.name().to_owned());
+                    words.extend(Some(field_info(field.custom_attributes(), field.docs()).display_name).filter(|shown| !shown.is_empty()));
+                }
+            }
         }
     }
 }
@@ -274,7 +287,13 @@ impl Place<'_, '_> {
         if matches!(field.reflect_ref(), ReflectRef::Struct(_)) && self.depth < MOST_DEPTH {
             return self.struct_row(ui, key, &label, info, enabled, field, default, commands);
         }
-        // Not one of those (a list of structs, a map, an entity): as a class's.
+        // A list of structs: an array as a class's, its items folded structs.
+        if let Some(new) = new_list_item(field, self.types).filter(|_| self.depth < MOST_DEPTH) {
+            if let Some(changed) = self.struct_list_row(ui, key, &label, info, enabled, field, default, new, commands) {
+                return changed;
+            }
+        }
+        // Not one of those (a map, a list of enums or vectors): as a class's.
         let modified = field.reflect_partial_eq(default) != Some(true);
         if details_view::shows_row(ui, &label, modified) {
             name_cell(ui);
@@ -330,6 +349,53 @@ impl Place<'_, '_> {
             changed |= self.inside(ui, key, field, default, FieldInfo::NONE, commands);
         }
         changed
+    }
+
+    /// A list of structs' own row, as a class array's (how many, + to add one, the bin
+    /// to empty it, a reset arrow), and while it's open each item's: `[0]`, `[1]`... with
+    /// its dropdown (Insert, Delete, Duplicate) and drag handle, folded, its fields' rows
+    /// under it once unfolded; `new` what an item added is. Gives whether it changed,
+    /// none where an item can't be made of its own type (shown as set in code).
+    #[allow(clippy::too_many_arguments)]
+    fn struct_list_row(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        label: &str,
+        info: &FieldInfo,
+        enabled: bool,
+        field: &mut dyn PartialReflect,
+        default: &dyn PartialReflect,
+        new: Box<dyn Reflect>,
+        commands: &mut Commands,
+    ) -> Option<bool> {
+        let (mut items, defaults) = (ListItem::all(field, self.types)?, ListItem::all(default, self.types)?);
+        if !details_view::shows_row(ui, label, items != defaults) {
+            return Some(false);
+        }
+        let new = ListItem { value: new.into_partial_reflect(), types: self.types };
+        let id = format!("class.{key}");
+        let array = Array { id: &id, of: self.of, label, hint: &info.tooltip, enabled, default: &defaults, new: new.clone(), within: None };
+        let changed = array_field::array_of_folded(
+            ui,
+            array,
+            &mut items,
+            |ui, _, item| drop(ui.weak(fields_text(field_count(item.value.as_ref())))),
+            |ui, row, i, item| {
+                // Greyed out: not changed, as a struct's.
+                if !enabled {
+                    return;
+                }
+                let inner = Place { of: row, files: self.files, types: self.types, group: format!("{} > {key} > [{i}]", self.group), depth: self.depth + 1, carried: FieldInfo::NONE };
+                let was = property_menu::set_item(ui.ctx(), Some(row));
+                details_view::set_group(ui.ctx(), &inner.group);
+                // Under the item's name, past its handle and fold arrow.
+                indented_by(ui, array_field::FOLDED_ELEMENT_INDENT, |ui| inner.rows(ui, item.value.as_mut(), new.value.as_ref(), commands));
+                details_view::set_group(ui.ctx(), &self.group);
+                property_menu::set_item(ui.ctx(), was);
+            },
+        );
+        Some(changed && ListItem::set_all(field, items))
     }
 
     /// The rows of the fields of the enum `field`'s variant, under its row; their
@@ -496,18 +562,157 @@ fn has_rows_inside(field: &dyn PartialReflect) -> bool {
 /// dynamic structs and enums, which their rows don't take. A dynamic copy where neither
 /// works.
 fn variant_default(field: &dyn PartialReflect, name: &str, types: &TypeRegistry) -> Box<dyn PartialReflect> {
-    let mut made = match field.reflect_clone() {
-        Ok(clone) => clone.into_partial_reflect(),
-        Err(_) => {
-            let concrete = field.get_represented_type_info().and_then(|info| types.get_type_data::<ReflectFromReflect>(info.type_id()));
-            match concrete.and_then(|from| from.from_reflect(field)) {
-                Some(made) => made.into_partial_reflect(),
-                None => field.to_dynamic(),
-            }
-        }
-    };
+    let mut made = of_own_type(field, types).map_or_else(|| field.to_dynamic(), |own| own.into_partial_reflect());
     set_variant(made.as_mut(), name, types);
     made
+}
+
+/// `value` as a value of its own type: a clone, else made by its type's `FromReflect`;
+/// none where neither works.
+fn of_own_type(value: &dyn PartialReflect, types: &TypeRegistry) -> Option<Box<dyn Reflect>> {
+    if let Ok(clone) = value.reflect_clone() {
+        return Some(clone);
+    }
+    let info = value.get_represented_type_info()?;
+    types.get_type_data::<ReflectFromReflect>(info.type_id())?.from_reflect(value)
+}
+
+/// What an item added to the list of structs `field` is: its type's default, else
+/// made of its fields' types' defaults, of its own type (never a dynamic copy, which a
+/// struct's rows of a `Vec3` or a colour don't take). None for a list of anything
+/// else, or of structs shown whole as a field is (a vector, a rotation).
+fn new_list_item(field: &dyn PartialReflect, types: &TypeRegistry) -> Option<Box<dyn Reflect>> {
+    let Some(TypeInfo::List(list)) = field.get_represented_type_info() else { return None };
+    let Some(item @ TypeInfo::Struct(fields)) = list.item_info() else { return None };
+    if [TypeId::of::<Vec2>(), TypeId::of::<Vec3>(), TypeId::of::<Quat>()].contains(&item.type_id()) {
+        return None;
+    }
+    if let Some(default) = types.get_type_data::<ReflectDefault>(item.type_id()) {
+        return Some(default.default());
+    }
+    let mut made = DynamicStruct::default();
+    for field in fields.iter() {
+        made.insert_boxed(field.name(), types.get_type_data::<ReflectDefault>(field.type_id())?.default().into_partial_reflect());
+    }
+    made.set_represented_type(Some(item));
+    types.get_type_data::<ReflectFromReflect>(item.type_id())?.from_reflect(&made)
+}
+
+/// How many fields an item of a list of structs has, as its row says it.
+fn fields_text(count: usize) -> String {
+    match count {
+        1 => "1 field".to_owned(),
+        n => format!("{n} fields"),
+    }
+}
+
+/// An item of a game component's list of structs, as an array's rows edit it: its
+/// value, of its own type, copied and pasted as the level writes it (Bevy's reflection
+/// with the program's `types`).
+struct ListItem<'a> {
+    value: Box<dyn PartialReflect>,
+    types: &'a TypeRegistry,
+}
+
+impl<'a> ListItem<'a> {
+    /// The items of the list `list`; none where one can't be had of its own type.
+    fn all(list: &dyn PartialReflect, types: &'a TypeRegistry) -> Option<Vec<Self>> {
+        let ReflectRef::List(list) = list.reflect_ref() else { return None };
+        list.iter().map(|item| Some(ListItem { value: of_own_type(item, types)?.into_partial_reflect(), types })).collect()
+    }
+
+    /// Makes the list `field` `items`, if each is of its items' type (so it can't
+    /// fail); gives whether it did.
+    fn set_all(field: &mut dyn PartialReflect, items: Vec<Self>) -> bool {
+        let Some(TypeInfo::List(info)) = field.get_represented_type_info() else { return false };
+        let own = |item: &Self| item.value.try_as_reflect().is_some() && item.value.get_represented_type_info().map(TypeInfo::type_id) == Some(info.item_ty().id());
+        if !items.iter().all(own) {
+            warn!("{} can't be set: an item isn't of its type", info.type_path());
+            return false;
+        }
+        let ReflectMut::List(list) = field.reflect_mut() else { return false };
+        while list.pop().is_some() {}
+        items.into_iter().for_each(|item| list.push(item.value));
+        true
+    }
+
+    fn registration(&self) -> Option<&'a TypeRegistration> {
+        self.types.get(self.value.get_represented_type_info()?.type_id())
+    }
+}
+
+/// `text` read by `seed`, all of it.
+fn read_all<V>(text: &str, seed: impl for<'de> DeserializeSeed<'de, Value = V>) -> Option<V> {
+    let mut reader = ron::Deserializer::from_str(text).ok()?;
+    let read = seed.deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    Some(read)
+}
+
+impl Clone for ListItem<'_> {
+    fn clone(&self) -> Self {
+        let value = of_own_type(self.value.as_ref(), self.types).map_or_else(|| self.value.to_dynamic(), |own| own.into_partial_reflect());
+        Self { value, types: self.types }
+    }
+}
+
+impl PartialEq for ListItem<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value.reflect_partial_eq(other.value.as_ref()).unwrap_or_else(|| self.clipboard_text() == other.clipboard_text())
+    }
+}
+
+impl RowValue for ListItem<'_> {
+    fn clipboard_text(&self) -> String {
+        ron::to_string(&TypedReflectSerializer::new(self.value.as_ref(), self.types)).unwrap_or_default()
+    }
+
+    fn from_clipboard(&self, text: &str) -> Option<Self> {
+        let read = read_all(text, TypedReflectDeserializer::new(self.registration()?, self.types))?;
+        Some(Self { value: of_own_type(read.as_ref(), self.types)?.into_partial_reflect(), types: self.types })
+    }
+}
+
+impl Element for ListItem<'_> {
+    fn items_text(items: &[Self]) -> String {
+        format!("[{}]", items.iter().map(RowValue::clipboard_text).collect::<Vec<_>>().join(","))
+    }
+
+    fn read_items(like: &Self, text: &str) -> Option<Vec<Self>> {
+        let read = read_all(text, Items { registration: like.registration()?, types: like.types })?;
+        read.iter().map(|item| Some(Self { value: of_own_type(item.as_ref(), like.types)?.into_partial_reflect(), types: like.types })).collect()
+    }
+}
+
+/// Reads a list of values of one type (`registration`) by Bevy's reflection.
+#[derive(Clone, Copy)]
+struct Items<'a> {
+    registration: &'a TypeRegistration,
+    types: &'a TypeRegistry,
+}
+
+impl<'de> DeserializeSeed<'de> for Items<'_> {
+    type Value = Vec<Box<dyn PartialReflect>>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Items<'_> {
+    type Value = Vec<Box<dyn PartialReflect>>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a list")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(TypedReflectDeserializer::new(self.registration, self.types))? {
+            items.push(item);
+        }
+        Ok(items)
+    }
 }
 
 /// The variant an enum is.
@@ -837,8 +1042,10 @@ mod tests {
         delay: Option<f32>,
         aim: Option<Vec3>,
         glow: Option<Color>,
-        /// Not one Properties has rows for yet.
+        /// A list of structs: an array of folded items.
         marks: Vec<Transform>,
+        /// Not one Properties has rows for yet.
+        weights: BTreeMap<String, f32>,
         /// What it shows: a picture's file.
         #[reflect(@AssetKind::Texture)]
         poster: String,
@@ -863,6 +1070,7 @@ mod tests {
                 aim: None,
                 glow: None,
                 marks: Vec::new(),
+                weights: BTreeMap::new(),
                 poster: String::new(),
                 backdrop: None,
             }
@@ -909,9 +1117,12 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let object = RefCell::new(with_shutter(&Shutter::default()));
-        let files = Files::default();
+        // The app's types, as the editor's: a list of structs' item's default.
+        let mut app = App::new();
+        app.register_game_component::<Shutter>();
+        let files = Files { game_types: app.world().resource::<AppTypeRegistry>().clone(), ..Files::default() };
         let shown = texts(&ctx, &files, |panel, commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands));
-        let rows = ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "Reach", "Delay", "Aim", "Glow", "Marks", "set in code"];
+        let rows = ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "Reach", "Delay", "Aim", "Glow", "Marks", "0 items", "Weights", "set in code"];
         for row in rows {
             assert!(shown.iter().any(|text| text == row), "{row} in {shown:?}");
         }
@@ -1198,6 +1409,175 @@ mod tests {
         object.borrow_mut().game_components.insert("Latch".into(), write_game_component(&Latch { sign: Sign::Painted("Textures/sky.png".into()), ..default() }).unwrap());
         let shown = texts(&ctx, &files, draw);
         assert!(shown.iter().any(|text| text == "sky.png"), "a tuple variant's too: {shown:?}");
+    }
+
+    /// A game's component with a list of structs.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Component, Default)]
+    struct Track {
+        /// Where it stops on its way.
+        stops: Vec<Stop>,
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq)]
+    #[reflect(Default)]
+    struct Stop {
+        at: Vec3,
+        #[reflect(@Unit::Seconds)]
+        wait: f32,
+        #[reflect(@AssetKind::Texture)]
+        sign: String,
+        by: Option<Entity>,
+    }
+
+    impl Default for Stop {
+        fn default() -> Self {
+            Self { at: Vec3::ZERO, wait: 1.0, sign: String::new(), by: None }
+        }
+    }
+
+    /// A stop `wait`s long at `x`.
+    fn stop_at(x: f32, wait: f32) -> Stop {
+        Stop { at: Vec3::new(x, 0.0, 0.0), wait, ..default() }
+    }
+
+    struct TrackPanel {
+        ctx: egui::Context,
+        object: RefCell<LevelObjectData>,
+        files: Files<'static>,
+    }
+
+    impl TrackPanel {
+        fn new(track: &Track, files: Files<'static>) -> Self {
+            let mut app = App::new();
+            app.register_game_component::<Track>();
+            let ctx = egui::Context::default();
+            ctx.set_fonts(theme::fonts());
+            let mut object = LevelObjectData::new("Tram", Transform::IDENTITY, ObjectKind::Empty);
+            object.game_components.insert("Track".into(), write_game_component(track.as_partial_reflect()).unwrap());
+            // The app's types, as the editor's: an item's default.
+            let files = Files { game_types: app.world().resource::<AppTypeRegistry>().clone(), ..files };
+            Self { ctx, object: RefCell::new(object), files }
+        }
+
+        fn draw(&self) -> impl Fn(&mut Panel, &mut Commands) + '_ {
+            |panel, commands| panel.game_components(&mut self.object.borrow_mut(), Entity::PLACEHOLDER, commands)
+        }
+
+        fn drawn(&self) -> Vec<(String, egui::Rect)> {
+            panel_frame_input(&self.ctx, "", default(), &self.files, self.draw());
+            panel_frame_input(&self.ctx, "", default(), &self.files, self.draw()).2
+        }
+
+        /// Whose rows they are, in their ids.
+        fn of(&self) -> egui::Id {
+            egui::Id::new((Entity::PLACEHOLDER, "game component", "Track"))
+        }
+
+        fn track(&self) -> Track {
+            let read = read_game_component("Track", &self.object.borrow().game_components["Track"]).unwrap();
+            read.downcast_ref::<Track>().unwrap().clone()
+        }
+
+        fn click(&self, text: &str) {
+            let drawn = self.drawn();
+            let at = drawn.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {drawn:?}")).1.center();
+            click_in_panel(&self.ctx, &self.files, "", at, self.draw());
+        }
+
+        fn menu(&self, row: &str, action: Action, clipboard: &str) -> (Vec<String>, Option<String>) {
+            on_menu(&self.ctx, &self.files, (row, false), action, clipboard, self.draw())
+        }
+
+        /// Chooses `entry` in the dropdown of item `index`.
+        fn item_menu(&self, index: usize, entry: &str) {
+            self.drawn();
+            array_field::open_element_menu_of(&self.ctx, "class.stops", index);
+            self.click(entry);
+        }
+    }
+
+    /// A list of structs is an array as a class's: + adds an item of its type's
+    /// default, each item `[0]`, `[1]`... folded with its fields' rows indented under it
+    /// once unfolded (a vector, a number with its unit, an asset picker, an object
+    /// picker), changed as any row; its dropdown inserts, duplicates and deletes one;
+    /// the bin empties it.
+    #[test]
+    fn a_list_of_structs_is_an_array_of_folded_items() {
+        let panel = TrackPanel::new(&Track::default(), Files::default());
+        let seen = panel.drawn();
+        assert!(seen.iter().any(|(text, _)| text == "Stops") && seen.iter().any(|(text, _)| text == "0 items"), "{seen:?}");
+        assert!(!seen.iter().any(|(text, _)| text == "set in code"), "{seen:?}");
+        let words = search_words("Track", &panel.object.borrow().game_components["Track"]);
+        assert!(words.contains("wait") && words.contains("sign"), "found by its items' fields while it has none: {words}");
+        let at = panel.ctx.read_response(array_field::array_id("class.stops", panel.of()).with("add")).expect("its +").rect.center();
+        click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw());
+        assert_eq!(panel.track().stops, [Stop::default()], "its type's default");
+
+        let seen = panel.drawn();
+        assert!(seen.iter().any(|(text, _)| text == "[0]") && seen.iter().any(|(text, _)| text == "4 fields"), "{seen:?}");
+        assert!(!seen.iter().any(|(text, _)| text == "Wait"), "folded: {seen:?}");
+        panel.ctx.data_mut(|d| d.insert_temp(array_field::element_open_id("class.stops", 0), true));
+        let seen = panel.drawn();
+        let left_of = |text: &str| seen.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {seen:?}")).1.left();
+        assert!((left_of("At") - left_of("[0]")).abs() < 2.0 && left_of("Wait") == left_of("At"), "under its name: {seen:?}");
+        assert!(seen.iter().any(|(text, _)| text == "1.0 s") && seen.iter().any(|(text, _)| text == "Sign") && seen.iter().any(|(text, _)| text == "By"), "{seen:?}");
+
+        panel.menu("Wait", Action::Paste, "2.5");
+        panel.menu("At", Action::Paste, "(1.0, 0.0, 0.0)");
+        assert_eq!(panel.track().stops, [stop_at(1.0, 2.5)]);
+        panel.item_menu(0, "Duplicate");
+        assert_eq!(panel.track().stops, [stop_at(1.0, 2.5), stop_at(1.0, 2.5)]);
+        panel.item_menu(0, "Insert");
+        assert_eq!(panel.track().stops, [Stop::default(), stop_at(1.0, 2.5), stop_at(1.0, 2.5)]);
+        // The first item's rows are its own: the second's unchanged.
+        panel.menu("Wait", Action::Reset, "");
+        panel.menu("Wait", Action::Paste, "3.0");
+        assert_eq!(panel.track().stops, [Stop { wait: 3.0, ..default() }, stop_at(1.0, 2.5), stop_at(1.0, 2.5)]);
+        panel.item_menu(1, "Delete");
+        assert_eq!(panel.track().stops, [Stop { wait: 3.0, ..default() }, stop_at(1.0, 2.5)]);
+        let at = panel.ctx.read_response(array_field::array_id("class.stops", panel.of()).with("empty")).expect("its bin").rect.center();
+        click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw());
+        assert!(panel.track().stops.is_empty());
+    }
+
+    /// An item is copied and pasted as the level writes it, the whole list too (also
+    /// shorter); its fields' rows aren't lines of the section's Copy All, the list is;
+    /// Reset to Default and the others selected make it as long as it's set.
+    #[test]
+    fn a_list_of_structs_copies_pastes_and_resets_whole() {
+        let panel = TrackPanel::new(&Track { stops: vec![stop_at(1.0, 2.0), stop_at(2.0, 3.0)] }, Files::default());
+        panel.drawn();
+        let (copied, _) = panel.menu("[1]", Action::Copy, "");
+        let item = copied.first().cloned().expect("copied");
+        assert!(item.starts_with("(at:") && item.contains("wait:3.0"), "as the level writes it: {item}");
+        panel.menu("[0]", Action::Paste, &item);
+        assert_eq!(panel.track().stops, [stop_at(2.0, 3.0), stop_at(2.0, 3.0)]);
+        let (_, failed) = panel.menu("[0]", Action::Paste, "(colour: Red)");
+        assert!(failed.is_some() && panel.track().stops[0] == stop_at(2.0, 3.0), "not one: {failed:?}");
+
+        let (copied, _) = panel.menu("Stops", Action::Copy, "");
+        let whole = copied.first().cloned().expect("copied");
+        assert_eq!(whole, format!("[{item},{item}]"));
+        panel.menu("Stops", Action::Paste, &format!("[{item}]"));
+        assert_eq!(panel.track().stops, [stop_at(2.0, 3.0)], "shorter");
+        panel.menu("Stops", Action::Paste, &whole);
+        assert_eq!(panel.track().stops.len(), 2);
+        panel.ctx.data_mut(|d| d.insert_temp(array_field::element_open_id("class.stops", 0), true));
+        property_menu::open_section_menu_of(&panel.ctx, "Track");
+        panel.drawn();
+        property_menu::choose_in_open_menu(&panel.ctx, Action::CopyAll);
+        let all = panel_frame_input(&panel.ctx, "", default(), &panel.files, panel.draw()).0.first().cloned().unwrap_or_default();
+        assert!(all.contains(&format!("Stops={whole}")) && !all.contains("Wait="), "{all}");
+        panel.menu("Stops", Action::Reset, "");
+        assert!(panel.track().stops.is_empty(), "its default");
+
+        // The others selected: as short as it's made.
+        let (long, short) = (Track { stops: vec![stop_at(1.0, 1.0), stop_at(2.0, 2.0)] }, Track { stops: vec![stop_at(1.0, 1.0)] });
+        let text = |track: &Track| BTreeMap::from([("Track".to_owned(), write_game_component(track.as_partial_reflect()).unwrap())]);
+        let mut other = text(&long);
+        copy_changes(&mut other, &text(&long), &text(&short));
+        assert_eq!(other, text(&short));
     }
 
     /// The section's menu takes the component off the object; one this program doesn't

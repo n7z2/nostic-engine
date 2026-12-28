@@ -72,6 +72,10 @@ struct MenuState {
     places: std::collections::HashMap<String, egui::Rect>,
     /// Where each row's value was last drawn, by name ([`value_place_of`]).
     values: std::collections::HashMap<String, egui::Rect>,
+    /// The list's item whose rows are drawn now ([`set_item`]).
+    item: Option<egui::Id>,
+    /// The section kept scrolled to the top of its panel ([`scroll_to_section`]).
+    scroll_to: Option<String>,
 }
 
 /// What a value pasted into a row, as text, is stored as: the value's text as
@@ -155,6 +159,12 @@ pub fn value_drawn(ui: &egui::Ui, name: &str, rect: egui::Rect) {
     }
 }
 
+/// Keeps the panel scrolled so that the section called `title` is at its top, as
+/// a hand on the mouse wheel would (screenshots, `--properties-scroll`).
+pub fn scroll_to_section(ctx: &egui::Context, title: &str) {
+    with(ctx, |s| s.scroll_to = Some(title.to_owned()));
+}
+
 /// Opens the menu of the section called `title`, as a right-click on its title
 /// would (screenshots, `--properties-section-menu`).
 pub fn open_section_menu_of(ctx: &egui::Context, title: &str) {
@@ -197,6 +207,34 @@ pub fn cannot_paste(ctx: &egui::Context, name: &str, text: &str) {
     with(ctx, |s| s.failed = Some(format!("Can't paste \"{short}\" into {name}")));
 }
 
+/// A value a row copies and pastes as text: any value the level's files keep (by
+/// [`value_text`] and [`value_from_text`]), or one that's read by what it is (a game
+/// component's struct, by its type's reflection).
+pub trait RowValue: Clone + PartialEq {
+    /// It as clipboard text.
+    fn clipboard_text(&self) -> String;
+    /// `text` read as a value of the same kind as this one, if it's one.
+    fn from_clipboard(&self, text: &str) -> Option<Self>;
+}
+
+impl<T: Serialize + DeserializeOwned + Clone + PartialEq> RowValue for T {
+    fn clipboard_text(&self) -> String {
+        value_text(self)
+    }
+
+    fn from_clipboard(&self, text: &str) -> Option<Self> {
+        value_from_text(text)
+    }
+}
+
+/// The rows drawn after this are those of the list's item `item` (a struct's fields
+/// under its `[0]`), until it's set back to what this gives (none outside an item):
+/// told apart from the same rows of its other items, and copied with their item, not
+/// in their section's Copy All and Paste All (the list takes part whole).
+pub fn set_item(ctx: &egui::Context, item: Option<egui::Id>) -> Option<egui::Id> {
+    with(ctx, |s| std::mem::replace(&mut s.item, item))
+}
+
 /// A value as clipboard text.
 pub fn value_text<T: Serialize>(value: &T) -> String {
     ron::to_string(value).unwrap_or_default()
@@ -232,15 +270,9 @@ pub fn section_lines(text: &str) -> Vec<(String, String)> {
 /// Copy All and Paste All, opens its menu on a right-click in `rect`, and does
 /// what was chosen there. Gives the value to set, if any (pasted or reset).
 /// `editable`: false where the row is greyed out (Paste and Reset too).
-pub fn row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
-    ui: &egui::Ui,
-    name: &str,
-    rect: egui::Rect,
-    value: &T,
-    default: Option<&T>,
-    editable: bool,
-) -> Option<T> {
-    let id = ui.id().with(("details row", name));
+pub fn row<T: RowValue>(ui: &egui::Ui, name: &str, rect: egui::Rect, value: &T, default: Option<&T>, editable: bool) -> Option<T> {
+    let item = with(ui.ctx(), |s| s.item);
+    let id = ui.id().with(("details row", name, item));
     row_with_id(ui, id, name, rect, value, default, editable, true)
 }
 
@@ -248,7 +280,7 @@ pub fn row<T: Serialize + DeserializeOwned + Clone + PartialEq>(
 /// `[0]`). `in_section`: whether it takes part in its section's Copy
 /// All and Paste All (an array's element doesn't: its array does, whole).
 #[allow(clippy::too_many_arguments)]
-pub fn row_with_id<T: Serialize + DeserializeOwned + Clone + PartialEq>(
+pub fn row_with_id<T: RowValue>(
     ui: &egui::Ui,
     id: egui::Id,
     name: &str,
@@ -259,12 +291,13 @@ pub fn row_with_id<T: Serialize + DeserializeOwned + Clone + PartialEq>(
     in_section: bool,
 ) -> Option<T> {
     let ctx = ui.ctx().clone();
-    let text = value_text(value);
+    let text = value.clipboard_text();
     // Drawn unseen to be counted (`details_view::section_shows`): not a row
     // of its section, nor one a right-click opens. A grid's first, measuring
-    // pass is unseen too but is the row (a Paste All fills it).
+    // pass is unseen too but is the row (a Paste All fills it). A list item's
+    // rows go with their item.
     let unseen = !ui.is_visible() && !ui.is_sizing_pass();
-    let in_section = in_section && !unseen;
+    let in_section = in_section && !unseen && with(&ctx, |s| s.item.is_none());
     let now = ctx.cumulative_pass_nr();
     let (doing, clipboard, line, check) = with(&ctx, |s| {
         if let Some(action) = s.for_this_row.take() {
@@ -287,11 +320,11 @@ pub fn row_with_id<T: Serialize + DeserializeOwned + Clone + PartialEq>(
     // What `text` pastes as: the value, `Err(true)` where it's a value but
     // doesn't fit (the row's check), `Err(false)` where it isn't one.
     let paste = |text: &str| -> Result<T, bool> {
-        let value = value_from_text::<T>(text).ok_or(false)?;
+        let read = value.from_clipboard(text).ok_or(false)?;
         match &check {
-            None => Ok(value),
+            None => Ok(read),
             // Stored as the check read it, not as typed (`"x.png"` into a texture).
-            Some(check) => (check.0)(text).and_then(|kept| value_from_text(&kept)).ok_or(true),
+            Some(check) => (check.0)(text).and_then(|kept| value.from_clipboard(&kept)).ok_or(true),
         }
     };
     let mut new = None;
@@ -439,6 +472,9 @@ fn end_section_with(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Res
     }
     if doing == Some(Action::CopyAll) {
         ctx.copy_text(section_text(&rows));
+    }
+    if with(&ctx, |s| s.scroll_to.as_deref() == Some(title)) {
+        header.scroll_to_me(Some(egui::Align::Min));
     }
     let at = header.secondary_clicked().then(|| ctx.input(|i| i.pointer.interact_pos())).flatten();
     let mut entries = vec![
@@ -781,6 +817,40 @@ mod tests {
                 .collect();
         }
         assert_eq!(copied, vec!["Name=\"Crate\"".to_owned()]);
+    }
+
+    /// A section asked for (`--properties-scroll`) is scrolled to the top of its panel.
+    #[test]
+    fn a_section_can_be_scrolled_to_for_screenshots() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let titles: Vec<String> = (0..30).map(|i| format!("Section {i}")).collect();
+        let draw = |ctx: &egui::Context| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            let mut top = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for title in &titles {
+                            let id = begin_section(ui, title);
+                            let header = theme::section(ui, title, |ui| drop(ui.label("A row")));
+                            end_section(ui, id, title, &header);
+                            if title == "Section 20" {
+                                top = Some(header.rect.top());
+                            }
+                        }
+                    });
+                });
+            });
+            top.unwrap()
+        };
+        assert!(draw(&ctx) > 300.0, "below the panel at first");
+        scroll_to_section(&ctx, "Section 20");
+        // Scrolling there takes egui a moment (a frame is a 60th of a second here).
+        for _ in 0..60 {
+            draw(&ctx);
+        }
+        assert!(draw(&ctx) < 40.0, "at its top");
     }
 
     #[test]
