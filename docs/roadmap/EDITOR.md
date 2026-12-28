@@ -1940,6 +1940,27 @@ by freezing the editor.
       reference such as "-180.0°"), not by each row's widest number, so every
       vector row agrees in a narrow panel (found in item 25: Location and
       Rotation drop them while Scale keeps its X)
+- [ ] Bug: the screenshot tool's `--scroll` and `--click` did nothing in item 49 part
+      a4b3's hidden runs (they worked in a3 and a4b2): the wheel and click events were
+      written, nothing moved. Possible causes: positions in window pixels under another
+      window size or Interface Size, or no hover / focus in the hidden window that frame.
+      Also `property_menu::scroll_to` calls `scroll_to_me` every frame while it's set,
+      which would undo a `--scroll` (found in a4b3's review)
+- [ ] Bug: `build_cpp::tests::a_build_that_works_says_so_and_hands_over_to_hot_reload` fails now
+      and then under a full test run's load (the built library not seen as changed):
+      `BuildJob::start` runs before `CppBuilds::start` takes the libraries' "before" stamps, and
+      the editor's own `start_build` has the same order, so a build that ends quickly can
+      write its library before them. Take the stamps before starting the job (found in item
+      49 part a4c1's review)
+- [x] Bug: the editor opens another project's level. `crates/editor/src/ui.rs` wrote
+      `.editor/last_level` as a path from the working folder, and `last_level()` took any
+      file that exists, also one outside the open project: a copied project (its `.editor`
+      copied too) opened the original's level, and Ctrl+S would write over it (happened in
+      item 49 parts a4a and a4c2a's screenshot runs, nothing saved; found in item 49 part
+      a4c2a's review). Fixed (session 218): noted from the project's `assets/`
+      (`levels/Hall.level.ron`, as Unreal keeps the last map as a `/Game/...` path in the
+      project's own Saved config); one that leads outside the open project is ignored and
+      the start level opens; an older note of a level in the project still opens
 
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when

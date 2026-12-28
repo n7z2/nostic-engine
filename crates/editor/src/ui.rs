@@ -389,10 +389,37 @@ fn last_level_file() -> PathBuf {
     editor_dir().join("last_level")
 }
 
-/// The level the editor should open on startup (from the previous session).
+/// The level the editor should open on startup (from the previous session), if it's one
+/// of the open project's own.
 pub fn last_level() -> Option<PathBuf> {
-    let path = PathBuf::from(std::fs::read_to_string(last_level_file()).ok()?.trim());
-    path.exists().then_some(path)
+    last_level_in(&last_level_file(), &assets_root())
+}
+
+/// The level `file` notes, if it's there and in `assets` (the open project's): noted from
+/// `assets` (`levels/Hall.level.ron`, as Unreal keeps a `/Game/...` map in the project's
+/// own config), or as older editors noted it, from the working folder or whole. One
+/// outside the project, as a copied project's `.editor` names its original's, is none.
+fn last_level_in(file: &Path, assets: &Path) -> Option<PathBuf> {
+    let noted = std::fs::read_to_string(file).ok()?;
+    let noted = Path::new(noted.trim());
+    if noted.as_os_str().is_empty() {
+        return None;
+    }
+    [assets.join(noted), noted.to_path_buf()]
+        .into_iter()
+        .find(|path| path.is_file() && from_assets(path, assets).is_some())
+}
+
+/// `path` from `assets`, in `/`s, if it's in there (both followed to where they really
+/// are, so `..` and links can't lead out).
+fn from_assets(path: &Path, assets: &Path) -> Option<String> {
+    let (path, assets) = match (path.canonicalize(), assets.canonicalize()) {
+        (Ok(path), Ok(assets)) => (path, assets),
+        _ => (std::path::absolute(path).ok()?, std::path::absolute(assets).ok()?),
+    };
+    let inside = path.strip_prefix(assets).ok()?;
+    let parts: Vec<_> = inside.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    (!parts.is_empty() && !parts.iter().any(|part| part == "..")).then(|| parts.join("/"))
 }
 
 /// Notes the level being edited, to open it next time; only while editing: a level game
@@ -402,17 +429,22 @@ pub fn remember_last_level(current: Res<CurrentLevel>, mode: Res<State<EngineMod
     if !current.is_changed() || std::env::args().any(|a| a == "--save-level") {
         return;
     }
-    remember_level_in(&last_level_file(), &current, *mode.get() == EngineMode::Playing);
+    remember_level_in(&last_level_file(), &current, *mode.get() == EngineMode::Playing, &assets_root());
 }
 
-/// Writes the level's file into `file`, unless it's playing or the level has no file.
-/// Whether it wrote.
-fn remember_level_in(file: &Path, current: &CurrentLevel, playing: bool) -> bool {
+/// Writes the level's file into `file`, from `assets` (the project's), unless it's playing
+/// or the level has no file. One outside `assets` isn't opened next time, so the note of an
+/// earlier one goes and the project's start level opens. Whether it wrote.
+fn remember_level_in(file: &Path, current: &CurrentLevel, playing: bool, assets: &Path) -> bool {
     let Some(path) = current.path.as_ref().filter(|_| !playing) else { return false };
+    let Some(noted) = from_assets(path, assets) else {
+        let _ = std::fs::remove_file(file);
+        return false;
+    };
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(file, path.to_string_lossy().as_bytes()).is_ok()
+    std::fs::write(file, noted.as_bytes()).is_ok()
 }
 
 /// File > Save Level (Ctrl+S): what to send to save it to its file, or
@@ -917,18 +949,94 @@ pub fn ui_viewport(
 mod tests {
     use super::*;
 
+    /// A folder of this test's own, empty, next to the test program (so on the working
+    /// folder's drive), with projects `games` in it, each with two levels in its
+    /// `assets/levels/`: the folder, and each one's `assets/` and `.editor/last_level`.
+    fn projects<const N: usize>(test: &str, games: [&str; N]) -> (PathBuf, [(PathBuf, PathBuf); N]) {
+        let exe = std::env::current_exe().unwrap();
+        let dir = exe.parent().unwrap().join(format!("nos_editor_last_level_{test}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = games.map(|game| {
+            let assets = dir.join(game).join("assets");
+            std::fs::create_dir_all(assets.join("levels")).unwrap();
+            for name in ["MainMenu", "Hall"] {
+                std::fs::write(assets.join(format!("levels/{name}.level.ron")), "()").unwrap();
+            }
+            (assets, dir.join(game).join(".editor/last_level"))
+        });
+        (dir, made)
+    }
+
+    fn level(path: PathBuf) -> CurrentLevel {
+        CurrentLevel { path: Some(path), ..default() }
+    }
+
     /// The level opened while playing isn't the one to open next time: the edited one is,
     /// noted again as Stop brings it back.
     #[test]
     fn the_last_level_is_the_edited_one_not_one_opened_in_play() {
-        let file = std::env::temp_dir().join(format!("nos_editor_last_level_{}", std::process::id()));
-        let _ = std::fs::remove_file(&file);
-        let level = |path: &str| CurrentLevel { path: Some(PathBuf::from(path)), ..default() };
-        assert!(remember_level_in(&file, &level("levels/MainMenu.level.ron"), false));
-        assert!(!remember_level_in(&file, &level("levels/Apartment.level.ron"), true), "opened by game code in Play");
-        assert!(!remember_level_in(&file, &CurrentLevel::default(), false), "no file yet");
+        let (dir, [(assets, file)]) = projects("play", ["game"]);
+        assert!(remember_level_in(&file, &level(assets.join("levels/MainMenu.level.ron")), false, &assets));
+        assert!(!remember_level_in(&file, &level(assets.join("levels/Hall.level.ron")), true, &assets), "opened by game code in Play");
+        assert!(!remember_level_in(&file, &CurrentLevel::default(), false, &assets), "no file yet");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "levels/MainMenu.level.ron");
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Noted from the project's `assets/`, and opened from there again; a level
+    /// outside the project isn't noted, and the note of the one before goes.
+    #[test]
+    fn the_last_level_is_noted_from_the_projects_assets_and_found_again() {
+        let (dir, [(assets, file), (other, _)]) = projects("round-trip", ["game", "other"]);
+        let hall = assets.join("levels/Hall.level.ron");
+        assert!(remember_level_in(&file, &level(hall.clone()), false, &assets));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "levels/Hall.level.ron");
+        assert_eq!(last_level_in(&file, &assets), Some(hall));
+        // However the project was named when opened: a path with `..` in it is the same level.
+        let roundabout = assets.join("levels/../levels/MainMenu.level.ron");
+        assert!(remember_level_in(&file, &level(roundabout), false, &assets));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "levels/MainMenu.level.ron");
+        assert!(!remember_level_in(&file, &level(other.join("levels/Hall.level.ron")), false, &assets));
+        assert!(!file.exists() && last_level_in(&file, &assets).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `path` from the working folder, as older editors noted a level opened by `--project`
+    /// given from there.
+    fn from_working_folder(path: &Path) -> PathBuf {
+        let (path, here) = (path.canonicalize().unwrap(), std::env::current_dir().unwrap().canonicalize().unwrap());
+        let shared = path.components().zip(here.components()).take_while(|(a, b)| a == b).count();
+        assert!(shared > 0, "{} and the working folder {} on one drive", path.display(), here.display());
+        let up = here.components().skip(shared).map(|_| std::path::Component::ParentDir);
+        up.chain(path.components().skip(shared)).collect()
+    }
+
+    /// A copied project (its `.editor` copied too) whose note names the original's level
+    /// opens none of the original's, so the start level opens instead. A level in the open
+    /// project as older editors noted it, from the working folder or whole, still opens.
+    #[test]
+    fn a_last_level_outside_the_project_isnt_opened() {
+        let (dir, [(original, _), (copy, file)]) = projects("copied", ["original", "copy"]);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let theirs = original.join("levels/Hall.level.ron");
+        let notes = [
+            theirs.clone(),
+            from_working_folder(&theirs),
+            copy.join("../../original/assets/levels/Hall.level.ron"),
+            PathBuf::from("../../original/assets/levels/Hall.level.ron"),
+            PathBuf::from("levels/Nowhere.level.ron"),
+            PathBuf::new(),
+        ];
+        for noted in notes {
+            std::fs::write(&file, noted.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(last_level_in(&file, &copy), None, "{}", noted.display());
+        }
+        let ours = copy.join("levels/Hall.level.ron");
+        for noted in [ours.clone(), from_working_folder(&ours)] {
+            std::fs::write(&file, noted.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(last_level_in(&file, &copy), Some(noted.clone()), "an older editor's note, in the project: {}", noted.display());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

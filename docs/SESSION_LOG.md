@@ -5,6 +5,32 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 218, the editor opening another project's level (bug fix, copied from `native-ecs`)
+
+**Done**
+- Editor (`crates/editor/src/ui.rs`): `.editor/last_level` is now written relative to the project's `assets/`
+  folder (`levels/Hall.level.ron`), the way Unreal keeps the last map as a `/Game/...` path in the project's own
+  Saved config. On reading, a note that leads outside the open project is ignored (both paths are resolved fully, so
+  `..` and links can't escape), and the startup choice falls back to the project's editor start level or the first
+  level, the same as when there's no note. Notes from older editors (a path from the working folder, or a full path)
+  still open when they point inside the project. A level edited from outside the project isn't noted, and the
+  earlier note is removed. `last_level_in` / `from_assets`; `remember_level_in` takes the assets folder.
+- EDITOR.md: the bug line is ticked as fixed.
+- Tests: editor `ui` (`the_last_level_is_the_edited_one_not_one_opened_in_play`, now on a real project folder;
+  `the_last_level_is_noted_from_the_projects_assets_and_found_again`;
+  `a_last_level_outside_the_project_isnt_opened`: a copied project whose note names the original's level, in every
+  form, opens none of it, while an older note of its own level still opens).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok; the Apartment's C++ ok; `cargo.exe test -j 4
+--workspace --lib --bins --tests --no-fail-fast` all 44 results ok, 1794 passed (editor lib 587, `editor_speed` 4 with
+the PC awake).
+
+**Checked by eye**: nothing; nothing on screen changed.
+
+**Unverified**: by hand, a copied project opened in the editor now opening its own start level (the tests cover it).
+
+**Next**: item 49 is paused (the user, 2026-12-28); the next item after it in "Next up".
+
 ## 2026-12-27: Session 207, levels opened from game code once read, the Apartment's menus, loading screen and saves (item 48 part 1)
 
 **Done**
