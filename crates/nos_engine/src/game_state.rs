@@ -38,7 +38,8 @@ use bevy::{
     state::state::{StateTransition, StateTransitionSteps},
     reflect::{
         serde::{TypedReflectDeserializer, TypedReflectSerializer},
-        ApplyError, DynamicStruct, ReflectKind, ReflectMut, ReflectRef, GetTypeRegistration, StructInfo, TypeInfo, TypeRegistry, Typed,
+        ApplyError, DynamicStruct, GetTypeRegistration, NamedField, ReflectKind, ReflectMut, ReflectRef, StructInfo, TypeInfo, TypeRegistry, Typed, UnnamedField,
+        VariantInfo,
     },
 };
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
@@ -59,7 +60,10 @@ pub trait GameStateAppExt {
     /// Makes `T` one of the game's components: saved with the level's objects that
     /// have it, read back as the level opens, and put back by Stop as play found it
     /// (its values, and whether the object has it at all). Registers `T` with Bevy's
-    /// type registry, as `register_type` does. `T` derives `Component`, `Reflect` and
+    /// type registry, as `register_type` does; the types only a `BTreeMap` in it holds
+    /// (its keys and values, which Bevy 0.16 doesn't register with it) are taken from
+    /// the app's registry, so a game registers its own of them there with
+    /// `register_type` (a warning as the app starts names any missing). `T` derives `Component`, `Reflect` and
     /// `Default` (and is mutable, as Properties changes it); fields marked
     /// `#[reflect(ignore)]` aren't saved and are their
     /// default again after Stop (what's only for play). The level's objects' are kept
@@ -92,6 +96,18 @@ impl GameStateAppExt for App {
         self.register_type::<T>();
         let mut types = GAME_TYPES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         types.registry.register::<T>();
+        // What Bevy 0.16 doesn't register with it, a `BTreeMap`'s keys and values, from
+        // the app's own types: now, and again as the app starts, once the game has
+        // registered all of its own (said there where one is still missing).
+        let app_types = self.world().resource::<AppTypeRegistry>().clone();
+        take_registrations(&mut types.registry, &app_types.read(), T::type_info());
+        self.add_systems(PreStartup, |app_types: Res<AppTypeRegistry>| {
+            let mut types = GAME_TYPES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let name = T::type_info().type_path_table().short_path();
+            for missing in take_registrations(&mut types.registry, &app_types.read(), T::type_info()) {
+                warn!("{name} holds {missing}, which isn't registered: levels can't read {name} until the game adds `app.register_type::<{missing}>()` (Bevy 0.16 doesn't register a BTreeMap's keys and values)");
+            }
+        });
         if !types.components.iter().any(|known| known.type_id == TypeId::of::<T>()) {
             let name = T::type_info().type_path_table().short_path();
             if types.components.iter().any(|known| known.name == name) {
@@ -237,6 +253,57 @@ struct GameTypes {
 
 static GAME_TYPES: LazyLock<RwLock<GameTypes>> =
     LazyLock::new(|| RwLock::new(GameTypes { registry: TypeRegistry::new(), components: Vec::new() }));
+
+/// Adds to `game` the registrations of the types inside `info` (its fields', items',
+/// keys', values' and enum variants' fields', all the way in) it hasn't got, from `app`
+/// (the app's own registry: Bevy's types and those the game registered). Bevy 0.16
+/// registers a type's fields and a list's items with it, but not a `BTreeMap`'s keys and
+/// values. Gives the paths of those neither has.
+fn take_registrations(game: &mut TypeRegistry, app: &TypeRegistry, info: &'static TypeInfo) -> Vec<&'static str> {
+    let mut inside = Vec::new();
+    types_inside(info, &mut inside);
+    let mut missing = Vec::new();
+    for ty in inside {
+        if game.contains(ty.type_id()) {
+            continue;
+        }
+        match app.get(ty.type_id()) {
+            Some(registration) => drop(game.add_registration(registration.clone())),
+            None => missing.push(ty.type_path()),
+        }
+    }
+    missing
+}
+
+/// `info` and every type inside it, each once.
+fn types_inside(info: &'static TypeInfo, found: &mut Vec<&'static TypeInfo>) {
+    if found.iter().any(|seen| seen.type_id() == info.type_id()) {
+        return;
+    }
+    found.push(info);
+    let inner: Vec<Option<&'static TypeInfo>> = match info {
+        TypeInfo::Struct(fields) => fields.iter().map(NamedField::type_info).collect(),
+        TypeInfo::TupleStruct(fields) => fields.iter().map(UnnamedField::type_info).collect(),
+        TypeInfo::Tuple(fields) => fields.iter().map(UnnamedField::type_info).collect(),
+        TypeInfo::List(list) => vec![list.item_info()],
+        TypeInfo::Array(array) => vec![array.item_info()],
+        TypeInfo::Map(map) => vec![map.key_info(), map.value_info()],
+        // Bevy registers a set's values with it (and its `SetInfo` has none to give).
+        TypeInfo::Set(_) => Vec::new(),
+        TypeInfo::Enum(variants) => variants
+            .iter()
+            .flat_map(|variant| match variant {
+                VariantInfo::Struct(fields) => fields.iter().map(NamedField::type_info).collect::<Vec<_>>(),
+                VariantInfo::Tuple(fields) => fields.iter().map(UnnamedField::type_info).collect(),
+                VariantInfo::Unit(_) => Vec::new(),
+            })
+            .collect(),
+        TypeInfo::Opaque(_) => Vec::new(),
+    };
+    for each in inner.into_iter().flatten() {
+        types_inside(each, found);
+    }
+}
 
 /// What the warning says of a level's object with game components this program doesn't
 /// have (they're kept as written): "Door has game components this program doesn't have
@@ -927,6 +994,70 @@ mod tests {
         let mut again = shorter.clone();
         apply_whole(&mut again, longer.to_dynamic().as_ref()).unwrap();
         assert_eq!(again, longer, "from a dynamic value");
+    }
+
+    /// A `BTreeMap` of vectors or enums ends with only the value's keys, each value set
+    /// whole (an enum another variant), also from a dynamic value (as a pasted map is
+    /// read), the entries added of their own types.
+    #[test]
+    fn apply_whole_sets_btree_maps_of_vectors_and_enums() {
+        #[derive(Reflect, Debug, PartialEq, Clone)]
+        enum Step {
+            On,
+            Dim { share: f32 },
+        }
+        #[derive(Reflect, Debug, PartialEq, Clone, Default)]
+        struct Moods {
+            at: BTreeMap<u8, Vec3>,
+            moods: BTreeMap<String, Step>,
+        }
+        let mut moods = Moods { at: BTreeMap::from([(1, Vec3::X), (2, Vec3::Y)]), moods: BTreeMap::from([("Calm".into(), Step::On), ("Dark".into(), Step::On)]) };
+        let to = Moods { at: BTreeMap::from([(2, Vec3::Z), (3, Vec3::ONE)]), moods: BTreeMap::from([("Calm".into(), Step::Dim { share: 0.5 })]) };
+        apply_whole(&mut moods, &to).unwrap();
+        assert_eq!(moods, to, "1 and Dark taken away, 2 and Calm set, 3 added");
+        let mut again = Moods::default();
+        apply_whole(&mut again, to.to_dynamic().as_ref()).unwrap();
+        assert_eq!(again, to, "from a dynamic value");
+    }
+
+    /// The types only a `BTreeMap` of a game component holds (which Bevy 0.16 doesn't
+    /// register with it) are taken from the app's own registry, so its levels' values are
+    /// read; those the app hasn't got either are named.
+    #[test]
+    fn a_maps_keys_and_values_are_registered_from_the_apps_types() {
+        #[derive(Reflect, Debug, PartialEq, Clone, Default)]
+        #[reflect(Default)]
+        struct Shelf {
+            at: Vec3,
+        }
+        #[derive(Reflect, Debug, PartialEq, Clone, Copy, Eq, PartialOrd, Ord, Default)]
+        #[reflect(Default)]
+        enum Mood {
+            #[default]
+            Calm,
+        }
+        #[derive(Component, Reflect, Debug, PartialEq, Clone, Default)]
+        #[reflect(Component, Default)]
+        struct Larder {
+            shelves: BTreeMap<String, Shelf>,
+            moods: BTreeMap<Mood, u8>,
+        }
+        let (mut game, mut app) = (TypeRegistry::new(), TypeRegistry::new());
+        game.register::<Larder>();
+        let mut missing = take_registrations(&mut game, &app, Larder::type_info());
+        missing.sort();
+        assert!(missing.iter().any(|path| path.ends_with("Shelf")) && missing.iter().any(|path| path.ends_with("Mood")), "{missing:?}");
+        app.register::<Shelf>();
+        app.register::<Mood>();
+        assert_eq!(take_registrations(&mut game, &app, Larder::type_info()), Vec::<&str>::new());
+        assert!(game.contains(TypeId::of::<Shelf>()) && game.contains(TypeId::of::<Vec3>()) && game.contains(TypeId::of::<Mood>()));
+
+        let mut bevy = App::new();
+        bevy.register_type::<Shelf>().register_type::<Mood>().register_game_component::<Larder>();
+        let larder = Larder { shelves: BTreeMap::from([("Top".into(), Shelf { at: Vec3::Y })]), moods: BTreeMap::from([(Mood::Calm, 2)]) };
+        let text = write_game_component(larder.as_partial_reflect()).unwrap();
+        let read = read_game_component("Larder", &text).unwrap();
+        assert_eq!(read.downcast_ref::<Larder>(), Some(&larder), "{text}");
     }
 
     /// An object without game components writes none (an older level's file reads and

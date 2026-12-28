@@ -40,6 +40,7 @@ mod model_tab;
 mod keep;
 mod layout;
 mod live_move;
+mod map_field;
 mod material_blocks;
 mod material_tab;
 mod menu;

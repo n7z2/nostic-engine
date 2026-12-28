@@ -394,10 +394,29 @@ mod tests {
         creak: String,
     }
 
+    /// One with a map of structs naming objects and files, and a list of `Option`s of
+    /// objects.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Component, Default)]
+    struct Switchboard {
+        lines: BTreeMap<String, Line>,
+        spares: Vec<Option<Entity>>,
+    }
+
+    #[derive(Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Default)]
+    struct Line {
+        to: Option<Entity>,
+        #[reflect(@crate::game_state::AssetKind::Sound)]
+        ring: String,
+    }
+
     fn game() -> App {
         use crate::game_state::GameStateAppExt;
         let mut app = crate::testing::test_app(60.0);
-        app.register_game_component::<Pulley>().register_game_component::<Winch>();
+        // Only a map holds it: registered by the game, as Bevy 0.16 doesn't with the map.
+        app.register_type::<Line>();
+        app.register_game_component::<Pulley>().register_game_component::<Winch>().register_game_component::<Switchboard>();
         crate::testing::stop(&mut app);
         app
     }
@@ -515,6 +534,36 @@ mod tests {
         let mut files = Vec::new();
         super::super::for_each_asset_path(value.as_partial_reflect_mut(), |_, at, path| files.push((at.to_owned(), path.clone())));
         assert_eq!(files, [("ropes.creak".to_owned(), "Sounds/a.wav".to_owned()), ("ropes.creak".to_owned(), String::new())]);
+    }
+
+    /// The objects a map's values and a list of `Option`s name are saved by name and
+    /// found as the level opens, renamed with their copies, and a map's values' files
+    /// found by Where It's Used.
+    #[test]
+    fn a_map_and_a_list_of_options_name_objects_by_name_and_files() {
+        use crate::level::{level_objects, spawn_object};
+        let mut app = game();
+        let text = r#"(lines: {"Hall": (to: Some("Hatch"), ring: "Sounds/ring.wav")}, spares: [None, Some("Lamp")])"#;
+        let mut board = object("Board", None);
+        board.game_components.insert("Switchboard".into(), text.into());
+        for data in [board, object("Hatch", None), object("Lamp", None)] {
+            spawn_object(app.world_mut(), &data);
+        }
+        let (board, hatch, lamp) = (named(&mut app, "Board"), named(&mut app, "Hatch"), named(&mut app, "Lamp"));
+        let read = app.world().get::<Switchboard>(board).unwrap();
+        assert_eq!((read.lines["Hall"].to, read.spares.clone()), (Some(hatch), vec![None, Some(lamp)]));
+        let saved = level_objects(app.world_mut()).into_iter().find(|object| object.name == "Board").unwrap().game_components;
+        assert!(saved["Switchboard"].contains(r#"to:Some("Hatch")"#) && saved["Switchboard"].contains(r#"[None,Some("Lamp")]"#), "{saved:?}");
+
+        let mut copied = saved.clone();
+        assert!(rename_objects(&mut copied, |name| (name == "Hatch").then(|| "Hatch 2".to_owned())));
+        let read = super::super::read_game_component("Switchboard", &copied["Switchboard"]).unwrap();
+        assert_eq!(read.downcast_ref::<Switchboard>().unwrap().lines["Hall"].to.and_then(missing_object_name).as_deref(), Some("Hatch 2"));
+
+        let mut value = super::super::read_game_component("Switchboard", &saved["Switchboard"]).unwrap();
+        let mut files = Vec::new();
+        super::super::for_each_asset_path(value.as_partial_reflect_mut(), |_, at, path| files.push((at.to_owned(), path.clone())));
+        assert_eq!(files, [("lines.ring".to_owned(), "Sounds/ring.wav".to_owned())]);
     }
 
     /// A name the level hasn't got is the same entity each time, no object's, and gives

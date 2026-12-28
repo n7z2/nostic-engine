@@ -47,12 +47,12 @@ impl<T: Serialize + DeserializeOwned + Clone + PartialEq> Element for T {
     }
 }
 
-/// An array's elements, as its own row copies and pastes them; `new` is what an
-/// element is, for reading them.
+/// An array's elements (or a map's entries), as its own row copies and pastes them;
+/// `new` is what an element is, for reading them.
 #[derive(Clone)]
-struct Whole<T> {
-    items: Vec<T>,
-    new: T,
+pub(crate) struct Whole<T> {
+    pub items: Vec<T>,
+    pub new: T,
 }
 
 impl<T: PartialEq> PartialEq for Whole<T> {
@@ -333,7 +333,7 @@ fn elements<T: Element>(
                 ui.set_clip_rect(clip.with_max_x((clip.right() - menu).max(ui.cursor().min.x)));
                 element(ui, row, &mut items[i]);
                 ui.set_clip_rect(clip);
-                if let Some(edit) = element_menu(ui, row, array.id, i, editable) {
+                if let Some(edit) = element_menu(ui, row, (array.id, i), editable, ("Insert, delete or duplicate this item", &ARRAY_ITEM_MENU)) {
                     edits.push(edit);
                 }
             }).response;
@@ -371,12 +371,12 @@ fn elements<T: Element>(
 }
 
 /// A cell of the grid: its widgets side by side, greyed out unless `enabled`.
-fn cell<R>(ui: &mut egui::Ui, enabled: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+pub(crate) fn cell<R>(ui: &mut egui::Ui, enabled: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     ui.add_enabled_ui(enabled, |ui| ui.horizontal(add).inner)
 }
 
 /// A small icon button with its own id, greyed out where not `enabled`.
-fn small_icon(ui: &mut egui::Ui, id: egui::Id, icon: &str, hint: &str, enabled: bool) -> egui::Response {
+pub(crate) fn small_icon(ui: &mut egui::Ui, id: egui::Id, icon: &str, hint: &str, enabled: bool) -> egui::Response {
     let size = egui::vec2(18.0, ui.spacing().interact_size.y);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let enabled = enabled && ui.is_enabled();
@@ -416,13 +416,24 @@ pub fn open_element_menu_of(ctx: &egui::Context, id: &str, index: usize) {
 }
 
 /// How wide an element's dropdown button is.
-const ELEMENT_MENU_WIDTH: f32 = 20.0;
+pub(crate) const ELEMENT_MENU_WIDTH: f32 = 20.0;
 /// About how wide a row's reset arrow is.
-const RESET_WIDTH: f32 = 20.0;
+pub(crate) const RESET_WIDTH: f32 = 20.0;
 
-/// An element's dropdown, as Unreal's: a caret opening **Insert**, **Delete**
-/// and **Duplicate**. Gives what was chosen.
-fn element_menu(ui: &mut egui::Ui, row: egui::Id, array: &str, index: usize, editable: bool) -> Option<Edit> {
+/// An entry of an element's dropdown: its icon, name, tooltip and what it does.
+pub(crate) type MenuEntry = (&'static str, &'static str, &'static str, fn(usize) -> Edit);
+
+/// An array element's dropdown: **Insert**, **Delete** and **Duplicate**.
+const ARRAY_ITEM_MENU: [MenuEntry; 3] = [
+    (icons::PLUS, "Insert", "Insert a new item before this one", Edit::Insert),
+    (icons::TRASH, "Delete", "Delete this item", Edit::Delete),
+    (icons::COPY, "Duplicate", "Insert a copy of this item after it", Edit::Duplicate),
+];
+
+/// An element's dropdown, as Unreal's: a caret opening `entries` (an array's
+/// **Insert**, **Delete** and **Duplicate**), `hint` its tooltip, the element being
+/// `index` of the array or map called `array`. Gives what was chosen.
+pub(crate) fn element_menu(ui: &mut egui::Ui, row: egui::Id, (array, index): (&str, usize), editable: bool, (hint, entries): (&str, &[MenuEntry])) -> Option<Edit> {
     // Not "menu": the right-click menu of the row is `row.with("menu")`.
     let popup = row.with("element dropdown");
     let asked = !ui.is_sizing_pass() && ui.data_mut(|d| {
@@ -441,7 +452,7 @@ fn element_menu(ui: &mut egui::Ui, row: egui::Id, array: &str, index: usize, edi
     let button = egui::Button::new(caret).selected(open);
     let size = egui::vec2(ELEMENT_MENU_WIDTH, ui.spacing().interact_size.y);
     let button = ui.add_enabled_ui(editable, |ui| ui.add_sized(size, button)).inner;
-    let button = button.on_hover_text("Insert, delete or duplicate this item");
+    let button = button.on_hover_text(hint);
     if button.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup));
     }
@@ -452,14 +463,9 @@ fn element_menu(ui: &mut egui::Ui, row: egui::Id, array: &str, index: usize, edi
         ui.set_min_width(170.0);
         let layout = egui::Layout::top_down_justified(egui::Align::LEFT);
         ui.with_layout(layout, |ui| {
-            let entries = [
-                (icons::PLUS, "Insert", "Insert a new item before this one", Edit::Insert(index)),
-                (icons::TRASH, "Delete", "Delete this item", Edit::Delete(index)),
-                (icons::COPY, "Duplicate", "Insert a copy of this item after it", Edit::Duplicate(index)),
-            ];
             for (icon, label, hint, edit) in entries {
-                if theme::menu_line(ui, icon, label, "", true, "").on_hover_text(hint).clicked() {
-                    chosen = Some(edit);
+                if theme::menu_line(ui, icon, label, "", true, "").on_hover_text(*hint).clicked() {
+                    chosen = Some(edit(index));
                 }
             }
         });

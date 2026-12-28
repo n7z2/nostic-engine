@@ -530,8 +530,8 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
       that kind's files, found by Where It's Used and followed on moves)
 - [ ] EventCall fields (an object and one of its events) (b1)
 - [ ] Arrays of each kind (a3: of numbers, bools and texts; a4b2: of objects; a4b3: of
-      structs; a4c1: of data assets; a4c2a: of vectors, rotations, colours and enums; of
-      event calls b1)
+      structs; a4c1: of data assets; a4c2a: of vectors, rotations, colours and enums;
+      a4c2b: of `Option`s, and maps; of event calls b1)
 - [x] Per-field info: tooltip from the `///` comment, display name, units, clamp
       min / max, edit condition (a4a)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
@@ -684,8 +684,8 @@ Building game code:
             on an `Entity` field an object picker of only the objects with that game
             component (`game_state::game_component_names_of`). The Apartment's `Lock`
             (`key`, an Item) holds its `Swing` shut; Swing's `partner` takes only swings.
-      - [ ] a4c2. A list of vectors, colours or enums, each item shown whole on its row,
-            and a map (its keys and values), now "set in code". In two:
+      - [x] a4c2. A list of vectors, colours or enums, each item shown whole on its row,
+            and a map (its keys and values), now "set in code". In two (done):
         - [x] a4c2a. Lists of vectors, rotations, colours and enums (done): an array as a
               class's, each item whole on its row (X / Y / Z boxes, a rotation in degrees,
               a swatch, an enum's dropdown with its variant's fields' rows under it), added
@@ -693,9 +693,15 @@ Building game code:
               pasted as its row's numbers (an enum as the level writes it, or by its
               variant's name). The Apartment's `LightPattern` (`steps`, `colours`,
               `offsets`) takes a lamp through steps of light.
-        - [ ] a4c2b. A map (its keys and values: a key's row as Unreal's `TMap` shows it,
-              an item added under a new key) and a list of `Option`s, both still "set in
-              code".
+        - [x] a4c2b. Maps and lists of `Option`s (done): a map a row per entry as a
+              `TMap` (`map_field`: N entries, +, the bin, reset; the key in the name
+              column, a text, whole number, bool or enum; its value beside it, or a struct's
+              fields under it; Delete, Duplicate under the next free key; a used key refused
+              with a message; Copy / Paste of the map and an entry's value); a list of
+              `Option`s a tick per item, its value's row under it; `Vec<Option<Entity>>` an
+              object list. `register_game_component` takes a `BTreeMap`'s key and value
+              types from the app's registry (Bevy 0.16 doesn't register them). The
+              Apartment's `LampMoods` (`moods` by name) and `LightPattern`'s `holds`.
       - [ ] a4c3. Game components on an object's components (a light, a model under it),
             + Add on them.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a

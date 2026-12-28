@@ -6,7 +6,8 @@ use nos_engine::prelude::*;
 
 /// Takes its object's lamp (a placed light whose Mobility is Dynamic or Both: a Baked
 /// one's light is in the level and stays as it is) through `steps` in turn, `step_time`
-/// seconds each and round again from the first: on as placed, off, or dimmed to a share
+/// seconds each (or as long as the next of `holds` says) and round again from the first:
+/// on as placed, off, or dimmed to a share
 /// of its brightness; at each step in the next of `colours` (none: its own colour) and
 /// at the next of `offsets` from where play found it (none: it stays put). What a failing
 /// bulb, a strobe or a lamp swinging on its wire does. Stop puts the lamp back as placed.
@@ -17,6 +18,10 @@ pub struct LightPattern {
     /// How long each step lasts.
     #[reflect(@Unit::Seconds, @0.01..)]
     pub step_time: f32,
+    /// How long each step lasts, in turn, round again after the last: none (or no holds)
+    /// for Step Time. A long dark between quick flickers.
+    #[reflect(@Unit::Seconds, @0.01..)]
+    pub holds: Vec<Option<f32>>,
     /// What the lamp does at each step, in turn, round again after the last. None: it
     /// stays as placed.
     pub steps: Vec<LightStep>,
@@ -36,7 +41,7 @@ pub struct LightPattern {
 
 impl Default for LightPattern {
     fn default() -> Self {
-        Self { step_time: 0.1, steps: Vec::new(), colours: Vec::new(), offsets: Vec::new(), going: 0.0, placed: None }
+        Self { step_time: 0.1, holds: Vec::new(), steps: Vec::new(), colours: Vec::new(), offsets: Vec::new(), going: 0.0, placed: None }
     }
 }
 
@@ -57,7 +62,7 @@ pub enum LightStep {
 
 impl LightStep {
     /// The share of its brightness a lamp shines at.
-    fn share(self) -> f32 {
+    pub fn share(self) -> f32 {
         match self {
             LightStep::On => 1.0,
             LightStep::Off => 0.0,
@@ -67,9 +72,31 @@ impl LightStep {
 }
 
 impl LightPattern {
-    /// The step it's at now: the first while it's just begun.
+    /// How long step `step` lasts: the hold it's at, or Step Time where that's none.
+    pub fn hold_of(&self, step: usize) -> f32 {
+        let hold = match self.holds.len() {
+            0 => None,
+            count => self.holds[step % count],
+        };
+        hold.unwrap_or(self.step_time).max(0.01)
+    }
+
+    /// The step it's at now, counted on past the last: the first while it's just begun.
     pub fn step_now(&self) -> usize {
-        (self.going / self.step_time.max(0.01)) as usize
+        let count = self.holds.len();
+        if count == 0 {
+            return (self.going / self.step_time.max(0.01)) as usize;
+        }
+        // Whole rounds of the holds, then the steps of this one.
+        let round: f32 = (0..count).map(|step| self.hold_of(step)).sum();
+        let rounds = (self.going / round) as usize;
+        let mut left = self.going - rounds as f32 * round;
+        let mut step = 0;
+        while step + 1 < count && left >= self.hold_of(step) {
+            left -= self.hold_of(step);
+            step += 1;
+        }
+        rounds * count + step
     }
 }
 

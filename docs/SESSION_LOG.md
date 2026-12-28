@@ -5,6 +5,65 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 219, maps and lists of `Option`s in game components (item 49 part a4c2b)
+
+**Done**
+- Editor, new `map_field.rs`: a map's rows as Unreal's `TMap` in Details: "N entries" with +, the bin and the reset
+  arrow; a row per entry in its keys' order, its key in the name column (a text box counting on Enter, a whole number
+  counting once let go of, a tick, an enum's dropdown), its value beside it, and its dropdown (Delete; Duplicate, a copy
+  under the next free key: "Lamp 2", the next number or variant). No Insert or drag handle, as in Unreal. A key already
+  used is refused with a message (`property_menu::cannot`): + while an entry has the default key, a key changed to
+  another entry's (put back), Duplicate with no free key. Right-click: the whole map copied and pasted as the level
+  writes it (`{"Calm":On}`), an entry's value under its own key, an entry's Reset to Default its value's default.
+  `array_field`'s cell, icon button and element dropdown shared (the dropdown takes its entries).
+- Editor, `details/game_components.rs`: a `BTreeMap` / `HashMap` with text, whole-number, bool or field-less enum keys
+  uses it (`MapEntry`, of their own types, never `to_dynamic`; `set_all` writes only those entries back): values a
+  number with the field's unit and limits, tick, text, asset, data or object picker; a vector, rotation, colour, enum or
+  `Option` whole with its fields' rows under it; a struct folded ("N fields") with its fields' rows under it once
+  unfolded. A list of `Option`s is an array of ticks, each ticked item's value a row under it with the field's unit and
+  limits; `Vec<Option<Entity>>` a class's object array. Search finds a map's values' fields. Still "set in code": sets,
+  fixed-size arrays, lists of lists, maps of lists / maps / sets or with other keys (EDITOR.md "Later").
+- Engine (`game_state`): no new function. `register_game_component` now takes the types only a `BTreeMap` holds from
+  the app's registry (Bevy 0.16 registers a `HashMap`'s keys and values and a list's items with the type, not a
+  `BTreeMap`'s), as it's registered and again at `PreStartup`, warning about any the game hasn't registered. Found
+  because a map of a game's own struct couldn't be read back.
+- The Apartment: `LampMoods` (`test_level/src/lamp_moods.rs`: `mood`, `moods: BTreeMap<String, LightStep>`, system
+  `lamp_moods` setting a Dynamic / Both lamp's brightness by its mood, as placed in one it hasn't got, Stop putting it
+  back; the plugin registers `LightStep` first); `LightPattern`'s `holds: Vec<Option<f32>>` (each step's own time,
+  none for Step Time; `hold_of`, `step_now` by them).
+- Tests: editor `map_field` (add / duplicate / delete / refusal; a typed key counting on Enter, a used one put back
+  with a message), `game_components` (`a_map_is_a_row_per_entry_with_its_key_and_value`,
+  `map_entries_are_added_duplicated_pasted_and_a_used_key_refused`, `a_list_of_options_is_ticks_with_their_values`;
+  Shutter's map now shown, a set still "set in code"; Lantern's list of `Option`s no longer "set in code"); engine
+  `game_state` (`apply_whole_sets_btree_maps_of_vectors_and_enums`, `a_maps_keys_and_values_are_registered_from_the_apps_types`),
+  `object_names` (`a_map_and_a_list_of_options_name_objects_by_name_and_files`: a map's values' and a list of
+  `Option`s' objects saved by name, renamed with copies, the map's files found); the Apartment's `lamp_moods.rs` (new)
+  and `light_pattern.rs` (`a_step_lasts_as_long_as_its_hold_says`).
+
+**Tests** (Windows `cargo.exe`, all on the final code; only this log changed after): `cargo.exe build` ok (6m 12s, no
+warnings); the Apartment's C++ built (Apartment.dll); `cargo.exe test -j 4 --workspace --lib --bins --tests
+--no-fail-fast` (19:48 to 20:15): all 45 results ok, 1804 passed (editor lib 592, nos_engine lib 885 and 2 ignored, the
+Apartment's classes 165, editor_speed 4 in 145.3 s with the PC awake, lamp_moods 1, light_pattern 2).
+
+**Checked by eye** (`target/s128/i49a4c2b/shots`, the Apartment's own editor on a copy whose Ceiling Tube Light has a
+`LightPattern` with `holds` and whose Neon Sign Light V has `LampMoods`; nothing typed in Properties' search box; the
+log says each run loaded `target\s128\i49a4c2b\apartment\assets\levels/Apartment.level.ron`, the copy's own)
+- `pattern.png`: LIGHTPATTERN: Holds "4 items" with +, bin and reset; `[0]` and `[2]` unticked, `[1]` and `[3]` ticked
+  with Value `0.6 s` and `0.25 s` (the field's unit) under them, each with its reset arrow; Steps as before.
+- `moods.png` / `moods_crop.png`: LAMPMOODS: Mood `Calm`; Moods "3 entries" with +, bin and reset; Calm / Power Cut /
+  Stalker key boxes in the name column, On / Off / Dim beside them, Dim's Share `0.25` under it. The first picture had
+  the key boxes cut to the name column's earlier width ("Power C…"); the box is now held to its width, taken again.
+- `entry_menu_crop.png`: Power Cut's dropdown open: Delete, Duplicate.
+- The Off and Dim dropdowns' arrows point up: EDITOR.md's existing "One down chevron" line, not new.
+
+**Unverified**
+- By hand: typing a key and pressing Enter, dragging a whole-number key, ticking an item, the refusal toast on screen
+  (all tested in code by clicks and keys in test panels; no picture of the toast).
+- `LampMoods` seen playing (tested in code).
+
+**Next**
+- Item 49 part a4c3: game components on an object's components (a light, a model under it), + Add on them.
+
 ## 2026-12-28: Session 218, the editor opening another project's level (bug fix)
 
 **Done**

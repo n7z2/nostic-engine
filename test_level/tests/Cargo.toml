@@ -37,6 +37,10 @@ name = "levels"
 path = "levels.rs"
 
 [[test]]
+name = "lamp_moods"
+path = "lamp_moods.rs"
+
+[[test]]
 name = "light_pattern"
 path = "light_pattern.rs"
 

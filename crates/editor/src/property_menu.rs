@@ -204,7 +204,13 @@ pub fn cannot_paste(ctx: &egui::Context, name: &str, text: &str) {
     if short.len() < text.trim().len() {
         short.push('…');
     }
-    with(ctx, |s| s.failed = Some(format!("Can't paste \"{short}\" into {name}")));
+    cannot(ctx, format!("Can't paste \"{short}\" into {name}"));
+}
+
+/// Says why something asked of a row can't be done (a toast after the frame, as for a
+/// paste that doesn't fit): a map's key that's already used.
+pub fn cannot(ctx: &egui::Context, why: String) {
+    with(ctx, |s| s.failed = Some(why));
 }
 
 /// A value a row copies and pastes as text: any value the level's files keep (by

@@ -9,12 +9,15 @@
 //! changes is written back as the level writes it, so it's undone, saved and copied to
 //! the others selected as the rest of the object. A list of structs is an array as a
 //! class's: its items `[0]`, `[1]`... each folded with its fields' rows under it; a list
-//! of vectors, rotations, colours or enums too, each item whole on its row. The
+//! of vectors, rotations, colours, enums or `Option`s too, each item whole on its row
+//! (an `Option` a tick, its value's row under it). A map is a row per entry as Unreal's
+//! `TMap`: its key in the name column, its value beside it (`map_field`). The
 //! section's menu has Remove Component; + Add in the Components list offers the game's
 //! components. As Unreal's Details shows an actor component's `UPROPERTY`s.
 
 use std::{
     any::TypeId,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -39,6 +42,8 @@ use super::{class_field_row, field_row, greyed_unless, indented, indented_by, no
 use crate::{
     array_field::{self, Array, Element},
     colour_picker, details_view,
+    map_field::{self, Entry, MapRow},
+    number_field,
     object_picker::Candidate,
     property_menu::{self, RowValue},
     theme::{self, icons},
@@ -89,14 +94,19 @@ fn field_words(value: &dyn PartialReflect, words: &mut Vec<String>, depth: usize
         if let Some(field) = field_at(value, i).filter(|field| has_rows_inside(*field) && depth < MOST_DEPTH) {
             field_words(field, words, depth + 1);
         }
-        // A list of structs' items' fields, or of enums' variants' fields, also while it
-        // has none.
-        if let Some(Some(TypeInfo::List(list))) = field_at(value, i).map(PartialReflect::get_represented_type_info) {
+        // A list of structs' items' fields, or of enums' variants' fields (a map's
+        // values' too), also while it has none.
+        let items = match field_at(value, i).and_then(PartialReflect::get_represented_type_info) {
+            Some(TypeInfo::List(list)) => list.item_info(),
+            Some(TypeInfo::Map(map)) => map.value_info(),
+            _ => None,
+        };
+        if let Some(item) = items {
             let mut named = |field: &NamedField| {
                 words.push(field.name().to_owned());
                 words.extend(Some(field_info(field.custom_attributes(), field.docs()).display_name).filter(|shown| !shown.is_empty()));
             };
-            match list.item_info() {
+            match Some(item) {
                 Some(TypeInfo::Struct(item)) if !shown_whole().contains(&item.type_id()) => item.iter().for_each(&mut named),
                 Some(TypeInfo::Enum(item)) if !shown_whole().contains(&item.type_id()) => {
                     for variant in item.iter() {
@@ -306,12 +316,20 @@ impl Place<'_, '_> {
             let changed = match items {
                 ItemRows::Folded => self.struct_list_row(ui, key, &label, info, enabled, field, default, new, commands),
                 ItemRows::Whole => self.whole_list_row(ui, key, &label, (info, said), enabled, field, default, new, commands),
+                ItemRows::Simple => None,
             };
             if let Some(changed) = changed {
                 return changed;
             }
         }
-        // Not one of those (a map, a list of `Option`s, a fixed-size array): as a class's.
+        // A map: a row per entry, its key and its value, as Unreal's `TMap`.
+        if self.depth < MOST_DEPTH {
+            if let Some(changed) = self.map_row(ui, key, &label, (info, said), enabled, field, default, commands) {
+                return changed;
+            }
+        }
+        // Not one of those (a set, a fixed-size array, a list of lists, a map whose keys
+        // or values have no rows): as a class's.
         let modified = field.reflect_partial_eq(default) != Some(true);
         if details_view::shows_row(ui, &label, modified) {
             name_cell(ui);
@@ -416,14 +434,15 @@ impl Place<'_, '_> {
         Some(changed && ListItem::set_all(field, items))
     }
 
-    /// A list of vectors, rotations, colours or enums: its own row as a class array's
-    /// (how many, +, the bin, a reset arrow), and while it's open each item's, `[0]`,
-    /// `[1]`... with its dropdown (Insert, Delete, Duplicate) and drag handle, the item
-    /// whole on it: X, Y and Z boxes (a rotation's in degrees), a colour's swatch, an
-    /// enum's dropdown of its variants, the chosen one's fields' rows under it. The field's
-    /// unit and limits are each item's, its asset or data kind its variants' texts'. `new`
-    /// is what an item added is. Gives whether it changed, none where an item can't be had
-    /// of its own type (shown as set in code).
+    /// A list of vectors, rotations, colours, enums or `Option`s: its own row as a class
+    /// array's (how many, +, the bin, a reset arrow), and while it's open each item's,
+    /// `[0]`, `[1]`... with its dropdown (Insert, Delete, Duplicate) and drag handle, the
+    /// item whole on it: X, Y and Z boxes (a rotation's in degrees), a colour's swatch, an
+    /// enum's dropdown of its variants, the chosen one's fields' rows under it, an
+    /// `Option`'s tick, its value's row under it while it's ticked. The field's unit and
+    /// limits are each item's (an `Option`'s value's), its asset or data kind its variants'
+    /// texts'. `new` is what an item added is. Gives whether it changed, none where an item
+    /// can't be had of its own type (shown as set in code).
     #[allow(clippy::too_many_arguments)]
     fn whole_list_row(
         &self,
@@ -446,8 +465,7 @@ impl Place<'_, '_> {
         let array = Array { id: &id, of: self.of, label, hint: &info.tooltip, enabled, default: &defaults, new: new.clone(), within: None };
         let limits = info.range();
         let numbers = (unit_of(info), *limits.start() as f32..=*limits.end() as f32);
-        // As a single enum's: its asset or data kind reaches its variants' texts.
-        let carried = Said { info: FieldInfo { asset: info.asset, ..FieldInfo::NONE }, data: said.data, only_with: None };
+        let carried = carried_into_items(info, said, new.value.as_ref());
         let mut index = 0;
         let changed = array_field::array_with_children(
             ui,
@@ -463,34 +481,208 @@ impl Place<'_, '_> {
             |ui, row, item| {
                 let i = index;
                 index += 1;
-                // Greyed out: not changed, as a struct's. A colour (an enum too) is its swatch.
-                let rows = enabled && field_count(item.value.as_ref()) > 0 && row_numbers(item.value.as_ref()).is_none();
-                let Some(variant) = variant_of(item.value.as_ref()).filter(|_| rows) else { return };
-                let made;
-                let usual = if variant_of(new.value.as_ref()).as_deref() == Some(variant.as_str()) {
-                    new.value.as_ref()
-                } else {
-                    made = variant_default(item.value.as_ref(), &variant, self.types);
-                    made.as_ref()
-                };
-                let group = format!("{} > {key} > [{i}]", self.group);
-                let inner = Place { of: row, files: self.files, types: self.types, group, depth: self.depth + 1, carried: carried.clone() };
-                let was = property_menu::set_item(ui.ctx(), Some(row));
-                details_view::set_group(ui.ctx(), &inner.group);
-                // Under the item's name, past its handle, as Properties' own arrays' rows are.
-                indented_by(ui, super::SETTING_INDENT, |ui| inner.rows(ui, item.value.as_mut(), usual, commands));
-                details_view::set_group(ui.ctx(), &self.group);
-                property_menu::set_item(ui.ctx(), was);
+                // Greyed out: not changed, as a struct's.
+                if enabled {
+                    self.whole_item_rows(ui, (row, format!("{} > {key} > [{i}]", self.group)), item, &new, carried.clone(), commands);
+                }
             },
         );
         Some(changed && ListItem::set_all(field, items))
     }
 
-    /// Draws an item of a list shown whole on its row ([`Self::whole_list_row`]) and
-    /// changes it in place: a rotation's X, Y and Z in degrees, a vector's in `unit`
-    /// within `range`, a colour's swatch, an enum's dropdown (a variant chosen as `new` has
-    /// it where it's the same one, else with its fields' types' defaults; a toast where it
-    /// can't be made).
+    /// The rows under an item shown whole on its row ([`Self::whole_item`]): an enum's
+    /// variant's fields, an `Option`'s value while it's ticked (none for a colour, which is
+    /// an enum); under its name, past an array's handle, as Properties' own arrays' rows
+    /// are, pinned under `group`, its own (copied with it, `property_menu::set_item`).
+    fn whole_item_rows(&self, ui: &mut egui::Ui, (row, group): (egui::Id, String), item: &mut ListItem, new: &ListItem, carried: Said, commands: &mut Commands) {
+        let rows = field_count(item.value.as_ref()) > 0 && row_numbers(item.value.as_ref()).is_none();
+        let Some(variant) = variant_of(item.value.as_ref()).filter(|_| rows) else { return };
+        let made;
+        let usual = if variant_of(new.value.as_ref()).as_deref() == Some(variant.as_str()) {
+            new.value.as_ref()
+        } else {
+            made = variant_default(item.value.as_ref(), &variant, self.types);
+            made.as_ref()
+        };
+        let inner = Place { of: row, files: self.files, types: self.types, group, depth: self.depth + 1, carried };
+        let was = property_menu::set_item(ui.ctx(), Some(row));
+        details_view::set_group(ui.ctx(), &inner.group);
+        indented_by(ui, super::SETTING_INDENT, |ui| inner.rows(ui, item.value.as_mut(), usual, commands));
+        details_view::set_group(ui.ctx(), &self.group);
+        property_menu::set_item(ui.ctx(), was);
+    }
+
+    /// A map: its own row as Unreal's `TMap`'s (how many entries, +, the bin, a reset
+    /// arrow), and while it's open each entry's (`map_field`): its key in the name column
+    /// (a text box, a whole number, a tick, an enum's dropdown), its value beside it as a
+    /// list's item is (a number with the field's unit and limits, a tick, a text, an
+    /// asset, data or object picker; a vector, rotation, colour, enum or `Option` whole,
+    /// its fields' rows under it; a struct folded, its fields' rows under it once
+    /// unfolded) and its dropdown (Delete, Duplicate). An entry added is under its key
+    /// type's default, with its value type's default. Gives whether it changed; none for
+    /// a map whose keys or values have no rows, or one not had of its own types (shown as
+    /// set in code).
+    #[allow(clippy::too_many_arguments)]
+    fn map_row(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        label: &str,
+        (info, said): (&FieldInfo, &Said),
+        enabled: bool,
+        field: &mut dyn PartialReflect,
+        default: &dyn PartialReflect,
+        commands: &mut Commands,
+    ) -> Option<bool> {
+        let Some(TypeInfo::Map(map)) = field.get_represented_type_info() else { return None };
+        let (key_info, value_info) = (map.key_info()?, map.value_info()?);
+        let values = value_rows(value_info).filter(|_| key_shown(key_info))?;
+        let types = self.types;
+        let new = MapEntry {
+            key: ListItem { value: new_item(key_info, types)?.into_partial_reflect(), types },
+            value: ListItem { value: new_item(value_info, types)?.into_partial_reflect(), types },
+            map: map.type_id(),
+        };
+        let (mut entries, defaults) = (MapEntry::all(field, types)?, MapEntry::all(default, types)?);
+        if !details_view::shows_row(ui, label, entries != defaults) {
+            return Some(false);
+        }
+        let id = format!("class.{key}");
+        let row = MapRow { id: &id, of: self.of, label, hint: &info.tooltip, enabled, default: &defaults, new: new.clone(), folds: values == ItemRows::Folded };
+        let limits = info.range();
+        let numbers = (unit_of(info), *limits.start() as f32..=*limits.end() as f32);
+        let carried = carried_into_items(info, said, new.value.value.as_ref());
+        // Both an entry's value and the rows under it may open a picker.
+        let commands = RefCell::new(commands);
+        let changed = map_field::map(
+            ui,
+            row,
+            &mut entries,
+            |ui, row, entry| self.key_cell(ui, row, &mut entry.key),
+            |ui, row, entry| match values {
+                ItemRows::Simple => self.simple_item(ui, (row, &id), entry.value.value.as_mut(), said, &mut commands.borrow_mut()),
+                ItemRows::Whole => super::beside_resets(ui, |ui| {
+                    self.whole_item(ui, row, &mut entry.value, &new.value, numbers.clone(), label);
+                    false
+                }),
+                ItemRows::Folded => drop(ui.weak(fields_text(field_count(entry.value.value.as_ref())))),
+            },
+            |ui, row, _, entry| {
+                // Greyed out: not changed, as a struct's.
+                if !enabled {
+                    return;
+                }
+                let group = format!("{} > {key} > {}", self.group, entry.key.clipboard_text());
+                match values {
+                    ItemRows::Simple => {}
+                    ItemRows::Whole => self.whole_item_rows(ui, (row, group), &mut entry.value, &new.value, carried.clone(), &mut commands.borrow_mut()),
+                    ItemRows::Folded => {
+                        let inner = Place { of: row, files: self.files, types, group, depth: self.depth + 1, carried: Said::default() };
+                        let was = property_menu::set_item(ui.ctx(), Some(row));
+                        details_view::set_group(ui.ctx(), &inner.group);
+                        indented_by(ui, super::SETTING_INDENT, |ui| inner.rows(ui, entry.value.value.as_mut(), new.value.value.as_ref(), &mut commands.borrow_mut()));
+                        details_view::set_group(ui.ctx(), &self.group);
+                        property_menu::set_item(ui.ctx(), was);
+                    }
+                }
+            },
+        );
+        Some(changed && MapEntry::set_all(field, entries))
+    }
+
+    /// A map entry's key in the name column, changed in place: a text box (what's typed
+    /// counts on Enter, or when it's left), a whole number (counted once it's let go of),
+    /// a tick, an enum's dropdown of its variants.
+    fn key_cell(&self, ui: &mut egui::Ui, row: egui::Id, key: &mut ListItem) {
+        let key = key.value.as_mut();
+        if let Some(text) = key.try_downcast_mut::<String>() {
+            // As wide also where the column was narrower: a grid's cell is held to its
+            // column's last width.
+            ui.scope(|ui| {
+                ui.set_width(KEY_WIDTH);
+                array_field::text(ui, row, text, "", Some(KEY_WIDTH), str::to_owned);
+            });
+            return;
+        }
+        if let Some(on) = key.try_downcast_mut::<bool>() {
+            ui.checkbox(on, "");
+            return;
+        }
+        if let (Some(variants), Some(was)) = (variants_of(key), variant_of(key)) {
+            let mut chosen = was.clone();
+            egui::ComboBox::from_id_salt(row.with("key")).width(KEY_WIDTH).selected_text(chosen.as_str()).show_ui(ui, |ui| {
+                for variant in variants {
+                    ui.selectable_value(&mut chosen, (*variant).to_owned(), *variant);
+                }
+            });
+            if chosen != was {
+                set_variant(key, &chosen, self.types);
+            }
+            return;
+        }
+        let Some(Value::Number(now)) = scalar_value(key, self.names()) else { return };
+        // While it's dragged or typed into, what it'll be: one key, not each it passes.
+        let pending = row.with("key number");
+        let mut n = ui.data(|d| d.get_temp::<i64>(pending)).unwrap_or_else(|| now.into_f64().round() as i64);
+        let field = ui.add(egui::DragValue::new(&mut n).speed(0.1));
+        if field.dragged() || field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(pending, n));
+        } else {
+            ui.data_mut(|d| d.remove::<i64>(pending));
+            if Value::Number(Number::Integer(n)) != Value::Number(now) {
+                set_simple(key, &Value::Number(Number::Integer(n)), self.names());
+            }
+        }
+    }
+
+    /// A map entry's value that's a number, a bool, a text or an object, changed in place
+    /// as a class array's element is: a number box with the field's unit and limits (a
+    /// whole number's), a tick, a text box, an asset or data picker of the field's kind,
+    /// an object picker (only objects with the component it says); `id` its row's and its
+    /// map's, for its picker.
+    fn simple_item(&self, ui: &mut egui::Ui, (row, map): (egui::Id, &str), value: &mut dyn PartialReflect, said: &Said, commands: &mut Commands) {
+        let names = self.names();
+        let Some(was) = scalar_value(value, names) else { return };
+        let mut now = was.clone();
+        let picker = format!("{map} {row:?}");
+        let info = &said.info;
+        match &mut now {
+            Value::Bool(on) => drop(ui.checkbox(on, "")),
+            Value::String(name) if names_an_object(value) => {
+                let class = said.only_with.map(super::with_component).unwrap_or_default();
+                let mut chosen = (!name.is_empty()).then(|| name.clone());
+                super::beside_resets(ui, |ui| self.files.class_object_picker(ui, &picker, &mut chosen, &class, commands));
+                *name = chosen.unwrap_or_default();
+            }
+            Value::String(path) if said.data.is_some() => {
+                let kind = said.data.unwrap_or_default();
+                super::beside_resets(ui, |ui| self.files.class_data_picker(ui, &picker, path, kind, commands));
+            }
+            Value::String(text) => match info.asset {
+                Some(kind) => super::beside_resets(ui, |ui| self.files.class_asset_picker(ui, &picker, text, kind, commands)),
+                // Not the key's box (`key_cell`), on the same row.
+                None => array_field::text(ui, row.with("value"), text, "", Some(super::CLASS_TEXT_WIDTH), str::to_owned),
+            },
+            Value::Number(number) => {
+                let whole = matches!(was, Value::Number(Number::Integer(_)));
+                let mut n = number.into_f64();
+                let range = info.range();
+                let field = number_field::number(ui, &mut n, if whole { 1.0 } else { 0.05 }, range, unit_of(info)).clamp_existing_to_range(false);
+                ui.add(if whole { field.fixed_decimals(0) } else { field });
+                *number = if whole { Number::Integer(n.round() as i64) } else { Number::new(n) };
+            }
+            _ => {}
+        }
+        if now != was {
+            set_simple(value, &now, names);
+        }
+    }
+
+    /// Draws an item of a list shown whole on its row ([`Self::whole_list_row`], or a
+    /// map's value) and changes it in place: a rotation's X, Y and Z in degrees, a
+    /// vector's in `unit` within `range`, a colour's swatch, an `Option`'s tick, an enum's
+    /// dropdown (a variant chosen as `new` has it where it's the same one, else with its
+    /// fields' types' defaults; a toast where it can't be made).
     fn whole_item(&self, ui: &mut egui::Ui, row: egui::Id, item: &mut ListItem, new: &ListItem, (unit, range): (&'static str, std::ops::RangeInclusive<f32>), label: &str) {
         let value = item.value.as_mut();
         if let Some(was) = row_numbers(value) {
@@ -504,6 +696,17 @@ impl Place<'_, '_> {
             }
             if now != was {
                 set_row_numbers(value, &now);
+            }
+            return;
+        }
+        // An `Option`: its tick, its value's row under it.
+        if is_option(value) {
+            let was = variant_of(value).as_deref() == Some("Some");
+            let mut on = was;
+            ui.checkbox(&mut on, "");
+            let variant = if on { "Some" } else { "None" };
+            if on != was && !set_variant(value, variant, self.types) {
+                property_menu::cannot_paste(ui.ctx(), label, variant);
             }
             return;
         }
@@ -733,14 +936,54 @@ fn of_own_type(value: &dyn PartialReflect, types: &TypeRegistry) -> Option<Box<d
     types.get_type_data::<ReflectFromReflect>(info.type_id())?.from_reflect(value)
 }
 
-/// How a list's items are shown.
+/// How a list's items (or a map's values) are shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ItemRows {
     /// Folded, each struct's fields' rows under it once unfolded.
     Folded,
-    /// Whole on its row: a vector, a rotation, a colour or an enum.
+    /// Whole on its row: a vector, a rotation, a colour, an enum or an `Option`.
     Whole,
+    /// A number, a bool, a text or an object, as a class array's elements (a map's
+    /// values; a list of them is a class array).
+    Simple,
 }
+
+/// What a list's or a map's field says that its items' rows say too: its asset or data
+/// kind (reaching an enum's variants' texts), and for `Option` items (`like`) their
+/// values' unit and limits, as an `Option` field's.
+fn carried_into_items(info: &FieldInfo, said: &Said, like: &dyn PartialReflect) -> Said {
+    let info = match is_option(like) {
+        true => FieldInfo { units: info.units, clamp_min: info.clamp_min, clamp_max: info.clamp_max, asset: info.asset, ..FieldInfo::NONE },
+        false => FieldInfo { asset: info.asset, ..FieldInfo::NONE },
+    };
+    Said { info, data: said.data, only_with: None }
+}
+
+/// How a map's values of the type `value` are shown; none for those without rows (lists,
+/// maps, sets, arrays).
+fn value_rows(value: &TypeInfo) -> Option<ItemRows> {
+    let ty = value.type_id();
+    match value {
+        _ if kind_of(ty).is_some() => Some(ItemRows::Simple),
+        _ if shown_whole().contains(&ty) => Some(ItemRows::Whole),
+        TypeInfo::Struct(_) => Some(ItemRows::Folded),
+        TypeInfo::Enum(_) => Some(ItemRows::Whole),
+        _ => None,
+    }
+}
+
+/// Whether a map's keys of the type `key` are edited in its entries' name column: a
+/// text, a whole number, a bool, an enum without fields (not an `Option`).
+fn key_shown(key: &TypeInfo) -> bool {
+    let ty = key.type_id();
+    match key {
+        TypeInfo::Enum(info) => !is_option_type(info.type_path()) && info.iter().all(|variant| matches!(variant, VariantInfo::Unit(_))),
+        _ => ty == TypeId::of::<String>() || ty == TypeId::of::<bool>() || whole_types().contains(&ty),
+    }
+}
+
+/// How wide a map's key box is, in the name column.
+const KEY_WIDTH: f32 = 96.0;
 
 /// The types of structs and enums shown whole on one row, as a field of them is.
 fn shown_whole() -> [TypeId; 6] {
@@ -751,24 +994,27 @@ fn shown_whole() -> [TypeId; 6] {
 /// type's default, else made of its fields' types' defaults (an enum: its first
 /// variant's), of its own type (never a dynamic copy, which a struct's rows of a `Vec3`
 /// or a colour don't take). None for a list of anything else (numbers, texts, objects:
-/// class fields' own rows; `Option`s).
+/// class fields' own rows; lists, maps).
 fn list_items(field: &dyn PartialReflect, types: &TypeRegistry) -> Option<(ItemRows, Box<dyn Reflect>)> {
     let Some(TypeInfo::List(list)) = field.get_represented_type_info() else { return None };
     let item = list.item_info()?;
     let rows = match item {
         _ if shown_whole().contains(&item.type_id()) => ItemRows::Whole,
         TypeInfo::Struct(_) => ItemRows::Folded,
-        TypeInfo::Enum(info) if !info.type_path().starts_with("core::option::Option<") => ItemRows::Whole,
+        TypeInfo::Enum(_) => ItemRows::Whole,
         _ => return None,
     };
     Some((rows, new_item(item, types)?))
 }
 
-/// A value of the struct or enum `item`: its type's default, else made of its fields'
-/// types' defaults (an enum's first variant), by its type's `FromReflect`.
+/// A value of the type `item`: its type's default (an `Entity` none), else made of its
+/// fields' types' defaults (an enum's first variant), by its type's `FromReflect`.
 fn new_item(item: &'static TypeInfo, types: &TypeRegistry) -> Option<Box<dyn Reflect>> {
     if let Some(default) = types.get_type_data::<ReflectDefault>(item.type_id()) {
         return Some(default.default());
+    }
+    if item.type_id() == TypeId::of::<Entity>() {
+        return Some(Box::new(Entity::PLACEHOLDER));
     }
     let default_of = |ty: TypeId| Some(types.get_type_data::<ReflectDefault>(ty)?.default().into_partial_reflect());
     let made: Box<dyn PartialReflect> = match item {
@@ -878,10 +1124,15 @@ struct ListItem<'a> {
 }
 
 impl<'a> ListItem<'a> {
+    /// `value` of its own type; none where it can't be had so.
+    fn of(value: &dyn PartialReflect, types: &'a TypeRegistry) -> Option<Self> {
+        Some(ListItem { value: of_own_type(value, types)?.into_partial_reflect(), types })
+    }
+
     /// The items of the list `list`; none where one can't be had of its own type.
     fn all(list: &dyn PartialReflect, types: &'a TypeRegistry) -> Option<Vec<Self>> {
         let ReflectRef::List(list) = list.reflect_ref() else { return None };
-        list.iter().map(|item| Some(ListItem { value: of_own_type(item, types)?.into_partial_reflect(), types })).collect()
+        list.iter().map(|item| Self::of(item, types)).collect()
     }
 
     /// Makes the list `field` `items`, if each is of its items' type (so it can't
@@ -943,6 +1194,10 @@ impl RowValue for ListItem<'_> {
         if let Some(read) = read_all(text, TypedReflectDeserializer::new(self.registration()?, self.types)) {
             return Some(Self { value: of_own_type(read.as_ref(), self.types)?.into_partial_reflect(), types: self.types });
         }
+        // A text as words, as a class's text row takes it.
+        if self.value.try_downcast_ref::<String>().is_some() {
+            return Some(Self { value: Box::new(text.trim().to_owned()), types: self.types });
+        }
         // An enum (not a colour) by its variant's name alone, as an enum's own row copies
         // it: its fields their types' defaults.
         let mut pasted = self.clone();
@@ -967,6 +1222,140 @@ impl Element for ListItem<'_> {
         }
         let read = read_all(text, Items { registration: like.registration()?, types: like.types })?;
         read.iter().map(|item| Some(Self { value: of_own_type(item.as_ref(), like.types)?.into_partial_reflect(), types: like.types })).collect()
+    }
+}
+
+/// An entry of a game component's map, as its rows edit it (`map_field`): its key and
+/// value, each of its own type, and the map's type, for reading a whole map pasted. Its
+/// value is copied and pasted as a list's item is, the whole map as the level writes it
+/// (`{"Calm":On,"Dark":Off}`).
+#[derive(Clone)]
+struct MapEntry<'a> {
+    key: ListItem<'a>,
+    value: ListItem<'a>,
+    map: TypeId,
+}
+
+impl<'a> MapEntry<'a> {
+    /// The entries of the map `map` in its keys' order (a text's, a number's, an enum's
+    /// variants'); none where one can't be had of its own types.
+    fn all(map: &dyn PartialReflect, types: &'a TypeRegistry) -> Option<Vec<Self>> {
+        let ty = map.get_represented_type_info()?.type_id();
+        Self::of_map(map, ty, types)
+    }
+
+    /// [`Self::all`] of a map of the type `ty` (one read from text is a dynamic one).
+    fn of_map(map: &dyn PartialReflect, ty: TypeId, types: &'a TypeRegistry) -> Option<Vec<Self>> {
+        let ReflectRef::Map(entries) = map.reflect_ref() else { return None };
+        let mut all = entries.iter().map(|(key, value)| Some(MapEntry { key: ListItem::of(key, types)?, value: ListItem::of(value, types)?, map: ty })).collect::<Option<Vec<_>>>()?;
+        all.sort_by_cached_key(|entry| key_order(entry.key.value.as_ref()));
+        Some(all)
+    }
+
+    /// Makes the map `field` hold `entries` (only those), if each key and value is of its
+    /// type (so it can't fail); gives whether it did.
+    fn set_all(field: &mut dyn PartialReflect, entries: Vec<Self>) -> bool {
+        let Some(TypeInfo::Map(info)) = field.get_represented_type_info() else { return false };
+        let own = |item: &ListItem, ty: TypeId| item.value.try_as_reflect().is_some() && item.value.get_represented_type_info().map(TypeInfo::type_id) == Some(ty);
+        if !entries.iter().all(|entry| own(&entry.key, info.key_ty().id()) && own(&entry.value, info.value_ty().id())) {
+            warn!("{} can't be set: an entry isn't of its types", info.type_path());
+            return false;
+        }
+        let ReflectMut::Map(map) = field.reflect_mut() else { return false };
+        drop(map.drain());
+        for entry in entries {
+            map.insert_boxed(entry.key.value, entry.value.value);
+        }
+        true
+    }
+
+    /// As the level writes it.
+    fn written(item: &ListItem) -> String {
+        ron::to_string(&TypedReflectSerializer::new(item.value.as_ref(), item.types)).unwrap_or_default()
+    }
+}
+
+/// Where a map's key goes among the others: by its variant's place (an enum), else by its
+/// value (a text's letters, a number).
+fn key_order(key: &dyn PartialReflect) -> (usize, Value) {
+    let variant = match (key.get_represented_type_info(), variant_of(key)) {
+        (Some(TypeInfo::Enum(info)), Some(name)) => info.index_of(&name).unwrap_or(0),
+        _ => 0,
+    };
+    (variant, scalar_value(key, Names(&[])).unwrap_or(Value::Unit))
+}
+
+/// The name after `name`, as Duplicate names a copy: "Lamp" → "Lamp 2" → "Lamp 3".
+fn next_name(name: &str) -> String {
+    match name.rsplit_once(' ').and_then(|(base, n)| Some((base, n.parse::<u64>().ok()?.checked_add(1)?))) {
+        Some((base, n)) => format!("{base} {n}"),
+        None => format!("{name} 2").trim_start().to_owned(),
+    }
+}
+
+impl PartialEq for MapEntry<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.value == other.value
+    }
+}
+
+/// Its value is copied and pasted, under its own key.
+impl RowValue for MapEntry<'_> {
+    fn clipboard_text(&self) -> String {
+        self.value.clipboard_text()
+    }
+
+    fn from_clipboard(&self, text: &str) -> Option<Self> {
+        Some(Self { value: self.value.from_clipboard(text)?, ..self.clone() })
+    }
+}
+
+/// The whole map as the level writes it: `{key: value, ...}`.
+impl Element for MapEntry<'_> {
+    fn items_text(items: &[Self]) -> String {
+        let entries: Vec<String> = items.iter().map(|entry| format!("{}:{}", Self::written(&entry.key), Self::written(&entry.value))).collect();
+        format!("{{{}}}", entries.join(","))
+    }
+
+    fn read_items(like: &Self, text: &str) -> Option<Vec<Self>> {
+        let types = like.key.types;
+        let read = read_all(text, TypedReflectDeserializer::new(types.get(like.map)?, types))?;
+        Self::of_map(read.as_ref(), like.map, types)
+    }
+}
+
+impl Entry for MapEntry<'_> {
+    fn same_key(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
+    fn key_text(&self) -> String {
+        Self::written(&self.key)
+    }
+
+    fn next_key(&self) -> Option<Self> {
+        let mut next = self.clone();
+        let key = next.key.value.as_mut();
+        if let Some(name) = key.try_downcast_mut::<String>() {
+            *name = next_name(name);
+        } else if let Some(on) = key.try_downcast_mut::<bool>() {
+            *on = !*on;
+        } else if let (Some(variants), Some(now)) = (variants_of(key), variant_of(key)) {
+            let at = variants.iter().position(|variant| *variant == now)?;
+            set_variant(key, variants[(at + 1) % variants.len()], self.key.types).then_some(())?;
+        } else {
+            let Some(Value::Number(Number::Integer(n))) = scalar_value(key, Names(&[])) else { return None };
+            // Past the most its type holds: none.
+            let after = Value::Number(Number::Integer(n.checked_add(1)?));
+            if !set_simple(key, &after, Names(&[])) || scalar_value(key, Names(&[])) != Some(after) {
+                return None;
+            }
+        }
+        Some(next)
+    }
+
+    fn with_value_of(&self, other: &Self) -> Self {
+        Self { value: other.value.clone(), ..self.clone() }
     }
 }
 
@@ -1011,7 +1400,12 @@ fn variant_of(value: &dyn PartialReflect) -> Option<String> {
 
 /// Whether it's an `Option`.
 fn is_option(field: &dyn PartialReflect) -> bool {
-    matches!(field.get_represented_type_info(), Some(TypeInfo::Enum(info)) if info.type_path().starts_with("core::option::Option<"))
+    matches!(field.get_represented_type_info(), Some(TypeInfo::Enum(info)) if is_option_type(info.type_path()))
+}
+
+/// Whether the type of that path is an `Option`.
+fn is_option_type(path: &str) -> bool {
+    path.starts_with("core::option::Option<")
 }
 
 /// A rotation's X, Y and Z in degrees, as an object's Rotation shows them.
@@ -1054,10 +1448,12 @@ impl Names<'_> {
     }
 }
 
-/// Whether it's an object of the level: an `Entity`, an `Option` of one or a list of them.
+/// Whether it's an object of the level: an `Entity`, an `Option` of one or a list of
+/// either.
 fn names_an_object(field: &dyn PartialReflect) -> bool {
+    let objects = [TypeId::of::<Entity>(), TypeId::of::<Option<Entity>>()];
     let ty = field.get_represented_type_info().map(TypeInfo::type_id);
-    ty.is_some_and(|ty| [TypeId::of::<Entity>(), TypeId::of::<Option<Entity>>()].contains(&ty)) || item_type(field) == Some(TypeId::of::<Entity>())
+    ty.is_some_and(|ty| objects.contains(&ty)) || item_type(field).is_some_and(|item| objects.contains(&item))
 }
 
 /// What a list's elements are.
@@ -1078,7 +1474,8 @@ fn kind_of(ty: TypeId) -> Option<FieldKind> {
         Some(FieldKind::Bool)
     } else if ty == TypeId::of::<String>() {
         Some(FieldKind::Text)
-    } else if ty == TypeId::of::<Entity>() {
+    } else if ty == TypeId::of::<Entity>() || ty == TypeId::of::<Option<Entity>>() {
+        // A list of `Option`s of them: "" for none.
         Some(FieldKind::Object)
     } else {
         None
@@ -1330,8 +1727,10 @@ mod tests {
         glow: Option<Color>,
         /// A list of structs: an array of folded items.
         marks: Vec<Transform>,
-        /// Not one Properties has rows for yet.
+        /// A map: a row per entry.
         weights: BTreeMap<String, f32>,
+        /// Not one Properties has rows for yet.
+        sides: std::collections::HashSet<u32>,
         /// What it shows: a picture's file.
         #[reflect(@AssetKind::Texture)]
         poster: String,
@@ -1357,6 +1756,7 @@ mod tests {
                 glow: None,
                 marks: Vec::new(),
                 weights: BTreeMap::new(),
+                sides: default(),
                 poster: String::new(),
                 backdrop: None,
             }
@@ -1408,7 +1808,7 @@ mod tests {
         app.register_game_component::<Shutter>();
         let files = Files { game_types: app.world().resource::<AppTypeRegistry>().clone(), ..Files::default() };
         let shown = texts(&ctx, &files, |panel, commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands));
-        let rows = ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "Reach", "Delay", "Aim", "Glow", "Marks", "0 items", "Weights", "set in code"];
+        let rows = ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "Reach", "Delay", "Aim", "Glow", "Marks", "0 items", "Weights", "0 entries", "Sides", "set in code"];
         for row in rows {
             assert!(shown.iter().any(|text| text == row), "{row} in {shown:?}");
         }
@@ -1742,7 +2142,16 @@ mod tests {
 
         /// An object with `value`, the game's component of its type's name.
         fn with<T: Component<Mutability = bevy::ecs::component::Mutable> + Reflect + FromReflect + bevy::reflect::GetTypeRegistration + bevy::reflect::Typed + Default>(value: &T, files: Files<'static>) -> Self {
-            let mut app = App::new();
+            Self::with_app(App::new(), value, files)
+        }
+
+        /// [`Self::with`] in `app`, which has the types only its maps hold registered, as
+        /// a game's has.
+        fn with_app<T: Component<Mutability = bevy::ecs::component::Mutable> + Reflect + FromReflect + bevy::reflect::GetTypeRegistration + bevy::reflect::Typed + Default>(
+            mut app: App,
+            value: &T,
+            files: Files<'static>,
+        ) -> Self {
             app.register_game_component::<T>();
             let ctx = egui::Context::default();
             ctx.set_fonts(theme::fonts());
@@ -1972,7 +2381,7 @@ mod tests {
         /// How it's covered at each point.
         #[reflect(@AssetKind::Texture)]
         covers: Vec<Cover>,
-        /// Not one Properties has rows for yet.
+        /// A list of `Option`s: a tick each.
         maybe: Vec<Option<f32>>,
     }
 
@@ -1999,7 +2408,7 @@ mod tests {
     /// A list of vectors, rotations, colours or enums is an array as a class's, each
     /// item whole on its row: X, Y and Z boxes, a swatch (not its colour spaces), an
     /// enum's dropdown with the chosen variant's fields' rows under it, an asset kind
-    /// reaching them; a list of `Option`s still set in code.
+    /// reaching them.
     #[test]
     fn a_list_of_vectors_colours_or_enums_shows_each_item_whole() {
         let lantern = some_lantern();
@@ -2010,7 +2419,7 @@ mod tests {
             assert!(count(row) > 0, "{row} in {seen:?}");
         }
         assert_eq!((count("X"), count("Y"), count("Z")), (3, 3, 2), "boxes of two vectors, a rotation and a size: {seen:?}");
-        assert_eq!(count("set in code"), 1, "only Maybe: {seen:?}");
+        assert_eq!(count("set in code"), 0, "{seen:?}");
         assert_eq!(count("Value"), 1, "Painted's, not a colour's: {seen:?}");
         for none in ["Srgba", "LinearRgba", "Red", "W", "3 fields"] {
             assert_eq!(count(none), 0, "{none} not shown: {seen:?}");
@@ -2096,6 +2505,189 @@ mod tests {
         let mut other = text(&Lantern { points: Vec::new(), ..long.clone() });
         copy_changes(&mut other, &text(&long), &text(&short));
         assert_eq!(other, text(&Lantern { points: Vec::new(), ..short }));
+    }
+
+    /// A game's component with maps and lists of `Option`s.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq, Default)]
+    #[reflect(Component, Default)]
+    struct Pantry {
+        /// How much of each there is.
+        #[reflect(@Unit::Kilograms, @0.0..=10.0)]
+        weights: BTreeMap<String, f32>,
+        /// A `HashMap`: shown in its keys' order too.
+        shelves: std::collections::HashMap<u8, Vec3>,
+        #[reflect(@AssetKind::Texture)]
+        moods: BTreeMap<Mood, Cover>,
+        stops: BTreeMap<String, Stop>,
+        lamps: BTreeMap<String, Option<Entity>>,
+        open: BTreeMap<bool, bool>,
+        /// Not one Properties has rows for yet: its values are lists.
+        lists: BTreeMap<String, Vec<f32>>,
+        /// How long each is held.
+        #[reflect(@Unit::Seconds, @0.0..=5.0)]
+        holds: Vec<Option<f32>>,
+        who: Vec<Option<Entity>>,
+    }
+
+    #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+    #[reflect(Default)]
+    enum Mood {
+        #[default]
+        Calm,
+        Dark,
+        Alarm,
+    }
+
+    /// Properties showing an object with `pantry`.
+    fn pantry_panel(pantry: &Pantry, files: Files<'static>) -> TrackPanel {
+        let mut app = App::new();
+        app.register_type::<Mood>().register_type::<Cover>().register_type::<Stop>().register_type::<Vec3>().register_type::<Vec<f32>>();
+        TrackPanel::with_app(app, pantry, files)
+    }
+
+    fn some_pantry() -> Pantry {
+        Pantry {
+            weights: BTreeMap::from([("Salt".into(), 0.5), ("Flour".into(), 2.5)]),
+            shelves: [(1, Vec3::Y)].into(),
+            moods: BTreeMap::from([(Mood::Calm, Cover::Open), (Mood::Alarm, Cover::Painted("Textures/sky.png".into()))]),
+            stops: BTreeMap::from([("Bus".into(), stop_at(1.0, 2.0))]),
+            lamps: BTreeMap::from([("Hall".into(), None)]),
+            open: BTreeMap::from([(true, false)]),
+            lists: BTreeMap::from([("A".into(), vec![1.0])]),
+            holds: vec![None, Some(2.0)],
+            who: Vec::new(),
+        }
+    }
+
+    /// A map is a row per entry, as Unreal's `TMap`: its key in the name column (a text
+    /// box, a number, a tick, an enum's dropdown), its value beside it (a number with its
+    /// unit, X / Y / Z, an enum's dropdown with its variant's fields under it, an object
+    /// picker), a struct folded with its fields' rows under it once unfolded; in its keys'
+    /// order. A map of lists is still set in code.
+    #[test]
+    fn a_map_is_a_row_per_entry_with_its_key_and_value() {
+        let pantry = some_pantry();
+        let panel = pantry_panel(&pantry, Files { textures: vec!["Textures/sky.png".into()], ..Files::default() });
+        let seen = panel.drawn();
+        let count = |text: &str| seen.iter().filter(|(t, _)| t == text).count();
+        for row in ["Weights", "2 entries", "Flour", "Salt", "2.5 kg", "0.5 kg", "Shelves", "1", "Moods", "Calm", "Open", "Alarm", "Painted", "sky.png", "Stops", "Bus", "4 fields", "Lamps", "Hall", "Open", "Lists"] {
+            assert!(count(row) > 0, "{row} in {seen:?}");
+        }
+        assert_eq!(count("set in code"), 1, "only Lists: {seen:?}");
+        assert_eq!(count("Wait"), 0, "a struct folded: {seen:?}");
+        let top = |text: &str| seen.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {seen:?}")).1.top();
+        assert!(top("Flour") < top("Salt"), "in its keys' order: {seen:?}");
+        assert!((top("Flour") - top("2.5 kg")).abs() < 4.0, "its value beside its key: {seen:?}");
+        assert_eq!(panel.value::<Pantry>(), pantry, "nothing changed by showing it");
+        let words = search_words("Pantry", &panel.object.borrow().game_components["Pantry"]);
+        assert!(words.contains("wait") && words.contains("count"), "found by its values' fields: {words}");
+
+        panel.ctx.data_mut(|d| d.insert_temp(array_field::element_open_id("class.stops", 0), true));
+        let seen = panel.drawn();
+        let left_of = |text: &str| seen.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {seen:?}")).1.left();
+        assert!(seen.iter().any(|(text, _)| text == "2.0 s") && left_of("Wait") > left_of("Stops"), "unfolded, under it: {seen:?}");
+    }
+
+    /// + adds an entry under the default key, refused with a message while one has it;
+    /// Duplicate a copy under the next free key (a text's "Flour 2", a number's next, an
+    /// enum's next variant), refused where none is free; Delete and the bin take them
+    /// away; an entry's value pasted and reset under its own key; the whole map copied and
+    /// pasted as the level writes it, shorter too; Reset to Default; the others selected
+    /// get it whole.
+    #[test]
+    fn map_entries_are_added_duplicated_pasted_and_a_used_key_refused() {
+        let panel = pantry_panel(&Pantry::default(), Files::default());
+        panel.drawn();
+        let plus = |key: &str| {
+            panel.drawn();
+            let at = panel.ctx.read_response(array_field::array_id(&format!("class.{key}"), panel.of()).with("add")).expect("its +").rect.center();
+            click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw()).1
+        };
+        assert_eq!(plus("weights"), None);
+        assert_eq!(panel.value::<Pantry>().weights, BTreeMap::from([(String::new(), 0.0)]));
+        let refused = plus("weights");
+        assert!(refused.as_ref().is_some_and(|why| why.contains("Weights") && why.contains("\"\"")), "{refused:?}");
+        assert_eq!(panel.value::<Pantry>().weights.len(), 1);
+
+        panel.menu("Weights", Action::Paste, r#"{"Flour":2.5,"Salt":0.5}"#);
+        assert_eq!(panel.value::<Pantry>().weights, BTreeMap::from([("Flour".into(), 2.5), ("Salt".into(), 0.5)]), "the key it had gone");
+        assert_eq!(panel.menu("Weights", Action::Copy, "").0, [r#"{"Flour":2.5,"Salt":0.5}"#]);
+        assert_eq!(panel.menu("Flour", Action::Copy, "").0, ["2.5"], "an entry's value");
+        panel.item_menu_of("class.weights", 0, "Duplicate");
+        panel.menu("Flour 2", Action::Paste, "4.0");
+        assert_eq!(panel.value::<Pantry>().weights, BTreeMap::from([("Flour".into(), 2.5), ("Flour 2".into(), 4.0), ("Salt".into(), 0.5)]));
+        panel.menu("Flour 2", Action::Reset, "");
+        assert_eq!(panel.value::<Pantry>().weights["Flour 2"], 0.0, "its value's default, its key kept");
+        panel.item_menu_of("class.weights", 2, "Delete");
+        assert_eq!(panel.value::<Pantry>().weights.keys().collect::<Vec<_>>(), ["Flour", "Flour 2"]);
+        panel.menu("Weights", Action::Paste, r#"{"Salt":20.0}"#);
+        assert_eq!(panel.value::<Pantry>().weights, BTreeMap::from([("Salt".into(), 20.0)]), "shorter");
+
+        // A number's next key, an enum's next variant, a bool's other, then none free.
+        assert_eq!(plus("shelves"), None);
+        panel.item_menu_of("class.shelves", 0, "Duplicate");
+        assert_eq!(panel.value::<Pantry>().shelves.keys().copied().collect::<BTreeSet<_>>(), BTreeSet::from([0, 1]));
+        assert_eq!(plus("moods"), None);
+        panel.item_menu_of("class.moods", 0, "Duplicate");
+        assert_eq!(panel.value::<Pantry>().moods, BTreeMap::from([(Mood::Calm, Cover::Open), (Mood::Dark, Cover::Open)]));
+        assert_eq!(plus("open"), None);
+        panel.item_menu_of("class.open", 0, "Duplicate");
+        assert_eq!(panel.value::<Pantry>().open, BTreeMap::from([(false, false), (true, false)]));
+        panel.drawn();
+        array_field::open_element_menu_of(&panel.ctx, "class.open", 0);
+        panel.drawn();
+        let at = panel.drawn().iter().filter(|(text, _)| text == "Duplicate").last().expect("its dropdown").1.center();
+        let refused = click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw()).1;
+        assert!(refused.is_some() && panel.value::<Pantry>().open.len() == 2, "no free key: {refused:?}");
+
+        let at = panel.ctx.read_response(array_field::array_id("class.shelves", panel.of()).with("empty")).expect("its bin").rect.center();
+        click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw());
+        assert!(panel.value::<Pantry>().shelves.is_empty());
+        panel.menu("Moods", Action::Reset, "");
+        assert!(panel.value::<Pantry>().moods.is_empty(), "its default");
+
+        // The others selected: the map as it's made, without the keys taken away.
+        let (long, short) = (some_pantry(), Pantry { weights: BTreeMap::from([("Salt".into(), 0.5)]), ..some_pantry() });
+        let text = |pantry: &Pantry| BTreeMap::from([("Pantry".to_owned(), write_game_component(pantry.as_partial_reflect()).unwrap())]);
+        let mut other = text(&Pantry { holds: Vec::new(), ..long.clone() });
+        copy_changes(&mut other, &text(&long), &text(&short));
+        assert_eq!(other, text(&Pantry { holds: Vec::new(), ..short }));
+    }
+
+    /// A list of `Option`s is an array of ticks, each ticked item's value a row under it
+    /// with the field's unit; + adds none; a tick makes it its value's default; pasted as
+    /// the level writes it. A list of `Option`s of objects is a class's array of objects,
+    /// "" for none.
+    #[test]
+    fn a_list_of_options_is_ticks_with_their_values() {
+        let gate = Entity::from_raw(7);
+        let panel = pantry_panel(&Pantry { holds: vec![None, Some(2.0)], ..default() }, Files { objects: vec![level_object(gate, "Gate")], ..Files::default() });
+        let seen = panel.drawn();
+        let count = |text: &str| seen.iter().filter(|(t, _)| t == text).count();
+        for row in ["Holds", "2 items", "[0]", "[1]", "Value", "2.0 s", "Who"] {
+            assert!(count(row) > 0, "{row} in {seen:?}");
+        }
+        assert_eq!(count("Value"), 1, "only the ticked one's: {seen:?}");
+        let at = |text: &str| seen.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {seen:?}")).1;
+        assert!((at("Value").left() - at("[1]").left()).abs() < 5.0 && at("Value").top() > at("[1]").top(), "under its item's name: {seen:?}");
+
+        // Its tick: where its value's column starts, on the item's row.
+        let tick = egui::pos2(at("2 items").left() + 8.0, at("[0]").center().y);
+        click_in_panel(&panel.ctx, &panel.files, "", tick, panel.draw());
+        assert_eq!(panel.value::<Pantry>().holds, [Some(0.0), Some(2.0)], "ticked: its value's default");
+        panel.menu("[0]", Action::Paste, "None");
+        panel.menu("[1]", Action::Paste, "Some(1.5)");
+        assert_eq!(panel.value::<Pantry>().holds, [None, Some(1.5)]);
+        assert_eq!(panel.menu("Holds", Action::Copy, "").0, ["[None,Some(1.5)]"]);
+        let at = panel.ctx.read_response(array_field::array_id("class.holds", panel.of()).with("add")).expect("its +").rect.center();
+        click_in_panel(&panel.ctx, &panel.files, "", at, panel.draw());
+        assert_eq!(panel.value::<Pantry>().holds, [None, Some(1.5), None], "+ adds none");
+
+        panel.menu("Who", Action::Paste, r#"[Some("Gate"), None]"#);
+        assert_eq!(panel.value::<Pantry>().who, [Some(gate), None], "objects by name, as a class's array copies them");
+        let value = panel.value::<Pantry>();
+        let (list, _) = field_list(value.as_partial_reflect(), value.as_partial_reflect(), &Said::default(), Names(&[]));
+        assert_eq!(list.arrays.get("who"), Some(&FieldKind::Object), "a class's array of objects");
     }
 
     /// A game's component naming data assets and objects with a component.

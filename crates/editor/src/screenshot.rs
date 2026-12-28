@@ -56,8 +56,9 @@
 //!   `sky_above`, `particles_first`, `fog_colour`..., the ids in `details`);
 //!   `--properties-item-menu "tags,1"` opens the dropdown (Insert, Delete,
 //!   Duplicate) of that list's item (`array_field`; a class field's list is
-//!   `class.<field>`: `"class.lines,3"`), `--properties-unfold "class.stops,0,2"`
-//!   unfolds those items of a list of structs.
+//!   `class.<field>`: `"class.lines,3"`; a game component's map's entry too:
+//!   Delete, Duplicate), `--properties-unfold "class.stops,0,2"` unfolds those
+//!   items of a list of structs (or entries of a map of structs).
 //! * **Assets / Asset Tray:** `--folder "Meshes/Props"` opens a folder,
 //!   `--asset-menu "Meshes/sofa.glb"` shows the right-click menu of a file or
 //!   folder and `--delete-asset "Meshes/sofa.glb"` its Delete from Assets

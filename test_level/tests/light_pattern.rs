@@ -83,3 +83,39 @@ fn a_light_pattern_takes_its_lamp_through_its_steps_and_stop_puts_it_back() {
         assert_eq!(app.world().get::<LightPattern>(bulb), Some(&pattern));
     }
 }
+
+/// A step lasts as long as the next of its pattern's holds says, round again after the
+/// last, Step Time where that's none (and without holds); counted on past the last; a
+/// lamp in play stays at a step as long as its hold.
+#[test]
+fn a_step_lasts_as_long_as_its_hold_says() {
+    let mut pattern = LightPattern::default();
+    pattern.step_time = 0.5;
+    let at = |pattern: &LightPattern, going: f32| {
+        let mut at = pattern.clone();
+        at.going = going;
+        at.step_now()
+    };
+    assert_eq!([0.0, 0.49, 0.51, 1.2].map(|going| at(&pattern, going)), [0, 0, 1, 2], "Step Time without holds");
+    pattern.holds = vec![Some(1.0), None];
+    assert_eq!((pattern.hold_of(0), pattern.hold_of(1), pattern.hold_of(2), pattern.hold_of(3)), (1.0, 0.5, 1.0, 0.5));
+    assert_eq!([0.0, 0.9, 1.1, 1.6, 2.4, 2.6, 3.1].map(|going| at(&pattern, going)), [0, 0, 1, 2, 2, 3, 4], "a round is 1.5 s");
+
+    pattern.steps = vec![LightStep::Off, LightStep::On];
+    let mut app = editor_app();
+    let mut level = Level::empty("Lamps");
+    level.objects.push(lamp("Bulb", "Torch (dynamic)", &pattern));
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let bulb = named(&mut app, "Bulb");
+    let (placed, _) = lamp_of(&app, bulb);
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    for (after, share) in [(0.25, 0.0), (0.5, 0.0), (0.5, 1.0), (0.5, 0.0)] {
+        run(&mut app, after);
+        let (light, _) = lamp_of(&app, bulb);
+        assert!((light.intensity - placed.intensity * share).abs() < 1e-5, "{} of {} after {after}", light.intensity, placed.intensity);
+    }
+    stop(&mut app);
+}
