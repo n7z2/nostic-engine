@@ -2,7 +2,7 @@
 //! `Swing` component saved with a level and read back as the editor opens and saves
 //! it, swinging its object while playing, and put back by Stop.
 
-use apartment::{ApartmentPlugin, Swing, SwingCreak, SwingEase};
+use apartment::{ApartmentPlugin, Lock, Swing, SwingCreak, SwingEase};
 use apartment_tests::test_app_with;
 use bevy::prelude::*;
 use nos_engine::{
@@ -230,6 +230,102 @@ fn a_swings_partner_opens_and_shuts_with_it() {
     run(&mut app, 1.0);
     let opened = |app: &App, half: Entity| app.world().get::<Swing>(half).unwrap().opened;
     assert_eq!((opened(&app, left), opened(&app, right)), (0.0, 0.0), "both shut");
+}
+
+/// A locked door: its Lock, with its key's Item file, read from the level; while it's
+/// locked, opening its Swing does nothing, once unlocked it opens. Its key's file is
+/// found by Where It's Used as a data asset's, and followed when it's moved; Stop puts
+/// the lock back as play found it.
+#[test]
+fn a_lock_holds_its_swing_shut_until_unlocked() {
+    use nos_engine::game_state::{for_each_asset_path, read_game_component, AssetKind};
+    let mut app = editor_app();
+    let mut level = door_level();
+    let door = level.objects.iter_mut().find(|object| object.name == "Door").unwrap();
+    door.game_components.insert("Lock".into(), "(key: \"Items/Bedroom Key.data.ron\")".into());
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let (door, _, _) = swing_of(&mut app);
+    assert_eq!(app.world().get::<Lock>(door), Some(&Lock { locked: true, key: "Items/Bedroom Key.data.ron".into() }), "read from the level");
+
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = true;
+    run(&mut app, 1.0);
+    let (_, swing, _) = swing_of(&mut app);
+    assert_eq!((swing.open, swing.opened), (false, 0.0), "held shut");
+    app.world_mut().get_mut::<Lock>(door).unwrap().locked = false;
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = true;
+    run(&mut app, 1.0);
+    assert!(swing_of(&mut app).1.is_fully_open(), "unlocked, it opens");
+    stop(&mut app);
+    assert!(app.world().get::<Lock>(door).unwrap().locked, "locked again after Stop");
+
+    let saved = nos_engine::level::collect_level(app.world_mut(), "Swing");
+    let text = &saved.objects.iter().find(|object| object.name == "Door").unwrap().game_components["Lock"];
+    let mut lock = read_game_component("Lock", text).unwrap();
+    let mut found = Vec::new();
+    for_each_asset_path(lock.as_partial_reflect_mut(), |kind, at, path| {
+        found.push((kind, at.to_owned(), path.clone()));
+        *path = "Items/Keys/Bedroom Key.data.ron".into();
+    });
+    assert_eq!(found, [(AssetKind::Data, "key".to_owned(), "Items/Bedroom Key.data.ron".to_owned())]);
+    assert_eq!(lock.downcast_ref::<Lock>().unwrap().key, "Items/Keys/Bedroom Key.data.ron", "followed when moved");
+}
+
+/// A double door with one half locked: opening the unlocked half opens it alone, the
+/// locked half staying shut all the while (not opened for a frame), and shutting it
+/// again leaves the locked half as it was.
+#[test]
+fn the_unlocked_half_of_a_double_door_opens_alone() {
+    let mut app = editor_app();
+    let mut level = Level::empty("Double Door");
+    for (name, partner, x) in [("Left Door", "Right Door", 0.0), ("Right Door", "Left Door", 1.0)] {
+        let mut half = LevelObjectData::new(name, Transform::from_xyz(x, 1.0, 0.0), ObjectKind::Empty);
+        half.game_components.insert("Swing".into(), format!("(angle: 90.0, speed: 180.0, partner: Some(\"{partner}\"))"));
+        level.objects.push(half);
+    }
+    let locked = level.objects.iter_mut().find(|object| object.name == "Right Door").unwrap();
+    locked.game_components.insert("Lock".into(), "(locked: true)".into());
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let named = |app: &mut App, name: &str| {
+        let mut objects = app.world_mut().query::<(Entity, &Name)>();
+        objects.iter(app.world()).find(|(_, own)| own.as_str() == name).map(|(object, _)| object).unwrap()
+    };
+    let (left, right) = (named(&mut app, "Left Door"), named(&mut app, "Right Door"));
+    let shut = *app.world().get::<Transform>(right).unwrap();
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    app.world_mut().get_mut::<Swing>(left).unwrap().open = true;
+    for _ in 0..60 {
+        app.update();
+        let locked = app.world().get::<Swing>(right).unwrap();
+        assert!(!locked.open && locked.opened == 0.0, "the locked half never opens: {locked:?}");
+        assert_eq!(*app.world().get::<Transform>(right).unwrap(), shut);
+        assert!(app.world().get::<Swing>(left).unwrap().open, "the unlocked half isn't shut by it");
+    }
+    assert!(app.world().get::<Swing>(left).unwrap().is_fully_open(), "opened alone");
+    app.world_mut().get_mut::<Swing>(left).unwrap().open = false;
+    run(&mut app, 1.0);
+    assert_eq!(app.world().get::<Swing>(left).unwrap().opened, 0.0, "shut again");
+    assert_eq!(app.world().get::<Swing>(right).unwrap().opened, 0.0);
+}
+
+/// Lock's key takes only the game's Item files, and Swing's partner only objects with a
+/// Swing: said in their code, as Properties' pickers choose them.
+#[test]
+fn a_locks_key_is_an_item_and_a_swings_partner_a_swing() {
+    use bevy::reflect::{TypeInfo, Typed};
+    use nos_engine::prelude::{DataOf, OnlyWith};
+    let attributes = |info: &'static TypeInfo, name: &str| {
+        let TypeInfo::Struct(info) = info else { panic!("a struct") };
+        info.field(name).unwrap().custom_attributes()
+    };
+    assert_eq!(attributes(Lock::type_info(), "key").get::<DataOf>(), Some(&DataOf("Item")));
+    assert_eq!(attributes(Swing::type_info(), "partner").get::<OnlyWith>(), Some(&OnlyWith("Swing")));
 }
 
 /// What Properties says of Swing's fields comes from its code: the `///` comments as

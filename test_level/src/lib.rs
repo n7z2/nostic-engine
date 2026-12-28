@@ -6,8 +6,10 @@
 use bevy::prelude::*;
 use nos_engine::prelude::*;
 
+pub mod lock;
 pub mod swing;
 
+pub use lock::Lock;
 pub use swing::{Swing, SwingCreak, SwingEase};
 
 /// Everything of the Apartment's that's written in Rust: add it to the app as any
@@ -16,9 +18,10 @@ pub struct ApartmentPlugin;
 
 impl Plugin for ApartmentPlugin {
     fn build(&self, app: &mut App) {
-        app.register_game_component::<Swing>().add_systems(
+        app.register_game_component::<Swing>().register_game_component::<Lock>().add_systems(
             Update,
-            swing::swing
+            (lock::hold_shut, swing::swing)
+                .chain()
                 .in_set(nos_engine::actor::PlaySet::Actors)
                 .run_if(nos_engine::pause::not_paused)
                 .run_if(nos_engine::level::opening::level_loaded),

@@ -5,6 +5,71 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 216, data fields and objects with a component (item 49 part a4c1)
+
+**Done**
+- a4c split in three in the plan: a4c1 (this), data fields and `Entity` fields taking only objects with a component;
+  a4c2 lists of vectors, colours and enums, and maps; a4c3 game components on an object's components.
+- Engine (`game_state::field_info`): `#[reflect(@DataOf("Item"))]` on a `String` (a list or `Option` of them) names a
+  data asset of that kind by its path (Unreal: a `TObjectPtr<UItemData>`); `for_each_asset_path` visits it as the new
+  `AssetKind::Data`, so Where It's Used finds it and moves follow it. `#[reflect(@OnlyWith("Swing"))]` on an `Entity`
+  field takes only objects with that game component (Unreal: `AllowedClasses`; Bevy: `With<Swing>`);
+  `game_state::game_component_names_of(entity)` gives the names an object's picker chooses by. Both in the prelude.
+- Editor: a game component's data field is a class's data picker (only that kind's files; in a list each item, and an
+  `Option`'s value); an `OnlyWith` field's object picker lists only the objects with that component (its eyedropper
+  and Paste take no other). `Files::objects` holds each object's class and, apart, its game components' names: a
+  class's field takes objects by their class only, an `OnlyWith` field by their components only (`takes`), as the
+  game finds them while playing.
+- The Apartment: `Lock` (`locked`, `key: @DataOf("Item")`), system `hold_shut` holding its `Swing` shut while locked
+  (before `swing`, its `was_open` kept false too, so its partner isn't told); Swing's `partner` takes only swings
+  (`@OnlyWith("Swing")`), and a swing never opens a locked partner: the unlocked half of a double door opens alone
+  (the coordinator's decision, from review).
+- EDITOR.md: "Later", nested rows indented one step past their parent's name (all three kinds together); a bug line,
+  `--scroll` / `--click` doing nothing in a4b3's hidden runs (not looked into: logged, not fixed).
+- Tests: engine `game_state` (`game_component_names_of`), `asset_paths` (data fields and a list of them visited as
+  `Data`); editor `game_components` (`data_fields_and_fields_taking_only_objects_with_a_component`: field lists as a
+  class's `DataRef` / `ObjectRef<Bolt>`, an `Option`'s value carrying its kind, the data picker listing only Item
+  files and choosing one, a list pasted, the eyedropper and Paste refusing an object without the component); the
+  Apartment's `swing.rs` (a lock holding its swing shut until unlocked, put back by Stop, its key found and followed
+  as a data asset's; Lock's and Swing's attributes; from review, the unlocked half of a double door opening alone, the
+  locked half never moving); editor `details` (a class's object field takes its class only, an `OnlyWith` field its
+  component only, never one for the other).
+
+**Checked by eye** (`target/s128/i49a4c1/shots`, the Apartment's own editor on a copy whose Storage Door has a `Lock`
+with the Bedroom Key and a `Swing` partnered with the Bedroom Door, which keeps its Door class and has a `Swing` too;
+nothing typed in Properties' search box)
+- `lock_crop.png`: LOCK above SWING: Locked ticked, Key a data picker showing "Bedroom Key...." with its icon, use-
+  selected, browse and open buttons and its reset arrow; Swing's Partner an object picker on "Bedroom Door".
+- `key_picker_crop.png`: Key's dropdown: Chosen (Copy, Paste, Clear), In Assets with "Search data files", only the
+  two Item files (Bedroom Key, Video Tape), 2 items.
+- `partner_picker_crop.png`: Partner's dropdown: "Search Swings", only Bedroom Door and Storage Door (the two objects
+  with a Swing), 2 items, out of the level's objects.
+
+**Tests** (all on the final code): `cargo.exe build` (finished in 2m 23s) and the Apartment's C++ built
+(Apartment.dll); then `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` (14:39 to 15:04): 42 of
+43 test results ok (nos_engine 881 and 2 ignored; the Apartment's classes 165, editor_speed 4, programs 2, swing 9).
+The editor's lib 581 of 582: `build_cpp::tests::a_build_that_works_says_so_and_hands_over_to_hot_reload` (a fake C++
+build's library not seen as changed, `changed: false`; build_cpp untouched this session) failed under the full run's
+load; alone 3 times it passed, and the editor's whole lib run again (no change in between): 582 passed.
+After review's fixes (the class / component pickers apart, Lock and partners), what ran on the final code:
+`cargo.exe build` ok (the C++ unchanged, not rebuilt); with `-j 4`: editor lib 583 passed; nos_engine lib 880 and 1
+failed (`bake::tests::bakes_work_on_their_own_threads_not_the_frames`, a bake's work seen on "Compute Task Pool (12)",
+bake.rs untouched), then the nos_engine lib alone again: 881 passed, 2 ignored; the Apartment's classes 165 passed;
+swing 9 of 10 (the new double door test's level set up wrong: `Level::empty` has a light and ground first, so the
+lock went on another object; fixed to find the door by name), then swing again: 10 passed. Not run again after the
+fixes: the rest of the workspace (editor_speed, programs, the engine's and editor's integration tests).
+`partner_picker_crop.png` taken again after the fix: the same two swings.
+
+**Unverified**
+- By hand: choosing in the pickers with the mouse in the real editor, dragging a data file from Assets onto Key,
+  Where It's Used of a data file listing a game component in the real editor (tested in code through
+  `for_each_asset_path`), a data file moved in Assets correcting a level's Lock (the same).
+- No picture of a list of data fields or an `Option` of one (tested in code only).
+- `--scroll` / `--click` in hidden runs: logged in EDITOR.md, not looked into.
+
+**Next**
+- Item 49 part a4c2: a list of vectors, colours or enums, each item whole on its row, and a map.
+
 ## 2026-12-28: Session 215, game components' lists of structs (item 49 part a4b3)
 
 **Done**

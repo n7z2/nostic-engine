@@ -4,6 +4,8 @@
 use bevy::prelude::*;
 use nos_engine::prelude::*;
 
+use crate::Lock;
+
 /// Turns its object round its own up, about a hinge `hinge` metres to its side,
 /// towards `angle` degrees open while `open` is true and back shut while it's false,
 /// at `speed` degrees a second, `sound` heard as it starts to and each of `creaks` as
@@ -33,6 +35,7 @@ pub struct Swing {
     pub creaks: Vec<SwingCreak>,
     /// Another object's swing that opens and shuts with this one: the other half of a
     /// double door. None for none.
+    #[reflect(@OnlyWith("Swing"))]
     pub partner: Option<Entity>,
     /// How far open it is now, in degrees. Only while playing.
     #[reflect(ignore)]
@@ -46,7 +49,7 @@ pub struct Swing {
     /// What `open` was last frame, to tell its partner when it changes. Only while
     /// playing.
     #[reflect(ignore)]
-    was_open: bool,
+    pub(crate) was_open: bool,
 }
 
 impl Default for Swing {
@@ -118,8 +121,9 @@ impl Swing {
 
 /// Moves every [`Swing`] a frame's way towards open or shut, starting its sound as it
 /// sets off and a creak's as it passes its angle. One opened or shut since last frame
-/// opens or shuts its partner too.
-pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transform)>, mut commands: Commands) {
+/// opens or shuts its partner too, but never opens a partner whose [`Lock`] is locked
+/// (the unlocked half of a double door opens alone).
+pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transform)>, locks: Query<&Lock>, mut commands: Commands) {
     let mut told = Vec::new();
     for (_, mut swing, _) in &mut swings {
         if swing.open != swing.was_open {
@@ -127,7 +131,8 @@ pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transf
             told.extend(swing.partner.map(|partner| (partner, swing.open)));
         }
     }
-    for (partner, open) in told {
+    let locked = |partner: Entity| locks.get(partner).is_ok_and(|lock| lock.locked);
+    for (partner, open) in told.into_iter().filter(|&(partner, open)| !(open && locked(partner))) {
         if let Ok((_, mut swing, _)) = swings.get_mut(partner) {
             (swing.open, swing.was_open) = (open, open);
         }

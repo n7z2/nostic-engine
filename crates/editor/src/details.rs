@@ -19,6 +19,7 @@ use nos_engine::{
         FieldKind, FieldList, StopSet,
     },
     anim::{sequence::PlacedSequence, states::StatesPlay, SkeletonBakeJob},
+    game_state::game_component_names_of,
     level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
     lightmap::{clamp_lightmap_texels, BakeBounds, LIGHTMAP_TEXELS},
     nav::NavigationBounds,
@@ -99,9 +100,10 @@ pub(crate) struct Files<'w> {
     effects: Option<&'w EffectShaders>,
     /// The level's security cameras, for TV > Camera.
     cameras: Vec<Candidate>,
-    /// Every object of the level, with its class ("" for none), for class
-    /// fields that name an object.
-    objects: Vec<(Candidate, String)>,
+    /// Every object of the level, with its class ("" for none) and the names of the
+    /// game's components it has, for class fields and game components' fields that
+    /// name an object.
+    objects: Vec<(Candidate, String, Vec<&'static str>)>,
     /// The objects the one shown can be attached to: not itself nor what's attached
     /// to it, for Attach > Attached To.
     attachable: Vec<Candidate>,
@@ -151,6 +153,7 @@ fn content_kind_of(kind: AssetKind) -> Option<ContentKind> {
         AssetKind::Sequence => ContentKind::Sequence,
         AssetKind::Material => ContentKind::Material,
         AssetKind::Level => ContentKind::Level,
+        AssetKind::Data => ContentKind::Data,
     })
 }
 
@@ -229,6 +232,10 @@ impl Files<'_> {
     /// changed.
     fn class_asset_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, kind: AssetKind, commands: &mut Commands) -> bool {
         let Some(kind) = content_kind_of(kind) else { return self.sound_picker(ui, id, path, commands) };
+        // A data asset of no kind said (`@AssetKind::Data` without `@DataOf`).
+        if kind == ContentKind::Data {
+            return self.class_data_picker(ui, id, path, "", commands);
+        }
         let choice = Choice { kind, none: "None", files: self.of_kind(kind), required: false, data_kind: "" };
         asset_picker_text(ui, &format!("{} {id}", kind.label().to_lowercase()), path, choice, &self.library, commands)
     }
@@ -249,11 +256,16 @@ impl Files<'_> {
 
     /// A picker for a class field naming an object whose class is `class` (any
     /// if ""), as Unreal's for a `TObjectPtr<ADoor>`: only objects of that
-    /// class to choose. Gives true if it changed.
+    /// class to choose; for a game component's field with
+    /// `#[reflect(@OnlyWith("Swing"))]` (`class` [`with_component`]'s), only
+    /// those with the game's component of that name. Gives true if it changed.
     fn class_object_picker(&self, ui: &mut egui::Ui, id: &str, chosen: &mut Option<String>, class: &str, commands: &mut Commands) -> bool {
-        let objects: Vec<Candidate> =
-            self.objects.iter().filter(|(_, of)| class.is_empty() || of == class).map(|(c, _)| c.clone()).collect();
-        let kind = if class.is_empty() { "Object" } else { class };
+        let objects: Vec<Candidate> = self.objects.iter().filter(|(_, of, components)| takes(class, of, components)).map(|(c, _, _)| c.clone()).collect();
+        let kind = match class.strip_prefix(WITH_COMPONENT) {
+            Some(component) => component,
+            None if class.is_empty() => "Object",
+            None => class,
+        };
         self.object_picker(ui, id, chosen, kind, "None", &objects, commands)
     }
 }
@@ -1144,16 +1156,41 @@ fn object_events(world: &mut World) -> BTreeMap<String, Vec<EventInfo>> {
     events
 }
 
-/// Every object of the level as object pickers choose them, with its class
-/// ("" for none), for class fields that name an object of a class.
-fn class_objects(world: &mut World) -> Vec<(Candidate, String)> {
-    let mut objects = world.query::<(Entity, &Name, &LevelObject, Option<&ActorData>)>();
-    let mut found: Vec<(Candidate, String)> = objects
+/// What a game component's `Entity` field with `#[reflect(@OnlyWith("Swing"))]` puts
+/// before the component's name where a class field puts its class
+/// (`FieldList::objects`): no class's name has a space, so the two are never taken
+/// for each other.
+const WITH_COMPONENT: &str = "with component ";
+
+/// What `FieldList::objects` holds for a field taking only objects with the game's
+/// component `component` ([`WITH_COMPONENT`] and its name).
+pub(crate) fn with_component(component: &str) -> String {
+    format!("{WITH_COMPONENT}{component}")
+}
+
+/// Whether a field naming an object of `class` (as `FieldList::objects` says it: a
+/// class, "" for any, or [`with_component`]'s) takes an object of the class `of` with
+/// the game's `components`: a class's field by its class only, a game component's
+/// `@OnlyWith` field by its components only.
+fn takes(class: &str, of: &str, components: &[&str]) -> bool {
+    match class.strip_prefix(WITH_COMPONENT) {
+        Some(component) => components.contains(&component),
+        None => class.is_empty() || of == class,
+    }
+}
+
+/// Every object of the level as object pickers choose them, with its class ("" for
+/// none) and the names of the game's components it has, for fields that name an
+/// object of a class or with a component.
+fn class_objects(world: &mut World) -> Vec<(Candidate, String, Vec<&'static str>)> {
+    let mut objects = world.query::<(EntityRef, &Name, &LevelObject, Option<&ActorData>)>();
+    let mut found: Vec<(Candidate, String, Vec<&'static str>)> = objects
         .iter(world)
         .map(|(entity, name, object, actor)| {
             let (icon, colour) = outliner::look_of(&object.0, actor.is_some());
             let class = actor.map_or(String::new(), |a| a.class.clone());
-            (Candidate { entity, name: name.as_str().to_owned(), icon, colour, kind: class.clone() }, class)
+            let candidate = Candidate { entity: entity.id(), name: name.as_str().to_owned(), icon, colour, kind: class.clone() };
+            (candidate, class, game_component_names_of(entity))
         })
         .collect();
     found.sort_by(|a, b| a.0.name.cmp(&b.0.name).then(a.0.entity.cmp(&b.0.entity)));
@@ -6347,6 +6384,19 @@ mod tests {
     }
     impl Actor for Teller {}
 
+    /// A class's object field takes objects of its class only, a game component's
+    /// `@OnlyWith` field objects with that component only, even where a class and a
+    /// component have the same name (as the game finds them while playing).
+    #[test]
+    fn object_fields_take_a_class_or_a_component_never_one_for_the_other() {
+        let with_door = with_component("Door");
+        assert!(takes("Door", "Door", &[]));
+        assert!(!takes("Door", "", &["Door"]), "a Door component isn't a Door class's object");
+        assert!(takes(&with_door, "", &["Swing", "Door"]));
+        assert!(!takes(&with_door, "Door", &[]), "a Door class's object has no Door component");
+        assert!(takes("", "Lamp", &[]) && takes("", "", &["Door"]), "any");
+    }
+
     #[test]
     fn event_calls_offer_the_events_their_object_answers() {
         use std::cell::RefCell;
@@ -6356,7 +6406,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let candidate = |name: &str| {
-            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new())
+            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new(), Vec::new())
         };
         let info = |name: &str, tooltip: &str| EventInfo { name: name.into(), tooltip: tooltip.into() };
         let events = BTreeMap::from([
@@ -6406,7 +6456,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let candidate = |name: &str| {
-            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new())
+            (Candidate { entity: Entity::PLACEHOLDER, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new(), Vec::new())
         };
         let info = |name: &str| EventInfo { name: name.into(), tooltip: String::new() };
         let events = BTreeMap::from([("Lamp".to_owned(), vec![info("turn_on"), info("turn_off"), info("show"), info("hide")])]);

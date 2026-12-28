@@ -1940,6 +1940,18 @@ by freezing the editor.
       reference such as "-180.0°"), not by each row's widest number, so every
       vector row agrees in a narrow panel (found in item 25: Location and
       Rotation drop them while Scale keeps its X)
+- [ ] Bug: the screenshot tool's `--scroll` and `--click` did nothing in item 49 part
+      a4b3's hidden runs (they worked in a3 and a4b2): the wheel and click events were
+      written, nothing moved. Possible causes: positions in window pixels under another
+      window size or Interface Size, or no hover / focus in the hidden window that frame.
+      Also `property_menu::scroll_to` calls `scroll_to_me` every frame while it's set,
+      which would undo a `--scroll` (found in a4b3's review)
+- [ ] Bug: `build_cpp::tests::a_build_that_works_says_so_and_hands_over_to_hot_reload` fails now
+      and then under a full test run's load (the built library not seen as changed):
+      `BuildJob::start` runs before `CppBuilds::start` takes the libraries' "before" stamps, and
+      the editor's own `start_build` has the same order, so a build that ends quickly can
+      write its library before them. Take the stamps before starting the job (found in item
+      49 part a4c1's review)
 
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
@@ -2413,3 +2425,5 @@ a game needs them:
 - [ ] One down chevron on every Properties dropdown (older than item 49, seen in its part a4a): egui's ComboBox turns its arrow up when its list opens above, where Attached To's and Unreal's always point down (`ComboBox::icon`, or a theme helper all of them use)
 - [ ] One reset arrow look across Properties (older than item 49, seen in its part a4a): `field_row`'s is dim and unframed, class fields' rows and game components' struct rows use a framed `small_button`; most likely all unframed
 - [ ] A row inside a list of structs' item pinned on its own (item 49 part a4b3): an item's rows go with their item (copied, pasted and reset with it), the list's own row is pinned
+- [ ] Nested rows indented one step past their parent's name (item 49 part a4b3's review): a class array's struct items, a4a's struct fields and a4b3's list items put a child's label where its parent's name starts, where Unreal indents children one step further; all three changed together
+- [ ] Lists' labels lined up with their sibling rows (item 49 part a4c1's review): every list's name sits one caret further in than plain rows, because its fold caret is always drawn (transparent while it's empty, `array_field.rs`); in Unreal an array's name lines up with its siblings', its arrow in the margin

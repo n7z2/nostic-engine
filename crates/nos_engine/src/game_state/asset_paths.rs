@@ -1,5 +1,6 @@
 //! The files of `assets/` a game component names: its texts whose field says what kind
-//! of asset it is (`#[reflect(@AssetKind::Sound)]`), found by Bevy's reflection, so a
+//! of asset it is (`#[reflect(@AssetKind::Sound)]`) or of data asset
+//! (`#[reflect(@DataOf("Item"))]`), found by Bevy's reflection, so a
 //! tool can list them (Where It's Used) and change them (a file moved or renamed).
 //!
 //! ```ignore
@@ -16,11 +17,12 @@
 
 use bevy::reflect::{attributes::CustomAttributes, PartialReflect, ReflectMut, TypeInfo, VariantInfo};
 
-use super::field_info::AssetKind;
+use super::field_info::{AssetKind, DataOf};
 
 /// Calls `visit` with each text of `value` (a game component, or any reflected value)
 /// that names a file of `assets/`: a `String` field with an asset kind
-/// (`#[reflect(@AssetKind::Sound)]`), and each text inside such a field's list, array,
+/// (`#[reflect(@AssetKind::Sound)]`) or a data asset's (`#[reflect(@DataOf("Item"))]`,
+/// visited as [`AssetKind::Data`]), and each text inside such a field's list, array,
 /// tuple, map's values or enum variant (an `Option`); a struct inside goes by its own
 /// fields' kinds, also in a list. `visit` gets the kind, where the field is (its name,
 /// `ease.sound` inside a struct or variant, a tuple's field by its place) and the text,
@@ -34,7 +36,7 @@ pub fn for_each_asset_path(value: &mut dyn PartialReflect, mut visit: impl FnMut
 }
 
 fn kind_of(attributes: &CustomAttributes) -> Option<AssetKind> {
-    attributes.get::<AssetKind>().copied()
+    attributes.get::<AssetKind>().copied().or_else(|| attributes.contains::<DataOf>().then_some(AssetKind::Data))
 }
 
 fn joined(at: &str, name: &str) -> String {
@@ -161,6 +163,10 @@ mod tests {
         shown: BTreeMap<String, String>,
         #[reflect(@AssetKind::Prefab)]
         pair: (String, u8),
+        #[reflect(@DataOf("Item"))]
+        key: String,
+        #[reflect(@DataOf("Item"))]
+        spares: Vec<String>,
     }
 
     #[derive(Reflect, Default)]
@@ -183,7 +189,7 @@ mod tests {
 
     /// Each text whose field says it's a file, with where it is: in a list, an
     /// `Option`, a struct, a list of structs, an enum variant, a map's values and a
-    /// tuple; not a text without a kind, nor a struct's text taking its outer field's.
+    /// tuple, and a data asset's; not a text without a kind, nor a struct's text taking its outer field's.
     #[test]
     fn every_text_a_field_says_is_a_file_is_visited_and_can_be_changed() {
         let lock = |click: &str| Lock { click: click.into(), code: "Sounds/not.wav".into() };
@@ -197,6 +203,8 @@ mod tests {
             bell: Bell::Rings { ring: "Sounds/ring.wav".into(), name: "Sounds/not.wav".into() },
             shown: BTreeMap::from([("Sounds/not.wav".into(), "Videos/tv.mp4".into())]),
             pair: ("Prefabs/a.prefab.ron".into(), 1),
+            key: "Items/Key.data.ron".into(),
+            spares: vec!["Items/Spare.data.ron".into()],
         };
         let mut seen = Vec::new();
         for_each_asset_path(&mut hatch, |kind, at, path| {
@@ -213,6 +221,8 @@ mod tests {
             (AssetKind::Sound, "bell.ring", "Sounds/ring.wav"),
             (AssetKind::Video, "shown", "Videos/tv.mp4"),
             (AssetKind::Prefab, "pair.0", "Prefabs/a.prefab.ron"),
+            (AssetKind::Data, "key", "Items/Key.data.ron"),
+            (AssetKind::Data, "spares", "Items/Spare.data.ron"),
         ];
         let expected: Vec<(AssetKind, String, String)> = expected.iter().map(|(kind, at, path)| (*kind, (*at).to_owned(), (*path).to_owned())).collect();
         assert_eq!(seen, expected);

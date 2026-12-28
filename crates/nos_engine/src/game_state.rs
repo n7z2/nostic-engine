@@ -50,7 +50,7 @@ pub mod field_info;
 pub mod object_names;
 
 pub use asset_paths::for_each_asset_path;
-pub use field_info::{field_info, AssetKind, EditableWhen, ShownAs, ShownWhen, Unit};
+pub use field_info::{field_info, AssetKind, DataOf, EditableWhen, OnlyWith, ShownAs, ShownWhen, Unit};
 pub use object_names::{missing_object, missing_object_name, rename_objects, ObjectNames};
 use object_names::{ReadNames, WriteNames};
 
@@ -101,6 +101,7 @@ impl GameStateAppExt for App {
                 type_id: TypeId::of::<T>(),
                 name,
                 default: || Box::new(T::default()),
+                has: |entity| entity.contains::<T>(),
                 save: save_component::<T>,
                 load: load_component::<T>,
                 insert: |entity, value| {
@@ -205,6 +206,7 @@ struct GameComponentType {
     /// What the level calls it: its type's name without its module (`Hatch`).
     name: &'static str,
     default: fn() -> Box<dyn Reflect>,
+    has: fn(EntityRef) -> bool,
     save: fn(EntityRef, &TypeRegistry, Option<&ObjectNames>) -> Option<Result<String, String>>,
     load: fn(&str, &TypeRegistry) -> Result<Loaded, String>,
     insert: fn(&mut EntityWorldMut, Box<dyn Reflect>),
@@ -247,6 +249,15 @@ pub const NOT_IN_THIS_PROGRAM: &str = "game components this program doesn't have
 /// `TypeCache.GetTypesDerivedFrom<MonoBehaviour>`.
 pub fn game_component_names() -> Vec<&'static str> {
     GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner()).components.iter().map(|kind| kind.name).collect()
+}
+
+/// The names of the game's components `entity` has, in the order the game registered
+/// them: what an object picker taking only objects with one
+/// ([`OnlyWith`]) chooses by. Unreal: `AActor::GetComponents`; Bevy: `EntityRef::contains`
+/// for each.
+pub fn game_component_names_of(entity: EntityRef) -> Vec<&'static str> {
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    types.components.iter().filter(|kind| (kind.has)(entity)).map(|kind| kind.name).collect()
 }
 
 /// The game component `name` as it starts: its type's `Default`. `None` for one this
@@ -791,6 +802,22 @@ mod tests {
             let read = read_game_component("Hatch", text).unwrap();
             assert_eq!(read.downcast_ref::<Hatch>().unwrap().marks, marks, "{text}");
         }
+    }
+
+    /// The names of the game's components an object has, as an object picker taking only
+    /// objects with one chooses by; none for an object without any.
+    #[test]
+    fn the_names_of_an_objects_game_components() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let mut data = hatch_object("()");
+        data.game_components.insert("Charge".into(), "(0.5)".into());
+        let hatch = spawn_object(app.world_mut(), &data);
+        let plain = spawn_object(app.world_mut(), &LevelObjectData::new("Plain", Transform::IDENTITY, ObjectKind::Empty));
+        assert_eq!(game_component_names_of(app.world().entity(hatch)), ["Hatch", "Charge"], "in the order registered");
+        assert!(game_component_names_of(app.world().entity(plain)).is_empty());
+        app.world_mut().entity_mut(plain).insert(Opening);
+        assert_eq!(game_component_names_of(app.world().entity(plain)), ["Opening"], "one added in code too");
     }
 
     /// A level object changed as Properties and undo change it (`apply_object`) keeps

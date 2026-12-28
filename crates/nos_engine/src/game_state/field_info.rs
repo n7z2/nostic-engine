@@ -21,10 +21,14 @@
 //! }
 //! ```
 //!
+//! A text naming a data asset says its kind with `#[reflect(@DataOf("Item"))]`, and an
+//! `Entity` field that takes only objects with one of the game's components says it
+//! with `#[reflect(@OnlyWith("Swing"))]`.
+//!
 //! Limits are a range of numbers of any type: `@0.0..=180.0` (least and most),
 //! `@0.0..` (only a least), `@..=1.0` (only a most). Unreal: a `UPROPERTY`'s `meta`
 //! (`ToolTip` from its comment, `Units`, `ClampMin` / `ClampMax`, `DisplayName`,
-//! `EditCondition` / `EditConditionHides`, a `TSoftObjectPtr`'s class); Unity:
+//! `EditCondition` / `EditConditionHides`, a `TSoftObjectPtr`'s class, `AllowedClasses`); Unity:
 //! `[Tooltip]`, `[Range]`, `[InspectorName]`.
 
 use std::ops::{RangeFrom, RangeInclusive, RangeToInclusive};
@@ -105,7 +109,27 @@ pub enum AssetKind {
     /// A level (`.level.ron`), for `world.load_level`. Unreal: a
     /// `TSoftObjectPtr<UWorld>` property.
     Level,
+    /// A data asset (`.data.ron`). A field says which kind of data with [`DataOf`]
+    /// instead, which makes it this kind; this alone takes none.
+    Data,
 }
+
+/// The kind of data asset a game component's `String` field (or a list or `Option` of
+/// them) names, by the kind's name as the game added it: `#[reflect(@DataOf("Item"))]`.
+/// Properties then shows a picker of the data files of that kind, and the file is
+/// found by Where It's Used and followed when it's moved or renamed, as an asset
+/// field's ([`AssetKind`]). The value is the file's path in `assets/`, "" for none: a
+/// system reads it with [`DataAssets::get`](crate::actor::DataAssets::get). Unreal: a
+/// `TObjectPtr<UItemData>` property; Unity: a field of a `ScriptableObject` type.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DataOf(pub &'static str);
+
+/// Only objects that have the game's component of that name for an `Entity` field (an
+/// `Option` or a list of them): `#[reflect(@OnlyWith("Swing"))]`. Properties' object
+/// picker then lists only those. Unreal: `AllowedClasses`, or a `TObjectPtr<ADoor>`;
+/// Bevy: a query's `With<Swing>`.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OnlyWith(pub &'static str);
 
 
 /// The name Properties shows for a game component's field instead of the one made

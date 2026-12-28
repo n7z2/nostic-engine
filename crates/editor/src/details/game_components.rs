@@ -21,14 +21,14 @@ use bevy::{
     prelude::*,
     reflect::{
         serde::{TypedReflectDeserializer, TypedReflectSerializer},
-        DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, NamedField, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistration,
+        attributes::CustomAttributes, DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, NamedField, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistration,
         TypeRegistry, UnnamedField, VariantInfo,
     },
 };
 use bevy_egui::egui;
 use nos_engine::{
     actor::{FieldInfo, FieldKind, FieldList},
-    game_state::{apply_whole, default_game_component, field_info, missing_object, missing_object_name, read_game_component, write_game_component},
+    game_state::{apply_whole, default_game_component, field_info, missing_object, missing_object_name, read_game_component, write_game_component, DataOf, OnlyWith},
     level::LevelObjectData,
 };
 use ron::{Number, Value};
@@ -78,8 +78,8 @@ fn search_words(name: &str, text: &str) -> String {
 }
 
 fn field_words(value: &dyn PartialReflect, words: &mut Vec<String>, depth: usize) {
-    let (list, keys) = field_list(value, value, &FieldInfo::NONE, Names(&[]));
-    for (i, key) in keys.iter().enumerate() {
+    let (list, keys) = field_list(value, value, &Said::default(), Names(&[]));
+    for (i, (key, _)) in keys.iter().enumerate() {
         words.push(list.display_name(key));
         // A tuple variant's fields are found by "Value", not their place's number.
         if field_name(value, i).is_some() {
@@ -132,7 +132,7 @@ fn component_rows(ui: &mut egui::Ui, name: &str, text: &mut String, of: egui::Id
         return;
     }
     let types = files.game_types.read();
-    let place = Place { of, files, types: &types, group, depth: 0, carried: FieldInfo::NONE };
+    let place = Place { of, files, types: &types, group, depth: 0, carried: Said::default() };
     let mut changed = false;
     egui::Grid::new(of.with("rows")).num_columns(3).show(ui, |ui| {
         changed = place.rows(ui, value.as_partial_reflect_mut(), default.as_partial_reflect(), commands);
@@ -158,9 +158,9 @@ struct Place<'a, 'w> {
     /// How many rows it's inside.
     depth: usize,
     /// What a field says that the rows of its `Option`'s value or enum variant's fields
-    /// say too: its asset kind (and an `Option`'s unit and limits); nothing for other
-    /// rows.
-    carried: FieldInfo,
+    /// say too: its asset or data kind (and an `Option`'s unit and limits); nothing for
+    /// other rows.
+    carried: Said,
 }
 
 impl Place<'_, '_> {
@@ -177,7 +177,7 @@ impl Place<'_, '_> {
         // The values class fields' rows are drawn over, also for edit conditions:
         // those that differ from the default.
         let mut values = BTreeMap::new();
-        for (i, key) in keys.iter().enumerate() {
+        for (i, (key, _)) in keys.iter().enumerate() {
             let Some((_, usual)) = list.defaults.iter().find(|(field, _)| field == key) else { continue };
             if let Some((now, _)) = field_at(value, i).and_then(|field| simple_value(field, names)) {
                 if now != *usual {
@@ -186,21 +186,21 @@ impl Place<'_, '_> {
             }
         }
         let mut changed = false;
-        for (i, key) in keys.iter().enumerate() {
+        for (i, (key, said)) in keys.iter().enumerate() {
             let (Some(field), Some(usual)) = (field_at_mut(value, i), field_at(default, i)) else { continue };
-            changed |= self.row(ui, &list, key, &mut values, field, usual, commands);
+            changed |= self.row(ui, &list, (key, said), &mut values, field, usual, commands);
         }
         changed
     }
 
-    /// Draws the row of the field `key` of `list` (`default` its default value) and
-    /// those inside it, and gives true if it changed it.
+    /// Draws the row of the field `key` of `list` (`default` its default value, `said`
+    /// what its code says) and those inside it, and gives true if it changed it.
     #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         ui: &mut egui::Ui,
         list: &FieldList,
-        key: &str,
+        (key, said): (&str, &Said),
         values: &mut BTreeMap<String, Value>,
         field: &mut dyn PartialReflect,
         default: &dyn PartialReflect,
@@ -261,7 +261,8 @@ impl Place<'_, '_> {
             field_row(ui, &label, hint, name_cell, &mut now, Some(&usual), |ui, on| greyed_unless(ui, enabled, |ui| drop(ui.checkbox(on, ""))));
             let changed = now != was && self.choose_variant(ui, field, default, if now { "Some" } else { "None" }, &label);
             // A `#[reflect(@AssetKind::Sound)]` on an `Option<String>` makes its value a picker.
-            let carried = FieldInfo { units: info.units, clamp_min: info.clamp_min, clamp_max: info.clamp_max, asset: info.asset, ..FieldInfo::NONE };
+            let info = FieldInfo { units: info.units, clamp_min: info.clamp_min, clamp_max: info.clamp_max, asset: info.asset, ..FieldInfo::NONE };
+            let carried = Said { info, data: said.data, only_with: None };
             return self.variant_rows(ui, key, enabled, field, default, carried, commands) | changed;
         }
         // An enum: a dropdown of its variants, the chosen one's fields under it.
@@ -280,7 +281,8 @@ impl Place<'_, '_> {
             let changed = chosen != was && self.choose_variant(ui, field, default, &chosen, &label);
             // Its asset kind is its variants' texts', as Where It's Used finds them
             // (`for_each_asset_path`).
-            let carried = FieldInfo { asset: info.asset, ..FieldInfo::NONE };
+            let info = FieldInfo { asset: info.asset, ..FieldInfo::NONE };
+            let carried = Said { info, data: said.data, only_with: None };
             return self.variant_rows(ui, key, enabled, field, default, carried, commands) | changed;
         }
         // A struct: folded, as Unreal's, its fields under it once unfolded.
@@ -346,7 +348,7 @@ impl Place<'_, '_> {
         }
         // Where only some rows show (only changed ones, the pinned), without the fold.
         if enabled && (open || details_view::picks_rows(ui)) {
-            changed |= self.inside(ui, key, field, default, FieldInfo::NONE, commands);
+            changed |= self.inside(ui, key, field, default, Said::default(), commands);
         }
         changed
     }
@@ -386,7 +388,7 @@ impl Place<'_, '_> {
                 if !enabled {
                     return;
                 }
-                let inner = Place { of: row, files: self.files, types: self.types, group: format!("{} > {key} > [{i}]", self.group), depth: self.depth + 1, carried: FieldInfo::NONE };
+                let inner = Place { of: row, files: self.files, types: self.types, group: format!("{} > {key} > [{i}]", self.group), depth: self.depth + 1, carried: Said::default() };
                 let was = property_menu::set_item(ui.ctx(), Some(row));
                 details_view::set_group(ui.ctx(), &inner.group);
                 // Under the item's name, past its handle and fold arrow.
@@ -409,7 +411,7 @@ impl Place<'_, '_> {
         enabled: bool,
         field: &mut dyn PartialReflect,
         default: &dyn PartialReflect,
-        carried: FieldInfo,
+        carried: Said,
         commands: &mut Commands,
     ) -> bool {
         let Some(variant) = variant_of(field) else { return false };
@@ -427,7 +429,7 @@ impl Place<'_, '_> {
     }
 
     /// The rows inside the field `key`, indented under its row and pinned apart.
-    fn inside(&self, ui: &mut egui::Ui, key: &str, field: &mut dyn PartialReflect, default: &dyn PartialReflect, carried: FieldInfo, commands: &mut Commands) -> bool {
+    fn inside(&self, ui: &mut egui::Ui, key: &str, field: &mut dyn PartialReflect, default: &dyn PartialReflect, carried: Said, commands: &mut Commands) -> bool {
         let group = format!("{} > {key}", self.group);
         let inner = Place { of: self.of.with(key), files: self.files, types: self.types, group, depth: self.depth + 1, carried };
         details_view::set_group(ui.ctx(), &inner.group);
@@ -447,45 +449,73 @@ impl Place<'_, '_> {
     }
 }
 
+/// What a field's code says of it: its info (`game_state::field_info`), the kind of data
+/// asset it names (`@DataOf`) and the game component the objects it takes have
+/// (`@OnlyWith`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Said {
+    info: FieldInfo,
+    data: Option<&'static str>,
+    only_with: Option<&'static str>,
+}
+
+impl Said {
+    fn of(attributes: &CustomAttributes, docs: Option<&str>) -> Self {
+        let data = attributes.get::<DataOf>().map(|DataOf(kind)| *kind);
+        let only_with = attributes.get::<OnlyWith>().map(|OnlyWith(component)| *component);
+        Self { info: field_info(attributes, docs), data, only_with }
+    }
+}
+
 /// The fields of `value` (a struct, or an enum's variant) as a class's are listed:
 /// numbers, bools, texts, objects (`Entity`, an `Option` of one, by `names`) and lists
 /// of them with their defaults (from `default`, the same type's), and what the code says
-/// of each (`game_state::field_info`); with each field's key by its place: its name, or
-/// its place's number in a tuple variant (shown "Value", or "Value 1", "Value 2"...). A
-/// field that says no asset kind, unit or limits has `carried`'s.
-fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect, carried: &FieldInfo, names: Names) -> (FieldList, Vec<String>) {
+/// of each (`game_state::field_info`, a data asset's kind, the component the objects it
+/// takes have); with each field's key by its place: its name, or its place's number in a
+/// tuple variant (shown "Value", or "Value 1", "Value 2"...), and what its code says. A
+/// field that says no asset or data kind, unit or limits has `carried`'s.
+fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect, carried: &Said, names: Names) -> (FieldList, Vec<(String, Said)>) {
     let mut list = FieldList::default();
     let count = field_count(value);
-    let infos = field_infos(value);
+    let saids = field_saids(value);
     let keys = (0..count)
         .map(|i| {
             let name = field_name(value, i);
             let key = name.map_or_else(|| i.to_string(), str::to_owned);
-            let mut info = infos.get(i).cloned().unwrap_or_default();
+            let mut said = saids.get(i).cloned().unwrap_or_default();
+            let info = &mut said.info;
             if name.is_none() && info.display_name.is_empty() {
                 info.display_name = if count == 1 { "Value".to_owned() } else { format!("Value {}", i + 1) };
             }
-            info.asset = info.asset.or(carried.asset);
+            info.asset = info.asset.or(carried.info.asset);
             if info.units.is_none() {
-                info.units = carried.units;
+                info.units = carried.info.units;
             }
             if (info.clamp_min, info.clamp_max) == (None, None) {
-                (info.clamp_min, info.clamp_max) = (carried.clamp_min, carried.clamp_max);
+                (info.clamp_min, info.clamp_max) = (carried.info.clamp_min, carried.info.clamp_max);
             }
+            said.data = said.data.or(carried.data);
             if let Some((usual, kind)) = field_at(default, i).and_then(|field| simple_value(field, names)) {
-                list.defaults.push((key.clone(), usual));
+                list.defaults.push((key.clone(), usual.clone()));
+                // A text naming a data asset, or a list of them: a class's `DataRef`.
+                let text = matches!(usual, Value::String(_)) || kind == Some(FieldKind::Text);
+                let data = said.data.filter(|_| text && field_at(default, i).is_some_and(|field| !names_an_object(field)));
+                if let Some(data) = data {
+                    list.data.insert(key.clone(), data.to_owned());
+                }
                 if let Some(kind) = kind {
-                    list.arrays.insert(key.clone(), kind);
+                    list.arrays.insert(key.clone(), if data.is_some() { FieldKind::Data } else { kind });
                 }
-                // Any object of the level, as a class's `ObjectRef`.
+                // An object of the level, as a class's `ObjectRef`: any, or only those with
+                // the component it says.
                 if kind.unwrap_or(FieldKind::Object) == FieldKind::Object && field_at(default, i).is_some_and(names_an_object) {
-                    list.objects.insert(key.clone(), String::new());
+                    list.objects.insert(key.clone(), said.only_with.map(super::with_component).unwrap_or_default());
                 }
             }
-            if info != FieldInfo::NONE {
-                list.info.insert(key.clone(), info);
+            if said.info != FieldInfo::NONE {
+                list.info.insert(key.clone(), said.info.clone());
             }
-            key
+            (key, said)
         })
         .collect();
     (list, keys)
@@ -493,9 +523,9 @@ fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect, carried:
 
 /// What the code says of each field of `value` (a struct, or an enum's variant), by
 /// its place.
-fn field_infos(value: &dyn PartialReflect) -> Vec<FieldInfo> {
-    let of_named = |field: &NamedField| field_info(field.custom_attributes(), field.docs());
-    let of_unnamed = |field: &UnnamedField| field_info(field.custom_attributes(), field.docs());
+fn field_saids(value: &dyn PartialReflect) -> Vec<Said> {
+    let of_named = |field: &NamedField| Said::of(field.custom_attributes(), field.docs());
+    let of_unnamed = |field: &UnnamedField| Said::of(field.custom_attributes(), field.docs());
     match (value.get_represented_type_info(), value.reflect_ref()) {
         (Some(TypeInfo::Struct(info)), _) => info.iter().map(of_named).collect(),
         (Some(TypeInfo::Enum(info)), ReflectRef::Enum(now)) => match info.variant(now.variant_name()) {
@@ -750,21 +780,21 @@ fn simple_value(field: &dyn PartialReflect, names: Names) -> Option<(Value, Opti
 /// by its object's name as a class's object field is ("" for none), a name the level
 /// hasn't got (`missing_object`) by that name.
 #[derive(Clone, Copy)]
-struct Names<'a>(&'a [(Candidate, String)]);
+struct Names<'a>(&'a [(Candidate, String, Vec<&'static str>)]);
 
 impl Names<'_> {
     fn name(self, entity: Entity) -> String {
         if entity == Entity::PLACEHOLDER {
             return String::new();
         }
-        let object = self.0.iter().find(|(object, _)| object.entity == entity).map(|(object, _)| object.name.clone());
+        let object = self.0.iter().find(|(object, _, _)| object.entity == entity).map(|(object, _, _)| object.name.clone());
         object.or_else(|| missing_object_name(entity)).unwrap_or_default()
     }
 
     /// The first of that name, as the level finds it.
     fn entity(self, name: &str) -> Entity {
-        let objects = self.0.iter().filter(|(object, _)| object.name == name);
-        objects.map(|(object, _)| object.entity).min().unwrap_or_else(|| missing_object(name))
+        let objects = self.0.iter().filter(|(object, _, _)| object.name == name);
+        objects.map(|(object, _, _)| object.entity).min().unwrap_or_else(|| missing_object(name))
     }
 }
 
@@ -1359,8 +1389,8 @@ mod tests {
         read.downcast_ref::<Latch>().unwrap().clone()
     }
 
-    fn level_object(entity: Entity, name: &str) -> (Candidate, String) {
-        (Candidate { entity, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new())
+    fn level_object(entity: Entity, name: &str) -> (Candidate, String, Vec<&'static str>) {
+        (Candidate { entity, name: name.into(), icon: icons::CUBE, colour: theme::TEXT, kind: String::new() }, String::new(), Vec::new())
     }
 
     /// An `Entity` field (an `Option` of one, a list of them) is an object picker as a
@@ -1647,6 +1677,94 @@ mod tests {
             click_in_panel(&ctx, &files, "", delete, draw);
             assert_eq!(shutter_of(&object.borrow()).stops, left);
         }
+    }
+
+    /// A game's component naming data assets and objects with a component.
+    #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Bolt {
+        /// What opens it.
+        #[reflect(@DataOf("Item"))]
+        key: String,
+        #[reflect(@DataOf("Item"))]
+        spares: Vec<String>,
+        #[reflect(@DataOf("Item"))]
+        spare: Option<String>,
+        /// The other bolt of a pair.
+        #[reflect(@OnlyWith("Bolt"))]
+        pair: Option<Entity>,
+        #[reflect(@OnlyWith("Bolt"))]
+        chain: Vec<Entity>,
+    }
+
+    /// A text with `@DataOf("Item")` (a list of them, an `Option`'s value) is a class's
+    /// data field: a picker of the data files of that kind only; an `Entity` field with
+    /// `@OnlyWith("Bolt")` an object picker of the objects with a Bolt only, as a class's
+    /// `ObjectRef<Door>` takes only doors: the eyedropper and Paste refuse the others.
+    #[test]
+    fn data_fields_and_fields_taking_only_objects_with_a_component() {
+        App::new().register_game_component::<Bolt>();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let (gate, lamp) = (Entity::from_raw(7), Entity::from_raw(8));
+        let mut object = LevelObjectData::new("Gate", Transform::IDENTITY, ObjectKind::Empty);
+        object.game_components.insert("Bolt".into(), write_game_component(Bolt::default().as_partial_reflect()).unwrap());
+        let object = RefCell::new(object);
+        let bolt_of = || read_game_component("Bolt", &object.borrow().game_components["Bolt"]).unwrap().downcast_ref::<Bolt>().unwrap().clone();
+
+        // As a class's `DataRef` and `ObjectRef<Bolt>`.
+        let value = Bolt::default();
+        let (list, _) = field_list(value.as_partial_reflect(), value.as_partial_reflect(), &Said::default(), Names(&[]));
+        assert_eq!((list.data.get("key"), list.data.get("spares")), (Some(&"Item".to_owned()), Some(&"Item".to_owned())));
+        assert_eq!(list.arrays.get("spares"), Some(&FieldKind::Data));
+        let with_bolt = super::super::with_component("Bolt");
+        assert_eq!((list.objects.get("pair"), list.objects.get("chain")), (Some(&with_bolt), Some(&with_bolt)));
+        assert!(!list.data.contains_key("pair"), "an object's name isn't a file");
+        // An `Option`'s value says what its field says.
+        let some = Some(String::new());
+        let carried = Said { data: Some("Item"), ..default() };
+        let (list, _) = field_list(some.as_partial_reflect(), some.as_partial_reflect(), &carried, Names(&[]));
+        assert_eq!(list.data.get("0"), Some(&"Item".to_owned()));
+
+        let data = vec![
+            ("Items/Key.data.ron".to_owned(), "Item".to_owned()),
+            ("Items/Tape.data.ron".to_owned(), "Item".to_owned()),
+            ("Notes/Letter.data.ron".to_owned(), "Note".to_owned()),
+        ];
+        let mut gate_object = level_object(gate, "Gate");
+        gate_object.2 = vec!["Bolt"];
+        // An object whose class is called Bolt has no Bolt component.
+        let mut lamp_object = level_object(lamp, "Lamp");
+        lamp_object.1 = "Bolt".to_owned();
+        let objects = vec![gate_object, lamp_object];
+        let files = Files { data, objects: objects.clone(), ..default() };
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands);
+        let shown = texts(&ctx, &files, draw);
+        assert!(["Key", "Spares", "Spare", "Pair", "Chain"].iter().all(|row| shown.iter().any(|text| text == row)), "{shown:?}");
+        assert!(!shown.iter().any(|text| text == "set in code"), "{shown:?}");
+
+        crate::asset_picker::open_picker_of(&ctx, "data key");
+        panel_frame_input(&ctx, "", default(), &files, draw);
+        let listed = panel_frame_input(&ctx, "", default(), &files, draw).2;
+        assert!(listed.iter().any(|(text, _)| text == "2 items"), "only the Item files: {listed:?}");
+        assert!(!listed.iter().any(|(text, _)| text.contains("Letter")), "not a Note: {listed:?}");
+        let tape = listed.iter().find(|(text, _)| text.starts_with("Tape")).unwrap_or_else(|| panic!("Tape in {listed:?}")).1.center();
+        click_in_panel(&ctx, &files, "", tape, draw);
+        assert_eq!(bolt_of().key, "Items/Tape.data.ron");
+        on_menu(&ctx, &files, ("Spares", false), Action::Paste, "[\"Items/Key.data.ron\"]", draw);
+        assert_eq!(bolt_of().spares, ["Items/Key.data.ron"]);
+
+        // Only objects with a Bolt.
+        for (picked, wanted) in [(lamp, None), (gate, Some(gate))] {
+            let scene = PickerScene { picked: Some(("class.pair".into(), picked)), ..default() };
+            panel_frame_input(&ctx, "", default(), &Files { objects: objects.clone(), scene, ..default() }, draw);
+            assert_eq!(bolt_of().pair, wanted, "picked {picked}");
+        }
+        on_menu(&ctx, &files, ("Pair", false), Action::Reset, "", draw);
+        let (_, refused) = on_menu(&ctx, &files, ("Pair", false), Action::Paste, "\"Lamp\"", draw);
+        assert!(refused.is_some() && bolt_of().pair.is_none(), "a lamp of the class Bolt has no Bolt component");
+        on_menu(&ctx, &files, ("Pair", false), Action::Paste, "\"Gate\"", draw);
+        assert_eq!(bolt_of().pair, Some(gate));
     }
 
     /// + Add offers the game's components, each as it starts.

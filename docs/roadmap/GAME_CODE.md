@@ -525,11 +525,12 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
       `Entity` / `Option<Entity>` field, a picker of any object, saved by name, following
       its object, copies of a prefab spawned in play naming their own copy; left: a field
       that takes only objects with a given component, as `ObjectRef<Door>` takes only
-      doors, is part of a4c)
-- [ ] Data fields (`DataRef<T>` to a data asset) (a4)
+      doors: a4c1, `@OnlyWith`)
+- [x] Data fields (`DataRef<T>` to a data asset) (a4c1: a `String` with `@DataOf("Item")`, a picker of
+      that kind's files, found by Where It's Used and followed on moves)
 - [ ] EventCall fields (an object and one of its events) (b1)
 - [ ] Arrays of each kind (a3: of numbers, bools and texts; a4b2: of objects; a4b3: of
-      structs; of data and event calls with those kinds, a4c and b1)
+      structs; a4c1: of data assets; of vectors, colours and enums a4c2, of event calls b1)
 - [x] Per-field info: tooltip from the `///` comment, display name, units, clamp
       min / max, edit condition (a4a)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
@@ -580,7 +581,7 @@ Play and the editor:
       program doesn't have or can't read (a5; a1 only logs it)
 - [ ] The profiler's time per class: each game system's time (b1)
 - [ ] Where It's Used and renames for the files and objects fields name (a4: files a4b1,
-      objects a4b2, data assets a4c)
+      objects a4b2, data assets a4c1)
 
 Building game code:
 - [x] The editor and game exes with the game's code in them (a2)
@@ -674,7 +675,18 @@ Building game code:
           light, a model under it), + Add on them; an `Entity` field taking only objects
           with a given component (as `ObjectRef<Door>`), said by an attribute; a list of
           vectors, colours or enums (each item shown whole on its row) and a map, now
-          "set in code".
+          "set in code". In three:
+      - [x] a4c1. Data fields and objects with a component (done):
+            `#[reflect(@DataOf("Item"))]` on a `String` (a list or `Option` of them) a
+            class's data picker, found by Where It's Used and followed on moves
+            (`AssetKind::Data` in `for_each_asset_path`); `#[reflect(@OnlyWith("Swing"))]`
+            on an `Entity` field an object picker of only the objects with that game
+            component (`game_state::game_component_names_of`). The Apartment's `Lock`
+            (`key`, an Item) holds its `Swing` shut; Swing's `partner` takes only swings.
+      - [ ] a4c2. A list of vectors, colours or enums, each item shown whole on its row,
+            and a map (its keys and values), now "set in code".
+      - [ ] a4c3. Game components on an object's components (a light, a model under it),
+            + Add on them.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);

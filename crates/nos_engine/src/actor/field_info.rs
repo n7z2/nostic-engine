@@ -43,7 +43,8 @@ impl Unit {
 }
 
 impl AssetKind {
-    /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
+    /// Every kind C++ gives, in the order of their C numbers (`NOS_ASSET_SOUND` is 1):
+    /// all but [`AssetKind::Data`], which C++ says with `nos::DataRef<T>`.
     pub const ALL: [AssetKind; 10] = [
         AssetKind::Sound,
         AssetKind::Texture,

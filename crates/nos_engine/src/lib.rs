@@ -300,6 +300,6 @@ pub mod prelude {
     pub use crate::video::{VideoScreen, VideoSource};
     pub use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision};
     pub use crate::volume::{CollisionVolume, VolumeShape};
-    pub use crate::game_state::{EditableWhen, GameStateAppExt, ShownAs, ShownWhen};
+    pub use crate::game_state::{DataOf, EditableWhen, GameStateAppExt, OnlyWith, ShownAs, ShownWhen};
     pub use crate::{asset_root, default_plugins, EngineMode, NosEnginePlugin, ASSET_DIR};
 }
