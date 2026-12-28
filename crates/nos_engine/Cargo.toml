@@ -17,7 +17,9 @@ profiler = ["bevy/trace"]
 video-ffmpeg = ["dep:ffmpeg-next"]
 
 [dependencies]
-bevy = { workspace = true }
+# `reflect_documentation`: a game component field's `///` comment is its tooltip in
+# Properties (`game_state::field_info`), for every game built with the engine.
+bevy = { workspace = true, features = ["reflect_documentation"] }
 # #[derive(ClassFields)] for actor classes.
 nos_derive = { workspace = true }
 # The library's name in a C++ game's CMakeLists.txt (`actor/cpp_game.rs`).

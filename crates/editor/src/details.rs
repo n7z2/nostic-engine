@@ -4021,9 +4021,19 @@ struct ClassLabel<'a> {
 
 impl ClassLabel<'_> {
     /// The name, greyed out where it can't be edited, with the field's tooltip
-    /// (shown greyed out too, as Unreal's).
+    /// (shown greyed out too, as Unreal's); indented under the row it's part of
+    /// ([`row_indent`]).
     fn show(&self, ui: &mut egui::Ui) -> egui::Response {
-        let label = ui.add_enabled(self.enabled, egui::Label::new(self.text));
+        let indent = row_indent(ui.ctx());
+        let label = if indent > 0.0 {
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                ui.add_enabled(self.enabled, egui::Label::new(self.text))
+            })
+            .inner
+        } else {
+            ui.add_enabled(self.enabled, egui::Label::new(self.text))
+        };
         let hint = self.info.tooltip.as_str();
         if hint.is_empty() {
             return label;
@@ -4034,6 +4044,30 @@ impl ClassLabel<'_> {
 
 /// How wide a class's text field is, and each text of its arrays.
 const CLASS_TEXT_WIDTH: f32 = 130.0;
+
+/// How far a row's name is indented under the row it's part of, as an array's
+/// elements are: a game component's struct's fields, an enum variant's.
+const ROW_INDENT: f32 = 14.0;
+
+fn row_indent_id() -> egui::Id {
+    egui::Id::new("details row indent")
+}
+
+/// How far the names of the rows drawn now are indented ([`indented`]): 0 for a
+/// section's own rows.
+pub(crate) fn row_indent(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(row_indent_id())).unwrap_or(0.0)
+}
+
+/// Draws `rows` with their names indented one step further than the rows around
+/// them, as Unreal indents a struct's members under it.
+pub(crate) fn indented<R>(ui: &mut egui::Ui, rows: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let was = row_indent(ui.ctx());
+    ui.data_mut(|d| d.insert_temp(row_indent_id(), was + ROW_INDENT));
+    let drawn = rows(ui);
+    ui.data_mut(|d| d.insert_temp(row_indent_id(), was));
+    drawn
+}
 
 /// A class field naming another object, for [`class_object`].
 struct ClassObject<'a> {
@@ -5497,7 +5531,7 @@ mod tests {
     /// Chooses `action` in the right-click menu of the row (or the section,
     /// `section`) called `name` with these files, then draws the frame that does
     /// it; gives what was copied and the "Can't paste" toast, if any.
-    fn on_menu(
+    pub(super) fn on_menu(
         ctx: &egui::Context,
         files: &Files,
         (name, section): (&str, bool),

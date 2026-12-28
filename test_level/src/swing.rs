@@ -2,6 +2,7 @@
 //! swing with once the Door is written in Rust (roadmap item 49 part c).
 
 use bevy::prelude::*;
+use nos_engine::prelude::*;
 
 /// Turns its object round its own up, about a hinge `hinge` metres to its side,
 /// towards `angle` degrees open while `open` is true and back shut while it's false,
@@ -12,12 +13,17 @@ use bevy::prelude::*;
 pub struct Swing {
     /// Swings open while true, shut while false.
     pub open: bool,
-    /// Degrees it opens; less than 0 the other way.
+    /// How far it opens; less than 0 the other way.
+    #[reflect(@Unit::Degrees, @-180.0..=180.0)]
     pub angle: f32,
-    /// Degrees a second.
+    /// How fast it swings.
+    #[reflect(@Unit::DegreesPerSecond, @0.0..)]
     pub speed: f32,
-    /// Where the hinge is: metres to the side of the object's place (along its own X).
+    /// Where the hinge is: to the side of the object's place (along its own X).
+    #[reflect(@Unit::Metres, @ShownAs("Hinge Offset"))]
     pub hinge: f32,
+    /// How it slows as it comes to a stop, open or shut.
+    pub ease: SwingEase,
     /// How far open it is now, in degrees. Only while playing.
     #[reflect(ignore)]
     pub opened: f32,
@@ -28,7 +34,30 @@ pub struct Swing {
 
 impl Default for Swing {
     fn default() -> Self {
-        Self { open: false, angle: 95.0, speed: 140.0, hinge: 0.5, opened: 0.0, shut: None }
+        Self { open: false, angle: 95.0, speed: 140.0, hinge: 0.5, ease: SwingEase::Steady, opened: 0.0, shut: None }
+    }
+}
+
+/// How a [`Swing`] comes to a stop, open or shut.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq)]
+pub enum SwingEase {
+    /// At its speed all the way, stopping at once.
+    Steady,
+    /// Slowing down over its last degrees, to a quarter of its speed.
+    SlowDown {
+        /// Over how many of its last degrees it slows.
+        #[reflect(@Unit::Degrees, @0.0..=180.0)]
+        over: f32,
+    },
+}
+
+impl SwingEase {
+    /// How much of its speed it swings at with `left` degrees to go.
+    fn part_of_speed(self, left: f32) -> f32 {
+        match self {
+            SwingEase::SlowDown { over } if over > 0.0 => (left.abs() / over).clamp(0.25, 1.0),
+            _ => 1.0,
+        }
     }
 }
 
@@ -47,8 +76,8 @@ pub fn swing(time: Res<Time>, mut swings: Query<(&mut Swing, &mut Transform)>) {
             continue;
         }
         let shut = *swing.shut.get_or_insert(*transform);
-        let step = swing.speed.abs() * time.delta_secs();
         let left = target - swing.opened;
+        let step = swing.speed.abs() * swing.ease.part_of_speed(left) * time.delta_secs();
         swing.opened = if left.abs() <= step { target } else { swing.opened + step.copysign(left) };
         let hinge = shut.transform_point(Vec3::X * swing.hinge);
         let mut place = shut;

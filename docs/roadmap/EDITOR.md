@@ -2409,3 +2409,6 @@ a game needs them:
       a material turned with the mouse or shown on another shape, and its Assets picture waiting
       for its blocks' shader to be compiled as it waits for its textures (one taken while Bevy
       still compiles it shows no ball until it's taken again)
+- [ ] Game components' rows inside rows (item 49 part a4a): right-click Copy / Paste on a struct's own row (its fields' rows have theirs), a struct greyed out as a whole by its edit condition (its fields are left out while it is), a summary of its fields on its folded row
+- [ ] One down chevron on every Properties dropdown (older than item 49, seen in its part a4a): egui's ComboBox turns its arrow up when its list opens above, where Attached To's and Unreal's always point down (`ComboBox::icon`, or a theme helper all of them use)
+- [ ] One reset arrow look across Properties (older than item 49, seen in its part a4a): `field_row`'s is dim and unframed, class fields' rows and game components' struct rows use a framed `small_button`; most likely all unframed

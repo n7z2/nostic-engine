@@ -15,25 +15,10 @@ use std::collections::BTreeMap;
 use bevy::log::warn;
 use ron::Value;
 
-use super::{FieldKind, FieldList};
+// The units are game components' too (`#[reflect(@Unit::Metres)]`).
+pub use crate::game_state::field_info::Unit;
 
-/// The unit of a number field, shown after its number in Details (`4.5 m`);
-/// other units of its kind can be typed in (`50 cm`). Unreal: the `Units`
-/// metadata (`EUnit`). Values are as they're stored: the engine's units are
-/// metres, degrees or radians, seconds, kilograms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Metres,
-    Degrees,
-    Radians,
-    Seconds,
-    Kilograms,
-    MetresPerSecond,
-    DegreesPerSecond,
-    /// 0 to 100.
-    Percent,
-    Pixels,
-}
+use super::{FieldKind, FieldList};
 
 impl Unit {
     /// Every unit, in the order of their C numbers (`NOS_UNIT_METRES` is 1).
@@ -48,22 +33,6 @@ impl Unit {
         Unit::Percent,
         Unit::Pixels,
     ];
-
-    /// As shown after a number: `m`, `°`, `rad`, `s`, `kg`, `m/s`, `°/s`, `%`,
-    /// `px`.
-    pub fn symbol(self) -> &'static str {
-        match self {
-            Unit::Metres => "m",
-            Unit::Degrees => "°",
-            Unit::Radians => "rad",
-            Unit::Seconds => "s",
-            Unit::Kilograms => "kg",
-            Unit::MetresPerSecond => "m/s",
-            Unit::DegreesPerSecond => "°/s",
-            Unit::Percent => "%",
-            Unit::Pixels => "px",
-        }
-    }
 
     /// The unit of a C number (`NOS_UNIT_*`); none for 0 (`NOS_UNIT_NONE`) or
     /// a number it doesn't know.

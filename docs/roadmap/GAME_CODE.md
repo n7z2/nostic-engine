@@ -526,8 +526,8 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
 - [ ] EventCall fields (an object and one of its events) (b1)
 - [ ] Arrays of each kind (a3: of numbers, bools and texts; of objects, data and
       event calls with those kinds, a4 and b1)
-- [ ] Per-field info: tooltip from the `///` comment, display name, units, clamp
-      min / max, edit condition (a4)
+- [x] Per-field info: tooltip from the `///` comment, display name, units, clamp
+      min / max, edit condition (a4a)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
       Sequence / Material / Level, found by Where It's Used and renamed with their file
       (a4)
@@ -583,7 +583,7 @@ Building game code:
       again in the same level, also as Hot Reload's place (a5)
 - [ ] Tools > New C++ Class's counterpart: a New Component writing a component's file
       and its registration (a5)
-- [ ] The header tool's tooltips (a4: from `///` by reflection)
+- [x] The header tool's tooltips (a4a: from `///` by reflection)
 - [ ] Export Game with the game's code (a2 gives the game's own program; Export Game
       itself, which packs it, is item 48 part 2)
 
@@ -630,7 +630,22 @@ Building game code:
         an `Entity` field saved by its object's name and renamed with it; data asset
         fields; game components on an object's components (a light, a model under it);
         from a3, rows for an enum variant's own fields, a struct inside a component and
-        an `Option` (a tick and its value).
+        an `Option` (a tick and its value). In three:
+    - [x] a4a. Field info and rows inside rows (done): a field's `///` comment its
+          tooltip (`reflect_documentation`, on through `nos_engine`), `#[reflect(@Unit::...)]`,
+          limits as a range (`@0.0..=180.0`, `@0.0..`, `@..=1.0`), `@ShownAs`,
+          `@EditableWhen` / `@ShownWhen` (`game_state::field_info`; `Unit` moved there,
+          `Reflect`); a struct folded with its fields under it, an enum variant's fields
+          under its dropdown, an `Option` a tick with its value under it, a `Quat` in
+          degrees; `apply_whole` also into enum variants, tuples, arrays, maps and sets.
+          The Apartment's `Swing` says its units, limits and Hinge Offset, and has
+          `ease: SwingEase` (`Steady`, `SlowDown { over }`).
+    - [ ] a4b. Asset and `Entity` fields: `#[reflect(@AssetKind::Sound)]` on a text as
+          an asset picker, found by Where It's Used and renamed with its file; an
+          `Entity` field saved by its object's name, an object picker, renamed with it;
+          lists of them; a list of structs (now "set in code").
+    - [ ] a4c. Data asset fields and game components on an object's components (a
+          light, a model under it), + Add on them.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);
@@ -676,6 +691,9 @@ Building game code:
         the same level.
   - [ ] d2. The `Actor` layer: `Actor`, `ActorContext` and its groups, `ActorData`,
         `add_actor`, class fields, `ActorRegistry`; the Class row of Properties.
+        Before it goes: `FieldInfo` (and `Unit`'s place in the prelude, now through
+        the actor module) moved into `game_state`, where game components' field info
+        is read (a4a).
   - [ ] d3. The docs: the remaining and future items (48 parts 2 and 3, 50 on,
         FUTURE_MILESTONES.md, open items of `roadmap/*.md`) rewritten for Bevy's ECS
         style without C++; README, CLAUDE.md, RULES.md (rules 11, 14, 15 and 16

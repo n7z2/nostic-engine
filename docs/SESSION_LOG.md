@@ -5,6 +5,67 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 212, game component field info and rows inside rows (item 49 part a4a)
+
+**Done**
+- a4 split in three in the plan: a4a (this), a4b asset and `Entity` fields with Where It's Used and renames, a4c
+  data fields and game components on an object's components.
+- Engine `game_state::field_info` (new file): a game component field's `///` comment is its tooltip (Bevy's
+  `reflect_documentation`, turned on by `nos_engine`'s own `bevy` dependency so every game has it), and
+  `#[reflect(@...)]` attributes say the rest: `@Unit::Degrees` (`Unit` moved here and made `Reflect`; the actor layer
+  re-exports it and keeps its C numbering), limits as a range of any number type (`@0.0..=180.0`, `@0.0..`,
+  `@..=1.0`), `@ShownAs("Hinge Offset")`, `@EditableWhen("open")` (greyed) and `@ShownWhen("open")` (hidden);
+  `field_info(attributes, docs)` gives a `FieldInfo` as a class field's. `apply_whole` (from a3's review) now goes
+  into an enum's fields when the variant is the same (so an `Option<Vec<_>>` shortens), tuples and arrays, and
+  leaves a map or set with only the new value's keys.
+- Properties: every game component row uses its field info (tooltip, unit, limits, name, edit condition), vectors
+  too; a struct field is a folded row whose fields' rows show under it, indented, once unfolded (Unreal's struct
+  properties); an enum's chosen variant's fields show under its dropdown (their defaults the component default's
+  where it's the same variant); an `Option` is a tick with its value's row ("Value") under it; a `Quat` a rotation in
+  degrees. Indented rows by `details::indented` (class fields' and arrays' names follow it). A section is found by
+  its struct's and variants' field names too. Bevy 0.16's `DynamicEnum` only finds a tuple variant's fields by
+  place, so a struct variant's are found by name. From review: a variant's defaults other than the component
+  default's are made from a clone of the field (else its type's `FromReflect`), as Bevy 0.16's `to_dynamic` turns a
+  `Vec3`, `Quat` or `Color` in it into a dynamic struct or enum their rows don't take (an `Option<Vec3>` ticked from
+  None showed a folded X / Y / Z struct, an `Option<Color>` a dropdown of colour spaces); tested with both and a
+  struct variant holding a `Vec3`. EDITOR.md's Later: one down chevron on every dropdown, one reset arrow look;
+  GAME_CODE.md's d2: `FieldInfo` and `Unit`'s prelude path moved into `game_state` first.
+- The Apartment's `Swing`: Angle in degrees (-180 to 180), Speed in degrees a second (at least 0), Hinge shown "Hinge
+  Offset" in metres, and `ease: SwingEase` (`Steady`, or `SlowDown { over }`: slowing to a quarter of its speed over
+  its last degrees), for c1's Door.
+- Tests: engine `game_state::field_info` (comment, unit, limits of three shapes and types, name, both conditions, a
+  most below the least), `game_state` (`apply_whole` into enum variants, `Option`, tuples, arrays, maps, sets); editor
+  `game_components` (field info shown: the tooltip on hover, `2.5 m`, a paste kept within limits, greyed by its
+  condition; a struct unfolded and its Translation and Rotation pasted, an enum variant's field and an `Option`'s
+  value pasted and reset, indented; found by a struct's field); the Apartment's `swing.rs` (SlowDown takes longer to
+  open, Swing's field info).
+
+**Checked by eye** (`target/s128/i49a4a`, the Apartment's own editor on a copy whose Storage Door has a `Swing` with
+`ease: SlowDown(over: 20.0)` instead of its Door class; nothing typed in Properties' search box)
+- `rows_crop.png`: scrolled down, the SWING section after Game Class: Open, Angle `90.0°`, Speed `45.0°/s`, Hinge
+  Offset `0.49 m`, Ease a dropdown on SlowDown and under it, indented, Over `20.0°`; reset arrows where they differ.
+- `tooltip_crop.png`: the mouse over Angle shows "How far it opens; less than 0 the other way."
+
+**Tests** (on the final code, after review round 1's fix): `cargo.exe build` and the Apartment's C++ built; the full
+run with `-j 4`: 42 of 43 test results ok (editor 571; nos_engine 872 and 2 ignored; the Apartment's classes 165,
+programs 2, swing 4); `editor_speed` 0 of 4, single frames of 440 to 526 ms, while Windows went in and out of
+standby (Kernel-Power 506 / 507 at 05:36 and 05:37, as that file ran). Then `editor_speed` alone, 3 rounds: 1)
+05:38 to 07:24, through a standby (506 / 507 at 05:38 and 05:46, back at 07:23): 3 of 4, one 395 ms frame; 2) awake:
+4 of 4 in 169 s; 3) awake: 4 of 4 in 170 s. (An earlier full run during the D: drive's outage failed to compile
+for lack of Windows memory, os error 1455; the full run before review round 1's fix was all 43 ok.)
+
+**Unverified**
+- No picture of a struct row (the Apartment's components have none; unfolding one and its rows are tested), nor of
+  an `Option`'s tick (tested).
+- By hand: unfolding a struct with a click on its arrow, choosing a variant from the dropdown with the mouse (the
+  test pastes it), dragging Over's number.
+- My first screenshot run opened `test_level`'s own Apartment level read-only: the copy's `.editor/last_level`
+  (copied from `test_level`) named it by a path from the repository. It saved nothing; `test_level/.editor` is as it
+  was (checked by its files' sums). The copy's `last_level` was then pointed at the copy.
+
+**Next**
+- Item 49 part a4b: asset and `Entity` fields of game components, with Where It's Used and renames.
+
 ## 2026-12-27: Session 211, Properties shows and changes game components (item 49 part a3)
 
 **Done**

@@ -45,6 +45,10 @@ use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 
 use crate::EngineMode;
 
+pub mod field_info;
+
+pub use field_info::{field_info, EditableWhen, ShownAs, ShownWhen, Unit};
+
 /// The game's own components and resources, kept by the engine.
 pub trait GameStateAppExt {
     /// Makes `T` one of the game's components: saved with the level's objects that
@@ -241,40 +245,104 @@ pub fn write_game_component(value: &dyn PartialReflect) -> Result<String, String
     ron::to_string(&TypedReflectSerializer::new(value, &types.registry)).map_err(|why| why.to_string())
 }
 
-/// Sets `target` to `value` as Bevy's `try_apply` does, but a list (`Vec`), also one
-/// inside a struct or another list, ends up as long as `value`'s: Bevy 0.16's
-/// `try_apply` only overwrites a list's items and adds more, never takes any away. What
-/// `value` hasn't (a struct's `#[reflect(ignore)]` fields, fields it leaves out) is kept.
-/// Unreal: `FProperty::CopyCompleteValue`.
+/// Sets `target` to `value` as Bevy's `try_apply` does, but whole: a list (`Vec`) ends
+/// up as long as `value`'s and a map (`HashMap`) or set (`HashSet`) with only `value`'s
+/// keys, also inside a struct, a tuple, an array, a list or an enum's variant (an
+/// `Option`): Bevy 0.16's `try_apply` only overwrites items and adds more, never takes
+/// any away. What `value` hasn't (a struct's `#[reflect(ignore)]` fields, fields it
+/// leaves out) is kept; an enum set to another variant is that variant as `value` has
+/// it. Unreal: `FProperty::CopyCompleteValue`.
 pub fn apply_whole(target: &mut dyn PartialReflect, value: &dyn PartialReflect) -> Result<(), ApplyError> {
     match (target.reflect_kind(), value.reflect_ref()) {
-        (ReflectKind::Struct, ReflectRef::Struct(value)) => {
+        (ReflectKind::Struct, ReflectRef::Struct(from)) => {
             let ReflectMut::Struct(target) = target.reflect_mut() else { unreachable!("a struct") };
-            for (i, field) in value.iter_fields().enumerate() {
-                if let Some(own) = value.name_at(i).and_then(|name| target.field_mut(name)) {
+            for (i, field) in from.iter_fields().enumerate() {
+                if let Some(own) = from.name_at(i).and_then(|name| target.field_mut(name)) {
                     apply_whole(own, field)?;
                 }
             }
             Ok(())
         }
-        (ReflectKind::TupleStruct, ReflectRef::TupleStruct(value)) => {
+        (ReflectKind::TupleStruct, ReflectRef::TupleStruct(from)) => {
             let ReflectMut::TupleStruct(target) = target.reflect_mut() else { unreachable!("a tuple struct") };
-            for (i, field) in value.iter_fields().enumerate() {
+            for (i, field) in from.iter_fields().enumerate() {
                 if let Some(own) = target.field_mut(i) {
                     apply_whole(own, field)?;
                 }
             }
             Ok(())
         }
-        (ReflectKind::List, ReflectRef::List(value)) => {
+        (ReflectKind::Tuple, ReflectRef::Tuple(from)) => {
+            let ReflectMut::Tuple(target) = target.reflect_mut() else { unreachable!("a tuple") };
+            for (i, field) in from.iter_fields().enumerate() {
+                if let Some(own) = target.field_mut(i) {
+                    apply_whole(own, field)?;
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::Array, ReflectRef::Array(from)) => {
+            let ReflectMut::Array(target) = target.reflect_mut() else { unreachable!("an array") };
+            for (i, item) in from.iter().enumerate() {
+                if let Some(own) = target.get_mut(i) {
+                    apply_whole(own, item)?;
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::List, ReflectRef::List(from)) => {
             let ReflectMut::List(target) = target.reflect_mut() else { unreachable!("a list") };
-            while target.len() > value.len() {
+            while target.len() > from.len() {
                 target.pop();
             }
-            for (i, item) in value.iter().enumerate() {
+            for (i, item) in from.iter().enumerate() {
                 match target.get_mut(i) {
                     Some(own) => apply_whole(own, item)?,
                     None => target.push(item.to_dynamic()),
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::Map, ReflectRef::Map(from)) => {
+            let ReflectMut::Map(target) = target.reflect_mut() else { unreachable!("a map") };
+            let gone: Vec<Box<dyn PartialReflect>> = target.iter().filter(|(key, _)| from.get(*key).is_none()).map(|(key, _)| key.to_dynamic()).collect();
+            for key in gone {
+                target.remove(key.as_ref());
+            }
+            for (key, item) in from.iter() {
+                match target.get_mut(key) {
+                    Some(own) => apply_whole(own, item)?,
+                    None => drop(target.insert_boxed(key.to_dynamic(), item.to_dynamic())),
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::Set, ReflectRef::Set(from)) => {
+            let ReflectMut::Set(target) = target.reflect_mut() else { unreachable!("a set") };
+            let gone: Vec<Box<dyn PartialReflect>> = target.iter().filter(|item| !from.contains(*item)).map(|item| item.to_dynamic()).collect();
+            for item in gone {
+                target.remove(item.as_ref());
+            }
+            for item in from.iter() {
+                if !target.contains(item) {
+                    target.insert_boxed(item.to_dynamic());
+                }
+            }
+            Ok(())
+        }
+        // The same variant: its fields set whole. Another: as `try_apply` makes it.
+        (ReflectKind::Enum, ReflectRef::Enum(from)) => {
+            let ReflectMut::Enum(target) = target.reflect_mut() else { unreachable!("an enum") };
+            if target.variant_name() != from.variant_name() {
+                return target.try_apply(value);
+            }
+            for (i, field) in from.iter_fields().enumerate() {
+                let own = match field.name() {
+                    Some(name) => target.field_mut(name),
+                    None => target.field_at_mut(i),
+                };
+                if let Some(own) = own {
+                    apply_whole(own, field.value())?;
                 }
             }
             Ok(())
@@ -656,6 +724,44 @@ mod tests {
         let mut hatch = Hatch { swung: 5.0, ..default() };
         apply_whole(&mut hatch, &Hatch { marks: vec![], ..default() }).unwrap();
         assert_eq!(hatch, Hatch { marks: vec![], swung: 5.0, ..default() }, "ignored fields kept");
+    }
+
+    /// A list inside an enum's variant (an `Option`) or a tuple, and a map or set, end
+    /// as the value set: shorter, without the keys it hasn't; another variant is that one.
+    #[test]
+    fn apply_whole_sets_enums_tuples_maps_and_sets_whole() {
+        #[derive(Reflect, Debug, PartialEq)]
+        enum Shape {
+            Dots(Vec<u32>),
+            Path { points: Vec<u32>, closed: bool },
+        }
+        let mut shape = Shape::Path { points: vec![1, 2, 3], closed: true };
+        apply_whole(&mut shape, &Shape::Path { points: vec![4], closed: false }).unwrap();
+        assert_eq!(shape, Shape::Path { points: vec![4], closed: false });
+        apply_whole(&mut shape, &Shape::Dots(vec![5, 6])).unwrap();
+        assert_eq!(shape, Shape::Dots(vec![5, 6]), "another variant");
+        apply_whole(&mut shape, &Shape::Dots(vec![])).unwrap();
+        assert_eq!(shape, Shape::Dots(vec![]));
+
+        let mut maybe = Some(vec![1.0_f32, 2.0]);
+        apply_whole(&mut maybe, &Some(vec![3.0_f32])).unwrap();
+        assert_eq!(maybe, Some(vec![3.0]));
+        apply_whole(&mut maybe, &None::<Vec<f32>>).unwrap();
+        assert_eq!(maybe, None);
+
+        let mut pair = (vec![1_u8, 2], [vec![3_u8, 4]]);
+        apply_whole(&mut pair, &(vec![9_u8], [Vec::<u8>::new()])).unwrap();
+        assert_eq!(pair, (vec![9], [vec![]]));
+
+        let mut map: std::collections::HashMap<String, Vec<u8>> = [("a".into(), vec![1, 2]), ("b".into(), vec![3])].into_iter().collect();
+        let to: std::collections::HashMap<String, Vec<u8>> = [("a".into(), vec![7]), ("c".into(), vec![])].into_iter().collect();
+        apply_whole(&mut map, &to).unwrap();
+        assert_eq!(map, to, "b taken away, a shortened, c added");
+
+        let mut set: std::collections::HashSet<u32> = [1, 2, 3].into_iter().collect();
+        let to: std::collections::HashSet<u32> = [2, 4].into_iter().collect();
+        apply_whole(&mut set, &to).unwrap();
+        assert_eq!(set, to);
     }
 
     /// An object without game components writes none (an older level's file reads and

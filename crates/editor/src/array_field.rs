@@ -21,7 +21,7 @@ use bevy_egui::{egui, EguiContexts};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::{
-    details::row_rect,
+    details::{row_indent, row_rect},
     property_menu,
     theme::{self, icons},
 };
@@ -155,8 +155,13 @@ where
 
     // The array's row: ▾ Name | N items  +  bin  ↺
     // The fold arrow works where it's greyed out too.
+    // Indented where the array is a struct's field (`details::indented`).
+    let indent = row_indent(ui.ctx());
     let name = cell(ui, true, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
+        if indent > 0.0 {
+            ui.add_space(indent);
+        }
         // As Unreal's: the arrow only where there's something to unfold.
         let caret = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
         let colour = if items.is_empty() { egui::Color32::TRANSPARENT } else { theme::TEXT_DIM };
@@ -217,7 +222,7 @@ where
             let shown = element_name(i);
             // Indented under the array's name, the drag handle before it.
             let name = cell(ui, enabled, |ui| {
-                ui.add_space(14.0);
+                ui.add_space(14.0 + indent);
                 let size = egui::vec2(12.0, ui.spacing().interact_size.y);
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let sense = if editable { egui::Sense::drag() } else { egui::Sense::hover() };

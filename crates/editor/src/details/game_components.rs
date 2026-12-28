@@ -18,18 +18,24 @@ use std::{
 
 use bevy::{
     prelude::*,
-    reflect::{DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, ReflectMut, ReflectRef, TypeInfo, TypeRegistry, VariantInfo},
+    reflect::{
+        DynamicEnum, DynamicStruct, DynamicTuple, DynamicVariant, NamedField, ReflectFromReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry,
+        UnnamedField, VariantInfo,
+    },
 };
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{display_name, FieldKind, FieldList},
-    game_state::{apply_whole, default_game_component, read_game_component, write_game_component},
+    actor::{FieldInfo, FieldKind, FieldList},
+    game_state::{apply_whole, default_game_component, field_info, read_game_component, write_game_component},
     level::LevelObjectData,
 };
 use ron::{Number, Value};
 
-use super::{class_field_row, field_row, note, xyz, Files, Panel};
-use crate::{colour_picker, details_view, property_menu};
+use super::{class_field_row, field_row, greyed_unless, indented, note, row_indent, unit_of, xyz, ClassLabel, Files, Panel};
+use crate::{
+    colour_picker, details_view, property_menu,
+    theme::{self, icons},
+};
 
 impl Panel<'_, '_> {
     /// A section for each of the game's components the object has, by its name.
@@ -53,19 +59,41 @@ impl Panel<'_, '_> {
 }
 
 /// What a game component's section is found by besides its name: its fields' names as
-/// shown and as in the code, lowercase.
+/// shown and as in the code (also those of a struct or enum variant inside it),
+/// lowercase.
 fn search_words(name: &str, text: &str) -> String {
     let Ok(value) = read_game_component(name, text) else { return String::new() };
-    let ReflectRef::Struct(fields) = value.reflect_ref() else { return String::new() };
-    let names = (0..fields.field_len()).filter_map(|i| fields.name_at(i));
-    names.map(|field| format!("{}\n{field}", display_name(field, false))).collect::<Vec<_>>().join("\n").to_lowercase()
+    if !matches!(value.reflect_ref(), ReflectRef::Struct(_)) {
+        return String::new();
+    }
+    let mut words = Vec::new();
+    field_words(value.as_partial_reflect(), &mut words, 0);
+    words.join("\n").to_lowercase()
 }
+
+fn field_words(value: &dyn PartialReflect, words: &mut Vec<String>, depth: usize) {
+    let (list, keys) = field_list(value, value);
+    for (i, key) in keys.iter().enumerate() {
+        words.push(list.display_name(key));
+        // A tuple variant's fields are found by "Value", not their place's number.
+        if field_name(value, i).is_some() {
+            words.push(key.clone());
+        }
+        if let Some(field) = field_at(value, i).filter(|field| has_rows_inside(*field) && depth < MOST_DEPTH) {
+            field_words(field, words, depth + 1);
+        }
+    }
+}
+
+/// How deep rows go inside rows (a struct in a struct...).
+const MOST_DEPTH: usize = 8;
 
 /// The rows of the game component `name`, from its `text` (written back where a row
 /// changes it); a note for one this program doesn't have or can't read, kept as it is.
 fn component_rows(ui: &mut egui::Ui, name: &str, text: &mut String, of: egui::Id, files: &Files, commands: &mut Commands) {
     // Its pinned rows are the component's, wherever it is.
-    details_view::set_group(ui.ctx(), &details_view::game_component_group(name));
+    let group = details_view::game_component_group(name);
+    details_view::set_group(ui.ctx(), &group);
     let Some(default) = default_game_component(name) else {
         note(ui, "This program doesn't have this component: it's kept as the level has it. Open the level in the game's own editor.");
         return;
@@ -80,33 +108,19 @@ fn component_rows(ui: &mut egui::Ui, name: &str, text: &mut String, of: egui::Id
     if files.playing {
         note(ui, "Its values now, while playing. Stop puts back what they were as play began.");
     }
-    let ReflectMut::Struct(fields) = value.reflect_mut() else {
+    let ReflectRef::Struct(fields) = value.reflect_ref() else {
         note(ui, "Its values are set in code: only a component with named fields shows them here.");
         return;
     };
-    let ReflectRef::Struct(defaults) = default.reflect_ref() else { return };
     if fields.field_len() == 0 {
         note(ui, "It has no settings.");
         return;
     }
-    // The fields class fields have rows for, as a class's are listed.
-    let mut list = FieldList::default();
-    for i in 0..defaults.field_len() {
-        let (Some(field), Some(usual)) = (defaults.name_at(i), defaults.field_at(i).and_then(simple_value)) else { continue };
-        list.defaults.push((field.to_owned(), usual.0));
-        if let Some(kind) = usual.1 {
-            list.arrays.insert(field.to_owned(), kind);
-        }
-    }
     let types = files.game_types.read();
+    let place = Place { of, files, types: &types, group, depth: 0 };
     let mut changed = false;
     egui::Grid::new(of.with("rows")).num_columns(3).show(ui, |ui| {
-        for i in 0..fields.field_len() {
-            let Some(field_name) = fields.name_at(i).map(str::to_owned) else { continue };
-            let (Some(field), Some(usual)) = (fields.field_at_mut(i), defaults.field(&field_name)) else { continue };
-            let row = Row { list: &list, name: &field_name, of, files, types: &*types };
-            changed |= row.show(ui, field, usual, commands);
-        }
+        changed = place.rows(ui, value.as_partial_reflect_mut(), default.as_partial_reflect(), commands);
     });
     drop(types);
     if changed {
@@ -117,88 +131,361 @@ fn component_rows(ui: &mut egui::Ui, name: &str, text: &mut String, of: egui::Id
     }
 }
 
-/// One field's row, and what it's drawn with.
-struct Row<'a, 'w> {
-    /// The fields with class fields' rows.
-    list: &'a FieldList,
-    name: &'a str,
-    /// The object and component shown, for the rows' widgets' ids.
+/// Where rows are drawn: a game component's own, or those of a struct or enum variant
+/// inside it.
+struct Place<'a, 'w> {
+    /// The object, component and field shown, for the rows' widgets' ids.
     of: egui::Id,
     files: &'a Files<'w>,
     types: &'a TypeRegistry,
+    /// What its rows are pinned under (`details_view::set_group`).
+    group: String,
+    /// How many rows it's inside.
+    depth: usize,
 }
 
-impl Row<'_, '_> {
-    /// Draws the row of `field` (`default` its value in the component's default) and
-    /// gives true if it changed it.
-    fn show(&self, ui: &mut egui::Ui, field: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
-        let name = self.name.to_owned();
-        if let Some((_, usual)) = self.list.defaults.iter().find(|(field, _)| *field == name) {
-            let Some((now, _)) = simple_value(field) else { return false };
-            let mut values = BTreeMap::new();
-            if now != *usual {
-                values.insert(name.clone(), now.clone());
+impl Place<'_, '_> {
+    /// The rows of the fields of `value` (a struct, or an enum's variant), `default`
+    /// being the same type's default (of the same variant); gives true if one changed.
+    fn rows(&self, ui: &mut egui::Ui, value: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
+        let (list, keys) = field_list(value, default);
+        // The values class fields' rows are drawn over, also for edit conditions:
+        // those that differ from the default.
+        let mut values = BTreeMap::new();
+        for (i, key) in keys.iter().enumerate() {
+            let Some((_, usual)) = list.defaults.iter().find(|(field, _)| field == key) else { continue };
+            if let Some((now, _)) = field_at(value, i).and_then(simple_value) {
+                if now != *usual {
+                    values.insert(key.clone(), now);
+                }
             }
-            class_field_row(ui, self.list, (&name, usual), &mut values, self.of, self.files, commands);
-            let new = values.remove(&name).unwrap_or_else(|| usual.clone());
+        }
+        let mut changed = false;
+        for (i, key) in keys.iter().enumerate() {
+            let (Some(field), Some(usual)) = (field_at_mut(value, i), field_at(default, i)) else { continue };
+            changed |= self.row(ui, &list, key, &mut values, field, usual, commands);
+        }
+        changed
+    }
+
+    /// Draws the row of the field `key` of `list` (`default` its default value) and
+    /// those inside it, and gives true if it changed it.
+    #[allow(clippy::too_many_arguments)]
+    fn row(
+        &self,
+        ui: &mut egui::Ui,
+        list: &FieldList,
+        key: &str,
+        values: &mut BTreeMap<String, Value>,
+        field: &mut dyn PartialReflect,
+        default: &dyn PartialReflect,
+        commands: &mut Commands,
+    ) -> bool {
+        // Numbers, check boxes, texts and lists of them: class fields' own rows.
+        if let Some((_, usual)) = list.defaults.iter().find(|(field, _)| field == key) {
+            let Some((now, _)) = simple_value(field) else { return false };
+            let key = key.to_owned();
+            class_field_row(ui, list, (&key, usual), values, self.of, self.files, commands);
+            let new = values.get(&key).cloned().unwrap_or_else(|| usual.clone());
             return new != now && set_simple(field, &new);
         }
-        let label = display_name(&name, false);
-        let name_cell = |ui: &mut egui::Ui| drop(ui.label(&label));
+        let info = list.info(key);
+        let enabled = list.editable(key, values);
+        if !enabled && info.edit_condition_hides {
+            return false;
+        }
+        let label = list.display_name(key);
+        let name_cell = |ui: &mut egui::Ui| drop(ClassLabel { of: self.of, name: key, text: &label, info, enabled }.show(ui));
+        let hint = info.tooltip.as_str();
+        let (unit, limits) = (unit_of(info), info.range());
+        let range = *limits.start() as f32..=*limits.end() as f32;
         // Before enums: a `Color` is one.
         if let (Some(now), Some(usual)) = (vector_of(field), vector_of(default)) {
             return match (now, usual) {
                 (Vector::Three(now), Vector::Three(usual)) => {
                     let mut new = now;
-                    field_row(ui, &label, "", name_cell, &mut new, Some(&usual), |ui, v| xyz(ui, v, 0.05, -1.0e6..=1.0e6, ""));
+                    field_row(ui, &label, hint, name_cell, &mut new, Some(&usual), |ui, v| greyed_unless(ui, enabled, |ui| xyz(ui, v, 0.05, range, unit)));
                     new != now && field.try_apply(&Vec3::from_array(new)).is_ok()
                 }
                 (Vector::Two(now), Vector::Two(usual)) => {
                     let mut new = now;
-                    field_row(ui, &label, "", name_cell, &mut new, Some(&usual), |ui, v| xyz(ui, v, 0.05, -1.0e6..=1.0e6, ""));
+                    field_row(ui, &label, hint, name_cell, &mut new, Some(&usual), |ui, v| greyed_unless(ui, enabled, |ui| xyz(ui, v, 0.05, range, unit)));
                     new != now && field.try_apply(&Vec2::from_array(new)).is_ok()
                 }
                 _ => false,
             };
         }
+        // Before structs: a `Quat` is one. In degrees, as an object's Rotation.
+        if let (Some(now), Some(usual)) = (field.try_downcast_ref::<Quat>().map(degrees), default.try_downcast_ref::<Quat>().map(degrees)) {
+            let mut new = now;
+            let any = f32::NEG_INFINITY..=f32::INFINITY;
+            field_row(ui, &label, hint, name_cell, &mut new, Some(&usual), |ui, v| greyed_unless(ui, enabled, |ui| xyz(ui, v, 0.5, any, "°")));
+            let [x, y, z] = new.map(f32::to_radians);
+            return new != now && field.try_apply(&Quat::from_euler(EulerRot::YXZ, y, x, z)).is_ok();
+        }
         if let (Some(now), Some(usual)) = (colour_of(field), colour_of(default)) {
             let mut new = now;
-            let id = format!("{:?} {}", self.of, self.name);
-            field_row(ui, &label, "", name_cell, &mut new, Some(&usual), |ui, v| drop(colour_picker::swatch(ui, &id, v, true)));
+            let id = format!("{:?} {}", self.of, key);
+            field_row(ui, &label, hint, name_cell, &mut new, Some(&usual), |ui, v| greyed_unless(ui, enabled, |ui| drop(colour_picker::swatch(ui, &id, v, true))));
             return new != now && set_colour(field, new);
         }
-        let variant = |value: &dyn PartialReflect| match value.reflect_ref() {
-            ReflectRef::Enum(value) => Some(value.variant_name().to_owned()),
-            _ => None,
-        };
-        if let (Some(variants), Some(was), Some(usual)) = (variants_of(field), variant(field), variant(default)) {
+        // An `Option`: a tick, and its value under it while it's ticked.
+        if is_option(field) {
+            let (was, usual) = (variant_of(field).as_deref() == Some("Some"), variant_of(default).as_deref() == Some("Some"));
+            let mut now = was;
+            field_row(ui, &label, hint, name_cell, &mut now, Some(&usual), |ui, on| greyed_unless(ui, enabled, |ui| drop(ui.checkbox(on, ""))));
+            let changed = now != was && self.choose_variant(ui, field, default, if now { "Some" } else { "None" }, &label);
+            return self.variant_rows(ui, key, enabled, field, default, commands) | changed;
+        }
+        // An enum: a dropdown of its variants, the chosen one's fields under it.
+        if let (Some(variants), Some(was), Some(usual)) = (variants_of(field), variant_of(field), variant_of(default)) {
             let mut chosen = was.clone();
-            let id = self.of.with(self.name);
-            field_row(ui, &label, "", name_cell, &mut chosen, Some(&usual), |ui, chosen| {
-                egui::ComboBox::from_id_salt(id).selected_text(chosen.as_str()).show_ui(ui, |ui| {
-                    for variant in variants {
-                        ui.selectable_value(chosen, (*variant).to_owned(), *variant);
-                    }
+            let id = self.of.with(key);
+            field_row(ui, &label, hint, name_cell, &mut chosen, Some(&usual), |ui, chosen| {
+                greyed_unless(ui, enabled, |ui| {
+                    egui::ComboBox::from_id_salt(id).selected_text(chosen.as_str()).show_ui(ui, |ui| {
+                        for variant in variants {
+                            ui.selectable_value(chosen, (*variant).to_owned(), *variant);
+                        }
+                    });
                 });
             });
-            if chosen == was {
-                return false;
-            }
-            let set = set_variant(field, &chosen, self.types);
-            if !set {
-                property_menu::cannot_paste(ui.ctx(), &label, &chosen);
-            }
-            return set;
+            let changed = chosen != was && self.choose_variant(ui, field, default, &chosen, &label);
+            return self.variant_rows(ui, key, enabled, field, default, commands) | changed;
         }
-        // Not one of those yet (a struct in it, an `Option`, an entity): as a class's.
+        // A struct: folded, as Unreal's, its fields under it once unfolded.
+        if matches!(field.reflect_ref(), ReflectRef::Struct(_)) && self.depth < MOST_DEPTH {
+            return self.struct_row(ui, key, &label, info, enabled, field, default, commands);
+        }
+        // Not one of those (a list of structs, a map, an entity): as a class's.
         let modified = field.reflect_partial_eq(default) != Some(true);
         if details_view::shows_row(ui, &label, modified) {
-            ui.label(&label);
+            name_cell(ui);
             ui.weak("set in code");
             ui.end_row();
         }
         false
     }
+
+    /// A struct's own row (its name, a fold arrow, a reset arrow where it isn't its
+    /// default) and, unfolded, its fields' rows under it.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_row(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        label: &str,
+        info: &FieldInfo,
+        enabled: bool,
+        field: &mut dyn PartialReflect,
+        default: &dyn PartialReflect,
+        commands: &mut Commands,
+    ) -> bool {
+        let modified = field.reflect_partial_eq(default) != Some(true);
+        // Folded or not for every object, as an array.
+        let open_id = egui::Id::new(("game component struct open", &self.group, key));
+        let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+        let mut changed = false;
+        if details_view::shows_row(ui, label, modified) {
+            let indent = row_indent(ui.ctx());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(indent);
+                let caret = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+                let arrow = egui::Button::new(egui::RichText::new(caret).size(11.0).color(theme::TEXT_DIM)).frame(false);
+                if ui.add(arrow).on_hover_text(if open { "Fold" } else { "Unfold" }).clicked() {
+                    open = !open;
+                }
+                let name = ui.add_enabled(enabled, egui::Label::new(label));
+                if !info.tooltip.is_empty() {
+                    name.on_hover_text(&info.tooltip).on_disabled_hover_text(&info.tooltip);
+                }
+            });
+            ui.label("");
+            if enabled && modified && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+                changed = apply_whole(field, default).is_ok();
+            }
+            ui.end_row();
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+        }
+        // Where only some rows show (only changed ones, the pinned), without the fold.
+        if enabled && (open || details_view::picks_rows(ui)) {
+            changed |= self.inside(ui, key, field, default, commands);
+        }
+        changed
+    }
+
+    /// The rows of the fields of the enum `field`'s variant, under its row; their
+    /// defaults the default's where it's the same variant, else their types'.
+    fn variant_rows(&self, ui: &mut egui::Ui, key: &str, enabled: bool, field: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
+        let Some(variant) = variant_of(field) else { return false };
+        if !enabled || field_count(field) == 0 || self.depth >= MOST_DEPTH {
+            return false;
+        }
+        let made;
+        let usual = if variant_of(default).as_deref() == Some(variant.as_str()) {
+            default
+        } else {
+            made = variant_default(field, &variant, self.types);
+            made.as_ref()
+        };
+        self.inside(ui, key, field, usual, commands)
+    }
+
+    /// The rows inside the field `key`, indented under its row and pinned apart.
+    fn inside(&self, ui: &mut egui::Ui, key: &str, field: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
+        let inner = Place { of: self.of.with(key), files: self.files, types: self.types, group: format!("{} > {key}", self.group), depth: self.depth + 1 };
+        details_view::set_group(ui.ctx(), &inner.group);
+        let changed = indented(ui, |ui| inner.rows(ui, field, default, commands));
+        details_view::set_group(ui.ctx(), &self.group);
+        changed
+    }
+
+    /// Makes the enum `field` the variant `name`: as its default is where that's the
+    /// same variant, else with its fields' types' defaults; a toast where it can't be.
+    fn choose_variant(&self, ui: &egui::Ui, field: &mut dyn PartialReflect, default: &dyn PartialReflect, name: &str, label: &str) -> bool {
+        let set = if variant_of(default).as_deref() == Some(name) { apply_whole(field, default).is_ok() } else { set_variant(field, name, self.types) };
+        if !set {
+            property_menu::cannot_paste(ui.ctx(), label, name);
+        }
+        set
+    }
+}
+
+/// The fields of `value` (a struct, or an enum's variant) as a class's are listed:
+/// numbers, bools, texts and lists of them with their defaults (from `default`, the
+/// same type's), and what the code says of each (`game_state::field_info`); with each
+/// field's key by its place: its name, or its place's number in a tuple variant (shown
+/// "Value", or "Value 1", "Value 2"...).
+fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect) -> (FieldList, Vec<String>) {
+    let mut list = FieldList::default();
+    let count = field_count(value);
+    let infos = field_infos(value);
+    let keys = (0..count)
+        .map(|i| {
+            let name = field_name(value, i);
+            let key = name.map_or_else(|| i.to_string(), str::to_owned);
+            let mut info = infos.get(i).cloned().unwrap_or_default();
+            if name.is_none() && info.display_name.is_empty() {
+                info.display_name = if count == 1 { "Value".to_owned() } else { format!("Value {}", i + 1) };
+            }
+            if let Some((usual, kind)) = field_at(default, i).and_then(simple_value) {
+                list.defaults.push((key.clone(), usual));
+                if let Some(kind) = kind {
+                    list.arrays.insert(key.clone(), kind);
+                }
+            }
+            if info != FieldInfo::NONE {
+                list.info.insert(key.clone(), info);
+            }
+            key
+        })
+        .collect();
+    (list, keys)
+}
+
+/// What the code says of each field of `value` (a struct, or an enum's variant), by
+/// its place.
+fn field_infos(value: &dyn PartialReflect) -> Vec<FieldInfo> {
+    let of_named = |field: &NamedField| field_info(field.custom_attributes(), field.docs());
+    let of_unnamed = |field: &UnnamedField| field_info(field.custom_attributes(), field.docs());
+    match (value.get_represented_type_info(), value.reflect_ref()) {
+        (Some(TypeInfo::Struct(info)), _) => info.iter().map(of_named).collect(),
+        (Some(TypeInfo::Enum(info)), ReflectRef::Enum(now)) => match info.variant(now.variant_name()) {
+            Some(VariantInfo::Struct(variant)) => variant.iter().map(of_named).collect(),
+            Some(VariantInfo::Tuple(variant)) => variant.iter().map(of_unnamed).collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// How many fields a struct, or an enum's variant, has.
+fn field_count(value: &dyn PartialReflect) -> usize {
+    match value.reflect_ref() {
+        ReflectRef::Struct(fields) => fields.field_len(),
+        ReflectRef::Enum(variant) => variant.field_len(),
+        _ => 0,
+    }
+}
+
+fn field_name(value: &dyn PartialReflect, i: usize) -> Option<&str> {
+    match value.reflect_ref() {
+        ReflectRef::Struct(fields) => fields.name_at(i),
+        ReflectRef::Enum(variant) => variant.name_at(i),
+        _ => None,
+    }
+}
+
+/// A struct variant's field by its name: Bevy 0.16's `DynamicEnum` (a variant made
+/// with its fields' defaults) only finds a tuple variant's by place.
+fn field_at(value: &dyn PartialReflect, i: usize) -> Option<&dyn PartialReflect> {
+    match value.reflect_ref() {
+        ReflectRef::Struct(fields) => fields.field_at(i),
+        ReflectRef::Enum(variant) => match variant.name_at(i) {
+            Some(name) => variant.field(name),
+            None => variant.field_at(i),
+        },
+        _ => None,
+    }
+}
+
+fn field_at_mut(value: &mut dyn PartialReflect, i: usize) -> Option<&mut dyn PartialReflect> {
+    match value.reflect_mut() {
+        ReflectMut::Struct(fields) => fields.field_at_mut(i),
+        ReflectMut::Enum(variant) => match variant.name_at(i).map(str::to_owned) {
+            Some(name) => variant.field_mut(&name),
+            None => variant.field_at_mut(i),
+        },
+        _ => None,
+    }
+}
+
+/// Whether a field shows rows of its own under its row: a struct, an enum's variant
+/// with fields, an `Option`'s value (not a vector, a rotation or a colour).
+fn has_rows_inside(field: &dyn PartialReflect) -> bool {
+    let shown_whole = vector_of(field).is_some() || colour_of(field).is_some() || field.try_downcast_ref::<Quat>().is_some();
+    !shown_whole && matches!(field.reflect_ref(), ReflectRef::Struct(_) | ReflectRef::Enum(_))
+}
+
+/// The enum `field` as the variant `name` with its fields' types' defaults, of its own
+/// type as far as it can be (a clone, else made by its type's `FromReflect`), so a
+/// `Vec3`, `Quat` or `Color` in it is still one: Bevy 0.16's `to_dynamic` makes them
+/// dynamic structs and enums, which their rows don't take. A dynamic copy where neither
+/// works.
+fn variant_default(field: &dyn PartialReflect, name: &str, types: &TypeRegistry) -> Box<dyn PartialReflect> {
+    let mut made = match field.reflect_clone() {
+        Ok(clone) => clone.into_partial_reflect(),
+        Err(_) => {
+            let concrete = field.get_represented_type_info().and_then(|info| types.get_type_data::<ReflectFromReflect>(info.type_id()));
+            match concrete.and_then(|from| from.from_reflect(field)) {
+                Some(made) => made.into_partial_reflect(),
+                None => field.to_dynamic(),
+            }
+        }
+    };
+    set_variant(made.as_mut(), name, types);
+    made
+}
+
+/// The variant an enum is.
+fn variant_of(value: &dyn PartialReflect) -> Option<String> {
+    match value.reflect_ref() {
+        ReflectRef::Enum(value) => Some(value.variant_name().to_owned()),
+        _ => None,
+    }
+}
+
+/// Whether it's an `Option`.
+fn is_option(field: &dyn PartialReflect) -> bool {
+    matches!(field.get_represented_type_info(), Some(TypeInfo::Enum(info)) if info.type_path().starts_with("core::option::Option<"))
+}
+
+/// A rotation's X, Y and Z in degrees, as an object's Rotation shows them.
+fn degrees(rotation: &Quat) -> [f32; 3] {
+    let (y, x, z) = rotation.to_euler(EulerRot::YXZ);
+    // Without -0.0 and 89.99999.
+    [x, y, z].map(|a| (a.to_degrees() * 1000.0).round() / 1000.0 + 0.0)
 }
 
 /// A number, a check box's bool or a text as class fields keep it (`ron::Value`), or a
@@ -431,12 +718,15 @@ fn with_changes(name: &str, own: &str, was: &str, now: &str) -> Option<String> {
 mod tests {
     use std::cell::RefCell;
 
-    use nos_engine::{game_state::GameStateAppExt, level::ObjectKind};
+    use nos_engine::{
+        game_state::{EditableWhen, GameStateAppExt, Unit},
+        level::ObjectKind,
+    };
 
     use super::*;
     use crate::{
         array_field,
-        details::tests::{click_in_panel, on_section, panel_frame_input},
+        details::tests::{click_in_panel, on_menu, on_section, panel_frame_input},
         property_menu::Action,
         theme,
     };
@@ -453,8 +743,16 @@ mod tests {
         style: ShutterStyle,
         offset: Vec3,
         tint: Color,
-        /// Not one Properties has rows for yet.
+        /// A struct inside it: folded, its fields' rows under it.
         rest: Transform,
+        /// How far it reaches.
+        #[reflect(@Unit::Metres, @0.0..=10.0, @EditableWhen("open"))]
+        reach: f32,
+        delay: Option<f32>,
+        aim: Option<Vec3>,
+        glow: Option<Color>,
+        /// Not one Properties has rows for yet.
+        marks: Vec<Transform>,
     }
 
     impl Default for Shutter {
@@ -469,6 +767,11 @@ mod tests {
                 offset: Vec3::ZERO,
                 tint: Color::srgb(1.0, 1.0, 1.0),
                 rest: Transform::IDENTITY,
+                reach: 2.5,
+                delay: None,
+                aim: None,
+                glow: None,
+                marks: Vec::new(),
             }
         }
     }
@@ -477,6 +780,7 @@ mod tests {
     enum ShutterStyle {
         Roll,
         Fold { panels: u32 },
+        Slide { by: Vec3 },
     }
 
     fn register() {
@@ -504,7 +808,8 @@ mod tests {
     }
 
     /// Each field a row as a class field's, named as Unreal names a property; an enum
-    /// its variant, and a field of a kind without rows yet "set in code".
+    /// its variant, a struct folded, an `Option` a tick, and a field of a kind without
+    /// rows yet "set in code".
     #[test]
     fn a_game_components_fields_show_as_rows() {
         register();
@@ -513,10 +818,115 @@ mod tests {
         let object = RefCell::new(with_shutter(&Shutter::default()));
         let files = Files::default();
         let shown = texts(&ctx, &files, |panel, commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands));
-        for row in ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "set in code"] {
+        let rows = ["SHUTTER", "Open", "Speed", "Slats", "Label", "Stops", "Style", "Roll", "Offset", "X", "Tint", "Rest", "Reach", "Delay", "Aim", "Glow", "Marks", "set in code"];
+        for row in rows {
             assert!(shown.iter().any(|text| text == row), "{row} in {shown:?}");
         }
+        for folded in ["Translation", "Value", "Panels"] {
+            assert!(!shown.iter().any(|text| text == folded), "{folded} not shown: {shown:?}");
+        }
         assert_eq!(shutter_of(&object.borrow()), Shutter::default(), "nothing changed by showing it");
+        let words = search_words("Shutter", &object.borrow().game_components["Shutter"]);
+        assert!(words.contains("reach") && words.contains("translation"), "found by its struct's fields too: {words}");
+    }
+
+    /// What the code says of a field (its `///` comment, `#[reflect(@...)]` unit,
+    /// limits and edit condition) is shown as a class field's: the tooltip over its
+    /// name, the unit after its number, a paste kept within the limits, greyed out
+    /// (not pasted into) while the field it names is off.
+    #[test]
+    fn a_game_components_field_info_shows_as_a_class_fields() {
+        register();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let object = RefCell::new(with_shutter(&Shutter::default()));
+        let files = Files::default();
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands);
+        let shown = panel_frame_input(&ctx, "", default(), &files, draw).2;
+        let shown = panel_frame_input(&ctx, "", default(), &files, draw).2.into_iter().chain(shown).collect::<Vec<_>>();
+        assert!(shown.iter().any(|(text, _)| text == "2.5 m"), "{shown:?}");
+        let at = shown.iter().find(|(text, _)| text == "Reach").unwrap().1.center();
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let hover = || egui::RawInput { events: vec![egui::Event::PointerMoved(at)], ..default() };
+        panel_frame_input(&ctx, "", hover(), &files, draw);
+        let hovered = panel_frame_input(&ctx, "", hover(), &files, draw).2;
+        assert!(hovered.iter().any(|(text, _)| text == "How far it reaches."), "the comment is its tooltip");
+
+        on_menu(&ctx, &files, ("Reach", false), Action::Paste, "5.0", draw);
+        assert_eq!(shutter_of(&object.borrow()).reach, 2.5, "greyed out while Open is off");
+        on_menu(&ctx, &files, ("Open", false), Action::Paste, "true", draw);
+        on_menu(&ctx, &files, ("Reach", false), Action::Paste, "50", draw);
+        assert_eq!(shutter_of(&object.borrow()).reach, 10.0, "at most 10");
+    }
+
+    /// A struct's fields, an enum variant's and an `Option`'s value are rows under
+    /// their field's row, indented, each changed as any row: a struct unfolded, an enum
+    /// made the variant with fields, an `Option` ticked and then reset.
+    #[test]
+    fn rows_inside_a_struct_an_enum_variant_and_an_option() {
+        register();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let object = RefCell::new(with_shutter(&Shutter::default()));
+        // The app's types, as the editor's: a `Vec3`'s and a `Color`'s defaults for a
+        // variant made with them.
+        let mut app = App::new();
+        app.register_game_component::<Shutter>();
+        let files = Files { game_types: app.world().resource::<AppTypeRegistry>().clone(), ..Files::default() };
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands);
+        let paste = |row: &str, clipboard: &str| drop(on_menu(&ctx, &files, (row, false), Action::Paste, clipboard, draw));
+        let drawn = || {
+            panel_frame_input(&ctx, "", default(), &files, draw);
+            panel_frame_input(&ctx, "", default(), &files, draw).2
+        };
+        let left_of = |drawn: &[(String, egui::Rect)], text: &str| drawn.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {drawn:?}")).1.left();
+        drawn();
+
+        paste("Style", "Fold");
+        paste("Panels", "4");
+        assert_eq!(shutter_of(&object.borrow()).style, ShutterStyle::Fold { panels: 4 });
+        let seen = drawn();
+        assert!(left_of(&seen, "Panels") > left_of(&seen, "Style"), "indented under it");
+
+        paste("Delay", "true");
+        assert_eq!(shutter_of(&object.borrow()).delay, Some(0.0), "ticked: its type's default");
+        paste("Value", "1.5");
+        assert_eq!(shutter_of(&object.borrow()).delay, Some(1.5));
+        on_menu(&ctx, &files, ("Delay", false), Action::Reset, "", draw);
+        assert_eq!(shutter_of(&object.borrow()).delay, None);
+        assert!(!drawn().iter().any(|(text, _)| text == "Value"), "gone with it");
+
+        // A vector, a colour in an `Option` ticked from None, and in a struct variant
+        // other than the default's: their own rows (pasted as numbers), not folded
+        // structs or a dropdown of colour spaces.
+        let count = |drawn: &[(String, egui::Rect)], text: &str| drawn.iter().filter(|(t, _)| t == text).count();
+        let ys = count(&drawn(), "Y");
+        paste("Aim", "true");
+        let seen = drawn();
+        assert_eq!(count(&seen, "Y"), ys + 1, "one more vector's boxes (Offset has the others): {seen:?}");
+        assert_eq!(count(&seen, "Srgba"), 0);
+        paste("Value", "(1.0, 2.0, 3.0)");
+        assert_eq!(shutter_of(&object.borrow()).aim, Some(Vec3::new(1.0, 2.0, 3.0)));
+        on_menu(&ctx, &files, ("Aim", false), Action::Reset, "", draw);
+        paste("Glow", "true");
+        assert!(!drawn().iter().any(|(text, _)| text == "Srgba" || text == "LinearRgba"), "a swatch, not its colour spaces");
+        paste("Value", "(1.0, 0.0, 0.0, 1.0)");
+        // Kept in the colour space its default is in: `Color::default()` is `Color::WHITE`, linear in Bevy 0.16.
+        let glow = shutter_of(&object.borrow()).glow.expect("ticked").to_srgba().to_f32_array();
+        assert!(glow.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(now, red)| (now - red).abs() < 1e-5), "{glow:?}");
+        paste("Style", "Slide");
+        paste("By", "(0.0, 0.5, 0.0)");
+        assert_eq!(shutter_of(&object.borrow()).style, ShutterStyle::Slide { by: Vec3::new(0.0, 0.5, 0.0) });
+
+        let open = egui::Id::new(("game component struct open", details_view::game_component_group("Shutter"), "rest"));
+        ctx.data_mut(|d| d.insert_temp(open, true));
+        let seen = drawn();
+        assert!(left_of(&seen, "Translation") > left_of(&seen, "Rest") && seen.iter().any(|(text, _)| text == "Scale"), "{seen:?}");
+        paste("Translation", "(1.0, 2.0, 3.0)");
+        paste("Rotation", "(0.0, 90.0, 0.0)");
+        let rest = shutter_of(&object.borrow()).rest;
+        assert_eq!(rest.translation, Vec3::new(1.0, 2.0, 3.0));
+        assert!(rest.rotation.abs_diff_eq(Quat::from_rotation_y(90_f32.to_radians()), 1e-5), "in degrees: {:?}", rest.rotation);
     }
 
     /// Every row is changed as a class field's is, by its right-click menu too: pasted
@@ -559,7 +969,7 @@ mod tests {
             style: ShutterStyle::Fold { panels: 0 },
             offset: Vec3::new(1.0, 2.0, 3.0),
             tint: Color::srgba(1.0, 0.0, 0.0, 1.0),
-            rest: Transform::IDENTITY,
+            ..default()
         };
         assert_eq!(shutter_of(&object.borrow()), pasted);
         assert_eq!(object.borrow().game_components["Shutter"], text_of(&pasted), "as the level writes it");

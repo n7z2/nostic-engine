@@ -2,7 +2,7 @@
 //! `Swing` component saved with a level and read back as the editor opens and saves
 //! it, swinging its object while playing, and put back by Stop.
 
-use apartment::{ApartmentPlugin, Swing};
+use apartment::{ApartmentPlugin, Swing, SwingEase};
 use apartment_tests::test_app_with;
 use bevy::prelude::*;
 use nos_engine::{
@@ -100,4 +100,46 @@ fn a_swing_opens_while_playing_and_stop_puts_it_back() {
         assert_eq!(swing, as_placed());
         assert!(place.translation.distance(shut.translation) < 1e-5 && place.rotation.angle_between(shut.rotation) < 1e-5, "{place:?}");
     }
+}
+
+/// Slowing down over its last 45 degrees, a Swing takes longer to open all the way
+/// than one at its speed throughout (90 degrees at 180 a second: half a second), but
+/// still gets there.
+#[test]
+fn a_swing_that_slows_down_takes_longer_to_open() {
+    let mut app = editor_app();
+    let mut level = door_level();
+    let door = level.objects.iter_mut().find(|object| object.name == "Door").unwrap();
+    door.game_components.insert("Swing".into(), "(angle: 90.0, speed: 180.0, ease: SlowDown(over: 45.0))".into());
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let (door, swing, _) = swing_of(&mut app);
+    assert_eq!(swing.ease, SwingEase::SlowDown { over: 45.0 }, "read from the level");
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = true;
+    run(&mut app, 0.6);
+    let (_, swing, _) = swing_of(&mut app);
+    assert!(!swing.is_fully_open() && swing.opened > 60.0, "slowing down: {}", swing.opened);
+    run(&mut app, 1.0);
+    assert!(swing_of(&mut app).1.is_fully_open());
+}
+
+/// What Properties says of Swing's fields comes from its code: the `///` comments as
+/// tooltips, the units, limits and name shown from its `#[reflect(@...)]` attributes.
+#[test]
+fn swings_fields_say_their_units_limits_and_tooltips() {
+    use bevy::reflect::{TypeInfo, Typed};
+    use nos_engine::{game_state::field_info, prelude::Unit};
+    let TypeInfo::Struct(info) = Swing::type_info() else { panic!("a struct") };
+    let of = |name: &str| {
+        let field = info.field(name).unwrap();
+        field_info(field.custom_attributes(), field.docs())
+    };
+    let angle = of("angle");
+    assert_eq!((angle.units, angle.clamp_min, angle.clamp_max), (Some(Unit::Degrees), Some(-180.0), Some(180.0)));
+    assert_eq!(angle.tooltip, "How far it opens; less than 0 the other way.");
+    assert_eq!((of("speed").units, of("speed").clamp_min), (Some(Unit::DegreesPerSecond), Some(0.0)));
+    assert_eq!((of("hinge").units, of("hinge").display_name.as_str()), (Some(Unit::Metres), "Hinge Offset"));
 }
