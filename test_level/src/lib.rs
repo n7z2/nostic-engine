@@ -6,9 +6,11 @@
 use bevy::prelude::*;
 use nos_engine::prelude::*;
 
+pub mod light_pattern;
 pub mod lock;
 pub mod swing;
 
+pub use light_pattern::{LightPattern, LightStep};
 pub use lock::Lock;
 pub use swing::{Swing, SwingCreak, SwingEase};
 
@@ -18,10 +20,9 @@ pub struct ApartmentPlugin;
 
 impl Plugin for ApartmentPlugin {
     fn build(&self, app: &mut App) {
-        app.register_game_component::<Swing>().register_game_component::<Lock>().add_systems(
+        app.register_game_component::<Swing>().register_game_component::<Lock>().register_game_component::<LightPattern>().add_systems(
             Update,
-            (lock::hold_shut, swing::swing)
-                .chain()
+            ((lock::hold_shut, swing::swing).chain(), light_pattern::light_pattern)
                 .in_set(nos_engine::actor::PlaySet::Actors)
                 .run_if(nos_engine::pause::not_paused)
                 .run_if(nos_engine::level::opening::level_loaded),

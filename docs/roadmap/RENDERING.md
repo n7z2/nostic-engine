@@ -19,6 +19,18 @@ fog, textures with mipmaps.
 - [ ] Shadows from moving lights (the flashlight) on the world, the PS2 way
 - [ ] Light changed from code while playing: colour, brightness, on and off
       (`set_light`, rule 13)
+- [ ] Bug: `bake::tests::bakes_work_on_their_own_threads_not_the_frames` is flaky under a
+      full test run's load, passing alone each time: in sessions 209 (the VHS sign's tubes)
+      and 216 (item 49 part a4c1's review fixes) a bake's work was seen on one of Bevy's
+      "Compute Task Pool (N)" threads, and in 207 (item 48 part 1) on another test's
+      "lighting bake" thread, which the test was then changed to allow; in 217 (item 49
+      part a4c2a) its last check failed instead: what the bake pool itself runs was run
+      on another test's "lighting bake" thread, not a "Light bake" one. The cause is still
+      to find (how work reaches Bevy's pool from the bake pool's `scope` while other tests
+      run, a pool's queued task taken by another test's thread waiting in its `scope`, or
+      the test's own `ComputeTaskPool::get_or_init`); not fixed (found in item 49 part
+      a4c1's review)
+
 ## 2. Surfaces
 - [x] Textures with mipmaps, tiling, glow
 - [ ] Smooth texture filtering as well as blocky: a switch for the whole game and per material (the Xbox / PC look of 2005, like *Indigo Prophecy*)

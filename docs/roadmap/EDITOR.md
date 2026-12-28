@@ -1952,6 +1952,14 @@ by freezing the editor.
       the editor's own `start_build` has the same order, so a build that ends quickly can
       write its library before them. Take the stamps before starting the job (found in item
       49 part a4c1's review)
+- [ ] Bug: the editor opens another project's level. `crates/editor/src/ui.rs` writes
+      `.editor/last_level` as a path from the working folder, and `last_level()` takes any
+      file that exists, also one outside the open project: a copied project (its `.editor`
+      copied too) opens the original's level, and Ctrl+S would write over it (happened in
+      item 49 parts a4a and a4c2a's screenshot runs, nothing saved). Keep it from the
+      project's `assets/` folder and ignore one outside the open project, as Unreal keeps
+      the last map as a `/Game/...` path in the project's own Saved config; its own small
+      task, not fixed (found in item 49 part a4c2a's review)
 
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when

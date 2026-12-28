@@ -5,6 +5,72 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 217, game components' lists of vectors, colours and enums (item 49 part a4c2a)
+
+**Done**
+- a4c2 split in two in the plan, the roadmap line and here: a4c2a (this), lists shown whole; a4c2b maps and lists of
+  `Option`s (both still "set in code").
+- Editor (`details/game_components.rs`): a `Vec` of `Vec2`, `Vec3`, `Quat`, `Color`, `Srgba`, `LinearRgba` or an enum
+  is an array as a class's (N items, +, the bin, reset; each item's dropdown with Insert / Delete / Duplicate and its
+  drag handle), each item whole on its row: X / Y / Z boxes with the field's unit and limits, a rotation in degrees, a
+  colour's swatch, an enum's dropdown with the chosen variant's fields' rows under it (indented as Properties' own
+  arrays' rows, the field's asset or data kind reaching their texts), drawn beside the reset column as the panel's own
+  pickers (`beside_resets`). An item added is its type's default, an enum without one its first variant (made with
+  its fields' defaults by its type's `FromReflect`, never `to_dynamic`: `list_items` / `new_item`). A vector, rotation
+  or colour is copied and pasted as its row's numbers (`(1.0,2.0,0.0)`, sRGB), so to and from a Location or a colour
+  field; an enum as the level writes it, or by its variant's name. Search finds an enum list by its variants' fields.
+- Engine: no new function; `apply_whole` already lengthens and shortens these lists (new test).
+- The Apartment: `LightPattern` (`test_level/src/light_pattern.rs`): `steps: Vec<LightStep>` (`On`, `Off`,
+  `Dim { share }`), `colours: Vec<Color>`, `offsets: Vec<Vec3>`, `step_time`; system `light_pattern` takes a Dynamic
+  or Both lamp's `NosPointLight` and place through them, leaves a Baked one alone; Stop puts it back. Named apart from
+  the engine's old built-in `flicker` flag.
+- RENDERING.md section 1: a bug line, `bake::tests::bakes_work_on_their_own_threads_not_the_frames` flaky under a full
+  run's load (sessions 207, 209, 216), cause to find, not fixed.
+- Tests: editor `game_components` (`a_list_of_vectors_colours_or_enums_shows_each_item_whole`,
+  `whole_items_are_added_pasted_and_copied`; the test panel made general, `TrackPanel::with`); engine `game_state`
+  (`apply_whole_sets_lists_of_vectors_colours_and_enums`); the Apartment's new `light_pattern.rs` (a lamp through its
+  steps, colours and offsets, a Baked one untouched, Stop putting it back, twice).
+
+**Checked by eye** (`target/s128/i49a4c2/shots`, the Apartment's own editor (`apartment_editor`) on a copy whose
+Ceiling Tube Light has a `LightPattern` (its engine `flicker` off); nothing typed in Properties' search box)
+- `rows_crop.png`: LIGHTPATTERN: Step Time `0.08 s` with its reset arrow; Steps "6 items" with +, bin and reset, each
+  item `[0]`...`[5]` with its drag handle, its variant's dropdown (On, Off, Dim) and its item dropdown; under `[3]` Dim,
+  Share `0.3` with its reset arrow; Colours "2 items", two swatches (mint, orange); Offsets "2 items", X / Y / Z in
+  metres. The reset column stays on the panel beside the swatches and boxes (the first picture, before
+  `beside_resets`, had the swatches push it off: Step Time showed no reset arrow; fixed and taken again).
+- `item_menu_crop.png`: Steps `[3]`'s dropdown open: Insert, Delete, Duplicate.
+- Offsets `[1]` (`0.02 m`, `-0.01 m`) drops its X / Y / Z letters while `[0]` keeps them: EDITOR.md's existing line
+  (letters left out by each row's widest number), not new.
+- The first screenshot run opened test_level's own Apartment level, read only: the copy's `.editor/last_level`
+  (copied from test_level) named it. Nothing was saved ("0 to save", `git status` clean for `test_level/assets`,
+  `test_level/.editor` unchanged); the copy's `last_level` was pointed at its own level and the pictures taken again.
+
+**Tests** (all on the final code; only docs changed after): `cargo.exe build` (5m 58s, no warnings) and the
+Apartment's C++ built (Apartment.dll); `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`
+(17:08 to 17:37): 43 of 44 test results ok (editor lib 585; the Apartment's classes 165, editor_speed 4 in 142.5 s,
+light_pattern 1, swing 10, programs 2). nos_engine lib 881 and 1 failed, 2 ignored:
+`bake::tests::bakes_work_on_their_own_threads_not_the_frames` again (this time its last check: "the bake pool's own
+threads: Some("lighting bake")"; bake.rs untouched); the nos_engine lib alone again: 882 passed, 2 ignored. Added to
+its new bug line in RENDERING.md.
+
+**Unverified**
+- By hand: choosing a variant in an item's dropdown and dragging an item with the mouse in the real editor, the colour
+  picker opened from an item's swatch, dragging X / Y / Z (tested in code: paste, copy, +, Duplicate, the dropdown by
+  clicks in a test panel).
+- The `LightPattern` seen playing (tested in code; no picture of the lamp flickering; the engine's own `flicker`
+  would fight it on a lamp with both on).
+- Found while testing: a game component's text written (`write_game_component`) before the program registered its
+  type wasn't read back (a `Color` in it); the test writes after the app exists. Not looked into.
+
+**Review round 1 (docs only)**: EDITOR.md bug line, the editor opening another project's level (`.editor/last_level`
+kept from the working folder, any existing file taken); GAME_CODE.md, "Later, found in item 49" (`write_game_component`
+to refuse a type not registered) and a5 (component names split into words in titles and + Add); `LightPattern`'s
+`///` says to turn the lamp's own Flickers off; a blank line in RENDERING.md. Then `cargo.exe build` and the
+`light_pattern` test: build ok (5m 28s), light_pattern 1 passed.
+
+**Next**
+- Item 49 part a4c2b: a map in a game component (its keys and values) and a list of `Option`s.
+
 ## 2026-12-28: Session 216, data fields and objects with a component (item 49 part a4c1)
 
 **Done**

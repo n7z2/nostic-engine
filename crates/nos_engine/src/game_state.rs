@@ -901,6 +901,34 @@ mod tests {
         assert_eq!(set, to);
     }
 
+    /// Lists of vectors, colours and enums end as long as the value set, shorter or
+    /// longer, an enum item another variant where the value's is; also from a dynamic
+    /// value (as pasted text is read), the items added of their own type.
+    #[test]
+    fn apply_whole_sets_lists_of_vectors_colours_and_enums() {
+        #[derive(Reflect, Debug, PartialEq, Clone)]
+        enum Step {
+            On,
+            Dim { share: f32 },
+        }
+        #[derive(Reflect, Debug, PartialEq, Clone, Default)]
+        struct Steps {
+            at: Vec<Vec3>,
+            tints: Vec<Color>,
+            steps: Vec<Step>,
+        }
+        let mut steps = Steps { at: vec![Vec3::X, Vec3::Y], tints: vec![Color::WHITE, Color::BLACK], steps: vec![Step::On, Step::On, Step::On] };
+        let shorter = Steps { at: vec![Vec3::Z], tints: vec![Color::srgb(1.0, 0.0, 0.0)], steps: vec![Step::Dim { share: 0.5 }] };
+        apply_whole(&mut steps, &shorter).unwrap();
+        assert_eq!(steps, shorter);
+        let longer = Steps { at: vec![Vec3::ONE; 3], tints: vec![LinearRgba::RED.into(); 2], steps: vec![Step::On, Step::Dim { share: 0.25 }] };
+        apply_whole(&mut steps, &longer).unwrap();
+        assert_eq!(steps, longer);
+        let mut again = shorter.clone();
+        apply_whole(&mut again, longer.to_dynamic().as_ref()).unwrap();
+        assert_eq!(again, longer, "from a dynamic value");
+    }
+
     /// An object without game components writes none (an older level's file reads and
     /// writes as before).
     #[test]
