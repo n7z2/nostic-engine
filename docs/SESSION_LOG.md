@@ -29,7 +29,10 @@ the PC awake).
 
 **Unverified**: by hand, a copied project opened in the editor now opening its own start level (the tests cover it).
 
-**Next**: item 49 is paused (the user, 2026-12-28); the next item after it in "Next up".
+**On main** (copied from `native-ecs` when the user paused item 49 on 2026-12-28; ROADMAP's item 49 marked Paused,
+its work kept on the `native-ecs` branch, not merged): `cargo.exe build` ok, editor `ui::` tests 5 passed.
+
+**Next**: item 48, parts 2 and 3 (item 49 paused).
 
 ## 2026-12-27: Session 207, levels opened from game code once read, the Apartment's menus, loading screen and saves (item 48 part 1)
 
