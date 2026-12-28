@@ -44,6 +44,16 @@ fn kind_label(component: &ObjectComponentData) -> &str {
     }
 }
 
+/// The game's own components (`register_game_component`), each with its text as it
+/// starts, for + Add.
+pub(crate) fn game_components_to_add() -> Vec<(String, String)> {
+    let with_default = |name: &str| {
+        let default = nos_engine::game_state::default_game_component(name)?;
+        Some((name.to_owned(), nos_engine::game_state::write_game_component(default.as_partial_reflect()).ok()?))
+    };
+    nos_engine::game_state::game_component_names().into_iter().filter_map(with_default).collect()
+}
+
 /// The game's component classes, by name, for + Add.
 pub(crate) fn component_classes(classes: &ActorRegistry) -> Vec<String> {
     classes.0.iter().filter(|(_, class)| class.component).map(|(name, _)| name.clone()).collect()
@@ -54,8 +64,16 @@ pub(crate) fn component_classes(classes: &ActorRegistry) -> Vec<String> {
 /// click chooses another, the bin on a row takes it away. An object without any shows
 /// only the title and + Add, to keep its settings in sight. Several objects selected
 /// show only the main one's settings: the list is for one. + Add offers the kinds,
+/// then the game's own components (`game`, each with its text as it starts: added, its
+/// section shows in the object's settings; an object has one of each, as a Bevy entity),
 /// then the game's component `classes`.
-pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut Option<String>, enabled: bool, classes: &[String]) {
+pub(crate) fn list(
+    ui: &mut egui::Ui,
+    object: &mut LevelObjectData,
+    chosen: &mut Option<String>,
+    enabled: bool,
+    (game, classes): (&[(String, String)], &[String]),
+) {
     if chosen.as_ref().is_some_and(|name| !object.components.iter().any(|c| &c.name == name)) {
         *chosen = None;
     }
@@ -71,6 +89,16 @@ pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut
                             *chosen = object.add_component(kind);
                         }
                     }
+                    if !game.is_empty() {
+                        theme::menu_heading(ui, "GAME COMPONENTS");
+                    }
+                    for (name, text) in game {
+                        let has = object.game_components.contains_key(name);
+                        if theme::menu_line(ui, icons::PUZZLE_PIECE, name, "", !has, "It has one already").clicked() {
+                            object.game_components.insert(name.clone(), text.clone());
+                            *chosen = None;
+                        }
+                    }
                     if !classes.is_empty() {
                         theme::menu_heading(ui, "GAME CLASSES");
                     }
@@ -81,7 +109,7 @@ pub(crate) fn list(ui: &mut egui::Ui, object: &mut LevelObjectData, chosen: &mut
                     }
                 })
                 .response
-                .on_hover_text("Add a component: a model, a light, a sound, particles, a collision volume or one of the game's component classes, with its own place")
+                .on_hover_text("Add a component: a model, a light, a sound, particles, a collision volume (with its own place), one of the game's own components, or one of its component classes")
                 .on_disabled_hover_text("Not while playing");
             });
         });

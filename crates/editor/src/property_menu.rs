@@ -32,6 +32,9 @@ pub enum Action {
     PasteAll,
     /// Add to Favorites, or Remove from Favorites (`details_view`).
     Favourite,
+    /// On a game component's section: takes it off the object
+    /// ([`end_section_removable`]).
+    Remove,
 }
 
 /// Kept in egui's memory between frames.
@@ -411,6 +414,20 @@ pub fn begin_section(ui: &egui::Ui, title: &str) -> egui::Id {
 /// After a section's rows, `header` being its title: does Copy All, says if
 /// nothing could be pasted, and opens its menu on a right-click on the title.
 pub fn end_section(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Response) {
+    end_section_with(ui, id, title, header, None);
+}
+
+/// [`end_section`] for a section that's something the object has (a game component),
+/// its menu also having **Remove Component** (as Unreal's components tree's Delete),
+/// greyed out unless `removable` (while playing). Gives true in the frame after it was
+/// chosen: the section's caller takes it away.
+pub fn end_section_removable(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Response, removable: bool) -> bool {
+    end_section_with(ui, id, title, header, Some(removable)) == Some(Action::Remove)
+}
+
+/// [`end_section`], with Remove Component in its menu where `removable` is given (on
+/// or greyed out); gives what was chosen in the menu last frame.
+fn end_section_with(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Response, removable: Option<bool>) -> Option<Action> {
     let ctx = ui.ctx().clone();
     let (rows, pasting, pasted, doing) = with(&ctx, |s| {
         let doing = s.doing.filter(|(on, _)| *on == id).map(|(_, action)| action);
@@ -424,7 +441,7 @@ pub fn end_section(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Resp
         ctx.copy_text(section_text(&rows));
     }
     let at = header.secondary_clicked().then(|| ctx.input(|i| i.pointer.interact_pos())).flatten();
-    let entries = [
+    let mut entries = vec![
         Entry {
             icon: icons::COPY,
             label: "Copy All",
@@ -442,7 +459,18 @@ pub fn end_section(ui: &egui::Ui, id: egui::Id, title: &str, header: &egui::Resp
             why_not: "Open the section to paste into it",
         },
     ];
+    if let Some(removable) = removable {
+        entries.push(Entry {
+            icon: icons::TRASH,
+            label: "Remove Component",
+            action: Action::Remove,
+            enabled: removable,
+            hint: "Take this component off the object",
+            why_not: "Not while playing",
+        });
+    }
     menu(ui, id, (title, true), at, header.rect.left_bottom(), &entries);
+    doing
 }
 
 /// A line of the menu.

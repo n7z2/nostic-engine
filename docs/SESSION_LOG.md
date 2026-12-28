@@ -5,6 +5,65 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-27: Session 211, Properties shows and changes game components (item 49 part a3)
+
+**Done**
+- Properties: a section per game component an object has, named for its type (`details/game_components.rs`),
+  its fields read by Bevy's reflection: numbers, check boxes, texts and lists of them by class fields' own rows
+  (`field_rows`' body split out as `class_field_row`), enums as a dropdown of their variants (a variant with fields
+  made with their types' defaults), `Vec2` / `Vec3` as boxes and `Color` / `Srgba` / `LinearRgba` as a swatch by
+  Properties' `field_row`; each with its reset arrow and right-click Copy / Paste / Reset to Default, pinned per
+  component (`details_view::game_component_group`), Show Only Changed. What changes is written back as the level
+  writes it, so undo, saving and the others selected (field by field, `copy_changes`) follow. The section's
+  right-click menu has Remove Component (`property_menu::end_section_removable`, greyed while playing); + Add >
+  Game Components offers the game's (one it has greyed). While playing the live values show, Stop putting them
+  back; a change to an object in place (Properties, undo) keeps its components' `#[reflect(ignore)]` fields
+  (`change_game_components`), so `register_game_component` now asks for a mutable component.
+- Engine `game_state`: `game_component_names`, `default_game_component`, `read_game_component`,
+  `write_game_component`, `NOT_IN_THIS_PROGRAM` (the warning's words, now what `test_level/tests/programs.rs`
+  checks), `apply_whole` (from review: Bevy 0.16's `try_apply` never shortens a list, so a component read from
+  its level, changed in place or undone, and copied to the others selected kept a shortened list's old items;
+  each now sets lists whole, keeping `#[reflect(ignore)]` fields). Screenshot runs' `--scroll X,Y,LINES@frame`
+  turns the mouse wheel, to see further down a panel. `own_program`'s toast no longer names run.cmd: "Build it from the same code as this editor, into the
+  same folder: cargo build --bin <it>".
+- Left for a4 (in the plan): an enum variant's own fields, a struct inside a component ("set in code"), an
+  `Option` (a None / Some dropdown for now).
+- Tests: editor `game_components` (rows of every kind, pasted and reset, removed by the section's menu, an unknown
+  one kept with its note, the others selected getting only the changed field and a shorter list, an item deleted
+  from a list's row, + Add's list), `history` (a game component added and changed, and a list shortened, undone
+  and redone), `own_program`, `screenshot` (`--scroll`); engine `game_state` (read, write, default, names; a list
+  read back shorter than its default; a change in place keeping play-only fields and shortening a list;
+  `apply_whole` in nested lists).
+
+**Checked by eye** (`target/s128/i49a3`, the Apartment's own editor on a copy whose Storage Door has a `Swing`
+instead of its Door class)
+- `unfiltered_crop.png`: no search, scrolled down: the SWING section after Tags and Game Class among the door's
+  other sections. The pictures below had "swing" typed in Properties' search box, which hides the other sections.
+- `rows_crop.png`: the SWING section with Open, Angle, Speed, Hinge, reset arrows on the three changed from the
+  default. `only_changed_crop.png`: Show Only Changed leaves out Open. `remove_menu_crop.png`: its title's menu,
+  Copy All / Paste All / Remove Component.
+- `add_crop.png`: + Add > GAME COMPONENTS with Swing greyed on the Storage Door; `add_other_crop.png`: enabled on
+  the Bedroom Door.
+- `edit_crop.png`: Open ticked by a click, its reset arrow shown, the saved level `open:true`; `undo_crop.png`: the
+  same click then Ctrl+Z, unticked, the saved level `open:false`.
+
+**Tests**: `cargo.exe build` and the Apartment's C++ built; the full run: all 43 test results ok (editor 569; nos_engine
+870 and 2 ignored; the Apartment's classes 165, editor_speed 4, programs 2, swing 2).
+
+**Unverified**
+- No picture of a list being shortened: none of the Apartment's game components has a list yet (the deletion is
+  tested through the list row's own dropdown).
+- By hand: dragging numbers, the colour picker and an enum's dropdown on a game component (no Apartment component
+  has a colour, vector or enum yet: covered by the editor's tests), adding Swing with a click on + Add's row (the
+  screenshot flags take one click; the add is tested).
+- Two of my screenshot runs lost their arguments to a shell quoting slip and opened `test_level` itself: they
+  rewrote `test_level/.editor/last_level` with the same line it had (the level they opened was the one it named);
+  nothing else in `test_level` changed.
+
+**Next**
+- Item 49 part a4: field info from reflection, entity, asset and data fields, game components on an object's
+  components.
+
 ## 2026-12-27: Session 210, the editor and game exes built with a game's Rust code (item 49 part a2)
 
 **Done**

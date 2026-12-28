@@ -33,12 +33,12 @@ use std::{
 };
 
 use bevy::{
-    ecs::world::EntityRef,
+    ecs::{component::Mutable, world::EntityRef},
     prelude::*,
     state::state::{StateTransition, StateTransitionSteps},
     reflect::{
         serde::{TypedReflectDeserializer, TypedReflectSerializer},
-        DynamicStruct, GetTypeRegistration, StructInfo, TypeInfo, TypeRegistry, Typed,
+        ApplyError, DynamicStruct, ReflectKind, ReflectMut, ReflectRef, GetTypeRegistration, StructInfo, TypeInfo, TypeRegistry, Typed,
     },
 };
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
@@ -51,7 +51,8 @@ pub trait GameStateAppExt {
     /// have it, read back as the level opens, and put back by Stop as play found it
     /// (its values, and whether the object has it at all). Registers `T` with Bevy's
     /// type registry, as `register_type` does. `T` derives `Component`, `Reflect` and
-    /// `Default`; fields marked `#[reflect(ignore)]` aren't saved and are their
+    /// `Default` (and is mutable, as Properties changes it); fields marked
+    /// `#[reflect(ignore)]` aren't saved and are their
     /// default again after Stop (what's only for play). The level's objects' are kept
     /// before any `OnEnter(EngineMode::Playing)` system runs and put back after every
     /// `OnExit(EngineMode::Playing)` one. Unreal: a `UActorComponent`
@@ -59,7 +60,7 @@ pub trait GameStateAppExt {
     /// serialized fields.
     fn register_game_component<T>(&mut self) -> &mut Self
     where
-        T: Component + Reflect + FromReflect + GetTypeRegistration + Typed + Default;
+        T: Component<Mutability = Mutable> + Reflect + FromReflect + GetTypeRegistration + Typed + Default;
 
     /// Adds the game's resource `T` as `init_resource` does, which Stop puts back as
     /// play found it (removed if play began without it), so each Play starts the same.
@@ -77,7 +78,7 @@ pub trait GameStateAppExt {
 impl GameStateAppExt for App {
     fn register_game_component<T>(&mut self) -> &mut Self
     where
-        T: Component + Reflect + FromReflect + GetTypeRegistration + Typed + Default,
+        T: Component<Mutability = Mutable> + Reflect + FromReflect + GetTypeRegistration + Typed + Default,
     {
         self.register_type::<T>();
         let mut types = GAME_TYPES.write().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -90,11 +91,20 @@ impl GameStateAppExt for App {
             types.components.push(GameComponentType {
                 type_id: TypeId::of::<T>(),
                 name,
+                default: || Box::new(T::default()),
                 save: save_component::<T>,
                 load: load_component::<T>,
                 insert: |entity, value| {
                     if let Ok(value) = value.downcast::<T>() {
                         entity.insert(*value);
+                    }
+                },
+                apply: |entity, value| match entity.get_mut::<T>() {
+                    Some(mut now) => drop(apply_whole(now.as_partial_reflect_mut(), value.as_partial_reflect())),
+                    None => {
+                        if let Ok(value) = value.downcast::<T>() {
+                            entity.insert(*value);
+                        }
                     }
                 },
                 remove: |entity| {
@@ -171,9 +181,13 @@ struct GameComponentType {
     type_id: TypeId,
     /// What the level calls it: its type's name without its module (`Hatch`).
     name: &'static str,
+    default: fn() -> Box<dyn Reflect>,
     save: fn(EntityRef, &TypeRegistry) -> Option<Result<String, String>>,
     load: fn(&str, &TypeRegistry) -> Result<(Box<dyn Reflect>, Vec<String>), String>,
     insert: fn(&mut EntityWorldMut, Box<dyn Reflect>),
+    /// Sets the saved fields of the one it has (its `#[reflect(ignore)]` ones kept), or
+    /// inserts it.
+    apply: fn(&mut EntityWorldMut, Box<dyn Reflect>),
     remove: fn(&mut EntityWorldMut),
 }
 
@@ -187,6 +201,87 @@ struct GameTypes {
 
 static GAME_TYPES: LazyLock<RwLock<GameTypes>> =
     LazyLock::new(|| RwLock::new(GameTypes { registry: TypeRegistry::new(), components: Vec::new() }));
+
+/// What the warning says of a level's object with game components this program doesn't
+/// have (they're kept as written): "Door has game components this program doesn't have
+/// (Swing): kept as written".
+pub const NOT_IN_THIS_PROGRAM: &str = "game components this program doesn't have";
+
+/// The names levels give the game's components ([`GameStateAppExt::register_game_component`]),
+/// in the order the game registered them: what an editor offers to add. Unreal:
+/// `GetDerivedClasses` of `UActorComponent`, as Add Component lists them; Unity:
+/// `TypeCache.GetTypesDerivedFrom<MonoBehaviour>`.
+pub fn game_component_names() -> Vec<&'static str> {
+    GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner()).components.iter().map(|kind| kind.name).collect()
+}
+
+/// The game component `name` as it starts: its type's `Default`. `None` for one this
+/// program doesn't have. Unreal: a component class's default object
+/// (`UClass::GetDefaultObject`).
+pub fn default_game_component(name: &str) -> Option<Box<dyn Reflect>> {
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    types.components.iter().find(|kind| kind.name == name).map(|kind| (kind.default)())
+}
+
+/// Reads the game component `name` from its text as a level's object is read: what the
+/// text leaves out is the component's default, a field it no longer has is left out.
+/// An error for a component this program doesn't have, or text it can't read. Unreal:
+/// `FProperty::ImportText_Direct`.
+pub fn read_game_component(name: &str, text: &str) -> Result<Box<dyn Reflect>, String> {
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let kind = types.components.iter().find(|kind| kind.name == name).ok_or_else(|| format!("this program has no game component {name}"))?;
+    (kind.load)(text, &types.registry).map(|(value, _)| value)
+}
+
+/// A game component's text as a level writes it (Bevy's `TypedReflectSerializer`), for
+/// `value` of one of the game's component types, as [`read_game_component`] and
+/// [`default_game_component`] give it. Unreal: `FProperty::ExportText_Direct`.
+pub fn write_game_component(value: &dyn PartialReflect) -> Result<String, String> {
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ron::to_string(&TypedReflectSerializer::new(value, &types.registry)).map_err(|why| why.to_string())
+}
+
+/// Sets `target` to `value` as Bevy's `try_apply` does, but a list (`Vec`), also one
+/// inside a struct or another list, ends up as long as `value`'s: Bevy 0.16's
+/// `try_apply` only overwrites a list's items and adds more, never takes any away. What
+/// `value` hasn't (a struct's `#[reflect(ignore)]` fields, fields it leaves out) is kept.
+/// Unreal: `FProperty::CopyCompleteValue`.
+pub fn apply_whole(target: &mut dyn PartialReflect, value: &dyn PartialReflect) -> Result<(), ApplyError> {
+    match (target.reflect_kind(), value.reflect_ref()) {
+        (ReflectKind::Struct, ReflectRef::Struct(value)) => {
+            let ReflectMut::Struct(target) = target.reflect_mut() else { unreachable!("a struct") };
+            for (i, field) in value.iter_fields().enumerate() {
+                if let Some(own) = value.name_at(i).and_then(|name| target.field_mut(name)) {
+                    apply_whole(own, field)?;
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::TupleStruct, ReflectRef::TupleStruct(value)) => {
+            let ReflectMut::TupleStruct(target) = target.reflect_mut() else { unreachable!("a tuple struct") };
+            for (i, field) in value.iter_fields().enumerate() {
+                if let Some(own) = target.field_mut(i) {
+                    apply_whole(own, field)?;
+                }
+            }
+            Ok(())
+        }
+        (ReflectKind::List, ReflectRef::List(value)) => {
+            let ReflectMut::List(target) = target.reflect_mut() else { unreachable!("a list") };
+            while target.len() > value.len() {
+                target.pop();
+            }
+            for (i, item) in value.iter().enumerate() {
+                match target.get_mut(i) {
+                    Some(own) => apply_whole(own, item)?,
+                    None => target.push(item.to_dynamic()),
+                }
+            }
+            Ok(())
+        }
+        _ => target.try_apply(value),
+    }
+}
 
 /// The game components a level named that this program doesn't have, by name, as the
 /// level wrote them: written back as they were, so saving loses none.
@@ -212,9 +307,20 @@ pub(crate) fn game_components_of(entity: EntityRef) -> BTreeMap<String, String> 
 }
 
 /// Gives `entity` the game components `saved` has, read from their text, and takes
-/// off those it doesn't. For [`crate::level::spawn_object`] and
-/// [`crate::level::apply_object`], and Stop.
+/// off those it doesn't; those it has are made anew, their `#[reflect(ignore)]` fields
+/// their default. For [`crate::level::spawn_object`] and Stop.
 pub(crate) fn set_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<String, String>) {
+    put_game_components(world, entity, saved, false);
+}
+
+/// [`set_game_components`], but those `entity` has keep their `#[reflect(ignore)]`
+/// fields, only the saved ones set: an object changed in Properties or by undo, while
+/// playing too (a swing's place shut stays). For [`crate::level::apply_object`].
+pub(crate) fn change_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<String, String>) {
+    put_game_components(world, entity, saved, true);
+}
+
+fn put_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<String, String>, in_place: bool) {
     let Ok(mut entity) = world.get_entity_mut(entity) else { return };
     let name = name_of(&entity);
     // Read with the types locked, put on the entity after: what that sets off may read
@@ -233,7 +339,7 @@ pub(crate) fn set_game_components(world: &mut World, entity: Entity, saved: &BTr
                     if !dropped.is_empty() {
                         warn!("{} on {name} no longer has {}: the rest of it is kept", kind.name, dropped.join(", "));
                     }
-                    changes.push(Change::Insert(kind.insert, value));
+                    changes.push(Change::Insert(if in_place { kind.apply } else { kind.insert }, value));
                 }
                 Err(why) => {
                     error!("{} on {name} can't be read: {why}; kept as it was written", kind.name);
@@ -245,7 +351,7 @@ pub(crate) fn set_game_components(world: &mut World, entity: Entity, saved: &BTr
             unknown.keys().map(String::as_str).filter(|unknown| !types.components.iter().any(|kind| kind.name == *unknown)).collect();
         let known_before = entity.get::<UnknownGameComponents>().is_some_and(|before| before.0 == unknown);
         if !not_here.is_empty() && !known_before {
-            warn!("{name} has game components this program doesn't have ({}): kept as written", not_here.join(", "));
+            warn!("{name} has {NOT_IN_THIS_PROGRAM} ({}): kept as written", not_here.join(", "));
         }
     }
     for change in changes {
@@ -288,12 +394,12 @@ where
     let dropped = match T::type_info() {
         TypeInfo::Struct(info) => {
             let (fields, dropped) = StructSeed { info, registry }.deserialize(&mut reader).map_err(|why| why.to_string())?;
-            value.try_apply(&fields).map_err(|why| why.to_string())?;
+            apply_whole(&mut value, &fields).map_err(|why| why.to_string())?;
             dropped
         }
         _ => {
             let read = TypedReflectDeserializer::of::<T>(registry).deserialize(&mut reader).map_err(|why| why.to_string())?;
-            value.try_apply(read.as_ref()).map_err(|why| why.to_string())?;
+            apply_whole(&mut value, read.as_ref()).map_err(|why| why.to_string())?;
             Vec::new()
         }
     };
@@ -399,13 +505,14 @@ mod tests {
         angle: f32,
         label: String,
         style: HatchStyle,
+        marks: Vec<f32>,
         #[reflect(ignore)]
         swung: f32,
     }
 
     impl Default for Hatch {
         fn default() -> Self {
-            Self { open: false, angle: 90.0, label: String::new(), style: HatchStyle::Swing, swung: 0.0 }
+            Self { open: false, angle: 90.0, label: String::new(), style: HatchStyle::Swing, marks: vec![1.0, 2.0], swung: 0.0 }
         }
     }
 
@@ -454,7 +561,7 @@ mod tests {
         data.game_components.insert("Charge".into(), "(0.25)".into());
         let data: LevelObjectData = ron::from_str(&ron::to_string(&data).unwrap()).unwrap();
         let hatch = spawn_object(app.world_mut(), &data);
-        let wanted = Hatch { open: true, angle: 45.0, label: "The \"red\" hatch".into(), style: HatchStyle::Slide { metres: 1.5 }, swung: 0.0 };
+        let wanted = Hatch { open: true, angle: 45.0, label: "The \"red\" hatch".into(), style: HatchStyle::Slide { metres: 1.5 }, ..default() };
         assert_eq!(app.world().get::<Hatch>(hatch), Some(&wanted));
         assert_eq!(app.world().get::<Charge>(hatch), Some(&Charge(0.25)));
         // Written back as Bevy's reflection writes it; read again, the same.
@@ -485,6 +592,70 @@ mod tests {
         let broken = spawn_object(app.world_mut(), &hatch_object("(angle: \"wide\")"));
         assert_eq!(app.world().get::<Hatch>(broken), None);
         assert_eq!(object_data(app.world().entity(broken)).unwrap().game_components["Hatch"], "(angle: \"wide\")");
+    }
+
+    /// What an editor reads and writes a game component with: the game's components by
+    /// name, one's default, its text read (left out fields its default) and written as the
+    /// level writes it; a component this program doesn't have isn't read.
+    #[test]
+    fn an_editor_reads_and_writes_game_components_as_levels_do() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let names = game_component_names();
+        assert!(["Hatch", "Opening", "Charge"].iter().all(|name| names.contains(name)), "{names:?}");
+        let usual = default_game_component("Hatch").unwrap();
+        assert_eq!(usual.downcast_ref::<Hatch>(), Some(&Hatch::default()));
+        let read = read_game_component("Hatch", "(open: true, style: Slide(metres: 2.0))").unwrap();
+        let wanted = Hatch { open: true, style: HatchStyle::Slide { metres: 2.0 }, ..default() };
+        assert_eq!(read.downcast_ref::<Hatch>(), Some(&wanted));
+        let text = write_game_component(read.as_partial_reflect()).unwrap();
+        let hatch = spawn_object(app.world_mut(), &hatch_object(&text));
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&wanted));
+        assert_eq!(object_data(app.world().entity(hatch)).unwrap().game_components["Hatch"], text, "written as the level writes it");
+        assert!(default_game_component("NotInThisGame").is_none());
+        assert!(read_game_component("NotInThisGame", "()").is_err());
+        assert!(read_game_component("Hatch", "(angle: \"wide\")").is_err());
+        // A list shorter than its default's is read as it's written.
+        for (text, marks) in [("(marks: [])", vec![]), ("(marks: [3.0])", vec![3.0]), ("(marks: [3.0, 4.0, 5.0])", vec![3.0, 4.0, 5.0])] {
+            let read = read_game_component("Hatch", text).unwrap();
+            assert_eq!(read.downcast_ref::<Hatch>().unwrap().marks, marks, "{text}");
+        }
+    }
+
+    /// A level object changed as Properties and undo change it (`apply_object`) keeps
+    /// what's only for play in the components it has, while playing too; only the saved
+    /// fields change.
+    #[test]
+    fn a_change_to_an_object_keeps_its_components_play_fields() {
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let data = hatch_object("(angle: 60.0, marks: [1.0, 2.0, 3.0])");
+        let hatch = spawn_object(app.world_mut(), &data);
+        app.world_mut().get_mut::<Hatch>(hatch).unwrap().swung = 20.0;
+        let changed = hatch_object("(angle: 30.0, marks: [4.0])");
+        crate::level::apply_object(app.world_mut(), hatch, &changed);
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&Hatch { angle: 30.0, marks: vec![4.0], swung: 20.0, ..default() }), "the list shortened");
+        crate::level::apply_object(app.world_mut(), hatch, &data);
+        assert_eq!(app.world().get::<Hatch>(hatch), Some(&Hatch { angle: 60.0, marks: vec![1.0, 2.0, 3.0], swung: 20.0, ..default() }), "and longer again");
+        crate::level::apply_object(app.world_mut(), hatch, &LevelObjectData::new("Hatch", Transform::IDENTITY, ObjectKind::Empty));
+        assert_eq!(app.world().get::<Hatch>(hatch), None, "taken off");
+    }
+
+    /// A list ends as long as the value set, also in a struct inside a list; what the
+    /// value hasn't is kept.
+    #[test]
+    fn apply_whole_shortens_lists_where_try_apply_wouldnt() {
+        #[derive(Reflect, Default, Debug, PartialEq)]
+        struct Row {
+            cells: Vec<u32>,
+        }
+        let mut rows = vec![Row { cells: vec![1, 2, 3] }, Row { cells: vec![4] }];
+        let value = vec![Row { cells: vec![7] }];
+        apply_whole(&mut rows, &value).unwrap();
+        assert_eq!(rows, value);
+        let mut hatch = Hatch { swung: 5.0, ..default() };
+        apply_whole(&mut hatch, &Hatch { marks: vec![], ..default() }).unwrap();
+        assert_eq!(hatch, Hatch { marks: vec![], swung: 5.0, ..default() }, "ignored fields kept");
     }
 
     /// An object without game components writes none (an older level's file reads and

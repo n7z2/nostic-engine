@@ -12,12 +12,10 @@ use std::{
 
 use bevy::prelude::Transform;
 use nos_engine::{
+    game_state::NOT_IN_THIS_PROGRAM as NOT_HERE,
     level::{Level, LevelObjectData, ObjectKind},
     project::PROJECT_FILE,
 };
-
-/// What a program without a level's game component says of it (`nos_engine::game_state`).
-const NOT_HERE: &str = "game components this program doesn't have";
 
 /// A folder of this test's own, empty (every package's tests share the one above it).
 fn folder(name: &str) -> PathBuf {

@@ -176,10 +176,11 @@ fn follow(mut games: ResMut<OwnPrograms>, mut state: ResMut<EditorState>) {
 
 const COULDNT: &str = "Couldn't start the game in its own program";
 
-/// How to have the game program `file` as new as the editor.
+/// How to have the game program `file` as new as the editor: built from the same code,
+/// into the editor's folder.
 fn how(file: &std::path::Path) -> String {
     let name = file.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    format!("Close the editor and start it with run.cmd, which builds both, or build it: cargo build --bin {name}")
+    format!("Build it from the same code as this editor, into the same folder: cargo build --bin {name}")
 }
 
 /// The toast for `event`: its kind, text and smaller text; none for one that needs
@@ -303,7 +304,8 @@ mod tests {
         assert_eq!(said(StandaloneEvent::Started).unwrap().0, ToastKind::Success);
         let program = std::path::PathBuf::from("bin/nos_game.exe");
         let (kind, text) = said(StandaloneEvent::NotStarted(NotStarted::NoProgram(program.clone()))).unwrap();
-        assert!(kind == ToastKind::Fail && text.contains("nos_game.exe isn't beside the editor, in bin") && text.contains("run.cmd"), "{text}");
+        assert!(kind == ToastKind::Fail && text.contains("nos_game.exe isn't beside the editor, in bin") && text.contains("cargo build --bin nos_game"), "{text}");
+        assert!(!text.contains("run.cmd"), "a script's name isn't the engine's to know: {text}");
         let (_, text) = said(StandaloneEvent::NotStarted(NotStarted::OtherVersion(program))).unwrap();
         assert!(text.contains("another version of the engine") && text.contains("cargo build --bin nos_game"), "{text}");
         // A game's own program, built with its own editor, is named.

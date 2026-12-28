@@ -2058,7 +2058,7 @@ pub fn apply_object(world: &mut World, id: Entity, data: &LevelObjectData) -> bo
     set_distances(&mut entity, data);
     components::set_components(world, id, &data.components);
     if current.game_components != data.game_components {
-        crate::game_state::set_game_components(world, id, &data.game_components);
+        crate::game_state::change_game_components(world, id, &data.game_components);
     }
     crate::actor::set_level_attach(world, id, data.attach.as_ref(), Transform::from(&data.transform));
     true

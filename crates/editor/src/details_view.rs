@@ -144,6 +144,12 @@ pub fn class_group(class: &str) -> String {
     format!("Game Class > {class}")
 }
 
+/// The section key of a game component's fields: pinned for every object with that
+/// component, apart from an engine section of the same name.
+pub fn game_component_group(component: &str) -> String {
+    format!("Game Component > {component}")
+}
+
 /// The section key of a data asset's fields: pinned for every one of its kind.
 pub fn data_group(kind: &str) -> String {
     format!("Data > {kind}")

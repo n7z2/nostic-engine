@@ -518,13 +518,14 @@ part in brackets gives it.
 
 Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Component` /
 `nos::Pawn` / `nos::Character`, `ActorData` in levels, `ActorRegistry`):
-- [ ] A class on a level object, saved with the level, put back by Stop (a1; shown and
+- [x] A class on a level object, saved with the level, put back by Stop (a1; shown and
       changed in Properties, a3)
-- [ ] Field kinds Float, Int, Bool, Text (a1 saved, a3 shown)
+- [x] Field kinds Float, Int, Bool, Text (a1 saved, a3 shown)
 - [ ] Object fields (`ObjectRef`, saved by name, renamed with its object) (a4)
 - [ ] Data fields (`DataRef<T>` to a data asset) (a4)
 - [ ] EventCall fields (an object and one of its events) (b1)
-- [ ] Arrays of each kind (a3)
+- [ ] Arrays of each kind (a3: of numbers, bools and texts; of objects, data and
+      event calls with those kinds, a4 and b1)
 - [ ] Per-field info: tooltip from the `///` comment, display name, units, clamp
       min / max, edit condition (a4)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
@@ -610,16 +611,26 @@ Building game code:
         program; `run.cmd` / `run.sh` run them, `run engine` the engine's own editor;
         `--project` still opens its files. Export Game itself is item 48 part 2,
         which packs the game's own program.
-  - [ ] a3. Properties shows a selected object's game components from the type
+  - [x] a3. Properties shows a selected object's game components from the type
         registry (numbers, bools, texts, enums as dropdowns, `Vec3`, colours, lists;
         the same rows as class fields), each change undoable; + Add offers the game's
-        components and a row's menu removes one. Checked by eye.
+        components and a row's menu removes one. Checked by eye. Done: a section per
+        game component (its title's menu has Remove Component), numbers, check boxes,
+        texts and lists by class fields' own rows (`class_field_row`), enums, `Vec2` /
+        `Vec3` and colours by Properties' rows, pinned per component, undone, copied
+        field by field to the others selected; + Add > Game Components; the engine's
+        `game_component_names`, `default_game_component`, `read_game_component`,
+        `write_game_component`. Left for a4: an enum variant's own fields, a struct or
+        `Option` inside a component (shown "set in code"; an `Option` is a dropdown of
+        None / Some for now).
   - [ ] a4. Field info from reflection: tooltips from `///` comments (Bevy's
         `documentation` feature), units, limits, display names and asset kinds as
         `#[reflect(@...)]` attributes; an asset field's file found by Where It's Used and
         renamed with it (until then a game component's text is never taken for a path);
         an `Entity` field saved by its object's name and renamed with it; data asset
-        fields; game components on an object's components (a light, a model under it).
+        fields; game components on an object's components (a light, a model under it);
+        from a3, rows for an enum variant's own fields, a struct inside a component and
+        an `Option` (a tick and its value).
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);

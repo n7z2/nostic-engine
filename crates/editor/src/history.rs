@@ -1321,6 +1321,54 @@ mod tests {
         assert_eq!(objects(&mut world), vec![cube()]);
     }
 
+    /// A game's own component (`register_game_component`), as Properties changes it.
+    #[derive(Component, Reflect, Default, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Blind {
+        down: bool,
+        stops: Vec<u32>,
+    }
+
+    /// A game component added and changed (in the object's level data, as Properties
+    /// does) is a step each, undone and redone in place.
+    #[test]
+    fn game_component_edits_undo_and_redo() {
+        use nos_engine::game_state::GameStateAppExt;
+        App::new().register_game_component::<Blind>();
+        let mut world = test_world();
+        let e = spawn_object(&mut world, &cube());
+        update_history(&mut world);
+        let mut data = object_data(world.entity(e)).unwrap();
+        for down in [false, true] {
+            data.game_components.insert("Blind".into(), format!("(down: {down})"));
+            apply_object(&mut world, e, &data);
+            update_history(&mut world);
+        }
+        let blind = |down: bool, stops: &[u32]| Some(Blind { down, stops: stops.to_vec() });
+        assert_eq!(world.get::<Blind>(e), blind(true, &[]).as_ref());
+        assert_eq!(steps(&world), (2, 0));
+        undo(&mut world);
+        assert_eq!(world.get::<Blind>(e), blind(false, &[]).as_ref());
+        undo(&mut world);
+        assert_eq!(world.get::<Blind>(e), None);
+        assert_eq!(objects(&mut world), vec![cube()]);
+        redo(&mut world);
+        redo(&mut world);
+        assert_eq!(world.get::<Blind>(e), blind(true, &[]).as_ref());
+
+        // A list made shorter, and back with undo; redone, shorter again.
+        for stops in ["[1, 2, 3]", "[1]"] {
+            data.game_components.insert("Blind".into(), format!("(down: true, stops: {stops})"));
+            apply_object(&mut world, e, &data);
+            update_history(&mut world);
+        }
+        assert_eq!(world.get::<Blind>(e), blind(true, &[1]).as_ref());
+        undo(&mut world);
+        assert_eq!(world.get::<Blind>(e), blind(true, &[1, 2, 3]).as_ref());
+        redo(&mut world);
+        assert_eq!(world.get::<Blind>(e), blind(true, &[1]).as_ref());
+    }
+
     #[test]
     fn a_class_array_edit_undoes_and_redoes() {
         let mut world = test_world();

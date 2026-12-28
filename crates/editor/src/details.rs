@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 pub(crate) mod components;
+mod game_components;
 mod perception;
 
 use bevy::{ecs::world::CommandQueue, prelude::*};
@@ -131,6 +132,9 @@ pub(crate) struct Files<'w> {
     volumetric_fog: bool,
     /// The game plays: some settings are only read as it starts.
     playing: bool,
+    /// Every type Bevy's reflection knows, the game's components' among them, for
+    /// their rows (an enum's variants made with their fields' defaults).
+    game_types: AppTypeRegistry,
 }
 
 /// The files a class's field of `kind` chooses from in Assets; none for a sound (its
@@ -351,7 +355,9 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     files.real_time_shadows = world.get_resource::<ProjectSettings>().is_none_or(|p| p.rendering.shadow_quality.casts());
     files.volumetric_fog = has_volumetric_fog(world);
     files.playing = is_playing(world);
+    files.game_types = world.get_resource::<AppTypeRegistry>().cloned().unwrap_or_default();
     // Thumbnails are drawn while the world is only read.
+    let game_components = components::game_components_to_add();
     let mut thumbs = world.remove_resource::<Thumbnails>();
     let pictures = thumbs.as_mut().zip(world.get_resource::<Assets<Image>>());
     files.library = Library::new(in_browser, pictures);
@@ -401,7 +407,7 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
         // would put back the object as it was).
         if alive.len() == 1 {
             let classes = components::component_classes(world.resource::<ActorRegistry>());
-            components::list(ui, object, &mut chosen, !playing, &classes);
+            components::list(ui, object, &mut chosen, !playing, (&game_components, &classes));
         }
         let shown = chosen.as_ref().and_then(|name| object.components.iter().position(|c| &c.name == name)).filter(|_| alive.len() == 1);
         if let Some(i) = shown {
@@ -1263,6 +1269,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.attach(object, commands);
     panel.tags(object, entity);
     panel.class(object, entity, classes, commands);
+    panel.game_components(object, entity, commands);
     panel.perception(object, classes);
     panel.animation(object, world, entity, commands);
     in_proportion
@@ -1294,25 +1301,40 @@ impl Panel<'_, '_> {
     /// Properties on, or for the Favorites section, `add` is first run unseen
     /// to find whether a row of it shows (`details_view::section_shows`), so it
     /// may run several times in a frame.
-    pub(crate) fn section(&mut self, title: &str, words: &str, mut add: impl FnMut(&mut egui::Ui, &Files<'_>)) {
+    pub(crate) fn section(&mut self, title: &str, words: &str, add: impl FnMut(&mut egui::Ui, &Files<'_>)) {
+        self.section_with(title, words, None, add);
+    }
+
+    /// [`Panel::section`] whose menu also has Remove Component where `removable` is
+    /// given (greyed out for false): gives true in the frame after it was chosen.
+    fn section_with(&mut self, title: &str, words: &str, removable: Option<bool>, mut add: impl FnMut(&mut egui::Ui, &Files<'_>)) -> bool {
         if !self.find.is_empty() && !title.to_lowercase().contains(&self.find) && !words.contains(&self.find) {
-            return;
+            return false;
         }
         let files = self.files;
         if !details_view::section_shows(self.ui, title, |ui| add(ui, files)) {
-            return;
+            return false;
         }
         self.shown += 1;
         match self.pass {
-            Pass::CountFavourites => return,
+            Pass::CountFavourites => return false,
             // Its favourite rows, under the Favorites title; its grids and
             // dropdowns told apart from another section's there.
-            Pass::Favourites => return drop(self.ui.push_id(title, |ui| add(ui, files))),
+            Pass::Favourites => {
+                self.ui.push_id(title, |ui| add(ui, files));
+                return false;
+            }
             Pass::Sections => {}
         }
         let id = property_menu::begin_section(self.ui, title);
         let header = theme::section(self.ui, title, |ui| add(ui, self.files));
-        property_menu::end_section(self.ui, id, title, &header);
+        match removable {
+            Some(removable) => property_menu::end_section_removable(self.ui, id, title, &header, removable),
+            None => {
+                property_menu::end_section(self.ui, id, title, &header);
+                false
+            }
+        }
     }
 
     /// True if Scale's padlock scaled it in proportion.
@@ -3471,6 +3493,7 @@ pub(crate) fn copy_changes_to(to: &mut LevelObjectData, before: &LevelObjectData
     if before.actor != after.actor {
         to.actor = actor_changes(to.actor.as_ref(), before.actor.as_ref(), after.actor.as_ref());
     }
+    game_components::copy_changes(&mut to.game_components, &before.game_components, &after.game_components);
 }
 
 /// Only the parts of the volume that were edited. The whole volume only when
@@ -3731,101 +3754,118 @@ fn field_rows(
             if !find.is_empty() && !search_words(class, name).contains(find) {
                 continue;
             }
-            let info = class.info(name);
-            // Unreal's EditCondition: greyed out, or with EditConditionHides
-            // not shown, while the field it names isn't on.
-            let enabled = class.editable(name, values);
-            if !enabled && info.edit_condition_hides {
-                continue;
-            }
-            let mut value = values.get(name).unwrap_or(default).clone();
-            // As Unreal shows a property's name (`signed_by` is "Signed By"), or
-            // as the class says (`DisplayName`).
-            let shown_name = class.display_name(name);
-            if !details_view::shows_row(ui, &shown_name, value != *default) {
-                continue;
-            }
-            let label = ClassLabel { of, name, text: &shown_name, info, enabled };
-            if let Some(kind) = class.arrays.get(name) {
-                let object_class = class.objects.get(name).or_else(|| class.data.get(name)).map_or("", String::as_str);
-                let field = ClassArray { label, kind: *kind, object_class };
-                match class_array(ui, field, &value, default, files, commands) {
-                    // Only what differs from the default is stored.
-                    Some(value) if value == *default => drop(values.remove(name)),
-                    Some(value) => drop(values.insert(name.clone(), value)),
-                    None => {}
-                }
-                continue;
-            }
-            if let Some(object_class) = class.objects.get(name) {
-                class_object(ui, ClassObject { label, class: object_class }, values, default, files, commands);
-                continue;
-            }
-            if class.calls.contains(name) {
-                class_event_call(ui, label, values, default, files, commands);
-                continue;
-            }
-            let label = label.show(ui);
-            // Its name drags a number, as on every row (`number_field`), and
-            // shows the field's tooltip.
-            let changed = number_field::with_name_drag(ui, &label, &shown_name, &info.tooltip, |ui| {
-                greyed_unless(ui, enabled, |ui| match &mut value {
-                    Value::Bool(b) => ui.checkbox(b, "").changed(),
-                    Value::String(text) if class.data.contains_key(name) => {
-                        ui.push_id(of.with(name), |ui| files.class_data_picker(ui, name, text, &class.data[name], commands)).inner
-                    }
-                    Value::String(text) => match info.asset {
-                        Some(kind) => ui.push_id(of.with(name), |ui| files.class_asset_picker(ui, name, text, kind, commands)).inner,
-                        None => {
-                            // As wide also where all the other boxes of the column are narrower.
-                            let sized = |ui: &mut egui::Ui| {
-                                ui.set_width(CLASS_TEXT_WIDTH);
-                                ui.add(egui::TextEdit::singleline(text).desired_width(CLASS_TEXT_WIDTH)).changed()
-                            };
-                            ui.scope(sized).inner
-                        }
-                    },
-                    Value::Number(number) => {
-                        // Keep whole numbers whole: the field may be an integer.
-                        let is_whole = matches!(default, Value::Number(Number::Integer(_)));
-                        let old = number.into_f64();
-                        let mut n = old;
-                        let whole = whole_range(info);
-                        let range = if is_whole { *whole.start() as f64..=*whole.end() as f64 } else { info.range() };
-                        let field = number_field::number(ui, &mut n, if is_whole { 1.0 } else { 0.05 }, range, unit_of(info));
-                        // A value outside the limits in the level stays as it is
-                        // until it's edited (Unreal's ClampMin only stops an edit).
-                        let field = field.clamp_existing_to_range(false);
-                        let field = if is_whole { field.fixed_decimals(0) } else { field };
-                        ui.add(field);
-                        if n != old {
-                            *number = class_number(n, is_whole);
-                        }
-                        // Dragged by its name too, so not the box's `changed`.
-                        n != old
-                    }
-                    _ => {
-                        ui.weak("set in code");
-                        false
-                    }
-                })
-            });
-            if changed {
-                values.insert(name.clone(), value);
-            }
-            if enabled && values.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
-                values.remove(name);
-            }
-            ui.end_row();
-            let current = values.get(name).unwrap_or(default).clone();
-            match class_field_menu(ui, &shown_name, row_rect(ui, label.rect), &current, default, enabled, info) {
-                // Only what differs from the default is stored.
-                Some(value) if value == *default => drop(values.remove(name)),
-                Some(value) => drop(values.insert(name.clone(), value)),
-                None => {}
-            }
+            class_field_row(ui, class, (name, default), values, of, files, commands);
         }
     });
+}
+
+/// The row of `class`'s field `name` in a grid of three columns (name, value, reset
+/// arrow), over `values` (only those that differ from `default` are kept there): its
+/// value by its kind (a check box, a number, a text, an asset or data picker, an
+/// array, an object picker, an event call), its reset arrow and right-click menu. Also
+/// the rows of a game component's numbers, texts and lists (`game_components`).
+pub(crate) fn class_field_row(
+    ui: &mut egui::Ui,
+    class: &FieldList,
+    (name, default): (&String, &Value),
+    values: &mut BTreeMap<String, Value>,
+    of: egui::Id,
+    files: &Files,
+    commands: &mut Commands,
+) {
+    let info = class.info(name);
+    // Unreal's EditCondition: greyed out, or with EditConditionHides
+    // not shown, while the field it names isn't on.
+    let enabled = class.editable(name, values);
+    if !enabled && info.edit_condition_hides {
+        return;
+    }
+    let mut value = values.get(name).unwrap_or(default).clone();
+    // As Unreal shows a property's name (`signed_by` is "Signed By"), or
+    // as the class says (`DisplayName`).
+    let shown_name = class.display_name(name);
+    if !details_view::shows_row(ui, &shown_name, value != *default) {
+        return;
+    }
+    let label = ClassLabel { of, name, text: &shown_name, info, enabled };
+    if let Some(kind) = class.arrays.get(name) {
+        let object_class = class.objects.get(name).or_else(|| class.data.get(name)).map_or("", String::as_str);
+        let field = ClassArray { label, kind: *kind, object_class };
+        match class_array(ui, field, &value, default, files, commands) {
+            // Only what differs from the default is stored.
+            Some(value) if value == *default => drop(values.remove(name)),
+            Some(value) => drop(values.insert(name.clone(), value)),
+            None => {}
+        }
+        return;
+    }
+    if let Some(object_class) = class.objects.get(name) {
+        class_object(ui, ClassObject { label, class: object_class }, values, default, files, commands);
+        return;
+    }
+    if class.calls.contains(name) {
+        class_event_call(ui, label, values, default, files, commands);
+        return;
+    }
+    let label = label.show(ui);
+    // Its name drags a number, as on every row (`number_field`), and
+    // shows the field's tooltip.
+    let changed = number_field::with_name_drag(ui, &label, &shown_name, &info.tooltip, |ui| {
+        greyed_unless(ui, enabled, |ui| match &mut value {
+            Value::Bool(b) => ui.checkbox(b, "").changed(),
+            Value::String(text) if class.data.contains_key(name) => {
+                ui.push_id(of.with(name), |ui| files.class_data_picker(ui, name, text, &class.data[name], commands)).inner
+            }
+            Value::String(text) => match info.asset {
+                Some(kind) => ui.push_id(of.with(name), |ui| files.class_asset_picker(ui, name, text, kind, commands)).inner,
+                None => {
+                    // As wide also where all the other boxes of the column are narrower.
+                    let sized = |ui: &mut egui::Ui| {
+                        ui.set_width(CLASS_TEXT_WIDTH);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(CLASS_TEXT_WIDTH)).changed()
+                    };
+                    ui.scope(sized).inner
+                }
+            },
+            Value::Number(number) => {
+                // Keep whole numbers whole: the field may be an integer.
+                let is_whole = matches!(default, Value::Number(Number::Integer(_)));
+                let old = number.into_f64();
+                let mut n = old;
+                let whole = whole_range(info);
+                let range = if is_whole { *whole.start() as f64..=*whole.end() as f64 } else { info.range() };
+                let field = number_field::number(ui, &mut n, if is_whole { 1.0 } else { 0.05 }, range, unit_of(info));
+                // A value outside the limits in the level stays as it is
+                // until it's edited (Unreal's ClampMin only stops an edit).
+                let field = field.clamp_existing_to_range(false);
+                let field = if is_whole { field.fixed_decimals(0) } else { field };
+                ui.add(field);
+                if n != old {
+                    *number = class_number(n, is_whole);
+                }
+                // Dragged by its name too, so not the box's `changed`.
+                n != old
+            }
+            _ => {
+                ui.weak("set in code");
+                false
+            }
+        })
+    });
+    if changed {
+        values.insert(name.clone(), value);
+    }
+    if enabled && values.contains_key(name) && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+        values.remove(name);
+    }
+    ui.end_row();
+    let current = values.get(name).unwrap_or(default).clone();
+    match class_field_menu(ui, &shown_name, row_rect(ui, label.rect), &current, default, enabled, info) {
+        // Only what differs from the default is stored.
+        Some(value) if value == *default => drop(values.remove(name)),
+        Some(value) => drop(values.insert(name.clone(), value)),
+        None => {}
+    }
 }
 
 /// A class's number as the level keeps it: a whole one whole, another to three
@@ -5176,7 +5216,7 @@ mod tests {
     }
 
     /// One frame of Details drawn by `draw`; gives what it copied.
-    fn panel_frame(ctx: &egui::Context, clipboard: &str, draw: impl Fn(&mut Panel, &mut Commands)) -> Vec<String> {
+    pub(super) fn panel_frame(ctx: &egui::Context, clipboard: &str, draw: impl Fn(&mut Panel, &mut Commands)) -> Vec<String> {
         panel_frame_with(ctx, clipboard, vec![], draw).0
     }
 
@@ -5195,7 +5235,7 @@ mod tests {
 
     /// [`panel_frame_with`] with this input and these files; gives where each
     /// text was drawn as its whole rectangle.
-    fn panel_frame_input(
+    pub(super) fn panel_frame_input(
         ctx: &egui::Context,
         clipboard: &str,
         input: egui::RawInput,
@@ -5228,7 +5268,7 @@ mod tests {
     }
 
     /// Chooses `action` on the title of `section`, then draws the frame that does it.
-    fn on_section(ctx: &egui::Context, section: &str, action: property_menu::Action, clipboard: &str, draw: impl Fn(&mut Panel, &mut Commands)) -> Vec<String> {
+    pub(super) fn on_section(ctx: &egui::Context, section: &str, action: property_menu::Action, clipboard: &str, draw: impl Fn(&mut Panel, &mut Commands)) -> Vec<String> {
         property_menu::open_section_menu_of(ctx, section);
         panel_frame(ctx, "", &draw);
         property_menu::choose_in_open_menu(ctx, action);
@@ -5238,7 +5278,7 @@ mod tests {
     /// Clicks at `at` over three frames of `draw` (moved, pressed, released),
     /// `clipboard` being what a paste reads; gives what was copied and the
     /// toast of what couldn't be pasted, if any.
-    fn click_in_panel(ctx: &egui::Context, files: &Files, clipboard: &str, at: egui::Pos2, draw: impl Fn(&mut Panel, &mut Commands)) -> (Vec<String>, Option<String>) {
+    pub(super) fn click_in_panel(ctx: &egui::Context, files: &Files, clipboard: &str, at: egui::Pos2, draw: impl Fn(&mut Panel, &mut Commands)) -> (Vec<String>, Option<String>) {
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: default() };
         let (mut copied, mut failed) = (Vec::new(), None);
         for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {

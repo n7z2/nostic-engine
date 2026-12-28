@@ -28,6 +28,9 @@
 //! * `--right-click X,Y@frame` clicks there with the right button, to see the
 //!   menu it opens, and `--click X,Y@frame` with the left, to choose from it
 //!   (`--drag` by 0,0 holds the button too long to count as a click on a menu).
+//! * `--scroll X,Y,LINES@frame` turns the mouse wheel there by that many lines
+//!   (more than 0 down a panel, as a wheel turned towards you), to see what's
+//!   further down Properties or another panel.
 //!
 //! The flags below act at frame 60 and are named after the editor's own names
 //! (rule 15). Menus and dropdowns they open stay open until a click.
@@ -362,6 +365,8 @@ struct AutoScreenshot {
     hover: Option<(Vec2, u32)>,
     right_click: Option<(Vec2, u32)>,
     click: Option<(Vec2, u32)>,
+    /// `--scroll`: where, how many lines down, and the frame.
+    scroll: Option<(Vec2, f32, u32)>,
     /// `--press`: keys, and the frame they're pressed at.
     presses: Vec<(crate::shortcuts::Chord, u32)>,
     /// `--window-focus`: to the game's own window or not, and the frame.
@@ -435,6 +440,7 @@ impl AutoScreenshot {
             hover: value_after("--hover").and_then(|v| point_at_frame(&v)),
             right_click: value_after("--right-click").and_then(|v| point_at_frame(&v)),
             click: value_after("--click").and_then(|v| point_at_frame(&v)),
+            scroll: value_after("--scroll").and_then(|v| scroll_at_frame(&v)),
             presses: value_after("--press").map_or_else(Vec::new, |v| presses(&v)),
             window_focus: value_after("--window-focus").map_or_else(Vec::new, |v| window_focus(&v)),
             game_window_picture: value_after("--game-window-picture").map(PathBuf::from),
@@ -465,6 +471,14 @@ fn point_at_frame(text: &str) -> Option<(Vec2, u32)> {
     let (point, frame) = at_frame(text);
     let (x, y) = point.split_once(',')?;
     Some((Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?), frame?))
+}
+
+/// `--scroll "1700,600,10@100"`: a place, lines down, and the frame.
+fn scroll_at_frame(text: &str) -> Option<(Vec2, f32, u32)> {
+    let (what, frame) = at_frame(text);
+    let mut numbers = what.split(',').map(|n| n.trim().parse::<f32>().ok());
+    let (x, y, lines) = (numbers.next()??, numbers.next()??, numbers.next()??);
+    Some((Vec2::new(x, y), lines, frame?))
 }
 
 /// `--save-level "out/a.level.ron@330"`: a file, saved at that frame (60
@@ -546,7 +560,7 @@ fn row_and_axis(name: &str) -> (&str, Option<usize>) {
 /// How many frames a `--drag` moves for, as a hand would in about a second.
 const DRAG_FRAMES: u32 = 60;
 
-/// `--press`, `--right-click`, `--click` and `--drag`: keys and the mouse as if a
+/// `--press`, `--right-click`, `--click`, `--scroll` and `--drag`: keys and the mouse as if a
 /// hand were on them, the window's own input (so the editor reads them as it reads a person's). For
 /// timing what they do in a hidden run (`--frame-times`).
 fn simulated_input(
@@ -558,7 +572,7 @@ fn simulated_input(
     mut keys: EventWriter<bevy::input::keyboard::KeyboardInput>,
     mut cursor: EventWriter<bevy::window::CursorMoved>,
     mut buttons: EventWriter<bevy::input::mouse::MouseButtonInput>,
-    (games, mut focus): (Option<Res<OwnWindow>>, EventWriter<bevy::window::WindowFocused>),
+    (games, mut focus, mut wheel): (Option<Res<OwnWindow>>, EventWriter<bevy::window::WindowFocused>, EventWriter<bevy::input::mouse::MouseWheel>),
 ) {
     use bevy::input::{keyboard::{Key, KeyboardInput, NativeKey}, mouse::MouseButtonInput, ButtonState};
     let Ok(window) = window.single() else { return };
@@ -589,6 +603,14 @@ fn simulated_input(
             keys.write(KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window });
         }
         info!("Simulated {} of {}", if state == ButtonState::Pressed { "press" } else { "release" }, chord.text());
+    }
+    if let Some((position, lines, at)) = auto.scroll {
+        match frame.wrapping_sub(at) {
+            0 => drop(cursor.write(bevy::window::CursorMoved { window, position, delta: None })),
+            // A wheel turned towards you scrolls down: less than 0 in winit's lines.
+            2 => drop(wheel.write(bevy::input::mouse::MouseWheel { unit: bevy::input::mouse::MouseScrollUnit::Line, x: 0.0, y: -lines, window })),
+            _ => {}
+        }
     }
     let clicks = [(auto.right_click, MouseButton::Right), (auto.click, MouseButton::Left)];
     for (click, button) in clicks {
@@ -1018,6 +1040,8 @@ mod tests {
         assert_eq!(row_and_axis("Wind/Rain"), ("Wind/Rain", None), "a slash in a name");
         assert_eq!(point_at_frame("300, 200"), Some((Vec2::new(300.0, 200.0), 60)));
         assert_eq!(point_at_frame("300,200@260"), Some((Vec2::new(300.0, 200.0), 260)));
+        assert_eq!(scroll_at_frame("1700, 600, 12@100"), Some((Vec2::new(1700.0, 600.0), 12.0, 100)));
+        assert_eq!(scroll_at_frame("1700,600"), None, "how many lines");
         assert_eq!(drag("1,2,3"), None);
         assert_eq!(drag("Tube length,200"), None);
         assert_eq!(file_at_frame("out/a.level.ron@330"), (PathBuf::from("out/a.level.ron"), 330));
