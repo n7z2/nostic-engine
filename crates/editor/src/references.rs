@@ -6,7 +6,9 @@
 //! the path in `assets/` (`"Meshes/sofa.glb"`, or a folder of sounds,
 //! `"Sounds/Doors/Open"`); a `.gltf` uses the path from its own folder
 //! (`"plaster.png"`, `"../Shared/wood.png"`). The open level and the defaults
-//! of classes and kinds of data, written in code, are checked too.
+//! of classes and kinds of data, written in code, are checked too. A game component's
+//! text on a level's object is read by Bevy's reflection: only its asset fields
+//! (`#[reflect(@AssetKind::Sound)]`) name files, and their defaults are checked too.
 //!
 //! Objects of the level name each other by name (TV > Camera, class fields
 //! naming an object): a renamed object's names follow it ([`rename_object`]).
@@ -22,6 +24,7 @@ use bevy::prelude::*;
 use nos_engine::{
     actor::{DataRegistry, FieldList, DATA_EXTENSION},
     anim::{sequence::SEQUENCE_EXTENSION, states::STATES_EXTENSION},
+    game_state::{default_game_component, for_each_asset_path, game_component_names, read_game_component, write_game_component},
     level::{apply_object, collect_level, object_data, CurrentLevel},
     material::{BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION},
     prelude::*,
@@ -43,12 +46,15 @@ pub enum Referencer {
     /// The default value of a class's field, written in its code. Replace
     /// References can't change it.
     ClassDefault { class: String, field: String },
+    /// The default value of a game component's asset field, written in its code
+    /// (`ease.sound` for one inside a struct). Replace References can't change it.
+    ComponentDefault { component: String, field: String },
 }
 
 impl Referencer {
     /// Replace and Delete changes it.
     pub fn can_replace(&self) -> bool {
-        !matches!(self, Self::ClassDefault { .. })
+        !matches!(self, Self::ClassDefault { .. } | Self::ComponentDefault { .. })
     }
 }
 
@@ -289,8 +295,8 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
             return false;
         }
         // The game's own components on an object (`game_components: {"Hatch": "(...)"}`),
-        // their text Bevy's reflection's: none is a path until their fields can say they
-        // are one (roadmap item 49 part a4).
+        // their text Bevy's reflection's: their asset fields are found by reading it
+        // ([`component_texts`]), not as texts in quotes of the level.
         if one.place.iter().any(|(_, name)| name == "game_components") {
             return false;
         }
@@ -338,7 +344,8 @@ fn paths_of<'a>(file: &str, text: &'a str, path: &str, not: &NotPaths) -> Vec<Qu
 /// Times the text of `file` names `path` or something inside it.
 pub fn uses_in(file: &str, text: &str, path: &str, not: &NotPaths) -> usize {
     if !is_gltf(file) {
-        return paths_of(file, text, path, not).len();
+        let in_components: usize = component_texts(text).iter().map(|(one, name)| component_paths(name, &one.says).iter().filter(|p| is_in(p, path)).count()).sum();
+        return paths_of(file, text, path, not).len() + in_components;
     }
     ways(file, path, path)
         .iter()
@@ -351,15 +358,28 @@ pub fn uses_in(file: &str, text: &str, path: &str, not: &NotPaths) -> usize {
 pub fn retarget(file: &str, text: &str, from: &str, to: &str, not: &NotPaths) -> String {
     let mut new = text.to_owned();
     if !is_gltf(file) {
-        for one in paths_of(file, text, from, not).into_iter().rev() {
-            let rest = &one.says[from.len()..];
-            let is_plain = one.says == text[one.inside.clone()];
-            let written = match (one.raw, is_plain) {
-                (true, _) => format!("{to}{rest}"),
-                (false, true) => format!("{}{rest}", escape(to)),
-                (false, false) => format!("{}{}", escape(to), escape(rest)),
-            };
-            new.replace_range(one.inside, &written);
+        // Each place written once, from the last back, so the places before stay.
+        let mut changes: Vec<(Range<usize>, String)> = paths_of(file, text, from, not)
+            .into_iter()
+            .map(|one| {
+                let rest = &one.says[from.len()..];
+                let is_plain = one.says == text[one.inside.clone()];
+                let written = match (one.raw, is_plain) {
+                    (true, _) => format!("{to}{rest}"),
+                    (false, true) => format!("{}{rest}", escape(to)),
+                    (false, false) => format!("{}{}", escape(to), escape(rest)),
+                };
+                (one.inside, written)
+            })
+            .collect();
+        for (one, name) in component_texts(text) {
+            if let Some(corrected) = retargeted_component(&name, &one.says, from, to) {
+                changes.push((one.inside.clone(), if one.raw { corrected } else { escape(&corrected) }));
+            }
+        }
+        changes.sort_by_key(|(inside, _)| std::cmp::Reverse(inside.start));
+        for (inside, written) in changes {
+            new.replace_range(inside, &written);
         }
         return new;
     }
@@ -369,6 +389,74 @@ pub fn retarget(file: &str, text: &str, from: &str, to: &str, not: &NotPaths) ->
             .replace(&format!("\"{from}/"), &format!("\"{to}/"));
     }
     new
+}
+
+/// The texts of `text` (a level's or a prefab's) that are a game component on an object
+/// (`game_components: {"Hatch": "(...)"}`), with the component's name.
+fn component_texts(text: &str) -> Vec<(Quoted<'_>, String)> {
+    quoted(text)
+        .into_iter()
+        .filter_map(|one| {
+            let name = match one.place.as_slice() {
+                [.., (_, within), (_, name)] if !one.is_name && within == "game_components" => name.to_string(),
+                _ => return None,
+            };
+            Some((one, name))
+        })
+        .collect()
+}
+
+/// The files the game component `name`'s asset fields name in `text`, as a level keeps
+/// it; none for one this program doesn't have or can't read.
+fn component_paths(name: &str, text: &str) -> Vec<String> {
+    let Ok(mut value) = read_game_component(name, text) else { return Vec::new() };
+    let mut paths = Vec::new();
+    for_each_asset_path(value.as_partial_reflect_mut(), |_, _, path| paths.push(path.clone()));
+    paths
+}
+
+/// The game component `name`'s `text` with its asset fields that name `from` (or
+/// something inside it) naming `to`, written as the level writes it; `None` where none
+/// does, or for one this program doesn't have or can't read (kept as it is).
+fn retargeted_component(name: &str, text: &str, from: &str, to: &str) -> Option<String> {
+    let mut value = read_game_component(name, text).ok()?;
+    let mut changed = false;
+    for_each_asset_path(value.as_partial_reflect_mut(), |_, _, path| {
+        if let Some(new) = after_move(path, from, to) {
+            *path = new;
+            changed = true;
+        }
+    });
+    changed.then(|| write_game_component(value.as_partial_reflect()).ok()).flatten()
+}
+
+/// Makes an object's game components (as a level keeps them, by name) name `to` where
+/// their asset fields named `from` or something inside it. Gives whether one changed.
+pub fn retarget_game_components(components: &mut BTreeMap<String, String>, from: &str, to: &str) -> bool {
+    let mut changed = false;
+    for (name, text) in components.iter_mut() {
+        if let Some(corrected) = retargeted_component(name, text, from, to) {
+            *text = corrected;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// The game's components whose asset fields name `path` (or something inside it) by
+/// default, each field once.
+fn component_defaults_using(path: &str) -> Vec<Referencer> {
+    let mut found = Vec::new();
+    for name in game_component_names() {
+        let Some(mut value) = default_game_component(name) else { continue };
+        for_each_asset_path(value.as_partial_reflect_mut(), |_, field, file| {
+            let one = Referencer::ComponentDefault { component: name.to_owned(), field: field.to_owned() };
+            if is_in(file, path) && !found.contains(&one) {
+                found.push(one);
+            }
+        });
+    }
+    found
 }
 
 /// Inside `path`, or `path` itself.
@@ -487,6 +575,7 @@ pub fn referencers(world: &mut World, root: &Path, path: &str) -> Vec<Referencer
         let defaults = kinds.0.iter().map(|(name, kind)| (name, kind.fields.defaults.as_slice()));
         found.extend(class_defaults_using(defaults, path, &not.data));
     }
+    found.extend(component_defaults_using(path));
     found
 }
 
@@ -506,7 +595,7 @@ pub fn retarget_open_level(world: &mut World, from: &str, to: &str) -> usize {
         if let Some(actor) = &mut data.actor {
             actor.fields.extend(names.unwrap_or_default());
         }
-        any
+        retarget_game_components(&mut data.game_components, from, to) || any
     };
     let objects: Vec<Entity> = world
         .query_filtered::<Entity, nos_engine::level::InLevel>()
@@ -590,6 +679,9 @@ pub fn describe(referencer: &Referencer) -> (String, String) {
         Referencer::ClassDefault { class, field } => {
             (format!("{class}.{field}"), "A class's default, in its code: change it there".to_owned())
         }
+        Referencer::ComponentDefault { component, field } => {
+            (format!("{component}.{field}"), "A game component's default, in its code: change it there".to_owned())
+        }
     }
 }
 
@@ -646,6 +738,71 @@ mod tests {
         assert_eq!(uses_in("A.level.ron", level, "Meshes", &not), 1, "only its model's folder");
         let moved = retarget("A.level.ron", level, "Meshes/Door.glb", "Models/Door.glb", &not);
         assert_eq!(moved, level.replacen(r#"path: "Meshes/Door.glb""#, r#"path: "Models/Door.glb""#, 1));
+    }
+
+    /// A game component whose fields say they name files.
+    #[derive(Component, Reflect, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Chime {
+        #[reflect(@nos_engine::game_state::AssetKind::Sound)]
+        sound: String,
+        /// No file, though it says one.
+        note: String,
+        #[reflect(@nos_engine::game_state::AssetKind::Texture)]
+        posters: Vec<String>,
+    }
+
+    impl Default for Chime {
+        fn default() -> Self {
+            Self { sound: "Sounds/Bells/Chime.wav".into(), note: String::new(), posters: Vec::new() }
+        }
+    }
+
+    fn chime_level(chime: &Chime) -> String {
+        App::new().register_game_component::<Chime>();
+        let mut object = LevelObjectData::new("Door", Transform::IDENTITY, ObjectKind::Empty);
+        object.game_components.insert("Chime".into(), write_game_component(chime.as_partial_reflect()).unwrap());
+        let mut level = nos_engine::level::Level::empty("A");
+        level.objects.push(object);
+        ron::ser::to_string_pretty(&level, default()).unwrap()
+    }
+
+    fn chime_in(level: &str) -> Chime {
+        let level: nos_engine::level::Level = ron::from_str(level).unwrap();
+        let door = level.objects.iter().find(|object| object.name == "Door").unwrap();
+        let read = read_game_component("Chime", &door.game_components["Chime"]).unwrap();
+        read.downcast_ref::<Chime>().unwrap().clone()
+    }
+
+    /// A game component's asset fields name files, in a list too: Where It's Used finds
+    /// them and a move corrects them (the component written as the level writes it), its
+    /// other texts left alone; the defaults of its asset fields are a component's
+    /// default, which Replace can't change.
+    #[test]
+    fn a_game_components_asset_fields_name_files() {
+        let chime = Chime { sound: "Sounds/Doors/Open".into(), note: "Sounds/Doors/Open".into(), posters: vec!["Textures/a.png".into(), "Sounds/Doors/b.png".into()] };
+        let level = chime_level(&chime);
+        let not = NotPaths::default();
+        assert_eq!(uses_in("A.level.ron", &level, "Sounds/Doors/Open", &not), 1, "not its note");
+        assert_eq!(uses_in("A.level.ron", &level, "Sounds/Doors", &not), 2, "in a list too");
+        assert_eq!(uses_in("A.level.ron", &level, "Textures/a.png", &not), 1);
+        let moved = retarget("A.level.ron", &level, "Sounds/Doors", "Sounds/Gates", &not);
+        let expected = Chime { sound: "Sounds/Gates/Open".into(), posters: vec!["Textures/a.png".into(), "Sounds/Gates/b.png".into()], ..chime.clone() };
+        assert_eq!(chime_in(&moved), expected);
+        assert_eq!(moved, chime_level(&expected), "all else as it was");
+        assert_eq!(retarget("A.level.ron", &level, "Sounds/Bells", "Sounds/Gates", &not), level, "nothing it names");
+
+        let mut components = BTreeMap::from([("Chime".to_owned(), write_game_component(chime.as_partial_reflect()).unwrap())]);
+        components.insert("NotInThisGame".into(), "(sound: \"Sounds/Doors/Open\")".into());
+        assert!(retarget_game_components(&mut components, "Sounds/Doors/Open", "Sounds/Shut"));
+        assert_eq!(components["NotInThisGame"], "(sound: \"Sounds/Doors/Open\")", "one this program doesn't have is kept");
+        assert!(!retarget_game_components(&mut components, "Sounds/Doors/Open", "Sounds/Shut"), "nothing left to change");
+
+        let found = component_defaults_using("Sounds/Bells");
+        assert_eq!(found, [Referencer::ComponentDefault { component: "Chime".into(), field: "sound".into() }]);
+        assert!(!found[0].can_replace());
+        assert_eq!(describe(&found[0]).0, "Chime.sound");
+        assert!(component_defaults_using("Textures").is_empty());
     }
 
     /// A material made from a model's own names a texture packed in it

@@ -5,6 +5,61 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 213, game components' asset fields (item 49 part a4b1)
+
+**Done**
+- a4b split in two in the plan: a4b1 (this), asset fields; a4b2 `Entity` fields and lists of structs (a level's
+  object data is made from an `EntityRef`, which can't see another object's name: how to reach it is decided
+  first).
+- Engine: `AssetKind` moved to `game_state::field_info` and made `Reflect` (the actor layer re-exports it, C
+  numbers kept), so `#[reflect(@AssetKind::Sound)]` on a game component's `String` (or a list, array or `Option` of
+  them) makes `field_info` give its asset kind. New `game_state::for_each_asset_path(value, |kind, field, path|
+  ...)`: each text of a reflected value whose field names a file, also inside lists, arrays, tuples, maps' values,
+  `Option`s and enum variants (a struct inside by its own fields), with where it is (`ease.sound`), changeable.
+- Editor: the row is a class asset field's picker (`class_field_row` already took `info.asset`); an `Option`'s value
+  row takes its field's asset kind, unit and limits. Where It's Used (`references`): a level's or prefab's game
+  components are read by reflection, their asset fields counted (`uses_in`) and corrected when a file or folder
+  moves (`retarget`, written as the level writes the component); the open level and undo steps too
+  (`retarget_game_components`, in `retarget_open_level` and `content::follow_move`); a component's default naming
+  it is a "A game component's default" referencer (`Referencer::ComponentDefault`, not replaceable). Its other texts
+  and a component this program doesn't have stay as they are.
+- The Apartment's `Swing` has `sound` (`@AssetKind::Sound`), heard from its object as it sets off, open or shut
+  (`nos_engine::sound::play` from a queued command; a play-only `swinging` flag).
+- Plan: a5's Messages also for a game component's asset field naming a missing file (as a class's).
+- Tests: engine `asset_paths` (every kind of place, changed in place, not a text without a kind, not a map's key),
+  `field_info` (the kind read); editor `references` (counted and moved in a list too, not its plain text, nothing
+  else of the file changed, an unknown component kept, defaults), `content` (the open level's live component
+  follows a move), `game_components` (the dropdown lists the kind's files and choosing sets it, an `Option`'s value
+  too, Paste, the file's name shown); the Apartment's `swing.rs` (heard once each way, on the door, not while still;
+  the field's kind).
+
+**Checked by eye** (`target/s128/i49a4b1`, the Apartment's own editor on a copy whose Storage Door has a `Swing` with
+`sound: "Sounds/Creaks/creaky_hinge.wav"` instead of its Door class; nothing typed in Properties' search box)
+- `rows_crop.png`: the SWING section scrolled into view: Open, Angle, Speed, Hinge Offset, Ease / Over, and Sound as
+  a sound picker (waveform thumbnail, `creaky_hinge....` dropdown, use-selected and browse buttons, reset arrow), as
+  a class's sound field.
+- `picker_crop.png`: its dropdown open (Chosen: Copy / Paste / Clear; In Assets: search, the sounds and folders,
+  creaky_hinge.wav highlighted, 57 items).
+- `used.png`: Delete from Assets on that file: Used By Apartment.level.ron "used 2×" (its Sound object and the
+  Swing; the file not deleted).
+
+**Tests** (the final code): `cargo.exe build` and the Apartment's C++ built; the full run with `-j 4`: 42 of 43 test
+results ok (editor 574; nos_engine 873 and 2 ignored; the Apartment's classes 165, programs 2, swing 5);
+`editor_speed` 0 of 4 (single frames of 434 to 513 ms) while Windows was in standby (Kernel-Power 506 at 08:49, no
+507 until 09:03). Then `editor_speed` alone, 3 rounds: 1) 09:02 to 09:04, waking up during it (507 at 09:03): 2 of 4,
+frames of 448 and 464 ms; 2) awake, 09:04 to 09:06: 4 of 4 in 135 s; 3) 09:06 to 09:09, into standby again (506 at
+09:08): 2 of 4, frames of 1014 and 1018 ms.
+
+**Unverified**
+- By hand: choosing a sound with the mouse in the dropdown (tested by clicks in the editor's tests), moving a file in
+  Assets with a game component naming it (the on-disk and open-level corrections are tested), hearing the swing's
+  sound in play (the voice starting is tested; nothing heard aloud).
+- No picture of a list or an `Option` of asset texts (the Apartment has none; tested).
+
+**Next**
+- Item 49 part a4b2: `Entity` fields of game components (saved by name, an object picker, renamed with it) and lists
+  of structs.
+
 ## 2026-12-28: Session 212, game component field info and rows inside rows (item 49 part a4a)
 
 **Done**

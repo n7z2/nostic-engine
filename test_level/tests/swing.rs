@@ -126,6 +126,41 @@ fn a_swing_that_slows_down_takes_longer_to_open() {
     assert!(swing_of(&mut app).1.is_fully_open());
 }
 
+/// Started sounds, by their file and where they're heard.
+#[derive(Resource, Default)]
+struct Heard(Vec<(String, nos_engine::sound::SoundPlace)>);
+
+/// Its sound is heard from it as it sets off, once each way (a file of its folder each
+/// time), and not while it stands still.
+#[test]
+fn a_swings_sound_starts_as_it_sets_off() {
+    use nos_engine::sound::{SoundPlace, Voice};
+    let mut app = editor_app();
+    app.init_resource::<Heard>().add_observer(|added: Trigger<OnAdd, Voice>, voices: Query<&Voice>, mut heard: ResMut<Heard>| {
+        let voice = voices.get(added.target()).unwrap();
+        heard.0.push((voice.source().sound.clone(), voice.place()));
+    });
+    let mut level = door_level();
+    let door = level.objects.iter_mut().find(|object| object.name == "Door").unwrap();
+    door.game_components.insert("Swing".into(), "(angle: 90.0, speed: 180.0, sound: \"Sounds/Doors/Open\")".into());
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let (door, swing, _) = swing_of(&mut app);
+    assert_eq!(swing.sound, "Sounds/Doors/Open", "read from the level");
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    run(&mut app, 0.25);
+    assert!(app.world().resource::<Heard>().0.is_empty(), "shut and staying shut");
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = true;
+    run(&mut app, 1.0);
+    app.world_mut().get_mut::<Swing>(door).unwrap().open = false;
+    run(&mut app, 1.0);
+    let heard = &app.world().resource::<Heard>().0;
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard.iter().all(|(sound, place)| sound == "Sounds/Doors/Open" && *place == SoundPlace::On(door)), "{heard:?}");
+}
+
 /// What Properties says of Swing's fields comes from its code: the `///` comments as
 /// tooltips, the units, limits and name shown from its `#[reflect(@...)]` attributes.
 #[test]
@@ -142,4 +177,5 @@ fn swings_fields_say_their_units_limits_and_tooltips() {
     assert_eq!(angle.tooltip, "How far it opens; less than 0 the other way.");
     assert_eq!((of("speed").units, of("speed").clamp_min), (Some(Unit::DegreesPerSecond), Some(0.0)));
     assert_eq!((of("hinge").units, of("hinge").display_name.as_str()), (Some(Unit::Metres), "Hinge Offset"));
+    assert_eq!(of("sound").asset, Some(nos_engine::prelude::AssetKind::Sound), "a sound's file, chosen from the game's");
 }

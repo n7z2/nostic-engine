@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 use bevy::log::warn;
 use ron::Value;
 
-// The units are game components' too (`#[reflect(@Unit::Metres)]`).
-pub use crate::game_state::field_info::Unit;
+// The units and asset kinds are game components' too (`#[reflect(@Unit::Metres)]`,
+// `#[reflect(@AssetKind::Sound)]`).
+pub use crate::game_state::field_info::{AssetKind, Unit};
 
 use super::{FieldKind, FieldList};
 
@@ -39,40 +40,6 @@ impl Unit {
     pub(crate) fn from_c(number: u32) -> Option<Unit> {
         Self::ALL.get((number as usize).checked_sub(1)?).copied()
     }
-}
-
-/// What kind of file of `assets/` a text field names: Details then shows an
-/// asset picker over the files of that kind, with their thumbnails. Unreal: a
-/// `TSoftObjectPtr<USoundBase>` (or `UTexture`, `UStaticMesh`...) property, or
-/// an `FSoftObjectPath` with `AllowedClasses`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AssetKind {
-    /// A sound file, or a folder of them (a random one plays each time).
-    Sound,
-    /// A picture.
-    Texture,
-    Video,
-    /// A model's file (`.glb`, `.gltf`).
-    Model,
-    /// A screen effect: its shader (`.wgsl`) or a screen effect material, for
-    /// `screen.add_effect`. Unreal: a
-    /// `TSoftObjectPtr<UMaterialInterface>` used as a post-process material.
-    Shader,
-    /// A prefab (`.prefab.ron`), for `world.spawn_prefab`. Unreal: a
-    /// `TSubclassOf<AActor>` (a Blueprint class) to spawn; Unity: a prefab field.
-    Prefab,
-    /// An Animation States file (`.states.ron`), for `animation.set_states`. Unreal: a
-    /// `TSubclassOf<UAnimInstance>` (an Animation Blueprint) property.
-    AnimationStates,
-    /// A sequence (`.sequence.ron`, a cutscene), for `sequences.play`. Unreal: a
-    /// `TSoftObjectPtr<ULevelSequence>` property.
-    Sequence,
-    /// A material (`.material.ron`), for `rendering.set_material`. Unreal: a
-    /// `TSoftObjectPtr<UMaterialInterface>` property.
-    Material,
-    /// A level (`.level.ron`), for `world.load_level`. Unreal: a
-    /// `TSoftObjectPtr<UWorld>` property.
-    Level,
 }
 
 impl AssetKind {

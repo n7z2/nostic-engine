@@ -640,10 +640,17 @@ Building game code:
           degrees; `apply_whole` also into enum variants, tuples, arrays, maps and sets.
           The Apartment's `Swing` says its units, limits and Hinge Offset, and has
           `ease: SwingEase` (`Steady`, `SlowDown { over }`).
-    - [ ] a4b. Asset and `Entity` fields: `#[reflect(@AssetKind::Sound)]` on a text as
-          an asset picker, found by Where It's Used and renamed with its file; an
-          `Entity` field saved by its object's name, an object picker, renamed with it;
-          lists of them; a list of structs (now "set in code").
+    - [ ] a4b. Asset and `Entity` fields, in two:
+      - [x] a4b1. Asset fields (done): `#[reflect(@AssetKind::Sound)]` on a `String`
+            (a list, array or `Option` of them too; `AssetKind` moved to `game_state`,
+            `Reflect`) an asset picker as a class's; found by Where It's Used (files,
+            the open level, a component's default) and corrected when its file or
+            folder moves (`game_state::for_each_asset_path`). The Apartment's `Swing`
+            has a `sound` heard as it sets off.
+      - [ ] a4b2. `Entity` fields: saved by their object's name (a level's object data
+            is made from an `EntityRef`, which can't see the other object's name: the
+            way to reach it decided first), an object picker as Attached To's, renamed
+            with it; lists of them; a list of structs (now "set in code").
     - [ ] a4c. Data asset fields and game components on an object's components (a
           light, a model under it), + Add on them.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
@@ -651,7 +658,8 @@ Building game code:
         Keep Changes today);
         Level Settings > Game's rules, player and HUD classes as components chosen
         there; Messages > Level saying a level names a game component this program
-        doesn't have or can't read (as for a class that can't be made); Build > Game
+        doesn't have or can't read (as for a class that can't be made), or a file one's
+        asset field names isn't there (as a class's, a4b1); Build > Game
         Code (rebuild and start again in the same level, Hot Reload's place) and Tools >
         New Component, so the editor works as now once d1 removes Build > C++ and New
         C++ Class.

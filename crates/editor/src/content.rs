@@ -974,12 +974,21 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
             follow_actor(&mut actor);
         }
     }
+    // The game's components' asset fields, read and written by reflection.
+    let objects: Vec<Entity> = world.query_filtered::<Entity, nos_engine::level::InLevel>().iter(world).collect();
+    for entity in objects {
+        let Some(mut data) = world.get_entity(entity).ok().and_then(object_data) else { continue };
+        if references::retarget_game_components(&mut data.game_components, from, to) {
+            apply_object(world, entity, &data);
+        }
+    }
     if let Some(mut history) = world.get_resource_mut::<EditorHistory>() {
         history.for_each_object(|data| {
             let mut actor = data.actor.take();
             data.asset_paths_mut().into_iter().for_each(correct);
             actor.iter_mut().for_each(follow_actor);
             data.actor = actor;
+            references::retarget_game_components(&mut data.game_components, from, to);
         });
     }
 }
@@ -2566,6 +2575,28 @@ mod tests {
         follow_move(&mut world, "Shaders", "Looks");
         assert_eq!(world.get::<LevelObject>(cam).unwrap().0, camera("Looks/Tape.wgsl"));
         assert_eq!(world.get::<LevelObject>(vol).unwrap().0, volume("Looks/Grey.wgsl"));
+    }
+
+    /// A game component's sound file (`#[reflect(@AssetKind::Sound)]`).
+    #[derive(Component, Reflect, Clone, Debug, Default, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Gong {
+        #[reflect(@nos_engine::game_state::AssetKind::Sound)]
+        sound: String,
+        name: String,
+    }
+
+    /// The open level's game components follow a move in their asset fields, the rest
+    /// of them as it was.
+    #[test]
+    fn the_open_levels_game_components_follow_a_move() {
+        use nos_engine::game_state::GameStateAppExt;
+        App::new().register_game_component::<Gong>();
+        let mut world = World::new();
+        let gong = Gong { sound: "Sounds/Gongs/low.wav".into(), name: "Sounds/Gongs/low.wav".into() };
+        let object = world.spawn((LevelObject(ObjectKind::Empty), Name::new("Gong"), Transform::IDENTITY, gong.clone())).id();
+        follow_move(&mut world, "Sounds/Gongs", "Sounds/Bells");
+        assert_eq!(world.get::<Gong>(object), Some(&Gong { sound: "Sounds/Bells/low.wav".into(), ..gong }));
     }
 
     /// Draws the panel; returns what the user did and where each text is.

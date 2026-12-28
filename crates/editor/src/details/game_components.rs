@@ -72,7 +72,7 @@ fn search_words(name: &str, text: &str) -> String {
 }
 
 fn field_words(value: &dyn PartialReflect, words: &mut Vec<String>, depth: usize) {
-    let (list, keys) = field_list(value, value);
+    let (list, keys) = field_list(value, value, &FieldInfo::NONE);
     for (i, key) in keys.iter().enumerate() {
         words.push(list.display_name(key));
         // A tuple variant's fields are found by "Value", not their place's number.
@@ -117,7 +117,7 @@ fn component_rows(ui: &mut egui::Ui, name: &str, text: &mut String, of: egui::Id
         return;
     }
     let types = files.game_types.read();
-    let place = Place { of, files, types: &types, group, depth: 0 };
+    let place = Place { of, files, types: &types, group, depth: 0, carried: FieldInfo::NONE };
     let mut changed = false;
     egui::Grid::new(of.with("rows")).num_columns(3).show(ui, |ui| {
         changed = place.rows(ui, value.as_partial_reflect_mut(), default.as_partial_reflect(), commands);
@@ -142,13 +142,16 @@ struct Place<'a, 'w> {
     group: String,
     /// How many rows it's inside.
     depth: usize,
+    /// What an `Option`'s field says that its value's row says too: its asset kind,
+    /// unit and limits (nothing for other rows).
+    carried: FieldInfo,
 }
 
 impl Place<'_, '_> {
     /// The rows of the fields of `value` (a struct, or an enum's variant), `default`
     /// being the same type's default (of the same variant); gives true if one changed.
     fn rows(&self, ui: &mut egui::Ui, value: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
-        let (list, keys) = field_list(value, default);
+        let (list, keys) = field_list(value, default, &self.carried);
         // The values class fields' rows are drawn over, also for edit conditions:
         // those that differ from the default.
         let mut values = BTreeMap::new();
@@ -235,7 +238,9 @@ impl Place<'_, '_> {
             let mut now = was;
             field_row(ui, &label, hint, name_cell, &mut now, Some(&usual), |ui, on| greyed_unless(ui, enabled, |ui| drop(ui.checkbox(on, ""))));
             let changed = now != was && self.choose_variant(ui, field, default, if now { "Some" } else { "None" }, &label);
-            return self.variant_rows(ui, key, enabled, field, default, commands) | changed;
+            // A `#[reflect(@AssetKind::Sound)]` on an `Option<String>` makes its value a picker.
+            let carried = FieldInfo { units: info.units, clamp_min: info.clamp_min, clamp_max: info.clamp_max, asset: info.asset, ..FieldInfo::NONE };
+            return self.variant_rows(ui, key, enabled, field, default, carried, commands) | changed;
         }
         // An enum: a dropdown of its variants, the chosen one's fields under it.
         if let (Some(variants), Some(was), Some(usual)) = (variants_of(field), variant_of(field), variant_of(default)) {
@@ -251,7 +256,7 @@ impl Place<'_, '_> {
                 });
             });
             let changed = chosen != was && self.choose_variant(ui, field, default, &chosen, &label);
-            return self.variant_rows(ui, key, enabled, field, default, commands) | changed;
+            return self.variant_rows(ui, key, enabled, field, default, FieldInfo::NONE, commands) | changed;
         }
         // A struct: folded, as Unreal's, its fields under it once unfolded.
         if matches!(field.reflect_ref(), ReflectRef::Struct(_)) && self.depth < MOST_DEPTH {
@@ -310,14 +315,25 @@ impl Place<'_, '_> {
         }
         // Where only some rows show (only changed ones, the pinned), without the fold.
         if enabled && (open || details_view::picks_rows(ui)) {
-            changed |= self.inside(ui, key, field, default, commands);
+            changed |= self.inside(ui, key, field, default, FieldInfo::NONE, commands);
         }
         changed
     }
 
     /// The rows of the fields of the enum `field`'s variant, under its row; their
-    /// defaults the default's where it's the same variant, else their types'.
-    fn variant_rows(&self, ui: &mut egui::Ui, key: &str, enabled: bool, field: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
+    /// defaults the default's where it's the same variant, else their types'; `carried`
+    /// what the field says that they say too.
+    #[allow(clippy::too_many_arguments)]
+    fn variant_rows(
+        &self,
+        ui: &mut egui::Ui,
+        key: &str,
+        enabled: bool,
+        field: &mut dyn PartialReflect,
+        default: &dyn PartialReflect,
+        carried: FieldInfo,
+        commands: &mut Commands,
+    ) -> bool {
         let Some(variant) = variant_of(field) else { return false };
         if !enabled || field_count(field) == 0 || self.depth >= MOST_DEPTH {
             return false;
@@ -329,12 +345,13 @@ impl Place<'_, '_> {
             made = variant_default(field, &variant, self.types);
             made.as_ref()
         };
-        self.inside(ui, key, field, usual, commands)
+        self.inside(ui, key, field, usual, carried, commands)
     }
 
     /// The rows inside the field `key`, indented under its row and pinned apart.
-    fn inside(&self, ui: &mut egui::Ui, key: &str, field: &mut dyn PartialReflect, default: &dyn PartialReflect, commands: &mut Commands) -> bool {
-        let inner = Place { of: self.of.with(key), files: self.files, types: self.types, group: format!("{} > {key}", self.group), depth: self.depth + 1 };
+    fn inside(&self, ui: &mut egui::Ui, key: &str, field: &mut dyn PartialReflect, default: &dyn PartialReflect, carried: FieldInfo, commands: &mut Commands) -> bool {
+        let group = format!("{} > {key}", self.group);
+        let inner = Place { of: self.of.with(key), files: self.files, types: self.types, group, depth: self.depth + 1, carried };
         details_view::set_group(ui.ctx(), &inner.group);
         let changed = indented(ui, |ui| inner.rows(ui, field, default, commands));
         details_view::set_group(ui.ctx(), &self.group);
@@ -356,8 +373,9 @@ impl Place<'_, '_> {
 /// numbers, bools, texts and lists of them with their defaults (from `default`, the
 /// same type's), and what the code says of each (`game_state::field_info`); with each
 /// field's key by its place: its name, or its place's number in a tuple variant (shown
-/// "Value", or "Value 1", "Value 2"...).
-fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect) -> (FieldList, Vec<String>) {
+/// "Value", or "Value 1", "Value 2"...). A field that says no asset kind, unit or limits
+/// has `carried`'s.
+fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect, carried: &FieldInfo) -> (FieldList, Vec<String>) {
     let mut list = FieldList::default();
     let count = field_count(value);
     let infos = field_infos(value);
@@ -368,6 +386,13 @@ fn field_list(value: &dyn PartialReflect, default: &dyn PartialReflect) -> (Fiel
             let mut info = infos.get(i).cloned().unwrap_or_default();
             if name.is_none() && info.display_name.is_empty() {
                 info.display_name = if count == 1 { "Value".to_owned() } else { format!("Value {}", i + 1) };
+            }
+            info.asset = info.asset.or(carried.asset);
+            if info.units.is_none() {
+                info.units = carried.units;
+            }
+            if (info.clamp_min, info.clamp_max) == (None, None) {
+                (info.clamp_min, info.clamp_max) = (carried.clamp_min, carried.clamp_max);
             }
             if let Some((usual, kind)) = field_at(default, i).and_then(simple_value) {
                 list.defaults.push((key.clone(), usual));
@@ -719,7 +744,7 @@ mod tests {
     use std::cell::RefCell;
 
     use nos_engine::{
-        game_state::{EditableWhen, GameStateAppExt, Unit},
+        game_state::{AssetKind, EditableWhen, GameStateAppExt, Unit},
         level::ObjectKind,
     };
 
@@ -753,6 +778,11 @@ mod tests {
         glow: Option<Color>,
         /// Not one Properties has rows for yet.
         marks: Vec<Transform>,
+        /// What it shows: a picture's file.
+        #[reflect(@AssetKind::Texture)]
+        poster: String,
+        #[reflect(@AssetKind::Texture)]
+        backdrop: Option<String>,
     }
 
     impl Default for Shutter {
@@ -772,6 +802,8 @@ mod tests {
                 aim: None,
                 glow: None,
                 marks: Vec::new(),
+                poster: String::new(),
+                backdrop: None,
             }
         }
     }
@@ -978,6 +1010,41 @@ mod tests {
         }
         let reset = Shutter { speed: 2.0, style: ShutterStyle::Roll, tint: Color::srgb(1.0, 1.0, 1.0), ..pasted };
         assert_eq!(shutter_of(&object.borrow()), reset);
+    }
+
+    /// A text whose field says it names a file (`#[reflect(@AssetKind::Texture)]`) is
+    /// an asset picker as a class's asset field is: its dropdown lists the files of that
+    /// kind and choosing one sets it, "" being None; an `Option`'s value too, and a
+    /// file pasted.
+    #[test]
+    fn a_game_components_asset_field_is_an_asset_picker() {
+        register();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let object = RefCell::new(with_shutter(&Shutter { backdrop: Some(String::new()), ..default() }));
+        let files = Files { textures: vec!["Textures/wood.png".into(), "Textures/sky.png".into()], ..Files::default() };
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.game_components(&mut object.borrow_mut(), Entity::PLACEHOLDER, commands);
+        let find = |texts: &[(String, egui::Rect)], text: &str| texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {texts:?}")).1.center();
+        let open = |id: &str| {
+            crate::asset_picker::open_picker_of(&ctx, id);
+            panel_frame_input(&ctx, "", default(), &files, draw);
+            panel_frame_input(&ctx, "", default(), &files, draw).2
+        };
+        let shown = texts(&ctx, &files, draw);
+        assert!(shown.iter().any(|text| text == "Poster") && shown.iter().filter(|text| *text == "None").count() >= 2, "{shown:?}");
+
+        let listed = open("texture poster");
+        find(&listed, "2 items");
+        click_in_panel(&ctx, &files, "", find(&listed, "sky.png"), draw);
+        assert_eq!(shutter_of(&object.borrow()).poster, "Textures/sky.png");
+        // The `Option`'s value, by its place.
+        let listed = open("texture 0");
+        click_in_panel(&ctx, &files, "", find(&listed, "wood.png"), draw);
+        assert_eq!(shutter_of(&object.borrow()).backdrop.as_deref(), Some("Textures/wood.png"));
+        on_menu(&ctx, &files, ("Poster", false), Action::Paste, "\"Textures/wood.png\"", draw);
+        assert_eq!(shutter_of(&object.borrow()).poster, "Textures/wood.png");
+        let shown = texts(&ctx, &files, draw);
+        assert!(shown.iter().any(|text| text == "wood.png"), "the chosen file's name: {shown:?}");
     }
 
     /// The section's menu takes the component off the object; one this program doesn't

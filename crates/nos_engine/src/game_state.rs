@@ -45,9 +45,11 @@ use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 
 use crate::EngineMode;
 
+pub mod asset_paths;
 pub mod field_info;
 
-pub use field_info::{field_info, EditableWhen, ShownAs, ShownWhen, Unit};
+pub use asset_paths::for_each_asset_path;
+pub use field_info::{field_info, AssetKind, EditableWhen, ShownAs, ShownWhen, Unit};
 
 /// The game's own components and resources, kept by the engine.
 pub trait GameStateAppExt {
