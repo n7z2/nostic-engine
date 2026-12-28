@@ -5,6 +5,75 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 214, game components' `Entity` fields (item 49 part a4b2)
+
+**Done**
+- a4b split in three in the plan: a4b2 (this), `Entity` fields; a4b3 lists of structs (an array of folded structs
+  with add / remove / move / duplicate is a UI piece of its own).
+- Engine (`game_state::object_names`, new): as Bevy's scenes do (`MapEntities`), the value keeps an `Entity` and the
+  name is a separate step. Saving writes each `Entity` as its object's name through a reflection serializer
+  processor (`ObjectNames::of_level(world)`, built once; `level::object_data_named(entity, &names)`; `level_objects`
+  / `collect_level` use it), "" for none or an entity that isn't a level object. Plain `object_data` (83 callers,
+  unchanged) writes them as Bevy does (bits), for use inside the open world (Properties, Stop). Reading takes a
+  name or bits (a deserializer processor); a name becomes `missing_object(name)` (an entity no object has, the
+  same per name, written back as the name) and is set to the object right away, or once an object of that name is
+  spawned (`spawn_object` -> `object_came`) or renamed so (a `PostUpdate` system, as `attach_in_level`; a warning
+  once for what's still missing). `rename_objects(components, |old| new)` for objects copied together.
+- Editor: undo snapshots, Duplicate and Save as Prefab use `object_data_named`; Duplicate and placing a prefab
+  rename names among the copies (`attach_to_renamed` now also calls `rename_objects`), so copies name each other's
+  copies. Properties: an `Entity`, `Option<Entity>` or `Vec<Entity>` field is a class object field's row (the
+  object picker with use-selected, select, eyedropper, Copy / Paste by name, reset; a list one picker per item),
+  read and set by the level's objects' names. An asset kind on an enum field now reaches its variants' texts in
+  Properties as in Where It's Used (from a4b1's review).
+- The Apartment's `Swing` has `partner: Option<Entity>` (the other half of a double door, told when this one's
+  `open` changes); the `SoundPicker` check before `sound::play` dropped (from a4b1's review).
+- From review: `world.spawn_prefab` while playing maps the copies' game components among themselves
+  (`game_state::find_objects_within`, called by `spawn_all` beside `attach_within` and `link_within`), so each copy's
+  `Entity` fields name that copy's objects, not the first object of the name. GAME_CODE.md's checklist line for
+  object fields ticked (left: a field taking only objects with a given component, moved to a4c).
+- Renames: within the open level an `Entity` follows its object by itself (nothing to rename); undo steps hold
+  names as each snapshot was taken, consistent step by step, so `follow_rename` needed no change.
+- Tests: engine `object_names` (every place an `Entity` can be, saved by name and found also when spawned after,
+  bits in memory round trip, a missing name kept / found on spawn and on rename / a gone object saved as none,
+  copies renamed together); editor `game_components` (object pickers: eyedropper, paste by name, a list, reset, a
+  missing name shown; an asset kind on a `Vec<String>`'s items and on struct and tuple variants), `history` (undo of
+  deleting a named object names the respawned one), `outliner` (duplicated together a copy names the other's copy,
+  alone the original); the Apartment's `swing.rs` (a double door found as the level opens, saved by name, opens and
+  shuts together); engine `actor` (a prefab spawned twice in play beside a level object of one of its names: each
+copy's halves name each other).
+
+**Checked by eye** (`target/s128/i49a4b2`, the Apartment's own editor on a copy whose Storage Door has a `Swing`
+with `partner: Some("Bedroom Door")` instead of its Door class; nothing typed in Properties' search box)
+- `rows_crop.png`: the SWING section scrolled into view: Open, Angle, Speed, Hinge Offset, Ease, Sound, and Partner
+  as an object picker showing "Bedroom Door" (dropdown, use-selected, select, eyedropper, reset arrow), as Attached
+  To's above it. The Partner row covers the bottom of Sound's thumbnail just above it: the known "a row under a file
+  picker covers the bottom of its thumbnail" (docs/roadmap/EDITOR.md, Later, about line 2164), not new.
+- `picker_crop.png`: its dropdown open: Chosen (Copy / Paste / Clear), In The Level (Search Objects, the level's
+  objects with their kinds, Bedroom Door highlighted, 129 items).
+
+**Tests**: before review, `cargo.exe build` and the Apartment's C++ built; the full run with `-j 4` (10:30 to 11:05):
+42 of 43 test results ok (editor 578; nos_engine 878 and 2 ignored; the Apartment's classes 165, programs 2, swing 6).
+`editor_speed` 0 of 4 while Windows was in standby (Kernel-Power 506 at 09:08, no 507 since): every frame was slow,
+not one: middle frames of 213.7 ms (playing in the editor) and 237.6 ms (the game's own program), against 4.4 to
+12.8 ms in a4b1's run, worst frames 1005 to 1009 ms. The game's own program, which runs no editor code, was as
+slow as the editor, so the slowdown isn't the editor's. `editor_speed` alone once, 11:07 to 11:19, still in standby:
+0 of 4, middle frames 208.0 ms (editor) and 238.9 ms (game), worst 1006 to 1014 ms. After review's fixes:
+`cargo.exe build` (the C++ unchanged, not rebuilt); with `-j 4`: nos_engine lib 879 passed and 2 ignored, editor lib
+578, the Apartment's classes 165 and swing 6, all ok.
+
+**Unverified**
+- By hand: picking with the mouse in the dropdown or the viewport's eyedropper (tested through the eyedropper's
+  hand-over and pastes), undo / redo of a rename of a named object in the real editor, the double door swinging in
+  play (tested in the Apartment's tests).
+- No picture of a missing name (orange) or a `Vec<Entity>`; tested.
+- Two objects with the same name: saved by name, the first made is found on reading (as Attached To).
+- Undo of a rename that found a waiting name: rename X to a name a game component waited for, then undo; the
+  component keeps X (now under its old name) instead of going back to the missing name, as the holder's snapshot
+  text is the same before and after and undo only puts back objects whose text changed. Left for later.
+
+**Next**
+- Item 49 part a4b3: lists of structs in Properties.
+
 ## 2026-12-28: Session 213, game components' asset fields (item 49 part a4b1)
 
 **Done**

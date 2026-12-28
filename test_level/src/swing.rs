@@ -6,9 +6,9 @@ use nos_engine::prelude::*;
 
 /// Turns its object round its own up, about a hinge `hinge` metres to its side,
 /// towards `angle` degrees open while `open` is true and back shut while it's false,
-/// at `speed` degrees a second, `sound` heard as it starts to. Where it's shut is
-/// where play found it. What a door, a gate or a lid swings with: game code sets
-/// `open`.
+/// at `speed` degrees a second, `sound` heard as it starts to; `partner`, another
+/// swing, opens and shuts with it. Where it's shut is where play found it. What a door,
+/// a gate or a lid swings with: game code sets `open`.
 #[derive(Component, Reflect, Clone, Debug, PartialEq)]
 #[reflect(Component, Default)]
 pub struct Swing {
@@ -29,6 +29,9 @@ pub struct Swing {
     /// them (a different one each time). None for silence.
     #[reflect(@AssetKind::Sound)]
     pub sound: String,
+    /// Another object's swing that opens and shuts with this one: the other half of a
+    /// double door. None for none.
+    pub partner: Option<Entity>,
     /// How far open it is now, in degrees. Only while playing.
     #[reflect(ignore)]
     pub opened: f32,
@@ -38,6 +41,10 @@ pub struct Swing {
     /// Its place shut, from the first frame it swung. Only while playing.
     #[reflect(ignore)]
     shut: Option<Transform>,
+    /// What `open` was last frame, to tell its partner when it changes. Only while
+    /// playing.
+    #[reflect(ignore)]
+    was_open: bool,
 }
 
 impl Default for Swing {
@@ -49,9 +56,11 @@ impl Default for Swing {
             hinge: 0.5,
             ease: SwingEase::Steady,
             sound: String::new(),
+            partner: None,
             opened: 0.0,
             swinging: false,
             shut: None,
+            was_open: false,
         }
     }
 }
@@ -87,8 +96,20 @@ impl Swing {
 }
 
 /// Moves every [`Swing`] a frame's way towards open or shut, starting its sound as it
-/// sets off.
+/// sets off. One opened or shut since last frame opens or shuts its partner too.
 pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transform)>, mut commands: Commands) {
+    let mut told = Vec::new();
+    for (_, mut swing, _) in &mut swings {
+        if swing.open != swing.was_open {
+            swing.was_open = swing.open;
+            told.extend(swing.partner.map(|partner| (partner, swing.open)));
+        }
+    }
+    for (partner, open) in told {
+        if let Ok((_, mut swing, _)) = swings.get_mut(partner) {
+            (swing.open, swing.was_open) = (open, open);
+        }
+    }
     for (object, mut swing, mut transform) in &mut swings {
         let target = if swing.open { swing.angle } else { 0.0 };
         if swing.opened == target {
@@ -100,9 +121,7 @@ pub fn swing(time: Res<Time>, mut swings: Query<(Entity, &mut Swing, &mut Transf
             if !swing.sound.is_empty() {
                 let sound = SoundSource::once(swing.sound.clone());
                 commands.queue(move |world: &mut World| {
-                    if world.contains_resource::<nos_engine::sound::SoundPicker>() {
-                        nos_engine::sound::play(world, sound, SoundPlace::On(object));
-                    }
+                    nos_engine::sound::play(world, sound, SoundPlace::On(object));
                 });
             }
         }

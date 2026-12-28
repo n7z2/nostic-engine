@@ -6,7 +6,7 @@ use bevy::{ecs::system::InMut, pbr::LightProbe, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
     actor::place_kept_attached,
-    level::{apply_object, despawn_object, object_data, LevelAttach},
+    level::{apply_object, despawn_object, object_data, object_data_named, LevelAttach},
     prelude::*,
 };
 
@@ -907,12 +907,15 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
 }
 
 /// Objects added together whose names changed (`renamed`, from and to): one attached to
-/// another of them is attached to that one's copy, not to the object it was copied from.
+/// another of them is attached to that one's copy, not to the object it was copied from,
+/// and what its game components name of the others is their copies.
 fn attach_to_renamed(objects: &mut [LevelObjectData], renamed: &[(String, String)]) {
+    let new_name = |name: &str| renamed.iter().find(|(from, _)| from == name).map(|(_, to)| to.clone());
     for object in objects {
+        nos_engine::game_state::rename_objects(&mut object.game_components, new_name);
         let Some(attach) = &mut object.attach else { continue };
-        if let Some((_, to)) = renamed.iter().find(|(from, _)| *from == attach.to) {
-            attach.to.clone_from(to);
+        if let Some(to) = new_name(&attach.to) {
+            attach.to = to;
         }
     }
 }
@@ -922,7 +925,9 @@ fn attach_to_renamed(objects: &mut [LevelObjectData], renamed: &[(String, String
 pub fn duplicate(world: &mut World, entities: &[Entity]) {
     let mut taken = names_in(world);
     let mut copies = Vec::new();
-    let mut all: Vec<LevelObjectData> = entities.iter().filter_map(|e| world.get_entity(*e).ok().and_then(object_data)).collect();
+    // What game components name by name, so those copied together name each other's copies.
+    let names = nos_engine::game_state::ObjectNames::of_level(world);
+    let mut all: Vec<LevelObjectData> = entities.iter().filter_map(|e| object_data_named(world.get_entity(*e).ok()?, &names)).collect();
     let mut renamed = Vec::new();
     for data in &mut all {
         let name = free_name(&data.name, |name| taken.contains(name));
@@ -1080,7 +1085,8 @@ fn save_asset(world: &mut World, entities: &[Entity], name: &str) {
     let mut entities: Vec<Entity> =
         entities.iter().copied().filter(|e| world.get_entity(*e).is_ok()).collect();
     entities.sort_by_key(|e| world.get::<ListOrder>(*e).copied());
-    let mut objects: Vec<_> = entities.iter().filter_map(|e| object_data(world.entity(*e))).collect();
+    let names = nos_engine::game_state::ObjectNames::of_level(world);
+    let mut objects: Vec<_> = entities.iter().filter_map(|e| object_data_named(world.entity(*e), &names)).collect();
     // One attached to something left out is kept where it is, attached to nothing.
     for (entity, i) in entities.iter().zip(0..objects.len()) {
         if objects[i].attach.is_some() && !nos_engine::level::attached_among(&objects[i], &objects) {
@@ -1403,6 +1409,38 @@ mod tests {
         delete(&mut world, &[table]);
         let data = object_data(world.entity(lamp)).unwrap();
         assert_eq!((data.attach, data.transform.translation), (None, [2.0, 1.0, 0.0]), "let go of, still there");
+    }
+
+    /// A game's component naming another object.
+    #[derive(Component, Reflect, Default, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Rings {
+        bell: Option<Entity>,
+    }
+
+    /// Duplicated together, what a copy's game component names of the others is that
+    /// one's copy, as what it's attached to; duplicated alone, the object it named.
+    #[test]
+    fn duplicated_together_a_copy_names_the_others_copy() {
+        use nos_engine::game_state::GameStateAppExt;
+        App::new().register_game_component::<Rings>();
+        let mut world = world();
+        let bell = spawn_object(&mut world, &LevelObjectData::new("Bell", Transform::IDENTITY, ObjectKind::Empty));
+        let mut rope = LevelObjectData::new("Rope", Transform::IDENTITY, ObjectKind::Empty);
+        rope.game_components.insert("Rings".into(), "(bell: Some(\"Bell\"))".into());
+        let rope = spawn_object(&mut world, &rope);
+        assert_eq!(world.get::<Rings>(rope), Some(&Rings { bell: Some(bell) }));
+        let named = |world: &mut World, name: &str| {
+            let mut objects = world.query::<(Entity, &Name)>();
+            objects.iter(world).find(|(_, own)| own.as_str() == name).map(|(e, _)| e).unwrap()
+        };
+        duplicate(&mut world, &[rope, bell]);
+        let (rope_copy, bell_copy) = (named(&mut world, "Rope 2"), named(&mut world, "Bell 2"));
+        assert_eq!(world.get::<Rings>(rope_copy), Some(&Rings { bell: Some(bell_copy) }));
+        duplicate(&mut world, &[rope]);
+        let third = named(&mut world, "Rope 3");
+        assert_eq!(world.get::<Rings>(third), Some(&Rings { bell: Some(bell) }));
+        assert_eq!(world.get::<Rings>(rope), Some(&Rings { bell: Some(bell) }), "the first as it was");
     }
 
     #[test]

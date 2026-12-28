@@ -1673,6 +1673,8 @@ pub fn spawn_object(world: &mut World, data: &LevelObjectData) -> Entity {
     if !data.game_components.is_empty() {
         crate::game_state::set_game_components(world, id, &data.game_components);
     }
+    // What names it by its name, spawned before it.
+    crate::game_state::object_names::object_came(world, id);
     if data.attach.is_some() {
         crate::actor::set_level_attach(world, id, data.attach.as_ref(), transform);
     }
@@ -1861,8 +1863,22 @@ fn light_to_kind(light: &NosPointLight, intensity: f32) -> ObjectKind {
     }
 }
 
-/// Current state of one level object, or `None` if it isn't one.
+/// Current state of one level object, or `None` if it isn't one. Its game components'
+/// `Entity` fields as Bevy writes an `Entity`, which only this program's world knows:
+/// [`object_data_named`] for what's saved or kept apart from the objects.
 pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
+    object_data_with(entity, None)
+}
+
+/// [`object_data`] with its game components' `Entity` fields written by their objects'
+/// `names` ("" for one that isn't an object of the level), as a level saves them: for a
+/// file, undo steps and copies, read back as other objects than these. Bevy: a scene's
+/// entities mapped as it's written.
+pub fn object_data_named(entity: EntityRef, names: &crate::game_state::ObjectNames) -> Option<LevelObjectData> {
+    object_data_with(entity, Some(names))
+}
+
+fn object_data_with(entity: EntityRef, names: Option<&crate::game_state::ObjectNames>) -> Option<LevelObjectData> {
     let mut kind = entity.get::<LevelObject>()?.0.clone();
     let mut transform = TransformData::from(&crate::actor::level_place(entity)?);
     let orbit = entity.get::<DemoOrbit>();
@@ -1928,7 +1944,7 @@ pub fn object_data(entity: EntityRef) -> Option<LevelObjectData> {
         tags: entity.get::<Tags>().map(|t| t.0.clone()).unwrap_or_default(),
         volume: entity.get::<CollisionVolume>().cloned(),
         components: entity.get::<ObjectComponents>().map(|c| c.0.clone()).unwrap_or_default(),
-        game_components: crate::game_state::game_components_of(entity),
+        game_components: crate::game_state::game_components_of(entity, names),
     })
 }
 
@@ -2082,9 +2098,11 @@ fn collect_level_as_it_is(world: &mut World, name: &str) -> Level {
     }
 }
 
-/// The level's objects as [`collect_level`] has them, in their order.
+/// The level's objects as [`collect_level`] has them, in their order: their game
+/// components' `Entity` fields by their objects' names ([`object_data_named`]).
 pub fn level_objects(world: &mut World) -> Vec<LevelObjectData> {
-    in_list_order(world).into_iter().filter_map(|id| object_data(world.entity(id))).collect()
+    let names = crate::game_state::ObjectNames::of_level(world);
+    in_list_order(world).into_iter().filter_map(|id| object_data_named(world.entity(id), &names)).collect()
 }
 
 /// The entities of [`level_objects`], in its order: the n-th is the n-th object it gives

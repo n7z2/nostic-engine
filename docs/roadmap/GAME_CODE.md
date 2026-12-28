@@ -521,11 +521,15 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
 - [x] A class on a level object, saved with the level, put back by Stop (a1; shown and
       changed in Properties, a3)
 - [x] Field kinds Float, Int, Bool, Text (a1 saved, a3 shown)
-- [ ] Object fields (`ObjectRef`, saved by name, renamed with its object) (a4)
+- [x] Object fields (`ObjectRef`, saved by name, renamed with its object) (a4b2: an
+      `Entity` / `Option<Entity>` field, a picker of any object, saved by name, following
+      its object, copies of a prefab spawned in play naming their own copy; left: a field
+      that takes only objects with a given component, as `ObjectRef<Door>` takes only
+      doors, is part of a4c)
 - [ ] Data fields (`DataRef<T>` to a data asset) (a4)
 - [ ] EventCall fields (an object and one of its events) (b1)
-- [ ] Arrays of each kind (a3: of numbers, bools and texts; of objects, data and
-      event calls with those kinds, a4 and b1)
+- [ ] Arrays of each kind (a3: of numbers, bools and texts; a4b2: of objects; of data
+      and event calls with those kinds, a4c and b1)
 - [x] Per-field info: tooltip from the `///` comment, display name, units, clamp
       min / max, edit condition (a4a)
 - [ ] Asset kinds Sound / Texture / Video / Model / Shader / Prefab / AnimationStates /
@@ -575,7 +579,8 @@ Play and the editor:
 - [ ] Messages: a class that can't be made, and a level naming a game component this
       program doesn't have or can't read (a5; a1 only logs it)
 - [ ] The profiler's time per class: each game system's time (b1)
-- [ ] Where It's Used and renames for the files and objects fields name (a4)
+- [ ] Where It's Used and renames for the files and objects fields name (a4: files a4b1,
+      objects a4b2, data assets a4c)
 
 Building game code:
 - [x] The editor and game exes with the game's code in them (a2)
@@ -640,19 +645,28 @@ Building game code:
           degrees; `apply_whole` also into enum variants, tuples, arrays, maps and sets.
           The Apartment's `Swing` says its units, limits and Hinge Offset, and has
           `ease: SwingEase` (`Steady`, `SlowDown { over }`).
-    - [ ] a4b. Asset and `Entity` fields, in two:
+    - [ ] a4b. Asset and `Entity` fields, in three:
       - [x] a4b1. Asset fields (done): `#[reflect(@AssetKind::Sound)]` on a `String`
             (a list, array or `Option` of them too; `AssetKind` moved to `game_state`,
             `Reflect`) an asset picker as a class's; found by Where It's Used (files,
             the open level, a component's default) and corrected when its file or
             folder moves (`game_state::for_each_asset_path`). The Apartment's `Swing`
             has a `sound` heard as it sets off.
-      - [ ] a4b2. `Entity` fields: saved by their object's name (a level's object data
-            is made from an `EntityRef`, which can't see the other object's name: the
-            way to reach it decided first), an object picker as Attached To's, renamed
-            with it; lists of them; a list of structs (now "set in code").
+      - [x] a4b2. `Entity` fields (done): an `Entity`, `Option<Entity>` or
+            `Vec<Entity>` an object picker as a class's object field; saved by name as
+            Bevy's scenes map entities (`game_state::ObjectNames` made once by
+            `level_objects`, undo steps, Duplicate and prefabs; `object_data_named`),
+            read back once the object is there (a name the level hasn't got held as
+            `missing_object`, found when one of that name is spawned or renamed so);
+            copies name each other's copies (`rename_objects`). Also an asset kind
+            into enum variants' rows, as Where It's Used. The Apartment's `Swing` has
+            a `partner` (a double door).
+      - [ ] a4b3. A list of structs (now "set in code"): an array whose items are
+            folded structs with their rows, added, removed, moved and duplicated as a
+            class array's items.
     - [ ] a4c. Data asset fields and game components on an object's components (a
-          light, a model under it), + Add on them.
+          light, a model under it), + Add on them; an `Entity` field taking only objects
+          with a given component (as `ObjectRef<Door>`), said by an attribute.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);

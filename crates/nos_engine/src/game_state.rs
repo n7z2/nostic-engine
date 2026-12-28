@@ -47,9 +47,12 @@ use crate::EngineMode;
 
 pub mod asset_paths;
 pub mod field_info;
+pub mod object_names;
 
 pub use asset_paths::for_each_asset_path;
 pub use field_info::{field_info, AssetKind, EditableWhen, ShownAs, ShownWhen, Unit};
+pub use object_names::{missing_object, missing_object_name, rename_objects, ObjectNames};
+use object_names::{ReadNames, WriteNames};
 
 /// The game's own components and resources, kept by the engine.
 pub trait GameStateAppExt {
@@ -116,6 +119,19 @@ impl GameStateAppExt for App {
                 remove: |entity| {
                     entity.remove::<T>();
                 },
+                entities: |entity, map| {
+                    let Some(mut component) = entity.get_mut::<T>() else { return };
+                    let mut changed = false;
+                    object_names::for_each_entity(component.bypass_change_detection().as_partial_reflect_mut(), &mut |held| {
+                        if let Some(new) = map(*held) {
+                            *held = new;
+                            changed = true;
+                        }
+                    });
+                    if changed {
+                        component.set_changed();
+                    }
+                },
             });
         }
         self
@@ -144,7 +160,8 @@ struct GameComponentsBeforePlay(BTreeMap<String, String>);
 /// `ActorPlugin`.
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<GameResources>()
-        .add_systems(StateTransition, play_starts_and_stops.in_set(StateTransitionSteps::TransitionSchedules));
+        .add_systems(StateTransition, play_starts_and_stops.in_set(StateTransitionSteps::TransitionSchedules))
+        .add_systems(PostUpdate, object_names::find_objects_in_level.run_if(any_with_component::<object_names::WaitsForObjects>));
 }
 
 /// Keeps the game's components and resources as play starts, and puts them back as it
@@ -167,7 +184,7 @@ fn play_starts_and_stops(world: &mut World, mut was: Local<Option<EngineMode>>) 
         let mut objects = world.query_filtered::<Entity, (crate::level::InLevel, Without<crate::actor::SpawnedInPlay>)>();
         let objects: Vec<Entity> = objects.iter(world).collect();
         for object in objects {
-            let kept = game_components_of(world.entity(object));
+            let kept = game_components_of(world.entity(object), None);
             world.entity_mut(object).insert(GameComponentsBeforePlay(kept));
         }
         resources.iter().for_each(|(keep, _)| keep(world));
@@ -188,13 +205,24 @@ struct GameComponentType {
     /// What the level calls it: its type's name without its module (`Hatch`).
     name: &'static str,
     default: fn() -> Box<dyn Reflect>,
-    save: fn(EntityRef, &TypeRegistry) -> Option<Result<String, String>>,
-    load: fn(&str, &TypeRegistry) -> Result<(Box<dyn Reflect>, Vec<String>), String>,
+    save: fn(EntityRef, &TypeRegistry, Option<&ObjectNames>) -> Option<Result<String, String>>,
+    load: fn(&str, &TypeRegistry) -> Result<Loaded, String>,
     insert: fn(&mut EntityWorldMut, Box<dyn Reflect>),
     /// Sets the saved fields of the one it has (its `#[reflect(ignore)]` ones kept), or
     /// inserts it.
     apply: fn(&mut EntityWorldMut, Box<dyn Reflect>),
     remove: fn(&mut EntityWorldMut),
+    /// Sets each `Entity` of the one it has that the function gives another for.
+    entities: fn(&mut EntityWorldMut, &mut dyn FnMut(Entity) -> Option<Entity>),
+}
+
+/// A game component read from its text.
+struct Loaded {
+    value: Box<dyn Reflect>,
+    /// The fields the text has that the component no longer does, left out.
+    dropped: Vec<String>,
+    /// It names an object by its name ([`missing_object`] until it's found).
+    names_objects: bool,
 }
 
 #[derive(Default)]
@@ -233,18 +261,73 @@ pub fn default_game_component(name: &str) -> Option<Box<dyn Reflect>> {
 /// text leaves out is the component's default, a field it no longer has is left out.
 /// An error for a component this program doesn't have, or text it can't read. Unreal:
 /// `FProperty::ImportText_Direct`.
+/// An `Entity` field written by its object's name is that name's [`missing_object`],
+/// written back by [`write_game_component`] as the name.
 pub fn read_game_component(name: &str, text: &str) -> Result<Box<dyn Reflect>, String> {
     let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     let kind = types.components.iter().find(|kind| kind.name == name).ok_or_else(|| format!("this program has no game component {name}"))?;
-    (kind.load)(text, &types.registry).map(|(value, _)| value)
+    (kind.load)(text, &types.registry).map(|loaded| loaded.value)
 }
 
 /// A game component's text as a level writes it (Bevy's `TypedReflectSerializer`), for
 /// `value` of one of the game's component types, as [`read_game_component`] and
-/// [`default_game_component`] give it. Unreal: `FProperty::ExportText_Direct`.
+/// [`default_game_component`] give it. Its `Entity` fields as Bevy writes them, for
+/// the program's own use (Properties, undo within the open level); a
+/// [`missing_object`] as its name. Unreal: `FProperty::ExportText_Direct`.
 pub fn write_game_component(value: &dyn PartialReflect) -> Result<String, String> {
     let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-    ron::to_string(&TypedReflectSerializer::new(value, &types.registry)).map_err(|why| why.to_string())
+    ron::to_string(&TypedReflectSerializer::with_processor(value, &types.registry, &WriteNames(None))).map_err(|why| why.to_string())
+}
+
+/// Objects spawned together from code (a prefab's copy: `made`, each with its data): an
+/// `Entity` field of one naming another of them by name is that one, not an object of
+/// the same name elsewhere (the level's, another copy); other names as the level finds
+/// them. As `actor::object_ref::link_within` for class fields. Bevy: a scene instance's
+/// entities mapped among themselves.
+pub(crate) fn find_objects_within(world: &mut World, made: &[(Entity, &crate::level::LevelObjectData)]) {
+    for &(entity, data) in made {
+        if data.game_components.is_empty() {
+            continue;
+        }
+        let mut values = Vec::new();
+        {
+            let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for kind in &types.components {
+                let Some(text) = data.game_components.get(kind.name) else { continue };
+                let Ok(Loaded { mut value, names_objects: true, .. }) = (kind.load)(text, &types.registry) else { continue };
+                let mut within = false;
+                object_names::for_each_entity(value.as_partial_reflect_mut(), &mut |held| {
+                    let Some(name) = missing_object_name(*held) else { return };
+                    if let Some(&(own, _)) = made.iter().find(|(_, other)| other.name == name) {
+                        *held = own;
+                        within = true;
+                    }
+                });
+                if within {
+                    values.push((kind.apply, value));
+                }
+            }
+        }
+        if values.is_empty() {
+            continue;
+        }
+        let Ok(mut object) = world.get_entity_mut(entity) else { continue };
+        for (apply, value) in values {
+            apply(&mut object, value);
+        }
+        // The names of objects not among them, as the level has them.
+        object_names::find_objects(world, entity);
+    }
+}
+
+/// Sets each `Entity` of the game components `entity` has that `map` gives another
+/// for. Bevy: `MapEntities::map_entities`, with `map` as its `EntityMapper`.
+fn map_game_component_entities(world: &mut World, entity: Entity, map: &mut dyn FnMut(Entity) -> Option<Entity>) {
+    let Ok(mut entity) = world.get_entity_mut(entity) else { return };
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for kind in &types.components {
+        (kind.entities)(&mut entity, map);
+    }
 }
 
 /// Sets `target` to `value` as Bevy's `try_apply` does, but whole: a list (`Vec`) ends
@@ -359,13 +442,14 @@ pub fn apply_whole(target: &mut dyn PartialReflect, value: &dyn PartialReflect) 
 pub(crate) struct UnknownGameComponents(BTreeMap<String, String>);
 
 /// The game components `entity` has, each as the level writes it, by name; with those
-/// of the level this program doesn't have, as they were read. For
+/// of the level this program doesn't have, as they were read. Their `Entity` fields by
+/// their objects' `names`, or without them as Bevy writes an `Entity`. For
 /// [`crate::level::object_data`].
-pub(crate) fn game_components_of(entity: EntityRef) -> BTreeMap<String, String> {
+pub(crate) fn game_components_of(entity: EntityRef, names: Option<&ObjectNames>) -> BTreeMap<String, String> {
     let mut saved = entity.get::<UnknownGameComponents>().map(|unknown| unknown.0.clone()).unwrap_or_default();
     let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
     for kind in &types.components {
-        match (kind.save)(entity, &types.registry) {
+        match (kind.save)(entity, &types.registry, names) {
             Some(Ok(text)) => {
                 saved.insert(kind.name.to_owned(), text);
             }
@@ -397,6 +481,7 @@ fn put_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<Strin
     // the level's objects again.
     let mut unknown = saved.clone();
     let mut changes = Vec::new();
+    let mut names_objects = false;
     {
         let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         for kind in &types.components {
@@ -405,10 +490,11 @@ fn put_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<Strin
                 continue;
             };
             match (kind.load)(&text, &types.registry) {
-                Ok((value, dropped)) => {
+                Ok(Loaded { value, dropped, names_objects: names }) => {
                     if !dropped.is_empty() {
                         warn!("{} on {name} no longer has {}: the rest of it is kept", kind.name, dropped.join(", "));
                     }
+                    names_objects |= names;
                     changes.push(Change::Insert(if in_place { kind.apply } else { kind.insert }, value));
                 }
                 Err(why) => {
@@ -435,6 +521,14 @@ fn put_game_components(world: &mut World, entity: Entity, saved: &BTreeMap<Strin
     } else {
         entity.insert(UnknownGameComponents(unknown));
     }
+    // The objects its `Entity` fields name by name, those there are now; it waits for
+    // the others (`object_names::object_came`).
+    let id = entity.id();
+    if names_objects {
+        object_names::find_objects(world, id);
+    } else if entity.contains::<object_names::WaitsForObjects>() {
+        entity.remove::<object_names::WaitsForObjects>();
+    }
 }
 
 /// What [`set_game_components`] does to an entity once the text is read.
@@ -447,34 +541,38 @@ fn name_of(entity: &EntityWorldMut) -> String {
     entity.get::<Name>().map_or_else(|| entity.id().to_string(), |name| name.as_str().to_owned())
 }
 
-fn save_component<T: Component + Reflect>(entity: EntityRef, registry: &TypeRegistry) -> Option<Result<String, String>> {
+fn save_component<T: Component + Reflect>(entity: EntityRef, registry: &TypeRegistry, names: Option<&ObjectNames>) -> Option<Result<String, String>> {
     let component = entity.get::<T>()?;
-    Some(ron::to_string(&TypedReflectSerializer::new(component.as_partial_reflect(), registry)).map_err(|why| why.to_string()))
+    let names = WriteNames(names);
+    let writer = TypedReflectSerializer::with_processor(component.as_partial_reflect(), registry, &names);
+    Some(ron::to_string(&writer).map_err(|why| why.to_string()))
 }
 
 /// Reads `T` from `text`: what the text leaves out is `T`'s default. Gives the names of
 /// fields the text has that `T` no longer does, left out (as a class's fields are after
-/// a reload, `ActorClass::fit`).
-fn load_component<T>(text: &str, registry: &TypeRegistry) -> Result<(Box<dyn Reflect>, Vec<String>), String>
+/// a reload, `ActorClass::fit`). An `Entity` written by name is its [`missing_object`].
+fn load_component<T>(text: &str, registry: &TypeRegistry) -> Result<Loaded, String>
 where
     T: Component + Reflect + Typed + Default,
 {
     let mut value = T::default();
     let mut reader = ron::Deserializer::from_str(text).map_err(|why| why.to_string())?;
+    let mut names = ReadNames::default();
     let dropped = match T::type_info() {
         TypeInfo::Struct(info) => {
-            let (fields, dropped) = StructSeed { info, registry }.deserialize(&mut reader).map_err(|why| why.to_string())?;
+            let (fields, dropped) = StructSeed { info, registry, names: &mut names }.deserialize(&mut reader).map_err(|why| why.to_string())?;
             apply_whole(&mut value, &fields).map_err(|why| why.to_string())?;
             dropped
         }
         _ => {
-            let read = TypedReflectDeserializer::of::<T>(registry).deserialize(&mut reader).map_err(|why| why.to_string())?;
+            let registration = registry.get(TypeId::of::<T>()).ok_or_else(|| format!("{} isn't registered", T::type_info().type_path()))?;
+            let read = TypedReflectDeserializer::with_processor(registration, registry, &mut names).deserialize(&mut reader).map_err(|why| why.to_string())?;
             apply_whole(&mut value, read.as_ref()).map_err(|why| why.to_string())?;
             Vec::new()
         }
     };
     reader.end().map_err(|why| why.to_string())?;
-    Ok((Box::new(value), dropped))
+    Ok(Loaded { value: Box::new(value), dropped, names_objects: names.missing })
 }
 
 /// Reads a struct's fields as Bevy's reflection does (`TypedReflectDeserializer`),
@@ -482,6 +580,7 @@ where
 struct StructSeed<'a> {
     info: &'static StructInfo,
     registry: &'a TypeRegistry,
+    names: &'a mut ReadNames,
 }
 
 impl<'de> DeserializeSeed<'de> for StructSeed<'_> {
@@ -512,7 +611,7 @@ impl<'de> Visitor<'de> for StructSeed<'_> {
             let Some(registration) = self.registry.get(field.type_id()) else {
                 return Err(serde::de::Error::custom(format!("{} isn't registered (`register_type`)", field.type_path())));
             };
-            let value = map.next_value_seed(TypedReflectDeserializer::new(registration, self.registry))?;
+            let value = map.next_value_seed(TypedReflectDeserializer::with_processor(registration, self.registry, &mut *self.names))?;
             fields.insert_boxed(&name, value);
         }
         Ok((fields, dropped))

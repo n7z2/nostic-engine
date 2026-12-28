@@ -1379,8 +1379,10 @@ pub(super) fn prefab_objects(ctx: &mut ActorContext, path: &str, at: Transform) 
 /// the same name elsewhere (another copy of the prefab).
 pub(super) fn spawn_all(ctx: &mut ActorContext, objects: &[LevelObjectData]) -> Vec<Entity> {
     let made: Vec<(Entity, &LevelObjectData)> = objects.iter().filter_map(|object| Some((ctx.world().spawn(object)?, object))).collect();
-    // As their fields, one attached to another of them goes on that one.
+    // As their fields, one attached to another of them goes on that one, and their game
+    // components' `Entity` fields name each other.
     super::attach::attach_within(ctx.ecs, &made);
+    crate::game_state::find_objects_within(ctx.ecs, &made);
     let made: Vec<Entity> = made.into_iter().map(|(e, _)| e).collect();
     super::object_ref::link_within(ctx.ecs, &made);
     made

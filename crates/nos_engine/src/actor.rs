@@ -1746,6 +1746,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A game's component naming another object.
+    #[derive(Component, Reflect, Default, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct HalfOf {
+        partner: Option<Entity>,
+    }
+
+    /// The same prefab spawned twice while playing, beside a level object of one of its
+    /// names: each copy's game components name that copy's other half.
+    #[test]
+    fn a_spawned_prefabs_game_components_name_their_own_copy() {
+        use crate::game_state::GameStateAppExt;
+        let mut app = app();
+        app.register_game_component::<HalfOf>();
+        let folder = std::env::temp_dir().join(format!("nos_prefab_entities_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Double.prefab.ron");
+        let half = |name: &str, partner: &str| {
+            let mut data = LevelObjectData::new(name, Transform::IDENTITY, ObjectKind::Empty);
+            data.game_components.insert("HalfOf".into(), format!("(partner: Some(\"{partner}\"))"));
+            data
+        };
+        crate::prefab::Prefab::new(vec![half("Left", "Right"), half("Right", "Left")]).save(&file).unwrap();
+        let me = spawn_object(app.world_mut(), &probe("me", &[]));
+        spawn_object(app.world_mut(), &LevelObjectData::new("Right", Transform::IDENTITY, ObjectKind::Empty));
+        run(&mut app, 0.1);
+
+        let mut copies = Vec::new();
+        for x in [0.0, 5.0] {
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: me };
+            copies.push(ctx.world().spawn_prefab(file.to_str().unwrap(), Transform::from_xyz(x, 0.0, 0.0)));
+        }
+        run(&mut app, 0.1);
+        for made in &copies {
+            assert_eq!(app.world().get::<HalfOf>(made[0]), Some(&HalfOf { partner: Some(made[1]) }), "its own copy's right half");
+            assert_eq!(app.world().get::<HalfOf>(made[1]), Some(&HalfOf { partner: Some(made[0]) }), "its own copy's left half");
+        }
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// A class that says more about its fields (Unreal's `UPROPERTY` meta).
     #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
     #[serde(default)]

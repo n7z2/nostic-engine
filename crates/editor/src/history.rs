@@ -20,7 +20,8 @@ use nos_engine::{
         ActorRegistry,
     },
     bake::BakeCountdown,
-    level::{apply_object, despawn_object, object_data, EnvironmentData, InLevel, LevelCommandSet},
+    game_state::ObjectNames,
+    level::{apply_object, despawn_object, object_data_named, EnvironmentData, InLevel, LevelCommandSet},
     prelude::*,
     world_rules::WorldRules,
 };
@@ -399,6 +400,9 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
     let mut query = world
         .query_filtered::<(Entity, Option<&HistoryId>), InLevel>();
     let found: Vec<_> = query.iter(world).map(|(e, id)| (e, id.copied())).collect();
+    // What game components name by name, so a step puts back what an object named even
+    // where that one was deleted and comes back.
+    let names = ObjectNames::of_level(world);
     let mut objects = BTreeMap::new();
     for (entity, id) in found {
         let id = id.unwrap_or_else(|| {
@@ -410,7 +414,7 @@ fn take_snapshot(world: &mut World, ids: &mut Ids) -> Snapshot {
         if let Some(order) = world.get::<ListOrder>(entity) {
             ids.order.insert(id, *order);
         }
-        if let Some(mut data) = object_data(world.entity(entity)) {
+        if let Some(mut data) = object_data_named(world.entity(entity), &names) {
             if let Some(picked) = &picked {
                 picked.without_pick(entity, &mut data);
             }
@@ -607,6 +611,8 @@ fn apply_step(world: &mut World, history: &mut EditorHistory, request: HistoryRe
 
 #[cfg(test)]
 mod tests {
+    use nos_engine::level::object_data;
+
     use super::*;
 
     fn test_world() -> World {
@@ -1367,6 +1373,35 @@ mod tests {
         assert_eq!(world.get::<Blind>(e), blind(true, &[1, 2, 3]).as_ref());
         redo(&mut world);
         assert_eq!(world.get::<Blind>(e), blind(true, &[1]).as_ref());
+    }
+
+    /// A game's component naming another object.
+    #[derive(Component, Reflect, Default, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Cord {
+        pulls: Option<Entity>,
+    }
+
+    /// An object a game component names, deleted and brought back by undo, is named
+    /// again: the step keeps it by name, not by the entity that's gone.
+    #[test]
+    fn undoing_a_delete_brings_back_what_named_the_object() {
+        use nos_engine::game_state::GameStateAppExt;
+        App::new().register_game_component::<Cord>();
+        let mut world = test_world();
+        let blind = spawn_object(&mut world, &LevelObjectData::new("Blind", Transform::IDENTITY, ObjectKind::Empty));
+        let mut cord = LevelObjectData::new("Cord", Transform::IDENTITY, ObjectKind::Empty);
+        cord.game_components.insert("Cord".into(), "(pulls: Some(\"Blind\"))".into());
+        let cord = spawn_object(&mut world, &cord);
+        assert_eq!(world.get::<Cord>(cord), Some(&Cord { pulls: Some(blind) }));
+        update_history(&mut world);
+        despawn_object(&mut world, blind, true);
+        update_history(&mut world);
+        undo(&mut world);
+        let mut named = world.query::<(Entity, &Name)>();
+        let back = named.iter(&world).find(|(_, name)| name.as_str() == "Blind").map(|(e, _)| e).expect("back");
+        assert_ne!(back, blind, "a new entity");
+        assert_eq!(world.get::<Cord>(cord), Some(&Cord { pulls: Some(back) }));
     }
 
     #[test]

@@ -161,6 +161,43 @@ fn a_swings_sound_starts_as_it_sets_off() {
     assert!(heard.iter().all(|(sound, place)| sound == "Sounds/Doors/Open" && *place == SoundPlace::On(door)), "{heard:?}");
 }
 
+/// A double door: each half's partner is the other, named in the level by its name
+/// (the first naming one written after it), found as the level opens and saved by name
+/// again; opening one opens both, shutting the other shuts both.
+#[test]
+fn a_swings_partner_opens_and_shuts_with_it() {
+    let mut app = editor_app();
+    let mut level = Level::empty("Double Door");
+    for (name, partner, x) in [("Left Door", "Right Door", 0.0), ("Right Door", "Left Door", 1.0)] {
+        let mut half = LevelObjectData::new(name, Transform::from_xyz(x, 1.0, 0.0), ObjectKind::Empty);
+        half.game_components.insert("Swing".into(), format!("(angle: 90.0, speed: 180.0, partner: Some(\"{partner}\"))"));
+        level.objects.push(half);
+    }
+    app.world_mut().send_event(LevelCommand::Replace(level));
+    app.update();
+    let named = |app: &mut App, name: &str| {
+        let mut objects = app.world_mut().query::<(Entity, &Name)>();
+        objects.iter(app.world()).find(|(_, own)| own.as_str() == name).map(|(object, _)| object).unwrap()
+    };
+    let (left, right) = (named(&mut app, "Left Door"), named(&mut app, "Right Door"));
+    assert_eq!(app.world().get::<Swing>(left).unwrap().partner, Some(right), "found as the level opens");
+    assert_eq!(app.world().get::<Swing>(right).unwrap().partner, Some(left));
+    let saved = nos_engine::level::collect_level(app.world_mut(), "Double Door");
+    let saved = &saved.objects.iter().find(|object| object.name == "Left Door").unwrap().game_components["Swing"];
+    assert!(saved.contains("partner:Some(\"Right Door\")"), "{saved}");
+
+    app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    app.update();
+    until_loaded(&mut app);
+    app.world_mut().get_mut::<Swing>(left).unwrap().open = true;
+    run(&mut app, 1.0);
+    assert!(app.world().get::<Swing>(left).unwrap().is_fully_open() && app.world().get::<Swing>(right).unwrap().is_fully_open(), "both open");
+    app.world_mut().get_mut::<Swing>(right).unwrap().open = false;
+    run(&mut app, 1.0);
+    let opened = |app: &App, half: Entity| app.world().get::<Swing>(half).unwrap().opened;
+    assert_eq!((opened(&app, left), opened(&app, right)), (0.0, 0.0), "both shut");
+}
+
 /// What Properties says of Swing's fields comes from its code: the `///` comments as
 /// tooltips, the units, limits and name shown from its `#[reflect(@...)]` attributes.
 #[test]
