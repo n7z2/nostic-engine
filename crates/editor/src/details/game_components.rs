@@ -50,13 +50,16 @@ use crate::{
 };
 
 impl Panel<'_, '_> {
-    /// A section for each of the game's components the object has, by its name.
-    pub(super) fn game_components(&mut self, object: &mut LevelObjectData, entity: Entity, commands: &mut Commands) {
+    /// A section for each of the game's components the object has, by its name; `of`
+    /// tells its rows apart from another's (the object's entity, or it and a component's
+    /// name for one of its components shown as an object).
+    pub(super) fn game_components(&mut self, object: &mut LevelObjectData, of: impl std::hash::Hash, commands: &mut Commands) {
         let names: Vec<String> = object.game_components.keys().cloned().collect();
         let removable = !self.files.playing;
+        let whose = egui::Id::new(of);
         for name in names {
             let words = search_words(&name, &object.game_components[&name]);
-            let of = egui::Id::new((entity, "game component", name.as_str()));
+            let of = whose.with(("game component", name.as_str()));
             let texts = &mut object.game_components;
             let removed = self.section_with(&name, &words, Some(removable), |ui, files| {
                 if let Some(text) = texts.get_mut(&name) {
@@ -2180,7 +2183,7 @@ mod tests {
 
         /// Whose rows they are, in their ids.
         fn of(&self) -> egui::Id {
-            egui::Id::new((Entity::PLACEHOLDER, "game component", self.name))
+            egui::Id::new(Entity::PLACEHOLDER).with(("game component", self.name))
         }
 
         fn track(&self) -> Track {

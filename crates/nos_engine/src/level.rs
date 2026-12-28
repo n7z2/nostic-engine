@@ -1943,9 +1943,22 @@ fn object_data_with(entity: EntityRef, names: Option<&crate::game_state::ObjectN
         lightmap_resolution: entity.get::<crate::lightmap::LightmapResolution>().map(|own| own.0),
         tags: entity.get::<Tags>().map(|t| t.0.clone()).unwrap_or_default(),
         volume: entity.get::<CollisionVolume>().cloned(),
-        components: entity.get::<ObjectComponents>().map(|c| c.0.clone()).unwrap_or_default(),
+        components: components_with_names(entity, names),
         game_components: crate::game_state::game_components_of(entity, names),
     })
+}
+
+/// The components of an object as its data keeps them, their game components' `Entity`
+/// fields written by their objects' `names` where there are names, as the object's own
+/// are ([`object_data_named`]).
+fn components_with_names(entity: EntityRef, names: Option<&crate::game_state::ObjectNames>) -> Vec<ObjectComponentData> {
+    let mut components = entity.get::<ObjectComponents>().map(|c| c.0.clone()).unwrap_or_default();
+    if let Some(names) = names {
+        for component in components.iter_mut().filter(|component| !component.game_components.is_empty()) {
+            component.game_components = crate::game_state::named_game_components(&component.game_components, names);
+        }
+    }
+    components
 }
 
 /// Puts an existing object back to `data` without respawning it, so baked

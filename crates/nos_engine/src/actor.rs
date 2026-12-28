@@ -1754,7 +1754,8 @@ mod tests {
     }
 
     /// The same prefab spawned twice while playing, beside a level object of one of its
-    /// names: each copy's game components name that copy's other half.
+    /// names: each copy's game components name that copy's other half, those on one of
+    /// its components too.
     #[test]
     fn a_spawned_prefabs_game_components_name_their_own_copy() {
         use crate::game_state::GameStateAppExt;
@@ -1768,7 +1769,10 @@ mod tests {
             data.game_components.insert("HalfOf".into(), format!("(partner: Some(\"{partner}\"))"));
             data
         };
-        crate::prefab::Prefab::new(vec![half("Left", "Right"), half("Right", "Left")]).save(&file).unwrap();
+        let mut left = half("Left", "Right");
+        left.add_component("Point Light");
+        left.components[0].game_components = left.game_components.clone();
+        crate::prefab::Prefab::new(vec![left, half("Right", "Left")]).save(&file).unwrap();
         let me = spawn_object(app.world_mut(), &probe("me", &[]));
         spawn_object(app.world_mut(), &LevelObjectData::new("Right", Transform::IDENTITY, ObjectKind::Empty));
         run(&mut app, 0.1);
@@ -1782,6 +1786,8 @@ mod tests {
         for made in &copies {
             assert_eq!(app.world().get::<HalfOf>(made[0]), Some(&HalfOf { partner: Some(made[1]) }), "its own copy's right half");
             assert_eq!(app.world().get::<HalfOf>(made[1]), Some(&HalfOf { partner: Some(made[0]) }), "its own copy's left half");
+            let light = crate::level::components::component_entities(app.world(), made[0])[0];
+            assert_eq!(app.world().get::<HalfOf>(light), Some(&HalfOf { partner: Some(made[1]) }), "its light's too");
         }
         let _ = std::fs::remove_dir_all(folder);
     }

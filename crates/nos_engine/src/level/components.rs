@@ -71,6 +71,12 @@ pub struct ObjectComponentData {
     /// ([`LevelObjectData::affects_navigation`]); not written when on.
     #[serde(default = "super::default_true", skip_serializing_if = "Clone::clone")]
     pub affects_navigation: bool,
+    /// The game's own components on it, each as the level writes it, by name, as an
+    /// object's ([`LevelObjectData::game_components`]): put on its entity as it's built.
+    /// Not written when it has none. Unreal: a component's own properties; Bevy: the
+    /// components of a child entity.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub game_components: std::collections::BTreeMap<String, String>,
 }
 
 /// What + Add offers, in its order: each kind's name in Properties, and the component it
@@ -96,7 +102,8 @@ impl ObjectComponentData {
             _ => return None,
         };
         let transform = (&Transform::IDENTITY).into();
-        Some(Self { name: name.into(), transform, kind, volume, actor: None, attach: None, animation_states: String::new(), affects_navigation: true })
+        let (animation_states, game_components) = (String::new(), default());
+        Some(Self { name: name.into(), transform, kind, volume, actor: None, attach: None, animation_states, affects_navigation: true, game_components })
     }
 
     /// A new component of the game's component class `class`, named `name`, at its
@@ -106,7 +113,8 @@ impl ObjectComponentData {
         let place = (&Transform::IDENTITY).into();
         let actor = Some(ActorData::new(class));
         let animation_states = String::new();
-        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor, attach: None, animation_states, affects_navigation: true }
+        let game_components = default();
+        Self { name: name.into(), transform: place, kind: ObjectKind::Empty, volume: None, actor, attach: None, animation_states, affects_navigation: true, game_components }
     }
 
     /// Whether a component can be of `kind`: a model, a light, a sound, particles, or
@@ -137,11 +145,13 @@ impl ObjectComponentData {
         let object = LevelObjectData::new(self.name.clone(), Transform::from(&self.transform), self.kind.clone());
         let (animation_states, affects_navigation) = (self.animation_states.clone(), self.affects_navigation);
         let (volume, actor, attach) = (self.volume.clone(), self.actor.clone(), self.attach.clone());
-        LevelObjectData { volume, actor, attach, animation_states, affects_navigation, ..object }
+        let game_components = self.game_components.clone();
+        LevelObjectData { volume, actor, attach, animation_states, affects_navigation, game_components, ..object }
     }
 
-    /// Takes the name, place, kind, volume, class, what it's on, Animation States and
-    /// whether it affects navigation of `object` ([`Self::as_object`]).
+    /// Takes the name, place, kind, volume, class, what it's on, Animation States,
+    /// whether it affects navigation and the game components of `object`
+    /// ([`Self::as_object`]).
     pub fn take_settings(&mut self, object: &LevelObjectData) {
         self.name = object.name.clone();
         self.transform = object.transform.clone();
@@ -151,6 +161,7 @@ impl ObjectComponentData {
         self.attach = object.attach.clone();
         self.animation_states.clone_from(&object.animation_states);
         self.affects_navigation = object.affects_navigation;
+        self.game_components.clone_from(&object.game_components);
     }
 
     /// The name of the component it's on, if it's on one of its object's ("" for a point
@@ -194,6 +205,16 @@ impl LevelObjectData {
         let name = free_component_name(class, &self.components);
         self.components.push(ObjectComponentData::of_class(class, name.clone()));
         name
+    }
+
+    /// Its own game components and each of its components', each by name as the level
+    /// writes them: for what reads or changes all of an object's (a file moved, objects
+    /// renamed with their copies). Unreal: `AActor::ForEachComponent`, each component's
+    /// properties; Bevy: an entity's components and its children's.
+    pub fn game_component_maps_mut(&mut self) -> Vec<&mut std::collections::BTreeMap<String, String>> {
+        let mut maps = vec![&mut self.game_components];
+        maps.extend(self.components.iter_mut().map(|component| &mut component.game_components));
+        maps
     }
 }
 
@@ -290,8 +311,12 @@ pub(crate) fn set_components(world: &mut World, owner: Entity, wanted: &[ObjectC
     let in_place = built.len() == wanted.len() && now.len() == wanted.len() && now.iter().zip(wanted).all(|(a, b)| a.builds_as(b));
     let owner_is_static = world.get::<StaticGeometry>(owner).is_some();
     if in_place {
-        for (entity, data) in built.into_iter().zip(wanted) {
+        for ((entity, data), was) in built.into_iter().zip(wanted).zip(&now) {
             change_component(world, entity, data, owner_is_static);
+            // As an object's: those it has keep what's only for play.
+            if was.game_components != data.game_components {
+                crate::game_state::change_game_components(world, entity, &data.game_components);
+            }
         }
     } else {
         for entity in built {
@@ -371,6 +396,9 @@ pub(crate) fn spawn_component(world: &mut World, owner: Entity, data: &ObjectCom
     }
     if !data.affects_navigation {
         world.entity_mut(id).insert(AffectsNoNavigation);
+    }
+    if !data.game_components.is_empty() {
+        crate::game_state::set_game_components(world, id, &data.game_components);
     }
     id
 }

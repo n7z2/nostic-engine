@@ -5,6 +5,66 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 220, game components on an object's components (item 49 part a4c3)
+
+**Done**
+- Engine (`level/components.rs`): `ObjectComponentData::game_components` (by name, as the level writes them; not
+  written when empty), carried by `as_object` / `take_settings`, put on the component's own entity as it's built
+  (`set_game_components`) and changed in place when its data's differ (`change_game_components`, play fields kept);
+  `LevelObjectData::game_component_maps_mut()` (the object's and each component's). `level.rs`: `object_data_named`
+  writes a component's game components' `Entity` fields by their objects' names (`game_state::named_game_components`),
+  as the object's own. `game_state.rs`: Stop keeps and puts back components' game components too (their entities,
+  but for those made in play); a prefab's copies name each other's copies from a component's too
+  (`find_objects_within`).
+- Editor: + Add > Game Components puts one on the component chosen in the Components list (else on the object), the
+  chosen one staying chosen; its sections in that component's settings after Game Class, with Remove Component, undo,
+  saving as the rest of its data (`panel.game_components` now takes any id seed, the object's entity or it and the
+  component's name). A file moved and objects renamed with their copies reach components' game components too
+  (`references::retarget_objects_game_components`, `outliner::attach_to_renamed`, `content.rs`). Review fix: renaming
+  an object renames it in its components' game components that hold it by name, as the level was read
+  (`references::follow_rename` runs `rename_objects` on them), so it's saved by its new name.
+- Docs from a4c2b's review: EDITOR.md "Later" (an object value copied by number in map entries and list-of-structs
+  items; a map's fold state per row position), GAME_CODE.md "Later, found in item 49" (the map-type warning as an
+  `error!` and shown twice; `BTreeSet` values not walked), and part c's note (Swing, Lock, LightPattern, LampMoods
+  only checked on copies so far; the checklist's ticks wait for `Apartment.level.ron`). New Later lines: + Add naming
+  where it adds; a component's game components shown as the level has them while playing (as its other settings);
+  `@OnlyWith` not looking at components' game components; from the review, a deleted object a component's game
+  component names still saved by name, and an edit while playing setting the other saved fields back. a4c and a4 ticked.
+- Tests: engine `a_game_component_on_an_objects_component_is_kept_as_an_objects` (read onto the light's entity, saved,
+  changed in place, Stop, taken off), `a_components_game_components_name_objects_by_name` (waits for its object, kept
+  as picked, saved by name), `a_spawned_prefabs_game_components_name_their_own_copy` (a component's too); editor
+  `add_puts_a_game_component_on_the_component_chosen`, `a_components_game_component_follows_its_renamed_object`; the Apartment's
+  `a_light_pattern_on_a_lamps_light_component_steps_that_light`.
+
+**Tests** (Windows `cargo.exe`). After the review fix, on the final code (only this log changed after): `cargo.exe
+build` ok (6m 01s, no warnings); `cargo.exe test -j 4 -p editor -p nos_engine --lib` (editor 594 passed, nos_engine
+887 passed and 2 ignored) and `-p apartment_tests --test classes --test light_pattern` (165 and 3 passed), 21:31 to
+21:39. Before the fix (the fix touched only `references.rs`, a test and docs): the Apartment's C++ built
+(Apartment.dll); `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` (20:56 to 21:23): 45 results, 1807 passed, 1 failed: the known flaky
+`bake::tests::bakes_work_on_their_own_threads_not_the_frames` (nos_engine lib 886 passed, 2 ignored), passing 3 times
+of 3 run alone after; editor lib 593, the Apartment's classes 165, editor_speed 4 in 158.4 s (passed), light_pattern 3.
+
+**Checked by eye** (`target/s128/i49a4c3/shots`, the Apartment's own editor (`apartment_editor`) on a copy whose
+Fridge has an "Inside Light" Point Light component with a `LightPattern`; opened with `--level` on the copy's
+`Apartment.level.ron` (the copy's start level is MainMenu), the log says each run loaded
+`target\s128\i49a4c3\apartment\assets\levels\Apartment.level.ron`; nothing typed in Properties' search box)
+- `component.png`: Fridge's Components list with Fridge (root), Hum, Inside Light chosen; its own settings
+  (COMPONENT, TRANSFORM, POINT / TUBE LIGHT), "0 to save" (reading it changes nothing).
+- `pattern.png` (`--properties-scroll LightPattern`): LIGHTPATTERN as a section of Inside Light's settings, after the
+  light's and before ATTACH: Step Time 0.08 s, Holds 4 items with their ticks and values, Steps On / Off / On / Dim
+  with Share 0.3, Colours and Offsets 0 items, as for an object's own.
+- + Add's menu with a component chosen not seen: `--click` (and with `--hover` before it) did nothing in these
+  hidden runs, as logged in earlier sessions; `add_menu.png` shows it closed.
+
+**Unverified**
+- + Add's menu with a component chosen, on screen (no picture: `--click` does nothing in hidden runs); by hand: its
+  click, Remove Component on a component's game component section, undo of it
+  (tested in code by clicks in a test panel and by `apply_object`).
+- A component's game component seen playing in the editor (the Apartment's test plays it).
+
+**Next**
+- Item 49 part a5: Start Here, Keep Changes, Level Settings' game classes, Messages, Build > Game Code, New Component.
+
 ## 2026-12-28: Session 219, maps and lists of `Option`s in game components (item 49 part a4c2b)
 
 **Done**

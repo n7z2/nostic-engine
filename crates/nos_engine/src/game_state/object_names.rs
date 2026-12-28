@@ -459,6 +459,36 @@ mod tests {
         assert_eq!(app.world().get::<Pulley>(again), Some(&wanted));
     }
 
+    /// A game component on one of an object's components names objects as an object's
+    /// does: found once the level has them, kept in the object's data as picked (as Bevy
+    /// writes an `Entity`) and written by their names as the level is saved.
+    #[test]
+    fn a_components_game_components_name_objects_by_name() {
+        use crate::level::{apply_object, components::component_entities, level_objects, object_data, spawn_object};
+        let mut app = game();
+        let mut crane = object("Crane", None);
+        crane.add_component("Point Light");
+        crane.components[0].game_components.insert("Pulley".into(), r#"(opens: Some("Hatch"))"#.into());
+        let crane = spawn_object(app.world_mut(), &crane);
+        let light = component_entities(app.world(), crane)[0];
+        assert_eq!(app.world().get::<Pulley>(light).unwrap().opens, Some(missing_object("Hatch")), "waits for it");
+        assert!(app.world().get::<Pulley>(crane).is_none(), "not on the object");
+        let hatch = spawn_object(app.world_mut(), &object("Hatch", None));
+        assert_eq!(app.world().get::<Pulley>(light).unwrap().opens, Some(hatch), "found as it's spawned");
+
+        // Picked in Properties: kept so, saved by name.
+        let lamp = spawn_object(app.world_mut(), &object("Lamp", None));
+        let mut data = object_data(app.world().entity(crane)).unwrap();
+        let picked = crate::game_state::write_game_component(&Pulley { opens: Some(lamp), ..default() }).unwrap();
+        data.components[0].game_components.insert("Pulley".into(), picked.clone());
+        assert!(apply_object(app.world_mut(), crane, &data));
+        assert_eq!(app.world().get::<Pulley>(light).unwrap().opens, Some(lamp));
+        assert_eq!(object_data(app.world().entity(crane)).unwrap().components[0].game_components["Pulley"], picked);
+        let saved = level_objects(app.world_mut()).into_iter().find(|object| object.name == "Crane").unwrap();
+        let saved = &saved.components[0].game_components["Pulley"];
+        assert!(saved.contains(r#"Some("Lamp")"#), "{saved}");
+    }
+
     /// A name the level hasn't got is kept (saved back as it was) and found when an object
     /// of that name comes: one spawned, or another renamed so. One that's no object of the
     /// level (gone) is saved as none.

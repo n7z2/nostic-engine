@@ -199,7 +199,10 @@ fn play_starts_and_stops(world: &mut World, mut was: Local<Option<EngineMode>>) 
     if now == EngineMode::Playing {
         crate::actor::remember_level_now(world);
         let mut objects = world.query_filtered::<Entity, (crate::level::InLevel, Without<crate::actor::SpawnedInPlay>)>();
-        let objects: Vec<Entity> = objects.iter(world).collect();
+        let mut objects: Vec<Entity> = objects.iter(world).collect();
+        // Their components' too (Bevy: their children's), but for those made in play.
+        let mut parts = world.query_filtered::<Entity, (With<crate::level::ObjectComponent>, Without<crate::actor::SpawnedInPlay>)>();
+        objects.extend(parts.iter(world));
         for object in objects {
             let kept = game_components_of(world.entity(object), None);
             world.entity_mut(object).insert(GameComponentsBeforePlay(kept));
@@ -358,44 +361,59 @@ pub fn write_game_component(value: &dyn PartialReflect) -> Result<String, String
 }
 
 /// Objects spawned together from code (a prefab's copy: `made`, each with its data): an
-/// `Entity` field of one naming another of them by name is that one, not an object of
+/// `Entity` field of one, or of one of its components, naming another of them by name is that one, not an object of
 /// the same name elsewhere (the level's, another copy); other names as the level finds
 /// them. As `actor::object_ref::link_within` for class fields. Bevy: a scene instance's
 /// entities mapped among themselves.
 pub(crate) fn find_objects_within(world: &mut World, made: &[(Entity, &crate::level::LevelObjectData)]) {
     for &(entity, data) in made {
-        if data.game_components.is_empty() {
-            continue;
+        // The object's own, then its components' (each on its own entity).
+        let mut own = vec![(entity, &data.game_components)];
+        if data.components.iter().any(|component| !component.game_components.is_empty()) {
+            let parts = crate::level::components::component_entities(world, entity);
+            let named = |name: &str| parts.iter().copied().find(|part| world.get::<crate::level::ObjectComponent>(*part).is_some_and(|c| c.name == name));
+            own.extend(data.components.iter().filter_map(|component| Some((named(&component.name)?, &component.game_components))));
         }
-        let mut values = Vec::new();
-        {
-            let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-            for kind in &types.components {
-                let Some(text) = data.game_components.get(kind.name) else { continue };
-                let Ok(Loaded { mut value, names_objects: true, .. }) = (kind.load)(text, &types.registry) else { continue };
-                let mut within = false;
-                object_names::for_each_entity(value.as_partial_reflect_mut(), &mut |held| {
-                    let Some(name) = missing_object_name(*held) else { return };
-                    if let Some(&(own, _)) = made.iter().find(|(_, other)| other.name == name) {
-                        *held = own;
-                        within = true;
-                    }
-                });
-                if within {
-                    values.push((kind.apply, value));
+        for (entity, texts) in own {
+            find_objects_named_within(world, entity, texts, made);
+        }
+    }
+}
+
+/// [`find_objects_within`] for one entity of them, the object or one of its components,
+/// with the game components `texts` its data gives it.
+fn find_objects_named_within(world: &mut World, entity: Entity, texts: &BTreeMap<String, String>, made: &[(Entity, &crate::level::LevelObjectData)]) {
+    if texts.is_empty() {
+        return;
+    }
+    let mut values = Vec::new();
+    {
+        let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for kind in &types.components {
+            let Some(text) = texts.get(kind.name) else { continue };
+            let Ok(Loaded { mut value, names_objects: true, .. }) = (kind.load)(text, &types.registry) else { continue };
+            let mut within = false;
+            object_names::for_each_entity(value.as_partial_reflect_mut(), &mut |held| {
+                let Some(name) = missing_object_name(*held) else { return };
+                if let Some(&(own, _)) = made.iter().find(|(_, other)| other.name == name) {
+                    *held = own;
+                    within = true;
                 }
+            });
+            if within {
+                values.push((kind.apply, value));
             }
         }
-        if values.is_empty() {
-            continue;
-        }
-        let Ok(mut object) = world.get_entity_mut(entity) else { continue };
-        for (apply, value) in values {
-            apply(&mut object, value);
-        }
-        // The names of objects not among them, as the level has them.
-        object_names::find_objects(world, entity);
     }
+    if values.is_empty() {
+        return;
+    }
+    let Ok(mut object) = world.get_entity_mut(entity) else { return };
+    for (apply, value) in values {
+        apply(&mut object, value);
+    }
+    // The names of objects not among them, as the level has them.
+    object_names::find_objects(world, entity);
 }
 
 /// Sets each `Entity` of the game components `entity` has that `map` gives another
@@ -538,6 +556,21 @@ pub(crate) fn game_components_of(entity: EntityRef, names: Option<&ObjectNames>)
         }
     }
     saved
+}
+
+/// The game components `texts` (by name, as a level keeps them) with their `Entity`
+/// fields written by their objects' `names`, as [`game_components_of`] writes an
+/// entity's: for those a level's object keeps on its components, which aren't read from
+/// their entities. One this program doesn't have, or can't read, stays as it is.
+pub(crate) fn named_game_components(texts: &BTreeMap<String, String>, names: &ObjectNames) -> BTreeMap<String, String> {
+    let types = GAME_TYPES.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let named = |name: &str, text: &str| {
+        let kind = types.components.iter().find(|kind| kind.name == name)?;
+        let loaded = (kind.load)(text, &types.registry).ok()?;
+        let names = WriteNames(Some(names));
+        ron::to_string(&TypedReflectSerializer::with_processor(loaded.value.as_partial_reflect(), &types.registry, &names)).ok()
+    };
+    texts.iter().map(|(name, text)| (name.clone(), named(name, text).unwrap_or_else(|| text.clone()))).collect()
 }
 
 /// Gives `entity` the game components `saved` has, read from their text, and takes
@@ -904,6 +937,57 @@ mod tests {
         assert_eq!(app.world().get::<Hatch>(hatch), Some(&Hatch { angle: 60.0, marks: vec![1.0, 2.0, 3.0], swung: 20.0, ..default() }), "and longer again");
         crate::level::apply_object(app.world_mut(), hatch, &LevelObjectData::new("Hatch", Transform::IDENTITY, ObjectKind::Empty));
         assert_eq!(app.world().get::<Hatch>(hatch), None, "taken off");
+    }
+
+    /// A game component on one of an object's components (a light): on that component's
+    /// entity as the level is read, saved with it, changed in place (what's only for play
+    /// kept), put back by Stop as play found it, and taken off with it gone from the data.
+    #[test]
+    fn a_game_component_on_an_objects_component_is_kept_as_an_objects() {
+        use crate::level::{apply_object, components::component_entities};
+        let mut app = test_app(60.0);
+        game(&mut app);
+        let mut lamp = LevelObjectData::new("Lamp", Transform::IDENTITY, ObjectKind::Empty);
+        lamp.add_component("Point Light");
+        lamp.components[0].game_components.insert("Hatch".into(), "(angle: 30.0)".into());
+        let object = spawn_object(app.world_mut(), &lamp);
+        let light = component_entities(app.world(), object)[0];
+        assert_eq!(app.world().get::<Hatch>(light), Some(&Hatch { angle: 30.0, ..default() }));
+        assert!(app.world().get::<Hatch>(object).is_none(), "not on the object");
+        let saved = object_data(app.world().entity(object)).unwrap();
+        assert_eq!(saved.components[0].game_components, lamp.components[0].game_components);
+        assert!(saved.game_components.is_empty());
+        let text = ron::to_string(&saved).unwrap();
+        assert!(text.contains("game_components"), "{text}");
+        assert_eq!(ron::from_str::<LevelObjectData>(&text).unwrap(), saved, "read back the same");
+        let mut plain = LevelObjectData::new("Plain", Transform::IDENTITY, ObjectKind::Empty);
+        plain.add_component("Sound");
+        assert!(!ron::to_string(&plain).unwrap().contains("game_components"), "not written when it has none");
+
+        // Changed as Properties changes it: the same entity, its play field kept.
+        app.world_mut().get_mut::<Hatch>(light).unwrap().swung = 5.0;
+        let mut changed = lamp.clone();
+        changed.components[0].game_components.insert("Hatch".into(), "(angle: 60.0)".into());
+        changed.components[0].game_components.insert("Charge".into(), "(0.5)".into());
+        assert!(apply_object(app.world_mut(), object, &changed));
+        assert_eq!(component_entities(app.world(), object), [light], "changed in place");
+        assert_eq!(app.world().get::<Hatch>(light), Some(&Hatch { angle: 60.0, swung: 5.0, ..default() }));
+        assert_eq!(app.world().get::<Charge>(light), Some(&Charge(0.5)));
+
+        // Play changes it, takes one off and adds another: Stop puts it back.
+        app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+        app.update();
+        app.world_mut().get_mut::<Hatch>(light).unwrap().angle = 10.0;
+        app.world_mut().entity_mut(light).remove::<Charge>().insert(Opening);
+        app.update();
+        stop(&mut app);
+        let world = app.world();
+        assert_eq!(world.get::<Hatch>(light), Some(&Hatch { angle: 60.0, ..default() }), "its play field its default again");
+        assert_eq!(world.get::<Charge>(light), Some(&Charge(0.5)));
+        assert!(!world.entity(light).contains::<Opening>());
+
+        assert!(apply_object(app.world_mut(), object, &lamp));
+        assert!(app.world().get::<Charge>(light).is_none(), "taken off");
     }
 
     /// A list ends as long as the value set, also in a struct inside a list; what the

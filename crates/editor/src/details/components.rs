@@ -3,9 +3,11 @@
 //! particles, a collision volume), with **+ Add** to add one. Choosing a component
 //! shows its own settings below instead of the object's; changing them changes the
 //! object's data (`LevelObjectData::components`), so they're saved, undone and kept
-//! in prefabs with it. + Add also offers the game's component classes (C++
-//! `nos::Component`): a component with that class on it, whose settings show in its
-//! Game Class section, as Unreal's Add Component lists a project's own.
+//! in prefabs with it. + Add also offers the game's own components, put on the one
+//! chosen (the object, or one of its components: Bevy components on its entity, each a
+//! section of its settings), and the game's component classes (C++ `nos::Component`): a
+//! component with that class on it, whose settings show in its Game Class section, as
+//! Unreal's Add Component lists a project's own.
 
 use bevy::prelude::*;
 use bevy_egui::egui;
@@ -64,9 +66,9 @@ pub(crate) fn component_classes(classes: &ActorRegistry) -> Vec<String> {
 /// click chooses another, the bin on a row takes it away. An object without any shows
 /// only the title and + Add, to keep its settings in sight. Several objects selected
 /// show only the main one's settings: the list is for one. + Add offers the kinds,
-/// then the game's own components (`game`, each with its text as it starts: added, its
-/// section shows in the object's settings; an object has one of each, as a Bevy entity),
-/// then the game's component `classes`.
+/// then the game's own components (`game`, each with its text as it starts), put on the
+/// one chosen, the object or a component (its section shows in that one's settings; each
+/// has one of each, as a Bevy entity), then the game's component `classes`.
 pub(crate) fn list(
     ui: &mut egui::Ui,
     object: &mut LevelObjectData,
@@ -92,11 +94,16 @@ pub(crate) fn list(
                     if !game.is_empty() {
                         theme::menu_heading(ui, "GAME COMPONENTS");
                     }
+                    // On the component chosen, else on the object.
+                    let on = chosen.as_ref().and_then(|name| object.components.iter().position(|c| &c.name == name));
+                    let texts = match on {
+                        Some(i) => &mut object.components[i].game_components,
+                        None => &mut object.game_components,
+                    };
                     for (name, text) in game {
-                        let has = object.game_components.contains_key(name);
+                        let has = texts.contains_key(name);
                         if theme::menu_line(ui, icons::PUZZLE_PIECE, name, "", !has, "It has one already").clicked() {
-                            object.game_components.insert(name.clone(), text.clone());
-                            *chosen = None;
+                            texts.insert(name.clone(), text.clone());
                         }
                     }
                     if !classes.is_empty() {
@@ -109,7 +116,7 @@ pub(crate) fn list(
                     }
                 })
                 .response
-                .on_hover_text("Add a component: a model, a light, a sound, particles, a collision volume (with its own place), one of the game's own components, or one of its component classes")
+                .on_hover_text("Add a component: a model, a light, a sound, particles, a collision volume (with its own place), one of the game's own components (on the object, or on the component chosen), or one of its component classes")
                 .on_disabled_hover_text("Not while playing");
             });
         });
@@ -299,8 +306,8 @@ fn row(ui: &mut egui::Ui, (icon, colour): (&str, egui::Color32), name: &str, kin
 }
 
 /// A component's own settings, in the sections an object of its kind has: its name,
-/// its place from the object, its kind's, and its class (the game's component
-/// classes, `classes`). `of_static`: its object is Static (a light baked on one that
+/// its place from the object, its kind's, its class (the game's component
+/// classes, `classes`) and its game components. `of_static`: its object is Static (a light baked on one that
 /// isn't lights as Dynamic, which its Light section says).
 pub(crate) fn sections(
     panel: &mut Panel,
@@ -364,6 +371,9 @@ pub(crate) fn sections(
         panel.collision_volume(component);
     }
     panel.component_class(component, entity, classes, commands);
+    // Its own game components, as an object's.
+    let of = (entity, component.name.clone());
+    panel.game_components(component, of, commands);
     attach(panel, component);
 }
 
@@ -430,6 +440,58 @@ mod tests {
             draw(world, ctx, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: default() }]);
         }
         draw(world, ctx, vec![]);
+    }
+
+    /// A game's own component, for + Add on a component.
+    #[derive(Component, Reflect, Default, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Wick {
+        burns: bool,
+    }
+
+    /// + Add > Game Components with one of the object's components chosen puts the game's
+    /// component on that one (its entity too), its section in that one's settings and not
+    /// the object's; with the root chosen, on the object, as before.
+    #[test]
+    fn add_puts_a_game_component_on_the_component_chosen() {
+        use nos_engine::game_state::GameStateAppExt;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .init_resource::<EditorState>()
+            .init_resource::<ActorRegistry>()
+            .register_game_component::<Wick>();
+        let world = app.world_mut();
+        let mut lamp = LevelObjectData::new("Lamp", Transform::IDENTITY, ObjectKind::Empty);
+        lamp.add_component("Point Light");
+        let object = spawn_object(world, &lamp);
+        world.resource_mut::<EditorState>().selected.set([object]);
+        world.resource_mut::<EditorState>().component = Some((object, "Point Light".into()));
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let data = |world: &World| object_data(world.entity(object)).unwrap();
+        let shown = |world: &mut World, what: &str| draw(world, &ctx, vec![]).iter().any(|(text, _)| text == what);
+
+        click(world, &ctx, "Add");
+        assert!(shown(world, "GAME COMPONENTS"), "{:?}", draw(world, &ctx, vec![]));
+        click(world, &ctx, "Wick");
+        assert_eq!(data(world).components[0].game_components.keys().collect::<Vec<_>>(), ["Wick"], "on the light");
+        assert!(data(world).game_components.is_empty(), "not on the object");
+        let light = nos_engine::level::components::component_entities(world, object)[0];
+        assert_eq!(world.get::<Wick>(light), Some(&Wick::default()), "on its entity");
+        assert!(world.get::<Wick>(object).is_none());
+        assert_eq!(world.resource::<EditorState>().component.as_ref().map(|(_, name)| name.as_str()), Some("Point Light"), "still chosen");
+        assert!(shown(world, "WICK") && shown(world, "Burns"), "its section in the light's settings");
+
+        click(world, &ctx, "Lamp  (root)");
+        assert!(!shown(world, "WICK"), "not in the object's");
+        click(world, &ctx, "Add");
+        click(world, &ctx, "Wick");
+        assert!(data(world).game_components.contains_key("Wick"), "on the object, its root chosen");
+        assert!(world.get::<Wick>(object).is_some());
     }
 
     #[test]

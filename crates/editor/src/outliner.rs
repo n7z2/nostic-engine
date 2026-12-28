@@ -912,7 +912,9 @@ pub fn add_objects(world: &mut World, mut objects: Vec<LevelObjectData>, group: 
 fn attach_to_renamed(objects: &mut [LevelObjectData], renamed: &[(String, String)]) {
     let new_name = |name: &str| renamed.iter().find(|(from, _)| from == name).map(|(_, to)| to.clone());
     for object in objects {
-        nos_engine::game_state::rename_objects(&mut object.game_components, new_name);
+        for components in object.game_component_maps_mut() {
+            nos_engine::game_state::rename_objects(components, &new_name);
+        }
         let Some(attach) = &mut object.attach else { continue };
         if let Some(to) = new_name(&attach.to) {
             attach.to = to;

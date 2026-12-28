@@ -978,7 +978,7 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
     let objects: Vec<Entity> = world.query_filtered::<Entity, nos_engine::level::InLevel>().iter(world).collect();
     for entity in objects {
         let Some(mut data) = world.get_entity(entity).ok().and_then(object_data) else { continue };
-        if references::retarget_game_components(&mut data.game_components, from, to) {
+        if references::retarget_objects_game_components(&mut data, from, to) {
             apply_object(world, entity, &data);
         }
     }
@@ -988,7 +988,7 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
             data.asset_paths_mut().into_iter().for_each(correct);
             actor.iter_mut().for_each(follow_actor);
             data.actor = actor;
-            references::retarget_game_components(&mut data.game_components, from, to);
+            references::retarget_objects_game_components(data, from, to);
         });
     }
 }

@@ -538,8 +538,8 @@ Classes and their fields (`Actor`, `add_actor`, C++ `nos::Actor` / `nos::Compone
       Sequence / Material / Level, found by Where It's Used and renamed with their file
       (a4)
 - [ ] A field dropped or changed kind after the code changed (`ActorClass::fit`) (a1)
-- [ ] `COMPONENT` classes on an object's components, + Add (a3 on objects, a4 on an
-      object's components)
+- [ ] `COMPONENT` classes on an object's components, + Add (a3 on objects, a4c3 on an
+      object's components; ticked once the Apartment's level uses it, part c)
 - [ ] `#[require(Pawn)]` / `Character` making a pawn (b4)
 - [ ] `TICKS`, `TICKS_WHEN_PAUSED` (b1: system sets that run or not while paused)
 - [ ] `answers`: the events a class offers to event-call dropdowns (b1)
@@ -630,7 +630,7 @@ Building game code:
         `write_game_component`. Left for a4: an enum variant's own fields, a struct or
         `Option` inside a component (shown "set in code"; an `Option` is a dropdown of
         None / Some for now).
-  - [ ] a4. Field info from reflection: tooltips from `///` comments (Bevy's
+  - [x] a4. Field info from reflection: tooltips from `///` comments (Bevy's
         `documentation` feature), units, limits, display names and asset kinds as
         `#[reflect(@...)]` attributes; an asset field's file found by Where It's Used and
         renamed with it (until then a game component's text is never taken for a path);
@@ -672,7 +672,7 @@ Building game code:
             (`property_menu::set_item`); `apply_whole` adds items of their own type.
             The Apartment's `Swing` has `creaks` (a sound at an angle). Left: a list of
             vectors, colours or enums, and a map, still "set in code" (a4c).
-    - [ ] a4c. Data asset fields and game components on an object's components (a
+    - [x] a4c. Data asset fields and game components on an object's components (a
           light, a model under it), + Add on them; an `Entity` field taking only objects
           with a given component (as `ObjectRef<Door>`), said by an attribute; a list of
           vectors, colours or enums (each item shown whole on its row) and a map, now
@@ -702,8 +702,18 @@ Building game code:
               object list. `register_game_component` takes a `BTreeMap`'s key and value
               types from the app's registry (Bevy 0.16 doesn't register them). The
               Apartment's `LampMoods` (`moods` by name) and `LightPattern`'s `holds`.
-      - [ ] a4c3. Game components on an object's components (a light, a model under it),
-            + Add on them.
+      - [x] a4c3. Game components on an object's components (done): a component's
+            `game_components` in its data (`ObjectComponentData`, saved with it, not written
+            when empty), on its entity (Bevy: a child's components) as it's built, changed
+            in place, kept and put back by Stop, its `Entity` fields written by name as the
+            level's saved and copies naming copies; + Add > Game Components puts one on
+            the component chosen, its sections in that one's settings (Remove Component,
+            undo); moves and renames through all of an object's
+            (`LevelObjectData::game_component_maps_mut`). Tested with the Apartment's
+            `LightPattern` on a lamp's light component. Part c's note: Swing, Lock,
+            LightPattern and LampMoods are so far only checked on project copies and in
+            tests; the checklist's "the Apartment uses it" ticks wait until part c places
+            them in `Apartment.level.ron`.
   - [ ] a5. The editor's tools with game components: Start Here and Keep Changes (a
         kept change also changes what Stop's last step puts back, which comes after
         Keep Changes today);
@@ -777,6 +787,24 @@ Building game code:
   on main's last C++ commit.
 
 Later, found in item 49:
+- [ ] The startup warning for a map's key or value type the game hasn't registered
+      (`register_game_component`, a4c2b) could be an `error!`, as levels can't read the
+      component; a component registered twice shows it twice (found in a4c2b's review)
+- [ ] `take_registrations` (a4c2b) doesn't walk a `BTreeSet`'s values (Bevy 0.16's `SetInfo`
+      gives none): a set of a game's own type registered only by the set isn't taken
+      (found in a4c2b's review)
+- [ ] A component's game components shown as play has them (a4c3): while playing,
+      Properties shows a component's game components as the level has them, as its other
+      settings (its light, its place), not play's values as for the object's own; a
+      change made there to one field sets its other saved fields back to the level's
+      values too, as `set_components` gives the whole text (a component's light does the
+      same through `change_component`); what's only for play is kept
+- [ ] An object a component's game component names, deleted (a4c3): the name is still
+      saved (the component's text keeps it), where an object's own is saved as none (found
+      in a4c3's review)
+- [ ] `@OnlyWith` (a4c1) looks at the object's own game components, not its components':
+      an object whose light has a Swing isn't offered for an `@OnlyWith("Swing")` field
+      (found in a4c3)
 - [ ] `game_state::write_game_component` gives an error for a value whose type isn't in
       the game's registry (not yet registered by `register_game_component`), instead of
       the text Bevy's serializer falls back to (a `Color` written by reflection, not by its

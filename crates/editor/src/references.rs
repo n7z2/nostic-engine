@@ -443,6 +443,12 @@ pub fn retarget_game_components(components: &mut BTreeMap<String, String>, from:
     changed
 }
 
+/// [`retarget_game_components`] for an object's own game components and each of its
+/// components' (`LevelObjectData::game_component_maps_mut`). Gives whether one changed.
+pub fn retarget_objects_game_components(data: &mut LevelObjectData, from: &str, to: &str) -> bool {
+    data.game_component_maps_mut().into_iter().fold(false, |any, components| retarget_game_components(components, from, to) | any)
+}
+
 /// The game's components whose asset fields name `path` (or something inside it) by
 /// default, each field once.
 fn component_defaults_using(path: &str) -> Vec<Referencer> {
@@ -595,7 +601,7 @@ pub fn retarget_open_level(world: &mut World, from: &str, to: &str) -> usize {
         if let Some(actor) = &mut data.actor {
             actor.fields.extend(names.unwrap_or_default());
         }
-        retarget_game_components(&mut data.game_components, from, to) || any
+        retarget_objects_game_components(data, from, to) || any
     };
     let objects: Vec<Entity> = world
         .query_filtered::<Entity, nos_engine::level::InLevel>()
@@ -631,7 +637,7 @@ pub fn rename_object(world: &mut World, entity: Entity, name: &str) {
 
 /// After an object called `from` was renamed `to`: every name of it the level
 /// keeps changes too (TV > Camera, class fields that name an object, also in
-/// arrays), as Unreal's references follow an actor; ours are names (the user's
+/// arrays, game components on an object's components), as Unreal's references follow an actor; ours are names (the user's
 /// choice, kept in the level file). Left alone where another object is still
 /// called `from`, as which one they meant can't be told, and where another
 /// object is already called `to`, so they don't silently move onto it (they
@@ -659,6 +665,12 @@ pub fn follow_rename(world: &mut World, from: &str, to: &str) -> usize {
             for name in data.object_names_mut(&classes).into_iter().filter(|n| n.as_str() == from) {
                 *name = to.to_owned();
                 any = true;
+            }
+            // Its components' game components keep the names they were read with
+            // (the object's own are written from its entity, by its objects' names).
+            let renamed = |old: &str| (old == from).then(|| to.to_owned());
+            for component in &mut data.components {
+                any |= nos_engine::game_state::rename_objects(&mut component.game_components, &renamed);
             }
             if any {
                 changed += 1;
@@ -920,6 +932,42 @@ mod tests {
         assert_eq!(world.get::<LevelObject>(monitor).unwrap().0, tv("Storage Camera"));
         assert_eq!(world.get::<LevelObject>(other).unwrap().0, tv("Stairs Camera"), "another camera's TV");
         assert_eq!(follow_rename(world, "Storage Camera", "Storage Camera"), 0, "the same name");
+    }
+
+    /// A game's component naming another object.
+    #[derive(Component, Reflect, Default, Clone, Debug, PartialEq)]
+    #[reflect(Component, Default)]
+    struct Beam {
+        lights: Option<Entity>,
+    }
+
+    /// A game component on an object's light naming an object by its name, as the level
+    /// was read: once that object is renamed, the light's component names it by its new
+    /// name, saved so and still holding it.
+    #[test]
+    fn a_components_game_component_follows_its_renamed_object() {
+        use nos_engine::game_state::GameStateAppExt;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Scene>()
+            .init_asset::<nos_engine::render::NosMaterial>()
+            .register_game_component::<Beam>();
+        let world = app.world_mut();
+        let mut lamp = LevelObjectData::new("Lamp", Transform::default(), ObjectKind::Empty);
+        lamp.add_component("Point Light");
+        lamp.components[0].game_components.insert("Beam".into(), r#"(lights: Some("Hatch"))"#.into());
+        let hatch = spawn_object(world, &LevelObjectData::new("Hatch", Transform::default(), ObjectKind::Empty));
+        let lamp = spawn_object(world, &lamp);
+        let light = nos_engine::level::components::component_entities(world, lamp)[0];
+        assert_eq!(world.get::<Beam>(light).unwrap().lights, Some(hatch), "found as the level opens");
+
+        rename_object(world, hatch, "Trapdoor");
+        let saved = nos_engine::level::level_objects(world).into_iter().find(|object| object.name == "Lamp").unwrap();
+        let saved = &saved.components[0].game_components["Beam"];
+        assert!(saved.contains(r#"Some("Trapdoor")"#), "{saved}");
+        assert_eq!(world.get::<Beam>(light).unwrap().lights, Some(hatch), "still the same object");
     }
 
     #[derive(Default, serde::Serialize, serde::Deserialize, ClassFields)]
