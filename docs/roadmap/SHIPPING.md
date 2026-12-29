@@ -18,7 +18,7 @@ the build; the menus, what is saved and when are written in the game.
       OPTIONS, QUIT), a pause menu, a loading screen kept across levels, the screen
       options opened from both, a save holding the level, the player's place, what
       they carry and the intro seen.
-- [ ] **Part 2: the build**, in 3 parts (planned 2026-12-28):
+- [x] **Part 2: the build**, in 3 parts (planned 2026-12-28):
   - [x] **2a: Export Game.** The top bar's Export dropdown after Select (Unreal:
         Platforms) with Export Game... (Package Project: a folder chosen in Windows'
         window, the last one offered again; a toast with its progress and where it
@@ -55,18 +55,39 @@ the build; the menus, what is saved and when are written in the game.
         page), `Sounds/Voice/hello.wav` by `tools/make_voice.py`, 22050 Hz mono; the
         subtitles changed to match, "Hello?" twice, and the TV's whisper to "...Hello.";
         no stand-in is left, so no Export warning was made.)
-- [ ] **Part 3: the rest of handing it out.** The player's settings kept between
-      runs (volumes, mouse, keys rebound in CONTROLS; GAME_CODE 8), only the assets the
-      levels use packed into a few files, the game's name and icon, a crash log, an
-      ending and credits (also from `assets/Sounds/CREDITS.md`). The Final program has
-      no console window (part 2b1), so `Couldn't start the game` (`nos_game/src/main.rs`)
-      reaches no player: the crash log (or a message box) says it.
+- [ ] **Part 3: the rest of handing it out**, in 5 parts (planned 2026-12-29):
+  - [x] **3a: the crash report and the start-up message.** The Final program has no
+        console window (part 2b1), so `Couldn't start the game` reached no player. Engine
+        `crash` (Unreal: the crash handler around `GuardedMain`, `Saved/Crashes`,
+        `FMessageDialog`): every panic noted and the log's last lines kept from the start;
+        a crash (a panic out of the app, or an error after a thread of its own panicked)
+        written into the player's folder for the game (`Crashes\crash_<date>_<time>.log`,
+        the newest 10 kept) and said in a message box; the start-up error in one too; none
+        in an unattended run; the console's `crash` command (not in Final) to try it.
+        (Done 2026-12-29, Session 223.)
+  - [ ] **3b: the player's settings kept between runs**: volumes, mouse, keys rebound in
+        CONTROLS (GAME_CODE 8), in the player's own file beside `user_settings.ron`, set
+        from the Apartment's OPTIONS.
+  - [ ] **3c: the game's name and icon**: Project Settings' icon on the window and the
+        exported program (its Windows icon and version details), the name in both.
+  - [ ] **3d: only the assets the exported levels use** (what they and their classes'
+        fields name, and what those name), as Unreal cooks only what the maps reference.
+        Packing them into a few files is roadmap item 56's (cooking and packing), not
+        this item's.
+  - [ ] **3e: an ending and credits**, game code in `test_level/` built from widgets and
+        level loading, the credits read from `assets/Sounds/CREDITS.md` and the other
+        CREDITS files.
 - Later (part 2c): a check of a game's assets before an export, warning about any marked
   as stand-ins (Unreal: Data Validation), once a game keeps stand-ins it means to replace
   (the Apartment has none now).
 - Later (part 2b1): `--start-at` and `--level` still work in a Final game, a mild cheat
   (the user decides whether Final ignores them, as it ignores `--run-commands` and
   `--open-console`).
+- Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
+  pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
+  down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the
+  editor's own crash report; a window of our own instead of Windows' message box (Unreal's
+  Crash Reporter, with a button to open the folder); a report sent anywhere.
 
 ## 1. Around the game
 - [x] Main menu, pause, quit (item 48 part 1)
@@ -83,5 +104,5 @@ the build; the menus, what is saved and when are written in the game.
       roadmap item 21 part 3 until it exists); packaging settings (which levels,
       the start level) in Project Settings (item 48 part 2a)
 - [ ] Only the assets the game's levels use go in, packed into a few files
-- [ ] Name, icon, crash log
+- [ ] Name, icon, crash log (the crash report and start-up message: item 48 part 3a)
 - [ ] Tested on a computer without Rust

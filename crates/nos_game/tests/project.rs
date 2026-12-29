@@ -129,3 +129,44 @@ fn a_tool_starts_games_on_a_level_that_isnt_saved() {
     assert_eq!(std::fs::read_to_string(&level_file).unwrap(), saved);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A crash (the console's `crash` command) is written down in the player's folder for
+/// the game, with the panic and the log's last lines, and the program ends with Rust's
+/// code at once; an unattended run shows no message box (it would wait for its OK). Needs a
+/// graphics card, as the game does.
+#[cfg(windows)]
+#[test]
+fn a_crash_is_written_down_in_the_players_folder() {
+    let dir = folder("crash");
+    small_game(&dir.join("hall"));
+    let player = dir.join("Local");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nos_game"));
+    command.env_remove("CARGO_MANIFEST_DIR").env_remove("BEVY_ASSET_ROOT").env("LOCALAPPDATA", &player).current_dir(&dir);
+    // The picture at frame 300 ends it, should the command not crash it.
+    let args = ["--unattended", "--project", "hall", "--run-commands", "crash@20", "--screenshot", "never.png", "--frames", "300"];
+    let started = Instant::now();
+    let output = command.args(args).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(101), "{said}");
+    // Not when the hidden window next gets a message from Windows (minutes later).
+    assert!(started.elapsed() < Duration::from_secs(90), "ended {:?} after it started", started.elapsed());
+    let reports = player.join("hall").join("Crashes");
+    let files: Vec<PathBuf> = std::fs::read_dir(&reports).unwrap_or_else(|_| panic!("{} in: {said}", reports.display())).flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let report = std::fs::read_to_string(&files[0]).unwrap();
+    for part in [
+        "hall stopped because of an error.",
+        "Build: Development",
+        &format!("Engine: {}", engine_version()),
+        "the console's crash command stopped the game on purpose",
+        "On thread 'main'",
+        "Hall.level.ron",
+        "> crash",
+    ] {
+        assert!(report.contains(part), "{part:?} in:\n{report}");
+    }
+    assert!(!dir.join("never.png").exists());
+    let told = format!("What happened is written in:\n{}", files[0].display());
+    assert!(said.contains("hall stopped because of an error:") && said.contains(&told), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

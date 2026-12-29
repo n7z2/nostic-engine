@@ -35,6 +35,7 @@ pub mod character;
 pub mod collision;
 pub mod console;
 pub mod copies;
+pub mod crash;
 pub mod demo;
 pub mod detached_view;
 pub mod export;
@@ -183,8 +184,9 @@ pub fn default_plugins(title: &str) -> PluginGroupBuilder {
         // upgrading Bevy.
         .set(bevy::log::LogPlugin {
             filter: format!("{},bevy_pbr::render::mesh_view_bindings=error", bevy::log::DEFAULT_FILTER),
-            // Each system's time, for a hitch's log line (`frame_timing`), and
-            // every line kept for the Console (`console::log`).
+            // Each system's time, for a hitch's log line (`frame_timing`),
+            // every line kept for the Console (`console::log`), and the last ones
+            // for a crash report (`crash`).
             custom_layer: log_layers,
             ..default()
         })
@@ -203,10 +205,11 @@ pub fn default_plugins(title: &str) -> PluginGroupBuilder {
         .add(bevy::pbr::wireframe::WireframePlugin::default())
 }
 
-/// The engine's own layers of the log: [`frame_timing::system_times_layer`] and
-/// [`console::log::log_layer`].
+/// The engine's own layers of the log: [`frame_timing::system_times_layer`],
+/// [`console::log::log_layer`] and [`crash::log_layer`].
 fn log_layers(app: &mut App) -> Option<bevy::log::BoxedLayer> {
-    let layers: Vec<bevy::log::BoxedLayer> = [frame_timing::system_times_layer(app), console::log::log_layer(app)].into_iter().flatten().collect();
+    let layers: Vec<bevy::log::BoxedLayer> =
+        [frame_timing::system_times_layer(app), console::log::log_layer(app), crash::log_layer(app)].into_iter().flatten().collect();
     Some(Box::new(layers))
 }
 

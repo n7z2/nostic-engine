@@ -174,7 +174,7 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
 
 /// The message, and any other fields after it (`key=value`).
 #[derive(Default)]
-struct MessageText(String);
+pub(crate) struct MessageText(pub(crate) String);
 
 impl Visit for MessageText {
     fn record_str(&mut self, field: &Field, value: &str) {

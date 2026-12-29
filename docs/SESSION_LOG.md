@@ -5,6 +5,57 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 223, a crash report and the start-up message (item 48 part 3a)
+
+**Done**
+- Part 3 split into 5 (`docs/roadmap/SHIPPING.md`): 3a the crash report and the start-up message (this one), 3b the
+  player's settings kept, 3c the game's name and icon, 3d only the assets the exported levels use (packing them into
+  a few files left to item 56, cooking and packing), 3e an ending and credits. Part 2's parent line ticked.
+- Engine `crash` (not game code; Unreal: the crash handler around `GuardedMain`, `FGenericCrashContext` in
+  `Saved/Crashes`, `FMessageDialog`): `install_handler` (every panic noted on any thread: thread, place, message, the
+  stack only with `RUST_BACKTRACE`; the log's last 300 lines kept by `log_layer`, one of the engine's log layers,
+  only once installed), `run_guarded` (a panic out of the app, or an error after a thread of its own panicked, as
+  Bevy's renderer thread does, is a crash: a `CrashReport` written into `crash_folder`, the player's folder for the
+  game + `Crashes`, as `crash_<date>_<time>.log` in UTC, the newest 10 kept; said on the error output and in a
+  message box; exit code 101), `show_error_dialog` (Windows' `MessageBoxW`, never in an unattended run).
+- `nos_game`: the handler first; a start-up error (a project it can't open, a wrong `--build-navigation`) said in a
+  message box titled with the program's name (an exported game's is the game's) as well as on its output; the app
+  run guarded; the console's `crash` command (not in Final) crashes it on purpose (Unreal: `debug crash`).
+- Found on the way: on Windows winit keeps a panic of Bevy's frame until the hidden window's next message, so a
+  panicking game program sat invisibly for about 6 minutes before ending (before this change too). The handler now
+  posts an empty message to the main thread after a panic: the crash test went from 364 s to 9 s. The stack isn't
+  looked up unless asked for: with a development build's 1.4 GB `.pdb` that alone took minutes.
+- Tests: engine `crash::` (dates in UTC with leap days, the report's parts, files by time with the newest 10 kept and
+  nothing else touched, what the player is told, which ends are crashes, a guarded run that panics written down with
+  its place and exit 101 while others aren't, only the newest lines kept); `nos_game`
+  `a_crash_is_written_down_in_the_players_folder` (the real program on a small game, `crash@20`, `LOCALAPPDATA` in a
+  test folder: exit 101 in under 90 s, one report with the build, engine, message, `main` thread, the level's line
+  and `> crash`, where it is said on the output). The existing start-up test runs `--unattended`, so no box waits.
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings); the Apartment's C++ ok
+(`nos_build_tool -- test_level`, exit 0); `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`: 37
+results, 1774 passed, 0 failed, 2 ignored (all of the workspace's lib, bin and test targets; 2677 s with compiling).
+`editor_speed` 4 passed (144.1 s), `export` 1 passed (14.9 s), `nos_game`'s `project` 4 passed (11.7 s), the
+engine's lib 889 passed (the 7 `crash::` among them).
+
+**Checked by eye / by hand** (`target/s128/i48p3a`, a copy of the Apartment with the working `project.ron`; the logs
+showed the copy's `MainMenu.level.ron`, and with `--level` its `Apartment.level.ron`)
+- `crash_run3.log` and `local/Apartment/Crashes/crash_2026-12-29_18-17-53.log`: the copy crashed at frame 120 with
+  `--run-commands crash@120`, ended with 101 after 8 s; the report says Apartment, the engine and C++ API 82,
+  Development, the copy's level and its C++ library loaded, `> crash`, the panic on `main` at `main.rs:103`.
+  (`crash_run.log`, before the two fixes: 365 s.)
+- `main_menu.png`: the copy's main menu as before (START, CONTINUE greyed, OPTIONS, QUIT); no report written by a
+  run that ends well.
+
+**Unverified**
+- The message boxes themselves (the crash's and the start-up error's): every run here is unattended, which leaves
+  them out, and one would show on the user's screen. Their text is tested; how Windows shows it isn't.
+- A Final game's crash (no Final program was built; the same code, without the `crash` command), and a crash on
+  Bevy's renderer thread (the error-after-a-panic path is tested as a decision, not by a real renderer panic).
+- A crash of the game's C++ that isn't a C++ exception still ends the program without a report (Later line).
+
+**Next**: item 48 part 3b, the player's settings kept between runs.
+
 ## 2026-12-29: Session 222, the intro's voice line recorded, not synthesised (item 48 part 2c)
 
 **Done**
