@@ -17,6 +17,10 @@
 //! `--start-at x,y,z,turn` has the player start there (metres and degrees), and
 //! `--engine-version` only says which engine it's made from: both are the editor's
 //! (Play > In Its Own Program, `nos_engine::standalone`).
+//! `--build-navigation <folder> <level>...` plays nothing: it opens each level as the
+//! editor does and builds its navigation mesh again into the folder where it isn't
+//! up to date, then quits (Export Game runs it, `nos_engine::nav::build_levels`;
+//! Unreal: a commandlet); not with the `final` feature.
 //!
 //! Built with the `final` feature (Export Game's Final kind: `cargo build --release
 //! -p nos_game --features final`), it's the game as it's handed out: the game's
@@ -32,7 +36,9 @@ use std::process::ExitCode;
 use bevy::prelude::*;
 use nos_engine::{
     actor::cpp::ProjectCppPlugin,
+    asset_root,
     console::GameConsole,
+    nav::build_levels::LevelsNavigationBuild,
     prelude::*,
     project::{open_project, open_project_in_args, project_dir, ProjectSettings, PROJECT_FILE, PROJECT_FLAG},
     standalone::{engine_version, VERSION_FLAG},
@@ -47,21 +53,39 @@ fn main() -> ExitCode {
         eprintln!("Couldn't start the game: {why}");
         return ExitCode::FAILURE;
     }
+    // The levels' navigation built again: nothing plays, the levels are opened as
+    // the editor opens them.
+    let args: Vec<String> = std::env::args().collect();
+    let navigation = match LevelsNavigationBuild::in_args(&args, asset_root()) {
+        // Not a game handed out's to do (Unreal's Shipping has no commandlets).
+        Some(_) if cfg!(feature = "final") => {
+            eprintln!("A game handed out doesn't build navigation meshes: the engine's own game program does");
+            return ExitCode::FAILURE;
+        }
+        Some(Err(why)) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
+        }
+        Some(Ok(build)) => Some(build),
+        None => None,
+    };
+    let start_mode = if navigation.is_some() { EngineMode::Editing } else { EngineMode::Playing };
     // Project Settings > Description: the window's title.
     let project = ProjectSettings::load(&ProjectSettings::file());
     let mut app = App::new();
     app.add_plugins(default_plugins(&project.name()))
         .insert_resource(project)
         .add_plugins((
-            NosEnginePlugin {
-                start_mode: EngineMode::Playing,
-            },
+            NosEnginePlugin { start_mode },
             NosPresentPlugin,
             DemoPlugin,
             ProjectCppPlugin,
         ))
         .add_systems(Startup, setup);
     app.world_mut().resource_mut::<GameConsole>().set_enabled(HAS_CONSOLE);
+    if let Some(build) = navigation {
+        app.insert_resource(build);
+    }
     let ended = app.run();
     match ended {
         AppExit::Success => ExitCode::SUCCESS,

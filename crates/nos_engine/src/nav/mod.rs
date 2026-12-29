@@ -5,7 +5,8 @@
 //! [`crate::actor::group::NavGroup`]) and hears how it ended in `on_move_done`.
 //!
 //! A level with Navigation Bounds has a navigation mesh ([`build`], [`mesh`],
-//! kept beside the level by the editor: [`saved`]):
+//! kept beside the level by the editor: [`saved`]; built again where it isn't up
+//! to date before a game is exported: [`build_levels`]):
 //! a move there follows the shortest path across it, round what's in the way, and
 //! fails if there's none. Without bounds a move goes straight at its goal. Each
 //! frame the move adds its input to the character's [`Pawn`], as Unreal's path
@@ -17,6 +18,7 @@
 //! it while it opens it.
 
 pub mod build;
+pub mod build_levels;
 pub mod editing;
 pub mod links;
 pub mod mesh;
@@ -53,6 +55,9 @@ impl Plugin for NavPlugin {
                 (
                     editing::notice_changes.before(build::build_navigation),
                     editing::update_while_editing.after(editing::notice_changes).run_if(in_state(EngineMode::Editing)),
+                    build_levels::build_levels_navigation
+                        .after(editing::update_while_editing)
+                        .run_if(resource_exists::<build_levels::LevelsNavigationBuild>),
                 ),
             )
             .add_systems(OnEnter(EngineMode::Playing), editing::start_play)
@@ -1387,6 +1392,173 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+
+    /// The levels' navigation built again before an export (`build_levels`), each
+    /// level in a game's app of its own as the program runs it: of `levels` in
+    /// `folder`, into `into`; what became of each and how the program ends.
+    fn build_levels(folder: &std::path::Path, levels: &[&str], into: &std::path::Path, project: ProjectSettings) -> (Vec<(String, build_levels::LevelNavigation)>, Vec<AppExit>) {
+        let mut app = level_app();
+        app.insert_resource(project);
+        stop(&mut app);
+        let levels = levels.iter().map(|level| level.to_string()).collect();
+        app.insert_resource(build_levels::LevelsNavigationBuild::new(folder.to_path_buf(), levels, into.to_path_buf()));
+        for _ in 0..500 {
+            app.update();
+            if app.world().resource::<build_levels::LevelsNavigationBuild>().is_finished() {
+                break;
+            }
+        }
+        let build = app.world().resource::<build_levels::LevelsNavigationBuild>();
+        assert!(build.is_finished(), "every level looked at: {:?}", build.results());
+        let results = build.results().to_vec();
+        (results, app.world_mut().resource_mut::<Events<AppExit>>().drain().collect())
+    }
+
+    #[test]
+    fn before_an_export_a_levels_mesh_is_built_again_only_where_it_isnt_up_to_date_and_never_beside_it() {
+        use build_levels::LevelNavigation;
+        let folder = folder("build_levels");
+        let (hall, lone, bare) = (folder.join("Hall.level.ron"), folder.join("Lone.level.ron"), folder.join("Bare.level.ron"));
+        // Hall saved in the editor: its mesh kept beside it, with what it was built from.
+        let mut app = level_app();
+        stop(&mut app);
+        app.init_resource::<UpdateNavigationWhileEditing>().init_resource::<ProjectSettings>();
+        spawn_object(app.world_mut(), &bounds());
+        spawn_object(app.world_mut(), &wall());
+        app.world_mut().send_event(crate::level::LevelCommand::Save(hall.clone()));
+        until_shown_anew(&mut app, None);
+        app.update();
+        let kept_hall = kept(&hall).expect("written beside it on save");
+        assert!(kept_hall.inputs.is_some(), "with what it was built from");
+        // Lone: the same objects, written without a mesh (by another tool); Bare: no bounds.
+        let mut level = crate::level::Level::load(&hall).unwrap();
+        level.save(&lone).unwrap();
+        level.objects.retain(|object| !matches!(object.kind, ObjectKind::NavigationBounds(_)));
+        level.save(&bare).unwrap();
+        let files = || [&hall, &lone, &bare, &navigation_file(&hall)].map(|file| std::fs::read(file).ok());
+        let before = files();
+        assert_eq!(build_levels::levels_with_bounds(&folder, &["Hall.level.ron".into(), "Bare.level.ron".into()]), Ok(vec!["Hall.level.ron".into()]));
+        assert!(build_levels::levels_with_bounds(&folder, &["Gone.level.ron".into()]).unwrap_err().contains("Gone.level.ron couldn't be read"));
+
+        let into = folder.join("built");
+        let (results, exits) = build_levels(&folder, &["Hall.level.ron", "Lone.level.ron", "Bare.level.ron"], &into, ProjectSettings::default());
+        assert_eq!(results[0], ("Hall.level.ron".into(), LevelNavigation::UpToDate), "the editor's, of the same inputs: nothing built");
+        let LevelNavigation::Built { file, polygons } = &results[1].1 else { panic!("{results:?}") };
+        assert_eq!((file, *polygons > 0), (&into.join("Lone.navmesh"), true));
+        let built = saved::from_bytes(&std::fs::read(file).unwrap()).unwrap();
+        assert!(!walkable(&built.mesh, -1.0, -1.5) && walkable(&built.mesh, -1.0, 1.0), "the wall is in it");
+        assert_eq!((built.objects, built.inputs, &*built.mesh), (kept_hall.objects, kept_hall.inputs, &*kept_hall.mesh), "as the editor builds it");
+        assert_eq!(results[2].1, LevelNavigation::NoBounds);
+        assert_eq!(exits, [AppExit::Success]);
+        assert_eq!(files(), before, "the game's own files as they were");
+        assert!(!navigation_file(&lone).exists() && std::fs::read_dir(&into).unwrap().count() == 1, "only Lone's, only in the folder");
+
+        // Kept by an engine before this one, without what it was built from: built, the
+        // same mesh, nothing written.
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::write(navigation_file(&hall), saved::to_bytes(&saved::SavedMesh { inputs: None, ..kept_hall.clone() })).unwrap();
+        let (results, _) = build_levels(&folder, &["Hall.level.ron"], &into, ProjectSettings::default());
+        assert_eq!(results[0].1, LevelNavigation::SameAsKept);
+        assert!(!into.exists());
+        // Kept with what another version of the builder built it from: not up to date.
+        let other_builder = kept_hall.inputs.map(|inputs| inputs ^ 1);
+        std::fs::write(navigation_file(&hall), saved::to_bytes(&saved::SavedMesh { inputs: other_builder, ..kept_hall.clone() })).unwrap();
+        let (results, _) = build_levels(&folder, &["Hall.level.ron"], &into, ProjectSettings::default());
+        assert_eq!(results[0].1, LevelNavigation::SameAsKept, "built again");
+        // For another walker: built again for it.
+        let mut project = ProjectSettings::default();
+        project.navigation.walker_radius = 0.6;
+        let (results, _) = build_levels(&folder, &["Hall.level.ron"], &into, project);
+        assert!(matches!(results[0].1, LevelNavigation::Built { .. }), "{results:?}");
+        assert!(saved::from_bytes(&std::fs::read(into.join("Hall.navmesh")).unwrap()).unwrap().walker.walker_radius == 0.6);
+
+        // A level that isn't there: said, and the program ends with an error.
+        let (results, exits) = build_levels(&folder, &["Gone.level.ron", "Bare.level.ron"], &into, ProjectSettings::default());
+        assert!(matches!(&results[0].1, LevelNavigation::Failed(why) if why.contains("couldn't be opened")), "{results:?}");
+        assert_eq!(results[1].1, LevelNavigation::NoBounds, "the others still looked at");
+        assert_eq!(exits, [AppExit::from_code(1)]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// What a mesh is built from has the same fingerprint in any order, and another
+    /// one for another version of the builder or other inputs.
+    #[test]
+    fn the_inputs_fingerprint_is_of_the_inputs_and_the_builders_version() {
+        let triangle = |x: f32| [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 1.0, 0.0, 0.0), Vec3::new(x, 0.0, 1.0)];
+        let input = build::BuildInput { bounds: vec![bevy::math::Affine3A::IDENTITY], triangles: vec![triangle(0.0), triangle(2.0)], ..Default::default() };
+        let turned = build::BuildInput { triangles: vec![triangle(2.0), triangle(0.0)], ..input.clone() };
+        assert_eq!(input.fingerprint(), turned.fingerprint(), "in any order");
+        assert_eq!(input.fingerprint(), input.fingerprint_by(build::NAV_BUILDER_VERSION));
+        assert_ne!(input.fingerprint_by(build::NAV_BUILDER_VERSION), input.fingerprint_by(build::NAV_BUILDER_VERSION + 1), "another builder");
+        let moved = build::BuildInput { triangles: vec![triangle(0.0), triangle(3.0)], ..input.clone() };
+        let wider = build::BuildInput { walker: ProjectNavigation { walker_radius: 0.6, ..default() }, ..input.clone() };
+        assert!(input.fingerprint() != moved.fingerprint() && input.fingerprint() != wider.fingerprint());
+    }
+
+    /// A mesh that wouldn't be the game's fails, and the program ends with an error:
+    /// some of the level's files not read in time, or the game's C++ not loaded.
+    #[test]
+    fn a_level_whose_files_werent_read_or_a_game_whose_cpp_didnt_load_fails() {
+        use build_levels::{LevelNavigation, LevelsNavigationBuild};
+        let folder = folder("build_levels_unread");
+        let mut level = crate::level::Level::empty("Hall");
+        level.objects = vec![floor(), bounds()];
+        level.save(&folder.join("Hall.level.ron")).unwrap();
+        let into = folder.join("built");
+        let run = |gave_up: bool, cpp: Option<crate::actor::cpp_game::CppGameError>| {
+            let mut app = level_app();
+            app.init_resource::<ProjectSettings>();
+            stop(&mut app);
+            if let Some(error) = cpp {
+                app.insert_resource(crate::actor::cpp_game::CppGameLibraries(vec![Err(error)]));
+            }
+            app.insert_resource(LevelsNavigationBuild::new(folder.clone(), vec!["Hall.level.ron".into()], into.clone()));
+            let mut faked = false;
+            for _ in 0..500 {
+                app.update();
+                // Opened: its loading said to have given up with one of its three files.
+                if gave_up && !faked && app.world().resource::<crate::level::CurrentLevel>().generation > 0 {
+                    app.insert_resource(crate::level::opening::LevelLoading::given_up(2, 3));
+                    faked = true;
+                }
+                if app.world().resource::<LevelsNavigationBuild>().is_finished() {
+                    break;
+                }
+            }
+            let results = app.world().resource::<LevelsNavigationBuild>().results().to_vec();
+            (results, app.world_mut().resource_mut::<Events<AppExit>>().drain().collect::<Vec<_>>())
+        };
+        let (results, exits) = run(false, None);
+        assert!(matches!(results[0].1, LevelNavigation::Built { .. }), "as it is: {results:?}");
+        assert_eq!(exits, [AppExit::Success]);
+        let (results, exits) = run(true, None);
+        assert!(matches!(&results[0].1, LevelNavigation::Failed(why) if why.contains("1 of its files weren't read")), "{results:?}");
+        assert_eq!(exits, [AppExit::from_code(1)]);
+        let error = crate::actor::cpp_game::CppGameError {
+            file: "Binaries/Hall.dll".into(),
+            failure: crate::actor::cpp_game::CppGameFailure::Missing,
+            message: "it isn't there".into(),
+        };
+        let (results, exits) = run(false, Some(error));
+        assert!(matches!(&results[0].1, LevelNavigation::Failed(why) if why.contains("without the game's C++") && why.contains("it isn't there")), "{results:?}");
+        assert_eq!(exits, [AppExit::from_code(1)]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_programs_arguments_name_the_folder_then_the_levels() {
+        use build_levels::{LevelsNavigationBuild, BUILD_NAVIGATION_FLAG};
+        let levels = vec!["levels/Hall.level.ron".to_string(), "levels/Two Words.level.ron".into()];
+        let mut args = vec!["nos_game".to_string(), "--project".into(), "D:/game".into()];
+        args.extend(LevelsNavigationBuild::args(std::path::Path::new("C:/temp/built"), &levels));
+        args.push("--unattended".into());
+        let build = LevelsNavigationBuild::in_args(&args, "D:/game/assets".into()).unwrap().unwrap();
+        assert_eq!((build.into.as_path(), &build.levels, build.assets.as_path()), (std::path::Path::new("C:/temp/built"), &levels, std::path::Path::new("D:/game/assets")));
+        assert!(LevelsNavigationBuild::in_args(&args[..3], "assets".into()).is_none(), "not asked");
+        for few in [vec![BUILD_NAVIGATION_FLAG.to_string()], vec![BUILD_NAVIGATION_FLAG.into(), "C:/temp/built".into(), "--unattended".into()]] {
+            assert!(LevelsNavigationBuild::in_args(&few, "assets".into()).unwrap().unwrap_err().contains("the folder to write into"));
+        }
+    }
 
     /// Something 1.6 m wide across the way at z -2, 2 m high, set as a Navigation
     /// Link and left out of the mesh: solid as a door, or that nothing bumps into.

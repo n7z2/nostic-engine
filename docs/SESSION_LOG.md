@@ -5,6 +5,81 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 221, the levels' navigation meshes built again before an export (item 48 part 2b2)
+
+**Done**
+- Export Game now looks at the navigation mesh of every exported level that has Navigation Bounds before it copies
+  (Unreal: Build > Build Paths / Build All before Package Project): `export::build_navigation` (after the folders are
+  checked, before the Final kind's builds) runs the game program beside the editor hidden and silent for it alone
+  (`nos_game --project <game> --unattended --build-navigation <temp folder> <level>...`, Unreal: a commandlet), its
+  output in the toast ("Building the levels' navigation meshes") and the Console (`NO_COLOR`, `RUST_LOG=error,
+  nos_engine::nav=warn`: only its verdicts and errors). Meshes built go into a folder of the system's temp folder and
+  the export takes them in place of those kept (`ExportFiles::with_assets_from`), then deletes it. **The game's own
+  files are never written**: there's no Build > Navigation menu; the only writer of a `.navmesh` beside a level is
+  still the editor (as it saves a level, or builds one of the level as saved). Levels without bounds aren't opened
+  (`levels_with_bounds`); one that can't be read stops the export. 2a's marker and `check_place` and 2b1's
+  `ExportGame::build` from the caller are as they were.
+- Engine `nav::build_levels` (`LevelsNavigationBuild`, `LevelNavigation`, `BUILD_NAVIGATION_FLAG`): the program starts
+  in Editing, opens each level, waits for its files (`LevelLoading`) and 3 frames, gathers what's solid as the editor
+  does (`editing::gather_meshes`), and says per level: no bounds / **up to date** (nothing built: the kept mesh is of
+  the level's objects as saved, the project's walker, and the same bounds and solid triangles) / built, the same as
+  kept (a file from before this session) / built again into the folder; ends with an error if a level couldn't be
+  opened or written.
+- "Up to date" needed what the mesh was built from: `BuildInput::fingerprint` (bounds, solid triangles in any order,
+  walker) kept in the `.navmesh`, now format 2 (`SavedMesh::inputs`); format 1 still read (play as before). The
+  editor writes it with each mesh, so it rewrites a format-1 file once when it builds that level again.
+- Build tool: `BuildStep::env_added`. ENEMIES.md's "Later" line about Export Game building the meshes ticked.
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings; built again afterwards:
+nothing to do); the Apartment's C++ ok (`nos_build_tool -- test_level`, exit 0); `cargo.exe test -j 4 --workspace
+--lib --bins --tests --no-fail-fast`: 37 results, 1761 passed, 1 failed (34 min with compiling): the known flaky
+`bake::tests::bakes_work_on_their_own_threads_not_the_frames` (another test's thread seen), alone afterwards: 1
+passed. `editor_speed` 4 passed (121.8 s), `export` 1 passed (11.3 s: the Apartment's navigation looked at by the
+real game program). This full run also covers 2b1's fixes, which had only targeted runs.
+
+**Checked by eye** (`target/s128/i48p2b2`, a copy of the project, its `CMakeLists.txt` pointed at the engine; the
+logs showed the copy's `MainMenu.level.ron`, and with `--level` its `Apartment.level.ron`)
+- `building.png` (crop `building_toast.png`): Export > Export Game's toast "Exporting the game (Development)",
+  "Building the levels' navigation meshes" (an earlier picture, before the program's log was quieted, showed a raw
+  Bevy log line with a timestamp there: fixed with `RUST_LOG` / `NO_COLOR`).
+- `exported.png`: the copy's `Apartment.navmesh` deleted: the Console (search "navigation") shows `export
+  levels/Apartment.level.ron: its navigation mesh built again: 30 polygons` (the Console has 13 lines in all); the
+  export has `Apartment.navmesh`, the copy still none.
+- The program by hand on the copy (logs beside): with the committed format-1 mesh "built again is the one it has"
+  (the same mesh as the editor's), in 3 s with MainMenu too; after the editor opened the copy's Apartment (and wrote
+  it as format 2) "up to date" (`up_to_date.log`: the editor's fingerprint and the program's agree on the real
+  level with its models); the fridge's import collision set to None "built again: 31 polygons"
+  (`model_changed.log`), written into the folder only, the copy's own file untouched; a missing level said and exit 1.
+
+**Unverified**
+- Windows' folder window clicked by hand (the pictures use `--export-game`).
+- The Final kind's export with navigation for real (its nav step is the same code as Development's, run before the
+  Final build; the Final kind now needs the game program beside the editor when a level has bounds: said in words
+  and tested without it).
+- A level whose classes move solid things as play starts: its mesh is built as the editor builds it, not as play
+  would (as before; Rebuild At Play is the answer there).
+- `--build-navigation` refused under `final` (a `cfg!` line; no Final program was built again to run it).
+
+After review round 1:
+- A level some of whose files weren't read in `MAX_LOADING_SECONDS` (its models would be missing from the mesh)
+  fails (`LevelLoading::files_not_read`), and so does every level when the game's C++ didn't load in the program
+  (what becomes a pawn wouldn't be known): the program ends with 1 and the export stops. The step's log adds
+  `nos_engine::level=warn`.
+- `NAV_BUILDER_VERSION` (now 1) is part of the inputs' fingerprint, raised whenever how a mesh is built changes (as
+  Unreal's navmesh data version), so a mesh built by another builder isn't up to date.
+- `--build-navigation` refused by a game built with `final`. Navigation build folders left in the temp folder
+  (`nos_export_navigation_*`, an export stopped) are deleted by the next export once a day old, nothing else.
+- `test_level/assets/levels/Apartment.navmesh` rewritten as format 2 in this change, by the editor on a copy
+  (opened with `--level`, it wrote it), then copied: the same objects and polygons as before (byte for byte but the
+  format number and the 9 bytes of the fingerprint); the program on `test_level` itself, into a scratch folder:
+  "levels/Apartment.level.ron: its navigation mesh is up to date" (`test_level_up_to_date.log`), nothing written.
+- Tests after it (Windows `cargo.exe`, `-j 4`): `cargo.exe build` ok (no warnings); `-p nos_engine --lib` ok, 882
+  passed (2 ignored); `-p nos_game` ok, 3 passed; `-p nos_build_tool` ok, 26 passed (3 ignored in its doc tests);
+  `-p apartment_tests --test export --test classes`: classes 165 passed, export 1 passed. The workspace's full run
+  wasn't repeated after them.
+
+**Next**: item 48 part 2c, the intro's voice line.
+
 ## 2026-12-29: Session 220, Export Game's Development / Final (item 48 part 2b1)
 
 **Done**

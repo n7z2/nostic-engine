@@ -32,8 +32,15 @@
 //! ([`final_build`]: the program optimised without the `profiler` feature, with no
 //! game console; the game's C++ in Release), then copies those.
 //!
-//! What's left for later parts of roadmap item 48: the levels' navigation meshes
-//! built again, only the assets the levels use, packed.
+//! Before either, the navigation meshes of the levels exported that have Navigation
+//! Bounds are built again where they aren't up to date, as Unreal builds paths
+//! before packaging (Build All): by the game program beside the editor, run hidden
+//! for it alone ([`crate::nav::build_levels`]), into a folder of the system's temp
+//! folder; the export takes those in place of the meshes kept beside the levels, and
+//! the game's own files stay as they are.
+//!
+//! What's left for later parts of roadmap item 48: only the assets the levels use,
+//! packed.
 
 pub mod final_build;
 
@@ -51,7 +58,10 @@ use crate::{
     actor::cpp_game::BINARIES_DIR,
     level::LEVEL_EXTENSION,
     lightmap::level_of_lightmap_file,
-    nav::saved::level_of_navigation_file,
+    nav::{
+        build_levels::{levels_with_bounds, LevelsNavigationBuild},
+        saved::level_of_navigation_file,
+    },
     project::{ProjectSettings, PROJECT_FILE},
     standalone::{check_program, NotStarted},
     ASSET_DIR,
@@ -175,7 +185,8 @@ pub struct ExportReport {
 /// What became of an export since it was last asked ([`GameExport::poll`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportEvent {
-    /// The Final kind: this is being built ("the game's program", "the game's C++").
+    /// This is being built: "the levels' navigation meshes"; the Final kind's "the
+    /// game's program", "the game's C++".
     Building(String),
     /// A line of what the build said.
     BuildSaid(String),
@@ -242,23 +253,99 @@ impl GameExport {
     }
 }
 
-/// Makes `export` now, telling `progress` how it goes: the Final kind's program and
-/// C++ built (after the folders and files are checked), the program checked, then
-/// the files copied ([`GameExport`] runs it in the background).
+/// Makes `export` now, telling `progress` how it goes: the folders and files
+/// checked, the levels' navigation meshes built again where they aren't up to date,
+/// the Final kind's program and C++ built, the program checked, then the files copied
+/// ([`GameExport`] runs it in the background).
 pub fn export_game(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Result<ExportReport, String> {
     let kind = export.build;
-    match kind {
-        BuildKind::Development => {
-            check_program(&export.program).map_err(|why| program_words(&why))?;
-            copy_game(export, kind, &export.program, None, progress)
-        }
-        BuildKind::Final => {
-            // What could stop it said before the build, which takes minutes.
-            let ready = prepare(export)?;
-            let built = final_build::build_final(&export.engine, &ready.project, progress)?;
+    if kind == BuildKind::Development {
+        check_program(&export.program).map_err(|why| program_words(&why))?;
+    }
+    // What could stop it said before the builds, which take a while.
+    let ready = prepare(export)?;
+    let navigation = build_navigation(export, &ready, progress)?;
+    let made = match kind {
+        BuildKind::Development => copy_game(export, kind, &export.program, None, navigation.as_deref(), progress),
+        BuildKind::Final => final_build::build_final(&export.engine, &ready.project, progress).and_then(|built| {
             check_program(&built.program).map_err(|why| program_words(&why))?;
-            copy_game(export, kind, &built.program, built.binaries.as_deref(), progress)
+            copy_game(export, kind, &built.program, built.binaries.as_deref(), navigation.as_deref(), progress)
+        }),
+    };
+    if let Some(folder) = navigation {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    made
+}
+
+/// The navigation meshes of the levels `ready` exports that have Navigation Bounds,
+/// built again where they aren't up to date ([`crate::nav::build_levels`]) by the
+/// game program beside the editor (asked which engine it's of first for the Final
+/// kind; the Development kind has asked already), into a folder of the system's temp
+/// folder: the folder, holding the meshes built at their places in `assets/`; none
+/// without such a level.
+fn build_navigation(export: &ExportGame, ready: &Prepared, progress: &mut dyn FnMut(ExportEvent)) -> Result<Option<PathBuf>, String> {
+    let levels = levels_with_bounds(&ready.project.join(ASSET_DIR), &ready.plan.levels)?;
+    if levels.is_empty() {
+        return Ok(None);
+    }
+    if export.build == BuildKind::Final {
+        check_program(&export.program).map_err(|why| program_words(&why))?;
+    }
+    let temp = std::env::temp_dir();
+    clear_left_navigation_folders(&temp, LEFT_FOLDER_AGE);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let folder = temp.join(format!("{NAVIGATION_FOLDER_PREFIX}{}_{stamp}", std::process::id()));
+    let step = navigation_step(&export.program, &ready.project, &folder, &levels);
+    match final_build::run(vec![step], "the levels' navigation meshes", progress) {
+        Ok(()) => Ok(Some(folder)),
+        Err(why) => {
+            let _ = std::fs::remove_dir_all(&folder);
+            Err(why)
         }
+    }
+}
+
+/// What the navigation build's log says (`RUST_LOG`): errors, and the warnings of
+/// navigation and of opening levels (a file not read in time).
+const NAVIGATION_LOG: &str = "error,nos_engine::nav=warn,nos_engine::level=warn";
+
+/// The start of the name of the folder in the system's temp folder a navigation build
+/// writes into ([`build_navigation`]), deleted after the export.
+const NAVIGATION_FOLDER_PREFIX: &str = "nos_export_navigation_";
+
+/// How old a navigation build's folder left in the temp folder (by an editor that
+/// was closed during an export) must be to be deleted by the next export.
+const LEFT_FOLDER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Deletes the folders in `temp` named as a navigation build's
+/// ([`NAVIGATION_FOLDER_PREFIX`]) last changed more than `age` ago: left by an export
+/// that was stopped. Only those: nothing else in the folder.
+fn clear_left_navigation_folders(temp: &Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    for entry in entries.flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(NAVIGATION_FOLDER_PREFIX);
+        let old = entry.metadata().ok().filter(|m| m.is_dir()).and_then(|m| m.modified().ok()).and_then(|at| at.elapsed().ok()).is_some_and(|since| since > age);
+        if ours && old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The run of the game's `program` that builds the navigation meshes of `levels`
+/// (paths in `assets/`) of the game in `project` into `into`: hidden and silent; what
+/// it says is what became of each level, with the errors (and navigation's warnings)
+/// of its log (`RUST_LOG`), without colour codes (`NO_COLOR`), as the toast and the
+/// Console show it.
+pub fn navigation_step(program: &Path, project: &Path, into: &Path, levels: &[String]) -> nos_build_tool::BuildStep {
+    let mut args = vec![crate::project::PROJECT_FLAG.to_string(), project.display().to_string(), "--unattended".into()];
+    args.extend(LevelsNavigationBuild::args(into, levels));
+    nos_build_tool::BuildStep {
+        name: "build the levels' navigation meshes".into(),
+        program: program.to_path_buf(),
+        args,
+        env_added: vec![("NO_COLOR".into(), "1".into()), ("RUST_LOG".into(), NAVIGATION_LOG.into())],
+        ..Default::default()
     }
 }
 
@@ -341,11 +428,24 @@ impl ExportFiles {
     /// The game's `Binaries/` with the files in `folder` (another build of its C++)
     /// in place of those of the same name, and added beside them; what only a
     /// debugger or a linker reads left out.
-    pub fn with_binaries_from(mut self, folder: &Path) -> Result<Self, String> {
+    pub fn with_binaries_from(self, folder: &Path) -> Result<Self, String> {
+        self.with_files_from(folder, BINARIES_DIR)
+    }
+
+    /// The game's `assets/` with the files in `folder` (navigation meshes built again,
+    /// at their places in `assets/`) in place of those of the same name, and added
+    /// beside them.
+    pub fn with_assets_from(self, folder: &Path) -> Result<Self, String> {
+        self.with_files_from(folder, ASSET_DIR)
+    }
+
+    /// The files in `folder` in place of those of the same name in the export's
+    /// `under/`, and added there; what only a debugger or a linker reads left out.
+    fn with_files_from(mut self, folder: &Path, under: &str) -> Result<Self, String> {
         let mut built = Vec::new();
         walk(folder, "", &mut built).map_err(|e| format!("{}: {e}", folder.display()))?;
         for (file, place) in built.into_iter().filter(|(_, place)| !is_build_only(place)) {
-            let place = format!("{BINARIES_DIR}/{place}");
+            let place = format!("{under}/{place}");
             match self.files.iter_mut().find(|(_, kept)| kept.eq_ignore_ascii_case(&place)) {
                 Some(kept) => kept.0 = file,
                 None => self.files.push((file, place)),
@@ -506,17 +606,23 @@ fn prepare(export: &ExportGame) -> Result<Prepared, String> {
 
 /// [`export_game`] of the `kind` with `program` as the game's, without asking it
 /// which engine it's made from; `binaries`: another build of the game's C++ over its
-/// `Binaries/`.
+/// `Binaries/`; `navigation`: the levels' navigation meshes built again, over those
+/// in its `assets/`.
 fn copy_game(
     export: &ExportGame,
     kind: BuildKind,
     program: &Path,
     binaries: Option<&Path>,
+    navigation: Option<&Path>,
     progress: &mut dyn FnMut(ExportEvent),
 ) -> Result<ExportReport, String> {
     let Prepared { program_name, folder, making, replaced, plan, .. } = prepare(export)?;
     let plan = match binaries {
         Some(binaries) => plan.with_binaries_from(binaries)?,
+        None => plan,
+    };
+    let plan = match navigation.filter(|folder| folder.is_dir()) {
+        Some(navigation) => plan.with_assets_from(navigation)?,
         None => plan,
     };
     progress(ExportEvent::Copying { files: plan.files.len() + 1 });
@@ -599,9 +705,9 @@ mod tests {
         let game = dir.join("Game");
         for (file, text) in [
             ("project.ron", settings),
-            ("assets/levels/Menu.level.ron", "()"),
+            ("assets/levels/Menu.level.ron", "(name: \"Menu\", objects: [])"),
             ("assets/levels/Menu.navmesh", "mesh"),
-            ("assets/levels/Hall.level.ron", "()"),
+            ("assets/levels/Hall.level.ron", "(name: \"Hall\", objects: [])"),
             ("assets/levels/Hall.lightmaps", "light"),
             ("assets/levels/Hall.navmesh", "mesh"),
             ("assets/Meshes/chair.glb", "model"),
@@ -624,7 +730,7 @@ mod tests {
 
     /// [`copy_game`] with the export's own program, its `Binaries/` as they are.
     fn copy(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Result<ExportReport, String> {
-        copy_game(export, BuildKind::Development, &export.program, None, progress)
+        copy_game(export, BuildKind::Development, &export.program, None, None, progress)
     }
 
     /// No engine's source: only the Development kind can be made.
@@ -699,7 +805,7 @@ mod tests {
         assert_eq!(whole(&report.folder), whole(&folder));
         let program = folder.join(format!("The Flat{}", std::env::consts::EXE_SUFFIX));
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "the program");
-        assert_eq!(std::fs::read_to_string(folder.join("assets/levels/Menu.level.ron")).unwrap(), "()");
+        assert_eq!(std::fs::read_to_string(folder.join("assets/levels/Menu.level.ron")).unwrap(), "(name: \"Menu\", objects: [])");
         assert!(folder.join("Binaries/Game.dll").is_file() && !folder.join("Binaries/Game.pdb").exists());
         assert!(!folder.join("src").exists() && !folder.join(".editor").exists() && !folder.join("CMakeLists.txt").exists());
         assert!(folder.join(EXPORT_MARKER).is_file(), "marked as an export");
@@ -849,6 +955,72 @@ mod tests {
             "the release library in the editor's place, the DLLs the game ships kept, no debugger's or linker's file"
         );
         assert!(files_to_export(&dir.join("Game"), &settings).unwrap().with_binaries_from(&dir.join("gone")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The levels' navigation meshes built again take the place of those kept beside
+    /// the levels in the export, and are added for a level that has none.
+    #[test]
+    fn navigation_meshes_built_again_take_the_place_of_those_kept() {
+        let dir = project("navigation", MENU_FIRST);
+        let built = dir.join("Built");
+        for (file, text) in [("levels/Hall.navmesh", "built again"), ("levels/Deep/Cellar.navmesh", "new")] {
+            std::fs::create_dir_all(built.join(file).parent().unwrap()).unwrap();
+            std::fs::write(built.join(file), text).unwrap();
+        }
+        let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
+        let files = files_to_export(&dir.join("Game"), &settings).unwrap().with_assets_from(&built).unwrap();
+        let read = |place: &str| files.files.iter().find(|(_, p)| p == place).map(|(file, _)| std::fs::read_to_string(file).unwrap());
+        assert_eq!(read("assets/levels/Hall.navmesh").as_deref(), Some("built again"));
+        assert_eq!(read("assets/levels/Menu.navmesh").as_deref(), Some("mesh"), "the one kept: up to date");
+        assert_eq!(read("assets/levels/Deep/Cellar.navmesh").as_deref(), Some("new"));
+        assert_eq!(std::fs::read_to_string(dir.join("Game/assets/levels/Hall.navmesh")).unwrap(), "mesh", "the game's own as it was");
+
+        // The game's program builds them, hidden, for the levels with bounds only.
+        let levels = vec!["levels/Hall.level.ron".to_string()];
+        let step = navigation_step(Path::new("D:/nos_game.exe"), Path::new("D:/Game"), Path::new("C:/temp/nav"), &levels);
+        assert_eq!(step.program, Path::new("D:/nos_game.exe"));
+        assert_eq!(step.args, ["--project", "D:/Game", "--unattended", "--build-navigation", "C:/temp/nav", "levels/Hall.level.ron"]);
+        let env: Vec<_> = step.env_added.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        assert_eq!(env, [("NO_COLOR", "1"), ("RUST_LOG", "error,nos_engine::nav=warn,nos_engine::level=warn")], "only what matters, as the Console shows it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Navigation builds' folders left in the temp folder (an export stopped) are
+    /// deleted by the next export once they're old; nothing else is.
+    #[test]
+    fn left_navigation_folders_are_cleared_once_old_and_nothing_else() {
+        let temp = std::env::temp_dir().join(format!("nos_export_left_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let (left, other, file) = (temp.join(format!("{NAVIGATION_FOLDER_PREFIX}1_2")), temp.join("nos_export_navigationless"), temp.join(format!("{NAVIGATION_FOLDER_PREFIX}file")));
+        std::fs::create_dir_all(left.join("levels")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(&file, "a file").unwrap();
+        clear_left_navigation_folders(&temp, LEFT_FOLDER_AGE);
+        assert!(left.is_dir(), "not old yet: another editor may be exporting");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        clear_left_navigation_folders(&temp, std::time::Duration::from_millis(10));
+        assert!(!left.exists(), "old: cleared");
+        assert!(other.is_dir() && file.is_file(), "nothing else");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// A level with Navigation Bounds has its mesh built by the game program beside
+    /// the editor, so the Final kind needs it too: said before anything is built.
+    #[test]
+    fn a_level_with_bounds_needs_the_game_program_and_a_level_that_cant_be_read_stops_it() {
+        let dir = project("navigation_program", MENU_FIRST);
+        let hall = dir.join("Game/assets/levels/Hall.level.ron");
+        let bounds = crate::level::LevelObjectData::new("Bounds", bevy::prelude::Transform::IDENTITY, crate::level::ObjectKind::NavigationBounds(Default::default()));
+        crate::level::Level { objects: vec![bounds], ..crate::level::Level::empty("Hall") }.save(&hall).unwrap();
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("gone.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir) };
+        let mut said = Vec::new();
+        let why = export_game(&export, &mut |event| said.push(event)).unwrap_err();
+        assert!(why.contains("game program isn't there") && said.is_empty(), "{why} {said:?}");
+        std::fs::write(&hall, "not a level").unwrap();
+        let why = export_game(&export, &mut |_| {}).unwrap_err();
+        assert!(why.contains("levels/Hall.level.ron couldn't be read"), "{why}");
+        assert!(!dir.join("Out").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

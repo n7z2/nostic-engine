@@ -32,7 +32,7 @@ the build; the menus, what is saved and when are written in the game.
         last; only a folder marked as an export (or empty) is ever cleared or replaced. The game's program opens the project beside it
         first. The exported Apartment run hidden to check it (a test, and by eye).
         (Done 2026-12-28, Session 219.)
-  - [ ] **2b: the final kind**, in 2 parts (split 2026-12-29):
+  - [x] **2b: the final kind**, in 2 parts (split 2026-12-29):
     - [x] **2b1: Development / Final.** Game Build chosen in the Export dropdown (Unreal's
           Binary Configuration, radio buttons) and Project Settings > Export > Build; Final
           building the game's program with Cargo from the engine's source (optimised,
@@ -41,9 +41,13 @@ the build; the menus, what is saved and when are written in the game.
           `build/Final/Binaries` (its library taking the editor's place in the export),
           what the builds say in the toast and the Console; the folders checked before
           the build. (Done 2026-12-29, Session 220.)
-    - [ ] **2b2: navigation meshes built again.** Every exported level's navigation mesh
+    - [x] **2b2: navigation meshes built again.** Every exported level's navigation mesh
           built again before an export (ENEMIES.md, "Later"), as Unreal's Build All
-          before packaging.
+          before packaging. (Done 2026-12-29, Session 221: the levels with Navigation
+          Bounds opened by the game program run hidden, `--build-navigation`; a mesh
+          built only where it isn't up to date (the level's objects, the walker and a
+          new fingerprint of what's solid, kept in the `.navmesh`), into the export
+          only, never beside the level.)
   - [ ] **2c: the voice line.** The intro's stand-in voice line (Windows speech
         synthesis, item 44) replaced by a recorded or CC0 one whose licence is checked
         and credited, and Export warning while a stand-in is left.

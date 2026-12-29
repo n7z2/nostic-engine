@@ -1,7 +1,8 @@
 //! Export > Export Game on the Apartment (`nos_engine::export`): the folder it
 //! makes holds what a player needs and nothing of the project being worked on, and
 //! the game in it starts on its own, as a player starts it: its program run from
-//! another folder, without `--project`, hidden.
+//! another folder, without `--project`, hidden. The levels' navigation meshes are
+//! looked at first and built again where they aren't up to date, into the export.
 
 use std::path::{Path, PathBuf};
 
@@ -20,15 +21,35 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     let into = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apartment-export");
     let _ = std::fs::remove_dir_all(&into);
     let mut copied = 0;
+    let mut said = Vec::new();
+    let navmesh = game.join("assets/levels/Apartment.navmesh");
+    let kept = std::fs::read(&navmesh).expect("the Apartment's navigation mesh, written by the editor");
     // Development whatever the project chose: the Final kind's real build takes minutes.
     let export = ExportGame { project: game.clone(), program: the_game_program(), into: into.clone(), build: BuildKind::Development, engine: EngineSource::this_engine() };
-    let report = export_game(&export, &mut |event| {
-        if let ExportEvent::Copied { files, .. } = event {
-            copied = files;
-        }
+    let report = export_game(&export, &mut |event| match event {
+        ExportEvent::Copied { files, .. } => copied = files,
+        other => said.push(other),
     })
     .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(copied, report.files, "each file said as it's copied");
+
+    // The navigation of the levels with Navigation Bounds (the Apartment's only) looked
+    // at first, by the game program, and built again only if it isn't up to date,
+    // never beside the level.
+    assert_eq!(said.first(), Some(&ExportEvent::Building("the levels' navigation meshes".into())), "{said:?}");
+    let verdict = said.iter().find_map(|event| match event {
+        ExportEvent::BuildSaid(line) if line.starts_with("levels/") => Some(line.clone()),
+        _ => None,
+    });
+    let verdict = verdict.unwrap_or_else(|| panic!("what became of the Apartment's mesh: {said:?}"));
+    assert!(verdict.starts_with("levels/Apartment.level.ron: its navigation mesh"), "{verdict}");
+    assert_eq!(std::fs::read(&navmesh).unwrap(), kept, "the game's own file as it was");
+    let exported = std::fs::read(report.folder.join("assets/levels/Apartment.navmesh")).unwrap();
+    if verdict.contains("built again:") {
+        assert_ne!(exported, kept, "the one built again: {verdict}");
+    } else {
+        assert_eq!(exported, kept, "the one kept: {verdict}");
+    }
 
     // The game's own name, its program renamed; its settings, assets and library.
     let folder = report.folder.clone();

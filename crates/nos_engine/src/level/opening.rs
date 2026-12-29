@@ -92,6 +92,18 @@ impl LevelLoading {
         }
     }
 
+    /// How many of the level's files weren't read when play began: some if it
+    /// stopped waiting after [`MAX_LOADING_SECONDS`], none once all were read.
+    pub fn files_not_read(&self) -> usize {
+        if self.loading { 0 } else { self.of.saturating_sub(self.read) }
+    }
+
+    /// Given up waiting with `read` of `of` files read (tests).
+    #[cfg(test)]
+    pub(crate) fn given_up(read: usize, of: usize) -> Self {
+        Self { loading: false, waited: MAX_LOADING_SECONDS, read, of }
+    }
+
     /// A level was put in place: its files are waited for.
     pub(crate) fn start(&mut self) {
         *self = Self { loading: true, ..default() };

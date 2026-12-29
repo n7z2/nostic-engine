@@ -212,7 +212,7 @@ pub(crate) fn start_play(world: &mut World) {
 /// objects whose class makes them pawns as play starts: they're left out in play;
 /// nor what doesn't affect navigation, [`AffectsNoNavigation`]).
 #[allow(clippy::type_complexity)]
-fn gather_meshes(
+pub(super) fn gather_meshes(
     world: &mut World,
     params: &mut bevy::ecs::system::SystemState<(
         Res<Assets<Mesh>>,

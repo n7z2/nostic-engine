@@ -11,6 +11,10 @@
 //! (roughly Unreal's Dynamic): else play builds its own once all is solid, as
 //! before.
 //!
+//! The file also keeps the fingerprint of what the mesh was built from (the bounds,
+//! what's solid, the walker), so a mesh can be known to be up to date without being
+//! built again (before an export: [`super::build_levels`]).
+//!
 //! What a class's Begin Play does to the level isn't in a mesh kept beside it, as
 //! in Unreal's: a game whose classes move solid things as play starts turns on
 //! Rebuild At Play.
@@ -57,6 +61,9 @@ pub(crate) struct SavedMesh {
     pub objects: u64,
     /// The walker it was built for.
     pub walker: ProjectNavigation,
+    /// [`super::build::BuildInput::fingerprint`] of what it was built from: the
+    /// bounds, what's solid and the walker (none in a file of format 1).
+    pub inputs: Option<u64>,
     pub mesh: Arc<NavMesh>,
 }
 
@@ -69,7 +76,8 @@ pub(crate) fn objects_fingerprint(world: &mut World) -> u64 {
 
 /// What the file starts with, then its format's number.
 const MAGIC: &[u8; 8] = b"NOSNAVMS";
-const FORMAT: u32 = 1;
+/// Format 2 has its inputs' fingerprint after the objects'; 1 (still read) hasn't.
+const FORMAT: u32 = 2;
 
 /// The file's bytes: little-endian numbers, each polygon's corners, what's across
 /// each side (`u32::MAX` nothing) and its triangles.
@@ -80,6 +88,8 @@ pub(crate) fn to_bytes(saved: &SavedMesh) -> Vec<u8> {
     out.extend(MAGIC);
     number(&mut out, FORMAT);
     out.extend(saved.objects.to_le_bytes());
+    out.push(u8::from(saved.inputs.is_some()));
+    out.extend(saved.inputs.unwrap_or_default().to_le_bytes());
     let walker = &saved.walker;
     for v in [walker.walker_radius, walker.walker_height, walker.step_height, walker.max_slope_degrees] {
         out.extend(v.to_le_bytes());
@@ -134,10 +144,18 @@ pub(crate) fn from_bytes(bytes: &[u8]) -> Result<SavedMesh, String> {
         return Err("not a navigation mesh file".into());
     }
     let format = read.number()?;
-    if format != FORMAT {
-        return Err(format!("written in format {format}, this engine reads {FORMAT}"));
+    if !(1..=FORMAT).contains(&format) {
+        return Err(format!("written in format {format}, this engine reads 1 to {FORMAT}"));
     }
     let objects = u64::from_le_bytes(read.take()?);
+    let inputs = match format {
+        1 => None,
+        _ => {
+            let [known] = read.take()?;
+            let inputs = u64::from_le_bytes(read.take()?);
+            (known != 0).then_some(inputs)
+        }
+    };
     let walker = ProjectNavigation {
         walker_radius: read.decimal()?,
         walker_height: read.decimal()?,
@@ -163,7 +181,7 @@ pub(crate) fn from_bytes(bytes: &[u8]) -> Result<SavedMesh, String> {
     if !read.0.is_empty() {
         return Err("more after its end".into());
     }
-    Ok(SavedMesh { objects, walker, mesh: Arc::new(NavMesh::new(parts)) })
+    Ok(SavedMesh { objects, walker, inputs, mesh: Arc::new(NavMesh::new(parts)) })
 }
 
 /// Each frame, as a level opens (also while editing, for Play): reads the mesh kept
@@ -223,9 +241,14 @@ pub(super) fn write_beside_level(world: &mut World) {
         return;
     }
     let file = navigation_file(&level);
-    let built = SavedMesh { objects, walker: navigation.walker.clone(), mesh: mesh.clone() };
+    let built = SavedMesh { objects, walker: navigation.walker.clone(), inputs: navigation.built_inputs, mesh: mesh.clone() };
+    // (One kept without what it was built from gets it.)
     let same = |(at, saved): &(PathBuf, SavedMesh)| {
-        *at == file && saved.objects == objects && saved.walker.same_walker(&built.walker) && (Arc::ptr_eq(&saved.mesh, mesh) || saved.mesh == *mesh)
+        *at == file
+            && saved.objects == objects
+            && saved.walker.same_walker(&built.walker)
+            && saved.inputs == built.inputs
+            && (Arc::ptr_eq(&saved.mesh, mesh) || saved.mesh == *mesh)
     };
     match navigation.saved.as_ref() {
         // Shared from now on: not compared again.
@@ -307,12 +330,21 @@ mod tests {
             PolygonParts { corners: second, next_to: vec![None, None, None, Some(0)], triangles: Vec::new() },
         ];
         let walker = ProjectNavigation { walker_radius: 0.3, ..default() };
-        let saved = SavedMesh { objects: 0x1234_5678_9abc_def0, walker: walker.clone(), mesh: Arc::new(NavMesh::new(parts)) };
+        let saved = SavedMesh { objects: 0x1234_5678_9abc_def0, walker: walker.clone(), inputs: Some(0x0fed_cba9_8765_4321), mesh: Arc::new(NavMesh::new(parts)) };
         let bytes = to_bytes(&saved);
         let read = from_bytes(&bytes).unwrap();
         assert_eq!(read, saved);
         assert_eq!(read.mesh.polygon_count(), 2);
         assert!(read.walker.same_walker(&walker));
+        let unknown = SavedMesh { inputs: None, ..saved.clone() };
+        assert_eq!(from_bytes(&to_bytes(&unknown)).unwrap(), unknown);
+
+        // A file of format 1 (before the inputs' fingerprint) is read, without it.
+        let mut first = bytes[..8].to_vec();
+        first.extend(1_u32.to_le_bytes());
+        first.extend(&bytes[12..20]);
+        first.extend(&bytes[29..]);
+        assert_eq!(from_bytes(&first).unwrap(), unknown);
 
         assert!(from_bytes(&bytes[..bytes.len() - 3]).is_err(), "cut short");
         assert!(from_bytes(b"NOSNAVMS\x09\0\0\0").unwrap_err().contains("format 9"));
@@ -322,7 +354,7 @@ mod tests {
         assert!(from_bytes(&more).is_err(), "more after its end");
         // A polygon count far beyond the file: refused, not a huge allocation.
         let mut lying = bytes;
-        let at = 8 + 4 + 8 + 16;
+        let at = 8 + 4 + 8 + 9 + 16;
         lying[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(from_bytes(&lying).unwrap_err().contains("more than it has"));
     }

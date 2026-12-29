@@ -144,6 +144,38 @@ pub(crate) struct BuildInput {
     pub objects: Option<u64>,
 }
 
+/// The version of how a mesh is built from its inputs, part of their fingerprint
+/// ([`BuildInput::fingerprint`]), so a mesh built by another version isn't up to date.
+/// **Raise it whenever what's built changes**: `recast_of`, `mesh_of`, `MOST_CELLS`,
+/// the Recast settings, `in_bounds`, or rerecast upgraded. Unreal: the navigation
+/// mesh's data version (`NAVMESHVER_LATEST`).
+pub const NAV_BUILDER_VERSION: u32 = 1;
+
+impl BuildInput {
+    /// The same number for the same bounds, solid triangles and walker, in any order,
+    /// built by this [`NAV_BUILDER_VERSION`]: a mesh built from inputs of the same
+    /// fingerprint is the same mesh, so it needn't be built again
+    /// (`nav::build_levels`). Each triangle's and box's numbers FNV-1a hashed, the
+    /// hashes added up.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint_by(NAV_BUILDER_VERSION)
+    }
+
+    /// [`Self::fingerprint`] as builder `version` would have it.
+    pub(crate) fn fingerprint_by(&self, version: u32) -> u64 {
+        let hash = |words: &mut dyn Iterator<Item = u32>| {
+            words.fold(0xcbf2_9ce4_8422_2325_u64, |hash, word| (hash ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3))
+        };
+        let triangles = self.triangles.iter().fold(0_u64, |sum, t| sum.wrapping_add(hash(&mut t.iter().flat_map(|c| c.to_array().map(f32::to_bits)))));
+        let bounds = self.bounds.iter().fold(0_u64, |sum, b| sum.wrapping_add(hash(&mut b.to_cols_array().map(f32::to_bits).into_iter())));
+        let w = &self.walker;
+        let walker = hash(&mut [w.walker_radius, w.walker_height, w.step_height, w.max_slope_degrees].map(f32::to_bits).into_iter());
+        let counts = [self.triangles.len() as u64, self.bounds.len() as u64];
+        let numbers = [triangles, bounds, walker, counts[0], counts[1]].into_iter().flat_map(|n| [(n >> 32) as u32, n as u32]);
+        hash(&mut std::iter::once(version).chain(numbers))
+    }
+}
+
 /// Where a level's navigation mesh is (Unreal: the `UNavigationSystemV1`'s
 /// navigation data): while playing, and while editing if the editor asks for it
 /// ([`super::UpdateNavigationWhileEditing`]).
@@ -165,6 +197,9 @@ pub struct Navigation {
     /// [`BuildInput::objects`] of the mesh being built, and of the one built.
     pub(super) building_from: Option<u64>,
     pub(super) built_from: Option<u64>,
+    /// While editing, [`BuildInput::fingerprint`] of what the mesh built was built
+    /// from (kept with it beside the level).
+    pub(super) built_inputs: Option<u64>,
     /// The mesh kept beside the level and its file (read as it opened, or as the
     /// editor last wrote it), and the level ([`CurrentLevel::generation`]) it was
     /// looked for as.
@@ -189,7 +224,8 @@ pub(super) enum NavState {
     Unbounded,
     /// It has some; waiting for everything in it to be solid.
     Waiting,
-    Building(Task<NavMesh>),
+    /// The mesh, and while editing its inputs' fingerprint.
+    Building(Task<(NavMesh, Option<u64>)>),
     Built(Arc<NavMesh>),
 }
 
@@ -234,7 +270,7 @@ impl Navigation {
     /// Takes a finished build, if it has finished.
     pub(super) fn poll(&mut self) {
         if let NavState::Building(task) = &mut self.state {
-            if let Some(mesh) = block_on(poll_once(task)) {
+            if let Some((mesh, inputs)) = block_on(poll_once(task)) {
                 if mesh.is_empty() {
                     warn!("The level's Navigation Bounds have nothing in them to walk on: characters can't find a way there");
                 }
@@ -242,6 +278,7 @@ impl Navigation {
                 self.last = Some(mesh.clone());
                 self.state = NavState::Built(mesh);
                 self.built_from = self.building_from.take();
+                self.built_inputs = inputs;
             }
         }
     }
@@ -252,6 +289,8 @@ impl Navigation {
         self.building_from = input.objects;
         self.state = NavState::Building(AsyncComputeTaskPool::get().spawn(async move {
             let started = std::time::Instant::now();
+            // (Only a mesh kept beside the level needs it.)
+            let inputs = input.objects.map(|_| input.fingerprint());
             let mesh = build_mesh(&input);
             crate::frame_timing::add_part(crate::frame_timing::PartKind::Job, "Navigation mesh", started.elapsed());
             info!(
@@ -260,7 +299,7 @@ impl Navigation {
                 input.triangles.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
-            mesh
+            (mesh, inputs)
         }));
     }
 }

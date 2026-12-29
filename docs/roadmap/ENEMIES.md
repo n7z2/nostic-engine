@@ -137,10 +137,11 @@ senses and behaviour (items 42 and 43).
       Apartment's doors and door prefabs unticked, so the woken Stalker follows the player
       out of the storage room through its door, round the breakfast bar (done 2026-12-24,
       Session 183). The Stalker opening doors itself is part of roadmap item 43's chase
-- Later: Export Game (roadmap item 48) builds every level's navigation mesh again and
-  takes the `.navmesh` files along, as Unreal's Build All before packaging (until then a
-  level's file is as the editor last wrote it: open each level after changing models'
-  collision, or turn on Rebuild At Play)
+- [x] Export Game (roadmap item 48 part 2b2) builds the exported levels' navigation
+  meshes again where they aren't up to date and takes them along, as Unreal's Build All
+  before packaging (the `.navmesh` beside a level is still as the editor last wrote it:
+  play in the editor starts with it, so after changing a model's collision open the
+  level, or turn on Rebuild At Play)
 - Later (known gap): a collision filter change made in the same frame as pressing Play, or a reimport that finishes just after it, can give one Play session the mesh from before the change. The rebuild after Stop rewrites the file, so the next Play is right.
 
 ## Roadmap item 43 in parts (planned 2026-12-24)

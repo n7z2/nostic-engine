@@ -40,6 +40,9 @@ pub struct BuildStep {
     /// Environment variables it runs without (one that would send its output
     /// elsewhere).
     pub env_removed: Vec<String>,
+    /// Environment variables it runs with, and their values (`NO_COLOR`: what it
+    /// says without colour codes).
+    pub env_added: Vec<(String, String)>,
 }
 
 impl BuildStep {
@@ -54,6 +57,9 @@ impl BuildStep {
         }
         for name in &self.env_removed {
             command.env_remove(name);
+        }
+        for (name, value) in &self.env_added {
+            command.env(name, value);
         }
         // MSBuild's workers end with the build (its job is closed then), so none
         // is left for another build, Visual Studio's, to take up and lose.
@@ -512,19 +518,22 @@ mod tests {
         assert!(said.iter().position(|e| *e == BuildEvent::Step("build".into())) > said.iter().position(|e| *e == BuildEvent::Line("configured".into())));
     }
 
-    /// A step runs in its folder, without the variables it leaves out.
+    /// A step runs in its folder, without the variables it leaves out and with
+    /// those it adds.
     #[test]
     fn a_step_runs_in_its_folder_without_what_it_leaves_out() {
         let dir = std::env::temp_dir().join(format!("nos_build_step_dir_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("NOS_STEP_TEST_LEFT_OUT", "there");
-        let mut step = step("build", "cd& echo [%NOS_STEP_TEST_LEFT_OUT%]");
+        let mut step = step("build", "cd& echo [%NOS_STEP_TEST_LEFT_OUT%]& echo [%NOS_STEP_TEST_ADDED%]");
         step.dir = Some(dir.clone());
         step.env_removed = vec!["NOS_STEP_TEST_LEFT_OUT".into()];
+        step.env_added = vec![("NOS_STEP_TEST_ADDED".into(), "added".into())];
         let said = BuildJob::start(vec![step]).wait(Duration::from_secs(30));
         let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
         assert_eq!(canon(std::path::Path::new(lines(&said)[0])), canon(&dir), "{said:?}");
         assert_eq!(lines(&said)[1], "[%NOS_STEP_TEST_LEFT_OUT%]", "left out: cmd doesn't expand it");
+        assert_eq!(lines(&said)[2], "[added]");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -95,6 +95,7 @@ pub fn final_program_step(cargo: &Path, engine: &Path, target: &Path) -> BuildSt
         args: args.map(String::from).to_vec(),
         dir: Some(engine.to_path_buf()),
         env_removed: vec!["CARGO_BUILD_TARGET".into()],
+        env_added: Vec::new(),
     }
 }
 
@@ -137,7 +138,7 @@ pub(super) fn build_final(engine: &EngineSource, project: &Path, progress: &mut 
 
 /// Runs `steps`, `what` they build said first; why one failed with the last lines
 /// they said.
-fn run(steps: Vec<BuildStep>, what: &str, progress: &mut dyn FnMut(ExportEvent)) -> Result<(), String> {
+pub(super) fn run(steps: Vec<BuildStep>, what: &str, progress: &mut dyn FnMut(ExportEvent)) -> Result<(), String> {
     progress(ExportEvent::Building(what.into()));
     let mut last = std::collections::VecDeque::new();
     nos_build_tool::run_steps(steps, |line| {
