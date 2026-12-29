@@ -2430,3 +2430,7 @@ a game needs them:
       a material turned with the mouse or shown on another shape, and its Assets picture waiting
       for its blocks' shader to be compiled as it waits for its textures (one taken while Bevy
       still compiles it shows no ball until it's taken again)
+- [ ] Export Game (item 48 part 2a): a Cancel on its toast and a link that opens the folder
+      it went to (Unreal's packaging toast has Cancel and Show Output Log; ours have no
+      buttons yet), unsaved levels and data files offered for saving first (Unreal's Save
+      Content prompt; now its toast says they went in as saved)

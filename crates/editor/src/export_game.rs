@@ -1,0 +1,291 @@
+//! Export > Export Game: the game made into a folder to hand out, without the
+//! editor (`nos_engine::export`), from the top bar's Export dropdown. As Unreal
+//! 5.8's Platforms > Package Project: a folder is chosen in the computer's own
+//! window (the last one offered again), the export runs in the background with a
+//! pending toast saying how far it is, and a toast says where it went or why it
+//! failed. Export > Export Settings... opens Project Settings > Export (Unreal's
+//! Packaging Settings...).
+//!
+//! It exports the files as they're saved: a level or data file with unsaved
+//! changes is said in the toast. Never asks for a folder in a run nobody is at;
+//! `--export-game FOLDER` exports into that folder (`screenshot`).
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
+};
+
+use bevy::prelude::*;
+use nos_engine::{
+    export::{ExportEvent, ExportGame, ExportReport, GameExport},
+    project::project_dir,
+    standalone::game_program,
+};
+
+use crate::{
+    history::EditorHistory,
+    layout::EditorTab,
+    project_settings::Section,
+    toast::{ToastId, ToastKind, Toasts},
+    ui::{editor_dir, EditorState},
+};
+
+/// The editor's exports of the game (in [`EditorState`]).
+#[derive(Default)]
+pub struct GameExports {
+    running: Option<Running>,
+    /// The computer's window for choosing the folder, while it's open: what it gives.
+    choosing: Option<Mutex<mpsc::Receiver<Option<PathBuf>>>>,
+}
+
+struct Running {
+    job: GameExport,
+    toast: ToastId,
+    /// What wasn't saved as it started, said as it ends.
+    unsaved: Option<String>,
+}
+
+impl GameExports {
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// The computer's window for choosing its folder is open.
+    pub fn is_choosing(&self) -> bool {
+        self.choosing.is_some()
+    }
+
+    /// Starts exporting into `into` with a pending toast; `unsaved`: what of the
+    /// level and the data files isn't saved, in words. False if an export runs
+    /// already (said in a toast).
+    pub fn start(&mut self, export: ExportGame, unsaved: Option<String>, toasts: &mut Toasts) -> bool {
+        if self.is_running() {
+            toasts.info("Already exporting the game");
+            return false;
+        }
+        info!("Exporting the game into {}", export.into.display());
+        let toast = toasts.pending("Exporting the game");
+        toasts.set_sub_text(toast, "Asking the game's program which engine it's of");
+        self.running = Some(Running { job: GameExport::start(export), toast, unsaved });
+        true
+    }
+
+    /// Takes in what the export said, in its toast; when it ends, says how. Gives
+    /// its report when it was made.
+    pub fn follow(&mut self, toasts: &mut Toasts) -> Option<Result<ExportReport, String>> {
+        let running = self.running.as_mut()?;
+        let mut ended = None;
+        for event in running.job.poll() {
+            match event {
+                ExportEvent::Copying { files } => toasts.set_sub_text(running.toast, format!("Copying {files} files")),
+                ExportEvent::Copied { files, of, bytes } => {
+                    toasts.set_sub_text(running.toast, format!("{files} of {of} files, {}", size(bytes)));
+                }
+                ExportEvent::Done(report) => ended = Some(Ok(report)),
+                ExportEvent::Failed(why) => ended = Some(Err(why)),
+            }
+        }
+        let ended = ended?;
+        let running = self.running.take()?;
+        let (kind, text, sub_text) = export_toast(&ended, running.unsaved.as_deref());
+        toasts.finish(running.toast, kind, text, sub_text);
+        Some(ended)
+    }
+}
+
+/// "12.3 MB".
+fn size(bytes: u64) -> String {
+    let megabytes = bytes as f64 / (1024.0 * 1024.0);
+    if megabytes < 0.1 { format!("{} KB", bytes.div_ceil(1024)) } else { format!("{megabytes:.1} MB") }
+}
+
+/// What an export's toast says as it ends (Unreal's "Packaging complete!", in our words).
+pub fn export_toast(ended: &Result<ExportReport, String>, unsaved: Option<&str>) -> (ToastKind, String, String) {
+    match ended {
+        Ok(report) => {
+            let levels = match report.levels.len() {
+                1 => "1 level".to_string(),
+                n => format!("{n} levels"),
+            };
+            let mut said = vec![report.folder.display().to_string(), format!("{} files, {}, {levels}", report.files, size(report.bytes))];
+            if let Some(unsaved) = unsaved {
+                said.push(format!("{unsaved} as saved: its unsaved changes aren't in it"));
+            }
+            (ToastKind::Success, "Exported the game".into(), said.join("\n"))
+        }
+        Err(why) => (ToastKind::Fail, "Couldn't export the game".into(), why.clone()),
+    }
+}
+
+/// What isn't saved, in words, or none: the level, data files.
+fn unsaved_now(world: &World) -> Option<String> {
+    let level = world.get_resource::<EditorHistory>().is_some_and(EditorHistory::unsaved);
+    let data = world.resource::<EditorState>().data.now().unsaved.len();
+    match (level, data) {
+        (false, 0) => None,
+        (true, 0) => Some("The level is".into()),
+        (false, 1) => Some("A data file is".into()),
+        (false, _) => Some("Data files are".into()),
+        (true, _) => Some("The level and data files are".into()),
+    }
+}
+
+/// The file the last folder exported into is noted in, in the editor's own files.
+fn last_folder_file() -> PathBuf {
+    editor_dir().join("last_export")
+}
+
+/// The folder exported into last, if it's still there.
+fn last_folder(file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(PathBuf::from(text.trim())).filter(|folder| folder.is_dir())
+}
+
+/// Export > Export Game: asks for the folder in the computer's own window, then
+/// exports into it ([`export_into`]). Unreal: Platforms > Package Project.
+pub fn start_export(world: &mut World) {
+    let state = world.resource::<EditorState>();
+    if state.exports.is_running() || state.exports.choosing.is_some() {
+        world.resource_mut::<EditorState>().toasts.info("Already exporting the game");
+        return;
+    }
+    if cfg!(test) || nos_engine::settings::is_unattended() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use bevy::window::{PrimaryWindow, RawHandleWrapper};
+        let editor = world.query_filtered::<&RawHandleWrapper, With<PrimaryWindow>>().single(world).ok().cloned();
+        let last = last_folder(&last_folder_file());
+        let (send, chosen) = mpsc::channel();
+        // On a thread of its own, so the editor goes on behind it.
+        std::thread::spawn(move || {
+            let mut window = rfd::FileDialog::new().set_title("Export Game: choose the folder to put it in");
+            if let Some(editor) = &editor {
+                // SAFETY: on Windows a window can belong to one of another thread, and
+                // `editor` keeps that one until this is closed.
+                window = window.set_parent(&unsafe { editor.get_handle() });
+            }
+            if let Some(last) = last {
+                window = window.set_directory(last);
+            }
+            let _ = send.send(window.pick_folder());
+        });
+        world.resource_mut::<EditorState>().exports.choosing = Some(Mutex::new(chosen));
+    }
+    #[cfg(not(windows))]
+    world.resource_mut::<EditorState>().toasts.info("Export Game chooses its folder in Windows' own window");
+}
+
+/// Exports the game into `into` in the background, the folder noted for next
+/// time; `--export-game` runs it so, without the window.
+pub fn export_into(world: &mut World, into: PathBuf) {
+    if into.is_dir() {
+        let _ = std::fs::create_dir_all(editor_dir());
+        let _ = std::fs::write(last_folder_file(), into.display().to_string());
+    }
+    let unsaved = unsaved_now(world);
+    let export = ExportGame { project: project_dir(), program: game_program(), into };
+    let mut state = world.resource_mut::<EditorState>();
+    let state = &mut *state;
+    state.exports.start(export, unsaved, &mut state.toasts);
+}
+
+/// Export > Export Settings...: Project Settings at its Export section (Unreal's
+/// Packaging Settings...).
+pub fn open_settings(world: &mut World) {
+    let mut state = world.resource_mut::<EditorState>();
+    state.open_tab = Some(EditorTab::ProjectSettings);
+    state.project_settings_section = Some(Section::Export);
+}
+
+/// Each frame: the folder chosen taken in, and the export followed.
+pub fn follow_export(world: &mut World) {
+    // None while the window is open (or there's none); else what it gave.
+    let chosen = world.resource::<EditorState>().exports.choosing.as_ref().and_then(|choosing| match choosing.lock() {
+        Ok(chosen) => match chosen.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => None,
+            Ok(folder) => Some(folder),
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+        },
+        Err(_) => Some(None),
+    });
+    let Some(chosen) = chosen else { return follow(world) };
+    world.resource_mut::<EditorState>().exports.choosing = None;
+    if let Some(folder) = chosen {
+        export_into(world, folder);
+    }
+}
+
+fn follow(world: &mut World) {
+    let mut state = world.resource_mut::<EditorState>();
+    if !state.exports.is_running() {
+        return;
+    }
+    let state = &mut *state;
+    match state.exports.follow(&mut state.toasts) {
+        Some(Ok(report)) => info!(
+            "Exported the game into {}: {} files, {} levels; {} starts it",
+            report.folder.display(),
+            report.files,
+            report.levels.len(),
+            report.program.display()
+        ),
+        Some(Err(why)) => warn!("Couldn't export the game: {why}"),
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_toast_says_where_it_went_and_what_wasnt_saved_or_why_it_failed() {
+        let report = ExportReport {
+            folder: "D:/Out/Apartment".into(),
+            program: "D:/Out/Apartment/Apartment.exe".into(),
+            files: 412,
+            bytes: 69 * 1024 * 1024,
+            levels: vec!["levels/MainMenu.level.ron".into(), "levels/Apartment.level.ron".into()],
+        };
+        let (kind, text, sub) = export_toast(&Ok(report.clone()), None);
+        assert_eq!((kind, text.as_str()), (ToastKind::Success, "Exported the game"));
+        assert_eq!(sub, "D:/Out/Apartment\n412 files, 69.0 MB, 2 levels");
+        let (_, _, sub) = export_toast(&Ok(ExportReport { levels: vec![], bytes: 2000, ..report }), Some("The level is"));
+        assert!(sub.ends_with("0 levels\nThe level is as saved: its unsaved changes aren't in it") && sub.contains("2 KB"), "{sub}");
+        let (kind, text, sub) = export_toast(&Err("no start level".into()), None);
+        assert_eq!((kind, text.as_str(), sub.as_str()), (ToastKind::Fail, "Couldn't export the game", "no start level"));
+    }
+
+    #[test]
+    fn the_folder_exported_into_last_is_offered_while_its_there() {
+        let dir = std::env::temp_dir().join(format!("editor_last_export_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("last_export");
+        assert_eq!(last_folder(&file), None);
+        std::fs::write(&file, format!("{}\n", dir.display())).unwrap();
+        assert_eq!(last_folder(&file), Some(dir.clone()));
+        std::fs::write(&file, dir.join("gone").display().to_string()).unwrap();
+        assert_eq!(last_folder(&file), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_export_is_followed_in_its_toast_until_it_ends() {
+        let dir = std::env::temp_dir().join(format!("editor_export_follow_{}", std::process::id()));
+        let mut toasts = Toasts::default();
+        let mut exports = GameExports::default();
+        let export = ExportGame { project: dir.join("none"), program: dir.join("nos_game.exe"), into: dir.join("out") };
+        assert!(exports.start(export.clone(), None, &mut toasts));
+        assert!(!exports.start(export, None, &mut toasts), "one at a time");
+        let ended = loop {
+            if let Some(ended) = exports.follow(&mut toasts) {
+                break ended;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(ended.unwrap_err().contains("isn't there"), "the program is asked about first");
+        assert!(!exports.is_running());
+    }
+}

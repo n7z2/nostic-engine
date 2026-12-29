@@ -5,6 +5,70 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-28: Session 219, Export > Export Game (item 48 part 2a)
+
+**Done**
+- `test_level/tests/classes.rs`: `the_apartment_starts_in_its_project_start_level` reads the start level from
+  `project.ron` instead of naming the Apartment (the game starts on its main menu, the user's choice).
+- Item 48's part 2 planned in 3 parts (`docs/roadmap/SHIPPING.md`): 2a Export Game (this one), 2b the final kind
+  without `profiler` (Development / Final, C++ in Release, console off, navigation meshes built again), 2c the voice line.
+- Engine `export` (Unreal: Platforms > Package Project, the Automation Tool's staging): `export_game` / `GameExport`
+  (in the background, saying each file) make `<Name>/` in a chosen folder: the engine's game program renamed
+  `<Name>.exe`, `project.ron`, `assets/` without the levels left out (with their `.navmesh` and `.lightmaps`) and hidden
+  files, `Binaries/` without `.pdb` / `.lib` / `.exp` / `.ilk`, and `exported_game.txt` marking it as an export. The
+  program is asked its engine version first; the copy is made in `<Name> (exporting)`, the earlier export moved to
+  `<Name> (replaced)`, the new one put in its place, the old one deleted last (a failed step puts it back). Only a
+  folder with the marker, or an empty one, is ever cleared or replaced; the game's own folder, one holding it and
+  folders inside its `assets/` or `Binaries/` are refused for all three names, the paths followed through links and
+  junctions (review round 1: an unmarked `<Name> (exporting)` was cleared, a project of that name deleted). `ProjectExport::levels`
+  (`project.ron`'s `export`, not written while empty; Unreal's List of maps to include in a packaged build): none listed,
+  every level; the start level always in.
+- `nos_game` without `--project` opens the project beside its exe first (it went by `CARGO_MANIFEST_DIR` before the
+  exe's folder, so an exported game started from a cargo shell would have opened another folder).
+- Editor: the top bar's **Export** dropdown after Select (Unreal's Platforms) with **Export Game...** (Windows' folder
+  window, the last folder offered again; a pending toast with files and MB, then where it went, or why not; unsaved
+  level or data files said in it) and **Export Settings...** (Project Settings at Export); Project Settings > **Export** >
+  Levels to Export (level pickers, Add Level, a bin each; "Every level" while empty). `--export-game FOLDER`,
+  `--top-bar-menu export`, `--project-settings export` for pictures. EDITOR.md "Later": Cancel and an open-folder link
+  on the toast, the save prompt.
+- Tests: engine `export::` (what goes in and what doesn't, chosen levels with their files and the start level, missing
+  levels and start level, the folder named after the game with its program, an earlier export replaced whole, a
+  folder that isn't one and the game's own refused, a missing program stops it first, names Windows refuses); editor
+  (the toast's words, the last folder, an export followed until it ends, the Export dropdown and its commands, the
+  Export page, every command reachable, own names: Platforms, Package Project, Packaging); Apartment
+  `tests/export.rs`: the Apartment exported with the real game program, its folder checked, and the exported
+  `Apartment.exe` run hidden from another folder without `--project`: it loads its own `Binaries/Apartment.dll` and
+  draws its start level.
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok; the Apartment's C++ ok; `cargo.exe test -j 4 --workspace --lib
+--bins --tests --no-fail-fast`: 37 results, 35 ok, 1744 passed, 2 failed. `nos_engine --lib`'s
+`bake::tests::bakes_work_on_their_own_threads_not_the_frames` (the known flaky one; alone 3 times: passed each). The
+Apartment's `classes` `the_apartment_starts_in_its_project_start_level` expected the Apartment as the start level, and
+the working copy's `test_level/project.ron` (the user's choice, MainMenu, left alone) names the main menu: the test now
+reads the start level from the project's own file, checks that level opens (and the editor's too), and opens the
+Apartment through `--level` as its own check; `cargo.exe test -j 4 -p apartment_tests --test classes` then: ok, 165
+passed. After review round 1's fixes (the export's marker, the three folders checked, the old export moved aside first,
+links followed): `cargo.exe build` ok; `-j 4 -p nos_engine --lib` ok, 867 passed (export 8, a junction into `assets/`
+among them); `-j 4 -p editor --lib` ok, 567 passed; `-j 4 -p apartment_tests --test export --test classes`: classes ok,
+165 passed, export ok, 1 passed. The workspace's full run wasn't repeated after them. `editor_speed` 4 passed (awake), `export` 1 passed, editor lib and `own_names` passed.
+
+**Checked by eye** (`target/s128/i48p2a`, a copy of the project whose start level is MainMenu; the log showed the copy's
+`MainMenu.level.ron`)
+- `export_menu.png`: Export after Select on the top bar, its dropdown with Export Game... and Export Settings....
+- `settings_and_export.png`: Project Settings > Export with two levels listed, and the "Exported the game" toast (the
+  folder, 304 files, 173.2 MB, 2 levels) after `--export-game`.
+- `exported_game.png`: the exported `out/Apartment/Apartment.exe`, run hidden from another folder: the main menu over
+  the TV's static; its log loaded `out\Apartment\Binaries\Apartment.dll` and `out\Apartment\assets\levels/MainMenu.level.ron`.
+
+**Unverified**
+- Windows' folder window (never opened in a hidden run): choosing a folder by hand and the last one offered again.
+- The pending toast's progress line (the picture was taken after it ended); hover tooltips of the Export dropdown.
+- The export on another computer (item 48's "tested on a computer without Rust"): the program is the dev build
+  beside the editor (111 MB, with whatever features the editor was built with) until 2b's final kind.
+- The voice line (2c): not looked for this session.
+
+**Next**: item 48 part 2b, the final kind.
+
 ## 2026-12-28: Session 218, the editor opening another project's level (bug fix, copied from `native-ecs`)
 
 **Done**

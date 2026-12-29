@@ -133,6 +133,10 @@ pub struct EditorState {
     pub colour_picker: crate::colour_picker::Status,
     /// Building the game's C++ (Build C++), its messages, the start-up question.
     pub cpp_build: crate::build_cpp::CppBuilds,
+    /// Export > Export Game: the folder being chosen, the export running.
+    pub exports: crate::export_game::GameExports,
+    /// A section of Project Settings to show next frame (Export > Export Settings...).
+    pub project_settings_section: Option<crate::project_settings::Section>,
     /// The Messages tab's page, and what started the last check of the level.
     pub messages: crate::messages_tab::MessagesTab,
     /// Tools > New C++ Class's window, while it's open.

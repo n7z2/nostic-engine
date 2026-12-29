@@ -259,7 +259,7 @@ fn how_it_ended(status: ExitStatus) -> String {
 const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 
 /// Whether `program` is there and made from this engine.
-fn check_program(program: &Path) -> Result<(), NotStarted> {
+pub(crate) fn check_program(program: &Path) -> Result<(), NotStarted> {
     if !program.is_file() {
         return Err(NotStarted::NoProgram(program.to_path_buf()));
     }

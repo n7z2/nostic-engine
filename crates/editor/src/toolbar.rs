@@ -2,9 +2,9 @@
 //! a menu row and a toolbar row. The menus on the left; in the middle the Play
 //! group (Play, Simulate and Play's options while editing; Pause or Resume, Step, Detach or
 //! Back to Player, Stop and the options while playing); on the right Save, Build (the game's C++:
-//! Unreal's Compile button), Create (Unreal's Quick Add) and Select (the mode
-//! selector). Only what this editor can do is on it: Export comes
-//! with its roadmap item (what Unreal has and we don't yet:
+//! Unreal's Compile button), Create (Unreal's Quick Add), Select (the mode
+//! selector) and Export (Unreal's Platforms: Export Game, its settings). Only what
+//! this editor can do is on it (what Unreal has and we don't yet:
 //! [EDITOR.md](../../../docs/roadmap/EDITOR.md) 1).
 //!
 //! The buttons run the menus' commands ([`MenuCommand`]), so a button, its
@@ -31,6 +31,8 @@ pub enum Tool {
     /// Create (Unreal's Quick Add): everything that can be put in the level
     /// without a file.
     Create,
+    /// Export (Unreal's Platforms): Export Game and its settings.
+    Export,
     Play,
     /// Play without a player, the editor's camera staying.
     Simulate,
@@ -57,7 +59,7 @@ impl Tool {
             Self::Pause => Some(MenuCommand::Pause),
             Self::Step => Some(MenuCommand::Step),
             Self::Detach => Some(MenuCommand::Detach),
-            Self::Mode | Self::Create | Self::PlayOptions => None,
+            Self::Mode | Self::Create | Self::Export | Self::PlayOptions => None,
         }
     }
 
@@ -66,6 +68,7 @@ impl Tool {
         match name.to_ascii_lowercase().as_str() {
             "select" | "mode" => Some(Self::Mode),
             "create" | "add" => Some(Self::Create),
+            "export" => Some(Self::Export),
             "play-options" | "play" => Some(Self::PlayOptions),
             _ => None,
         }
@@ -83,7 +86,7 @@ pub fn play_group(playing: bool) -> &'static [Tool] {
 }
 
 /// The right of the top bar, from left to right.
-pub const RIGHT_GROUP: [Tool; 4] = [Tool::Save, Tool::Build, Tool::Create, Tool::Mode];
+pub const RIGHT_GROUP: [Tool; 5] = [Tool::Save, Tool::Build, Tool::Create, Tool::Mode, Tool::Export];
 
 /// Every button and dropdown of the top bar from left to right (after the
 /// menus): the Play group, then the right group.
@@ -130,7 +133,8 @@ pub enum Line {
     Heading(&'static str),
     /// One of several, of which one is chosen: a radio button.
     Radio(Choice),
-    /// A command, as a line of the menus.
+    /// A command, as a line of the menus (a line between it and radio buttons
+    /// above it).
     Command(MenuCommand),
     /// The Create menu (`add::add_menu`).
     CreateMenu,
@@ -147,6 +151,7 @@ pub fn dropdown(tool: Tool) -> Vec<Line> {
             lines
         }
         Tool::Create => vec![Line::CreateMenu],
+        Tool::Export => vec![Line::Command(MenuCommand::ExportGame), Line::Command(MenuCommand::ExportSettings)],
         Tool::Save | Tool::Build | Tool::Play | Tool::Simulate | Tool::Stop | Tool::Pause | Tool::Step | Tool::Detach => Vec::new(),
     }
 }
@@ -333,6 +338,12 @@ fn draw_tool(
             caret(&mut text);
             ("Create: put something in the level", !now.playing)
         }
+        Tool::Export => {
+            text.append(icons::PACKAGE, 0.0, big(theme::TEXT));
+            text.append("Export", 6.0, format(13.0, theme::TEXT));
+            caret(&mut text);
+            ("Export: make the game into a folder to hand out", true)
+        }
         _ => {
             text.append(icons::DOTS_THREE_VERTICAL, 0.0, big(theme::TEXT));
             ("Play options", true)
@@ -345,6 +356,7 @@ fn draw_tool(
             // The menu's state is kept under the id of the `Ui` its button is in.
             parent = ui.id();
             egui::menu::menu_custom_button(ui, button, |ui| {
+                let mut after_radios = false;
                 for line in dropdown(tool) {
                     match line {
                         Line::Heading(text) => theme::menu_heading(ui, text),
@@ -357,9 +369,12 @@ fn draw_tool(
                                 choices.choose(choice);
                                 ui.close_menu();
                             }
+                            after_radios = true;
                         }
                         Line::Command(command) => {
-                            ui.separator();
+                            if std::mem::take(&mut after_radios) {
+                                ui.separator();
+                            }
                             if menu::command_line(ui, command, now) {
                                 *clicked = Some(command);
                             }
@@ -379,14 +394,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn play_in_the_middle_and_save_create_select_on_the_right() {
+    fn play_in_the_middle_and_save_create_select_export_on_the_right() {
         use Tool::*;
         assert_eq!(play_group(false), [Play, Simulate, PlayOptions]);
-        assert_eq!(RIGHT_GROUP, [Save, Build, Create, Mode]);
-        assert_eq!(tools(false), [Play, Simulate, PlayOptions, Save, Build, Create, Mode]);
+        assert_eq!(RIGHT_GROUP, [Save, Build, Create, Mode, Export]);
+        assert_eq!(tools(false), [Play, Simulate, PlayOptions, Save, Build, Create, Mode, Export]);
         // While playing, Pause, Step, Detach and Stop stand where Play was; Play isn't there.
-        assert_eq!(tools(true), [Pause, Step, Detach, Stop, PlayOptions, Save, Build, Create, Mode]);
+        assert_eq!(tools(true), [Pause, Step, Detach, Stop, PlayOptions, Save, Build, Create, Mode, Export]);
         assert_eq!(Tool::named("create"), Some(Create));
+        assert_eq!(Tool::named("export"), Some(Export));
         assert_eq!(Tool::named("play-options"), Some(PlayOptions));
         assert_eq!(Tool::named("select"), Some(Mode));
         assert_eq!(Tool::named("mode"), Some(Mode), "its old name still works");
@@ -399,7 +415,7 @@ mod tests {
         assert_eq!(Tool::Stop.command(), Some(MenuCommand::Stop));
         assert_eq!(Tool::Build.command(), Some(MenuCommand::BuildCpp));
         assert_eq!((Tool::Pause.command(), Tool::Step.command()), (Some(MenuCommand::Pause), Some(MenuCommand::Step)));
-        for tool in [Tool::Mode, Tool::Create, Tool::PlayOptions] {
+        for tool in [Tool::Mode, Tool::Create, Tool::Export, Tool::PlayOptions] {
             assert_eq!(tool.command(), None, "{tool:?} is a dropdown");
             assert!(!dropdown(tool).is_empty());
         }
@@ -450,6 +466,18 @@ mod tests {
         choices.choose(Choice::Play(PlayIn::OwnProgram));
         assert!(choices.is_chosen(Choice::Play(PlayIn::OwnProgram)) && !choices.is_chosen(Choice::Play(PlayIn::Viewport)));
         assert_eq!(dropdown(Tool::Create), [Line::CreateMenu]);
+    }
+
+    #[test]
+    fn export_holds_export_game_and_its_settings_as_unreals_platforms() {
+        assert_eq!(dropdown(Tool::Export), [Line::Command(MenuCommand::ExportGame), Line::Command(MenuCommand::ExportSettings)]);
+        assert_eq!(MenuCommand::ExportGame.label(), "Export Game...");
+        assert_eq!(MenuCommand::ExportGame.tooltip(&MenuContext::default()), "Export Game...");
+        let exporting = MenuContext { exporting: true, ..default() };
+        assert_eq!(MenuCommand::ExportGame.why_not(&exporting), Some("Already exporting the game"));
+        // The files as saved: while playing too.
+        let playing = MenuContext { playing: true, ..default() };
+        assert_eq!((MenuCommand::ExportGame.why_not(&playing), MenuCommand::ExportSettings.why_not(&playing)), (None, None));
     }
 
     #[test]
@@ -521,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn one_top_bar_menus_left_play_in_the_middle_save_create_select_right() {
+    fn one_top_bar_menus_left_play_in_the_middle_save_create_select_export_right() {
         let (texts, play, bar) = top_bar(1600.0, false);
         // One bar: the menus and the buttons in it, no second row.
         assert!(bar > 30.0 && bar < 44.0, "one bar {bar} high");
@@ -538,13 +566,14 @@ mod tests {
         let simulate = x_of(&texts, MenuCommand::Simulate.icon());
         assert!(play.x < simulate && (simulate - 800.0).abs() < 20.0, "beside it: {simulate}");
         assert!(*menus.last().unwrap() < play.x);
-        // Save, Build, Create and Select on the right, in that order.
+        // Save, Build, Create, Select and Export on the right, in that order.
         let save = x_of(&texts, MenuCommand::SaveLevel.icon());
         let build = x_of(&texts, MenuCommand::BuildCpp.icon());
         let create = x_of(&texts, "Create");
         let select = x_of(&texts, "Select");
-        assert!(play.x < save && save < build && build < create && create < select, "{save} {build} {create} {select}");
-        assert!(select > 1500.0, "against the right edge: {select}");
+        let export = x_of(&texts, "Export");
+        assert!(play.x < save && save < build && build < create && create < select && select < export, "{save} {build} {create} {select} {export}");
+        assert!(export > 1500.0, "against the right edge: {export}");
         // While playing, Stop in Play's place and no Play.
         let (_, play, _) = top_bar(1600.0, true);
         assert!(play.is_none(), "Stop, not Play");

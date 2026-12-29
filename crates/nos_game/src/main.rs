@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use nos_engine::{
     actor::cpp::ProjectCppPlugin,
     prelude::*,
-    project::{open_project, open_project_in_args, project_dir, ProjectSettings, PROJECT_FLAG},
+    project::{open_project, open_project_in_args, project_dir, ProjectSettings, PROJECT_FILE, PROJECT_FLAG},
     standalone::{engine_version, VERSION_FLAG},
 };
 
@@ -58,11 +58,15 @@ fn main() -> ExitCode {
     }
 }
 
-/// The project the command line names, else the one the exe is in.
+/// The project the command line names, else the one the exe is in (an exported
+/// game's, Export > Export Game: whatever folder a shell started it from, or what
+/// its `CARGO_MANIFEST_DIR` says), else the engine's own guess ([`project_dir`]).
 fn open_game() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if !open_project_in_args(&args)? {
-        open_project(&project_dir()).map_err(|why| format!("{why}. {PROJECT_FLAG} <the game's folder> starts another"))?;
+        let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let folder = beside.filter(|dir| dir.join(PROJECT_FILE).is_file()).unwrap_or_else(project_dir);
+        open_project(&folder).map_err(|why| format!("{why}. {PROJECT_FLAG} <the game's folder> starts another"))?;
     }
     Ok(())
 }

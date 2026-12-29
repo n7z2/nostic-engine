@@ -319,6 +319,8 @@ impl Command {
             M::KeepChanges,
             M::Stop,
             M::ResetGameWindow,
+            M::ExportGame,
+            M::ExportSettings,
         ]));
         all.push(Self::FreeMouse);
         all
@@ -371,8 +373,8 @@ impl Command {
         use MenuCommand as M;
         match self {
             Self::Menu(M::NewLevel(_) | M::SaveLevel | M::SaveLevelAs | M::SaveData | M::SaveAll | M::Exit) => Group::Level,
-            Self::Menu(M::ProjectSettings | M::Preferences) | Self::AssetTray => Group::Windows,
-            Self::Menu(M::BakeLighting | M::CheckLevel | M::BuildCpp | M::CancelBuild | M::HotReload | M::NewCppClass | M::OpenCppProject) => Group::Build,
+            Self::Menu(M::ProjectSettings | M::Preferences | M::ExportSettings) | Self::AssetTray => Group::Windows,
+            Self::Menu(M::BakeLighting | M::CheckLevel | M::BuildCpp | M::CancelBuild | M::HotReload | M::NewCppClass | M::OpenCppProject | M::ExportGame) => Group::Build,
             Self::Menu(M::Play | M::Simulate | M::Pause | M::Step | M::Detach | M::KeepChanges | M::Stop | M::ResetGameWindow) | Self::FreeMouse => Group::Play,
             Self::Menu(_) => Group::Edit,
             Self::View(_) => Group::Views,
@@ -405,7 +407,9 @@ impl Command {
                 | MenuCommand::NewCppClass
                 | MenuCommand::OpenCppProject
                 | MenuCommand::SaveData
-                | MenuCommand::SaveAll,
+                | MenuCommand::SaveAll
+                | MenuCommand::ExportGame
+                | MenuCommand::ExportSettings,
             ) => {
                 When::Always
             }
@@ -438,6 +442,8 @@ impl Command {
             Self::Menu(M::CheckLevel) => vec![],
             // Unreal has none for them either.
             Self::Menu(M::NewCppClass | M::OpenCppProject) => vec![],
+            // Nor for Package Project and Packaging Settings.
+            Self::Menu(M::ExportGame | M::ExportSettings) => vec![],
             Self::Menu(M::SelectAll) => vec![Chord::ctrl(KeyA)],
             Self::Menu(M::DeselectAll) => vec![Chord::key(Escape)],
             Self::Menu(M::InvertSelection) => vec![Chord::ctrl(KeyI)],
@@ -529,6 +535,8 @@ impl Command {
             Self::Menu(M::ResetGameWindow) => "ResetGameWindow",
             Self::Menu(M::ProjectSettings) => "ProjectSettings",
             Self::Menu(M::Preferences) => "Preferences",
+            Self::Menu(M::ExportGame) => "ExportGame",
+            Self::Menu(M::ExportSettings) => "ExportSettings",
             Self::View(ViewType::Perspective) => "View(Perspective)",
             Self::View(ViewType::Top) => "View(Top)",
             Self::View(ViewType::Bottom) => "View(Bottom)",

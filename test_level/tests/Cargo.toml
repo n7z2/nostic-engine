@@ -24,6 +24,10 @@ name = "editor_speed"
 path = "editor_speed.rs"
 
 [[test]]
+name = "export"
+path = "export.rs"
+
+[[test]]
 name = "game_library"
 path = "game_library.rs"
 

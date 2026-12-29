@@ -29,6 +29,7 @@ mod cpp_classes;
 mod data_assets;
 mod add;
 mod detach;
+mod export_game;
 mod details;
 mod details_view;
 mod gizmo;
@@ -207,6 +208,8 @@ pub fn run<M>(game: impl Plugins<M>) {
         // Build C++: the build followed, and as the editor starts, asked about;
         // whether the game has C++, and its code editor looked for off the UI's thread.
         .add_systems(Update, (build_cpp::follow_build, build_cpp::ask_to_build, build_cpp::note_project_cpp))
+        // Export > Export Game: the folder chosen taken in, the export followed.
+        .add_systems(Update, export_game::follow_export)
         // The level checked as it opens and as it's saved (Messages > Level).
         .add_systems(Update, (messages_tab::check_on_open_or_save, messages_tab::check_after_hot_reload))
         .add_systems(Startup, build_cpp::find_code_editor_soon)

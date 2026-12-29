@@ -141,11 +141,17 @@ pub enum MenuCommand {
     /// Tools > Open C++ Project: the game's C++ folder in Visual Studio or VS
     /// Code (Unreal's Open Visual Studio).
     OpenCppProject,
+    /// The top bar's Export > Export Game: the game made into a folder to hand
+    /// out, without the editor (Unreal's Platforms > Package Project; `export_game`).
+    ExportGame,
+    /// Export > Export Settings...: Project Settings at its Export section
+    /// (Unreal's Platforms > Packaging Settings...).
+    ExportSettings,
 }
 
 impl MenuCommand {
     /// Every command, for the shortcuts.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::NewLevel(Template::Empty),
         Self::NewLevel(Template::Demo),
         Self::SaveLevel,
@@ -181,6 +187,8 @@ impl MenuCommand {
         Self::CancelBuild,
         Self::NewCppClass,
         Self::OpenCppProject,
+        Self::ExportGame,
+        Self::ExportSettings,
     ];
 
     /// Its words in the menu (Unreal's lines, in our own words: rule 15).
@@ -221,6 +229,8 @@ impl MenuCommand {
             Self::CancelBuild => "Cancel Build",
             Self::NewCppClass => "New C++ Class...",
             Self::OpenCppProject => "Open C++ Project",
+            Self::ExportGame => "Export Game...",
+            Self::ExportSettings => "Export Settings...",
         }
     }
 
@@ -259,6 +269,8 @@ impl MenuCommand {
             Self::CancelBuild => icons::X_SQUARE,
             Self::NewCppClass => icons::FILE_PLUS,
             Self::OpenCppProject => icons::CODE,
+            Self::ExportGame => icons::PACKAGE,
+            Self::ExportSettings => icons::GEAR_SIX,
         }
     }
 
@@ -345,13 +357,15 @@ impl MenuCommand {
             BuildCpp if now.building => Some("Already building: Build > Cancel Build stops it"),
             BuildCpp if !now.can_build => Some("The project has no C++ to build (no CMakeLists.txt in its folder)"),
             CancelBuild if !now.building => Some("Nothing is being built"),
+            ExportGame if now.exporting => Some("Already exporting the game"),
             NewCppClass | OpenCppProject if !now.can_build => Some("The project has no C++ yet (no CMakeLists.txt in its folder)"),
             // Project Settings and Preferences can change while playing, as in
             // Unreal; Hot Reload is asked then, and done when play stops; a
             // build runs while playing, as Unreal's, and reloads at Stop; so
             // a new class can be made then too.
+            // Export Game exports the files as saved, so it runs while playing too.
             NewLevel(_) | Exit | Play | Simulate | Stop | Pause | Step | Detach | ProjectSettings | Preferences | HotReload | BuildCpp | CancelBuild | NewCppClass
-            | OpenCppProject => None,
+            | OpenCppProject | ExportGame | ExportSettings => None,
             KeepChanges => (now.selected == 0).then_some("Nothing is selected"),
             // Data files are the game's, not the level's: they can be edited and saved
             // while playing.
@@ -430,6 +444,8 @@ pub struct MenuContext {
     pub building: bool,
     /// The project has C++ to build (a CMakeLists.txt).
     pub can_build: bool,
+    /// The game is being exported (Export Game), or its folder chosen.
+    pub exporting: bool,
     /// Where Play plays (Preferences).
     pub play_in: PlayIn,
     /// The game's own window opens where the person left it, not as it first did.
@@ -469,6 +485,7 @@ impl MenuContext {
             flying: false,
             building: state.cpp_build.is_running(),
             can_build: state.cpp_build.has_cpp,
+            exporting: state.exports.is_running() || state.exports.is_choosing(),
             play_in: PlayIn::default(),
             window_kept: false,
         }
@@ -884,6 +901,8 @@ pub fn run(world: &mut World, command: MenuCommand) {
         CancelBuild => crate::build_cpp::cancel_build(world),
         NewCppClass => crate::cpp_classes::open_new_class(world, None),
         OpenCppProject => crate::build_cpp::open_cpp_project(world),
+        ExportGame => crate::export_game::start_export(world),
+        ExportSettings => crate::export_game::open_settings(world),
     }
 }
 
@@ -997,6 +1016,13 @@ mod tests {
         let mut all: Vec<_> = Menu::ALL.into_iter().flat_map(lines).collect();
         for playing in [false, true] {
             all.extend(crate::toolbar::tools(playing).iter().filter_map(|t| t.command()));
+        }
+        // And in the top bar's dropdowns (Export's).
+        for tool in crate::toolbar::tools(false) {
+            all.extend(crate::toolbar::dropdown(tool).into_iter().filter_map(|line| match line {
+                crate::toolbar::Line::Command(command) => Some(command),
+                _ => None,
+            }));
         }
         for command in MenuCommand::ALL {
             assert!(all.contains(&command), "{command:?} in a menu or on the toolbar");

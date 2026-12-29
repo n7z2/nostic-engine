@@ -117,6 +117,10 @@ pub struct ProjectSettings {
     /// it's a character's, so older projects' files stay as they are.
     #[serde(skip_serializing_if = "crate::nav::ProjectNavigation::is_default")]
     pub navigation: crate::nav::ProjectNavigation,
+    /// What Export Game puts in the game it makes; not written while it's as a
+    /// new project has it.
+    #[serde(skip_serializing_if = "crate::export::ProjectExport::is_default")]
+    pub export: crate::export::ProjectExport,
 }
 
 /// Project Settings > Sound: the game's sound groups, each with its own
@@ -826,6 +830,7 @@ mod tests {
                 ],
             },
             navigation: crate::nav::ProjectNavigation { walker_radius: 0.3, walker_height: 1.6, step_height: 0.25, max_slope_degrees: 40.0, rebuild_at_play: true },
+            export: crate::export::ProjectExport { levels: vec!["levels/Hall.level.ron".into()] },
         };
         let text = settings.to_ron();
         assert!(text.starts_with("// "), "says what the file is");

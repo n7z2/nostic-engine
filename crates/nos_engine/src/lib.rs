@@ -37,6 +37,7 @@ pub mod console;
 pub mod copies;
 pub mod demo;
 pub mod detached_view;
+pub mod export;
 pub mod frame_timing;
 pub mod game_window;
 pub mod import;

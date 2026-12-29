@@ -3813,10 +3813,19 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
 fn the_apartment_starts_in_its_project_start_level() {
     let project = ProjectSettings::load(&project_file());
     assert_eq!(project.name(), "Apartment", "Project Settings > Description");
+    // Whichever level the project's own file names (Project Settings > Levels > Start
+    // Level) is the one that opens, and it's one of the game's levels.
+    let named = project.levels.start_level.trim();
+    assert!(!named.is_empty(), "project.ron names a start level");
     let start = nos_engine::level::level_to_start(&project, &["apartment".to_owned()]).expect("a start level");
-    assert_eq!(start, level_path("Apartment"), "Project Settings > Levels");
+    assert_eq!(start, asset_root().join(named), "Project Settings > Levels");
     assert!(Level::load(&start).is_ok(), "{} opens", start.display());
     assert_eq!(project.editor_start_level(), Some(start), "the editor opens the same one first");
+    // A level on the command line comes first (`--level`): the Apartment, whatever the start level.
+    let apartment = level_path("Apartment");
+    let args = ["apartment".to_owned(), "--level".to_owned(), apartment.display().to_string()];
+    assert_eq!(nos_engine::level::level_to_start(&project, &args), Some(apartment.clone()));
+    assert!(Level::load(&apartment).is_ok(), "{} opens", apartment.display());
     // As the editor's Project Settings window saves it: the file is unchanged.
     let text = std::fs::read_to_string(project_file()).unwrap().replace("\r\n", "\n");
     assert_eq!(ProjectSettings::from_ron(&project.to_ron()).unwrap(), project, "saved, it reads back the same");

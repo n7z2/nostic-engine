@@ -91,7 +91,7 @@
 //!   opens them as the Window menu does (several: "Properties,Timeline");
 //!   `--menu file` (edit, window, tools, build, select, object, help) opens that
 //!   menu as a click would (`--window-menu`: Window); `--top-bar-menu select`
-//!   (create, play-options) opens that dropdown of the top bar. Screenshot runs
+//!   (create, export, play-options) opens that dropdown of the top bar. Screenshot runs
 //!   start from the default layout and don't save it (`layout`).
 //!   `--project-settings levels` (or `description`, `input`) opens Edit > Project
 //!   Settings at that section; `--project-settings-listen Player/Jump` has the
@@ -130,7 +130,10 @@
 //!   Output (everything the build said), `--new-cpp-class [Name]` opens Tools >
 //!   New C++ Class (with that name typed), `--create-cpp-class Name[,Pawn]`
 //!   makes that class at frame 30 as its Create Class does (its files, then
-//!   Build C++: run it on a copy of a game), and `--toasts` shows one toast of
+//!   Build C++: run it on a copy of a game), `--export-game FOLDER` runs Export >
+//!   Export Game into that folder at frame 30 without asking for one (take the
+//!   picture later to see its toast; run it on a copy of a game, as it notes the
+//!   folder in the game's `.editor`), and `--toasts` shows one toast of
 //!   each kind (information, pending, success, fail) with texts the editor
 //!   uses (`toast`).
 //!
@@ -334,6 +337,7 @@ struct AutoScreenshot {
     bake_lighting: bool,
     hot_reload: bool,
     build_cpp: bool,
+    export_game: Option<String>,
     messages_output: bool,
     /// `--new-cpp-class`, and the name after it.
     new_cpp_class: Option<Option<String>>,
@@ -408,6 +412,7 @@ impl AutoScreenshot {
             no_light_wait: args.iter().any(|a| a == "--no-light-wait"),
             hot_reload: args.iter().any(|a| a == "--hot-reload"),
             build_cpp: args.iter().any(|a| a == "--build-cpp"),
+            export_game: value_after("--export-game"),
             messages_output: args.iter().any(|a| a == "--messages-output"),
             new_cpp_class: args.iter().any(|a| a == "--new-cpp-class").then(|| value_after("--new-cpp-class").filter(|v| !v.starts_with("--"))),
             create_cpp_class: value_after("--create-cpp-class"),
@@ -716,6 +721,9 @@ fn auto_screenshot(
     }
     if auto.build_cpp && auto.elapsed == 30 {
         commands.queue(|world: &mut World| crate::menu::run(world, crate::menu::MenuCommand::BuildCpp));
+    }
+    if let (Some(folder), 30) = (auto.export_game.clone(), auto.elapsed) {
+        commands.queue(move |world: &mut World| crate::export_game::export_into(world, folder.into()));
     }
     if let (Some(class), 30) = (auto.create_cpp_class.clone(), auto.elapsed) {
         // The engine class after a comma ("Lamp,Pawn"), else the first.
