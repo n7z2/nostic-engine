@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 82;
+pub const NOS_API_VERSION: u32 = 83;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1283,6 +1283,21 @@ pub struct NosApi {
     pub settings_apply: extern "C" fn(Ctx),
     pub settings_save: extern "C" fn(Ctx) -> bool,
     pub settings_reset_to_defaults: extern "C" fn(Ctx),
+    pub settings_set_master_volume: extern "C" fn(Ctx, f32),
+    pub settings_master_volume: extern "C" fn(Ctx) -> f32,
+    /// A sound group by name (empty, or text that isn't UTF-8: the Default Group).
+    pub settings_set_sound_group_volume: extern "C" fn(Ctx, Text, f32),
+    pub settings_sound_group_volume: extern "C" fn(Ctx, Text) -> f32,
+    /// The game's values kept for the player by name (text that isn't UTF-8 is
+    /// no name: nothing kept, the default given); each getter gives its default
+    /// when none is kept.
+    pub settings_set_number: extern "C" fn(Ctx, Text, f32),
+    pub settings_number: extern "C" fn(Ctx, Text, f32) -> f32,
+    pub settings_set_flag: extern "C" fn(Ctx, Text, bool),
+    pub settings_flag: extern "C" fn(Ctx, Text, bool) -> bool,
+    pub settings_set_text: extern "C" fn(Ctx, Text, Text),
+    /// Name, default; the value into `out`, giving its whole length.
+    pub settings_text: extern "C" fn(Ctx, Text, Text, *mut c_char, u32) -> u32,
     /// The data asset of the kind with the table `kind` called `name` (its path in
     /// `assets/`, or its file's name): its values in `data` (null for none), alive
     /// until play stops, and its path in the text, whose whole length it gives (0
@@ -2763,6 +2778,36 @@ extern "C" fn api_settings_save(ctx: Ctx) -> bool {
 extern "C" fn api_settings_reset_to_defaults(ctx: Ctx) {
     with(ctx, |ctx| ctx.settings().reset_to_defaults())
 }
+extern "C" fn api_settings_set_master_volume(ctx: Ctx, volume: f32) {
+    with(ctx, |ctx| ctx.settings().set_master_volume(volume))
+}
+extern "C" fn api_settings_master_volume(ctx: Ctx) -> f32 {
+    with(ctx, |ctx| ctx.settings().master_volume())
+}
+extern "C" fn api_settings_set_sound_group_volume(ctx: Ctx, group: Text, volume: f32) {
+    with(ctx, |ctx| ctx.settings().set_sound_group_volume(text(group), volume))
+}
+extern "C" fn api_settings_sound_group_volume(ctx: Ctx, group: Text) -> f32 {
+    with(ctx, |ctx| ctx.settings().sound_group_volume(text(group)))
+}
+extern "C" fn api_settings_set_number(ctx: Ctx, name: Text, value: f32) {
+    with(ctx, |ctx| ctx.settings().set_number(text(name), value))
+}
+extern "C" fn api_settings_number(ctx: Ctx, name: Text, default: f32) -> f32 {
+    with(ctx, |ctx| ctx.settings().number(text(name), default))
+}
+extern "C" fn api_settings_set_flag(ctx: Ctx, name: Text, on: bool) {
+    with(ctx, |ctx| ctx.settings().set_flag(text(name), on))
+}
+extern "C" fn api_settings_flag(ctx: Ctx, name: Text, default: bool) -> bool {
+    with(ctx, |ctx| ctx.settings().flag(text(name), default))
+}
+extern "C" fn api_settings_set_text(ctx: Ctx, name: Text, value: Text) {
+    with(ctx, |ctx| ctx.settings().set_text(text(name), text(value)))
+}
+extern "C" fn api_settings_text(ctx: Ctx, name: Text, default: Text, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| ctx.settings().text(text(name), text(default))), out, size)
+}
 
 /// Gives C++ the data asset at `path` of the kind `kind`: its values in `data`,
 /// its path in `out`.
@@ -3229,6 +3274,16 @@ static API: NosApi = NosApi {
     settings_apply: api_settings_apply,
     settings_save: api_settings_save,
     settings_reset_to_defaults: api_settings_reset_to_defaults,
+    settings_set_master_volume: api_settings_set_master_volume,
+    settings_master_volume: api_settings_master_volume,
+    settings_set_sound_group_volume: api_settings_set_sound_group_volume,
+    settings_sound_group_volume: api_settings_sound_group_volume,
+    settings_set_number: api_settings_set_number,
+    settings_number: api_settings_number,
+    settings_set_flag: api_settings_set_flag,
+    settings_flag: api_settings_flag,
+    settings_set_text: api_settings_set_text,
+    settings_text: api_settings_text,
     data_get: api_data_get,
     data_count: api_data_count,
     data_at: api_data_at,
@@ -4894,6 +4949,69 @@ mod tests {
         let left = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(left, 0, "nothing written but the slot");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The player's volumes and the game's values kept for them, through the C
+    /// table: a nameless or non-UTF-8 name keeps nothing and gives the default;
+    /// an empty group is the Default Group; saved with `settings_save`.
+    #[test]
+    fn the_players_volumes_and_values_through_the_c_table() {
+        use crate::{
+            project::{ProjectSettings, ProjectSound},
+            settings::{ScreenSettings, UserSettings},
+        };
+        let dir = std::env::temp_dir().join(format!("nos_engine_cpp_player_settings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(crate::settings::USER_SETTINGS_FILE);
+        let mut app = test_app(60.0);
+        let sound = ProjectSound { default_group: "Effects".into(), ..default() };
+        app.insert_resource(ProjectSettings { sound, ..default() });
+        app.insert_resource(UserSettings::new(ScreenSettings::default(), Some(file.clone())));
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+
+        assert_eq!((API.settings_master_volume)(ctx), 1.0);
+        (API.settings_set_master_volume)(ctx, 0.5);
+        (API.settings_set_sound_group_volume)(ctx, c"Music".as_ptr(), 2.0);
+        (API.settings_set_sound_group_volume)(ctx, std::ptr::null(), 0.25);
+        assert_eq!((API.settings_master_volume)(ctx), 0.5);
+        assert_eq!((API.settings_sound_group_volume)(ctx, c"Music".as_ptr()), 1.0, "at most 1");
+        assert_eq!((API.settings_sound_group_volume)(ctx, c"Effects".as_ptr()), 0.25, "none: the Default Group");
+        assert_eq!((API.settings_sound_group_volume)(ctx, not_utf8.as_ptr()), 0.25);
+
+        (API.settings_set_number)(ctx, c"mouse_speed".as_ptr(), 1.5);
+        (API.settings_set_number)(ctx, not_utf8.as_ptr(), 9.0);
+        (API.settings_set_number)(ctx, c"broken".as_ptr(), f32::NAN);
+        assert_eq!((API.settings_number)(ctx, c"mouse_speed".as_ptr(), 1.0), 1.5);
+        assert_eq!((API.settings_number)(ctx, c"broken".as_ptr(), 1.0), 1.0, "not a number: not kept");
+        assert_eq!((API.settings_number)(ctx, std::ptr::null(), 3.0), 3.0);
+        (API.settings_set_flag)(ctx, c"invert_mouse".as_ptr(), false);
+        (API.settings_set_flag)(ctx, std::ptr::null(), true);
+        assert!(!(API.settings_flag)(ctx, c"invert_mouse".as_ptr(), true), "off is kept");
+        assert!((API.settings_flag)(ctx, c"other".as_ptr(), true) && !(API.settings_flag)(ctx, not_utf8.as_ptr(), false));
+        (API.settings_set_text)(ctx, c"language".as_ptr(), c"Deutsch".as_ptr());
+        (API.settings_set_text)(ctx, c"name".as_ptr(), std::ptr::null());
+        let mut out = [0 as c_char; 64];
+        assert_eq!((API.settings_text)(ctx, c"language".as_ptr(), c"English".as_ptr(), out.as_mut_ptr(), 64), 7);
+        // SAFETY: put_text ended it with a NUL.
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }, c"Deutsch");
+        assert_eq!((API.settings_text)(ctx, c"name".as_ptr(), c"Someone".as_ptr(), out.as_mut_ptr(), 64), 0, "kept empty");
+        assert_eq!((API.settings_text)(ctx, c"none".as_ptr(), c"English".as_ptr(), out.as_mut_ptr(), 64), 7);
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }, c"English", "the default");
+        assert_eq!((API.settings_text)(ctx, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), 0), 0);
+
+        assert!((API.settings_save)(ctx));
+        let read = UserSettings::new(ScreenSettings::default(), Some(file));
+        assert_eq!((read.chosen_volumes().master, read.chosen_volumes().group("Effects")), (0.5, 0.25));
+        assert_eq!((read.values().number("mouse_speed"), read.values().text("language")), (Some(1.5), Some("Deutsch")));
+        (API.settings_reset_to_defaults)(ctx);
+        assert_eq!((API.settings_master_volume)(ctx), 1.0, "reset: full volumes");
+        assert_eq!((API.settings_number)(ctx, c"mouse_speed".as_ptr(), 1.0), 1.5, "the values stay");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The levels' entries and the game's numbers and texts through the C table; a name

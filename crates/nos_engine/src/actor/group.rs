@@ -127,8 +127,9 @@ groups! {
     /// This actor's routines: steps run one after another with waits between
     /// them, like Unreal's latent actions (`Delay`) and Unity's coroutines.
     routines -> RoutinesGroup;
-    /// The player's screen settings, kept per player, like Unreal's
-    /// `UGameUserSettings` (`GEngine->GetGameUserSettings()`).
+    /// The player's settings, kept per player: the screen's, the sound volumes
+    /// and the game's own values, like Unreal's `UGameUserSettings`
+    /// (`GEngine->GetGameUserSettings()`) and a game's config properties on it.
     settings -> SettingsGroup;
     /// The game's own flags and counts by name, kept across levels until play
     /// stops, like variables of Unreal's `UGameInstance` (Gameplay Tags for flags).
@@ -486,7 +487,15 @@ impl SoundGroup<'_, '_> {
 
     /// The group a sound naming `group` plays in.
     fn group_name(&self, group: &str) -> String {
-        match self.ctx.ecs.get_resource::<crate::project::ProjectSettings>() {
+        self.ctx.sound_group_name(group)
+    }
+}
+
+impl ActorContext<'_> {
+    /// The group a sound naming `group` plays in: `group`, or the project's
+    /// Default Group for an empty one.
+    fn sound_group_name(&self, group: &str) -> String {
+        match self.ecs.get_resource::<crate::project::ProjectSettings>() {
             Some(project) => project.sound.group_name(group).to_owned(),
             None => group.trim().to_owned(),
         }
@@ -2256,19 +2265,95 @@ impl SettingsGroup<'_, '_> {
         self.chosen().material_quality
     }
 
-    /// Puts what's chosen in use and saves it in the player's file. Unreal:
-    /// `ApplySettings`.
+    /// Chooses the volume of every sound, 0 to 1, on top of each group's: a
+    /// players' options menu's main slider. Heard once applied, saved for the
+    /// player. Unreal: a game's overall volume setting pushed to its master Sound
+    /// Class (Lyra: `SetOverallVolume`); Unity: `AudioListener.volume`.
+    pub fn set_master_volume(self, volume: f32) {
+        self.ctx.ecs.get_resource_or_init::<UserSettings>().choose_volumes(|v| v.master = volume);
+    }
+
+    /// The chosen volume of every sound, maybe not applied yet; 1 unless chosen.
+    pub fn master_volume(self) -> f32 {
+        self.ctx.ecs.get_resource::<UserSettings>().map_or(1.0, |s| s.chosen_volumes().master)
+    }
+
+    /// Chooses the volume of the sound group `group` (by its name in Project
+    /// Settings > Sound; empty: the Default Group), 0 to 1, on top of its own
+    /// volume and what game code fades it to with `sound.set_group_volume`: a
+    /// players' options menu's music slider. Heard once applied, saved for the
+    /// player. Unreal: a game's volume setting pushed to a Sound Class
+    /// (`UGameplayStatics::SetSoundMixClassOverride`, Lyra's `SetMusicVolume`);
+    /// Unity: `AudioMixer.SetFloat` on an exposed volume.
+    pub fn set_sound_group_volume(self, group: &str, volume: f32) {
+        let name = self.ctx.sound_group_name(group);
+        self.ctx.ecs.get_resource_or_init::<UserSettings>().choose_volumes(|v| v.set_group(&name, volume));
+    }
+
+    /// The chosen volume of the sound group `group`, maybe not applied yet; 1
+    /// unless chosen.
+    pub fn sound_group_volume(self, group: &str) -> f32 {
+        let name = self.ctx.sound_group_name(group);
+        self.ctx.ecs.get_resource::<UserSettings>().map_or(1.0, |s| s.chosen_volumes().group(&name))
+    }
+
+    /// Keeps a number of the game's for the player, by a name of its own
+    /// ("mouse_speed"; capitals count, an empty one is none): kept for later runs
+    /// once saved ([`SettingsGroup::save`] or `apply`), apart from saved games.
+    /// What isn't a number (NaN, infinite) is left out. Unreal: a `float` config
+    /// property of a `UGameUserSettings` subclass, then `SaveConfig`; Unity:
+    /// `PlayerPrefs.SetFloat`.
+    pub fn set_number(self, name: &str, value: f32) {
+        self.ctx.ecs.get_resource_or_init::<UserSettings>().values_mut().set_number(name, value);
+    }
+
+    /// The number kept as `name`, or `default` if none is. Unity:
+    /// `PlayerPrefs.GetFloat(key, defaultValue)`.
+    pub fn number(self, name: &str, default: f32) -> f32 {
+        self.ctx.ecs.get_resource::<UserSettings>().and_then(|s| s.values().number(name)).unwrap_or(default)
+    }
+
+    /// Keeps a flag of the game's for the player, on or off, by name as a number
+    /// is ("invert_mouse"). Unreal: a `bool` config property, then `SaveConfig`;
+    /// Unity: `PlayerPrefs.SetInt` with 0 or 1.
+    pub fn set_flag(self, name: &str, on: bool) {
+        self.ctx.ecs.get_resource_or_init::<UserSettings>().values_mut().set_flag(name, on);
+    }
+
+    /// The flag kept as `name`, or `default` if none is.
+    pub fn flag(self, name: &str, default: bool) -> bool {
+        self.ctx.ecs.get_resource::<UserSettings>().and_then(|s| s.values().flag(name)).unwrap_or(default)
+    }
+
+    /// Keeps a text of the game's for the player, by name as a number is (a
+    /// language, a name typed in); "" is kept as empty. Unreal: an `FString`
+    /// config property, then `SaveConfig`; Unity: `PlayerPrefs.SetString`.
+    pub fn set_text(self, name: &str, value: &str) {
+        self.ctx.ecs.get_resource_or_init::<UserSettings>().values_mut().set_text(name, value);
+    }
+
+    /// The text kept as `name`, or `default` if none is. Unity:
+    /// `PlayerPrefs.GetString(key, defaultValue)`.
+    pub fn text(self, name: &str, default: &str) -> String {
+        let kept = self.ctx.ecs.get_resource::<UserSettings>().and_then(|s| s.values().text(name).map(str::to_owned));
+        kept.unwrap_or_else(|| default.to_owned())
+    }
+
+    /// Puts what's chosen (the screen's and the volumes) in use and saves it in
+    /// the player's files, the game's values too. Unreal: `ApplySettings`.
     pub fn apply(self) {
         self.ctx.ecs.get_resource_or_init::<UserSettings>().apply();
     }
 
-    /// Saves what's chosen in the player's file without using it yet; false if
-    /// it couldn't be written. Unreal: `SaveSettings`.
+    /// Saves what's chosen and the game's values in the player's files without
+    /// using it yet; false if they couldn't be written (or there are none, as in
+    /// the editor's Play). Unreal: `SaveSettings`, `SaveConfig`.
     pub fn save(self) -> bool {
         self.ctx.ecs.get_resource::<UserSettings>().is_some_and(UserSettings::save)
     }
 
-    /// Chooses the project's defaults again (then apply). Unreal: `SetToDefaults`.
+    /// Chooses the project's screen settings and full volumes again (then
+    /// apply); the game's values stay, for it to set back. Unreal: `SetToDefaults`.
     pub fn reset_to_defaults(self) {
         self.ctx.ecs.get_resource_or_init::<UserSettings>().reset_to_defaults();
     }

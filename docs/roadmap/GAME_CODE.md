@@ -317,6 +317,9 @@ roadmap item 16).
 - [ ] Saving: fields marked `#[save]` are written to the save file (`SaveGame`, `PlayerPrefs`)
 - [ ] `ctx.load_level("Basement")`, keeping flags and inventory (`LoadScene`, `OpenLevel`); and the project's start level read from game code, e.g. for a menu's New Game (Unreal `GetDefault<UGameMapsSettings>()->GetGameDefaultMap()`), in Rust and C++
 - [ ] Settings for players: volume, brightness, keys, stored apart from saves
+      (volumes and the game's own values for the player, a mouse speed: item 48 part
+      3b1, `settings.set_master_volume`, `set_sound_group_volume`, `set_number`,
+      `set_flag`, `set_text`, in `game_settings.ron`; keys: 3b2)
       (the keys rebound in the Apartment's CONTROLS, item 18 part 5, are kept
       only until the game quits: save them here, through
       `input.keys_for_action` / `binding_value`, and bind them again as play starts,

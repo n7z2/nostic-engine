@@ -5,6 +5,70 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 224, the player's volumes and the game's own settings kept (item 48 part 3b1)
+
+**Done**
+- Part 3b split in 2 (`docs/roadmap/SHIPPING.md`): 3b1 volumes and the game's own values (this one), 3b2 the keys
+  rebound kept (GAME_CODE 8: Enhanced Input's player-mappable keys), in the same file.
+- Engine `settings`: the player's `game_settings.ron` beside `user_settings.ron` (in `%LOCALAPPDATA%\<game>\`, or
+  beside `--user-settings`' file; the editor keeps none, and Stop puts Play's changes back), with their volumes
+  (`PlayerVolumes`: every sound and each sound group, chosen, heard once applied, saved) and the game's own values
+  (`PlayerValues`: numbers, flags, texts by name, in use at once, saved with `save` / `apply`); `reset_to_defaults`
+  chooses full volumes, the values stay. A file that can't be read (either one) is renamed `<name>.broken`, named in
+  the log line, before the defaults are used; both are written through a `.tmp` beside them put in place (after review). The mixer puts
+  the player's volumes on top of a group's own, Tools > Sound Volumes and `sound.set_group_volume`.
+- New game-code functions in Rust, the C API (`NOS_API_VERSION` 83, pinned in `cpp_parity.rs`) and C++:
+  `settings.set_master_volume` / `master_volume`, `set_sound_group_volume` / `sound_group_volume` (Unreal: a game's
+  volume settings pushed to Sound Classes, `SetSoundMixClassOverride`; Unity `AudioMixer.SetFloat`),
+  `set_number` / `number(name, default)`, `set_flag` / `flag`, `set_text` / `text` (Unreal: config properties of a
+  `UGameUserSettings` subclass with `SaveConfig`; Unity `PlayerPrefs`). Four DOCS_TODO lines.
+- The Apartment (game code): `ScreenOptions`' OPTIONS gains MOUSE SPEED (0.25 to 3) and INVERT MOUSE (fields
+  `mouse_speed_setting`, `invert_mouse_setting`, saved at once); beside it, tabs CONTROLS | SOUND in the same place,
+  SOUND a slider per line of the field `volumes` ("VOLUME, MUSIC:Music, EFFECTS:Effects, AMBIENCE:Ambience,
+  VOICES:Voice"; a name alone is every sound), heard and saved at once; `start_on_sound` for pictures.
+  `PlayerCharacter`'s look multiplied by the player's mouse speed and turned the other way from `invert_look` by
+  their INVERT MOUSE (fields of the same names).
+- Found on the way: the CONTROLS panel was far taller than what's in it and went off the top and bottom of the
+  screen (its three hint lines measured as wrapped word by word); each hint is now one line high (the engine's real fix a Later line in `docs/roadmap/UI.md` 1). A third panel
+  didn't fit 4:3 windows, hence the tabs.
+- Tests: engine `settings::game_settings::` (volumes kept in range, values by name, the file written, read back,
+  missing and broken), `settings::volumes_and_the_games_values_are_kept_beside_the_screens`,
+  `settings::broken_files_are_kept_aside_and_saves_are_whole` (both files broken, saved, the old text kept aside, no
+  `.tmp` left), the editor's Stop
+  putting them back, `sound::the_players_volumes_are_heard_once_applied` (recorded output: a group at half, then
+  everything at half on top), `actor::cpp::the_players_volumes_and_values_through_the_c_table` (non-UTF-8 and null
+  names, defaults, an empty group as the Default Group, saved); Apartment `cpp_settings_are_chosen_applied_and_saved`
+  (SettingsProbe through C++: "Kept", reset), `apartment_options_menu_keeps_the_players_volumes_and_mouse` (the
+  sliders, the tabs, the look twice as fast and inverted, all read back in a second run, none of it for a game
+  without them).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings); the Apartment's C++ ok
+(`nos_build_tool -- test_level`, exit 0, no warnings); `cargo.exe test -j 4 --workspace --lib --bins --tests
+--no-fail-fast`: 37 results, 1781 passed, 0 failed, 2 ignored (all of the workspace's lib, bin and test targets; 32 min
+with compiling). `editor_speed` 4 passed (136.2 s), `export` 1 passed (14.8 s), `nos_game`'s `project` 4 passed
+(9.6 s), the engine's lib 895 passed, `cpp_parity` with the API pinned at 83. After the review's fix (broken files kept aside, safe
+writes), not a full run: `cargo.exe build` ok (no warnings), the Apartment's C++ built, engine lib `settings::` + the
+two players' volumes tests 26 passed, `cpp_parity` 3 passed, Apartment `classes` 167 passed.
+
+**Checked by eye** (`target/s128/i48p3b1`, a copy of the Apartment with the working `project.ron` and its
+ScreenOptions `start_open`, the player's files in `local/` given with `--user-settings`, a `game_settings.ron`
+written there first: volume 0.8, Music 0.3, Voice 0.6, mouse speed 1.75, inverted; the logs showed the copy's
+`Apartment.level.ron`)
+- `controls_720.png`, `controls_4x3.png`: OPTIONS with MOUSE SPEED at 1.75 and INVERT MOUSE ticked as read from the
+  file, CONTROLS lit beside SOUND (grey), the whole CONTROLS panel on screen at 16:9 and 4:3.
+- `sound_720.png`, `sound_4x3.png` (`start_on_sound`): SOUND lit, its sliders at 0.8, 0.3, full, full, 0.6, in
+  CONTROLS' place, inside a 4:3 picture. Nothing written into `local/` by these runs.
+- The Player's key lines show "-" here: the intro holds the player's context off as the level starts (as before).
+
+**Unverified**
+- Hearing it: every run here is silent (unattended); the volumes are checked on the mixer's recorded output only.
+- By hand: dragging the sliders, clicking the tabs and the check box with a real mouse, the look with a real mouse
+  after changing MOUSE SPEED; a real player's `%LOCALAPPDATA%` folder (tests and pictures used their own).
+
+**Next**: item 48 part 3b2, the keys rebound in CONTROLS kept in `game_settings.ron` and bound again as play starts.
+
+---
+
 ## 2026-12-29: Session 223, a crash report and the start-up message (item 48 part 3a)
 
 **Done**

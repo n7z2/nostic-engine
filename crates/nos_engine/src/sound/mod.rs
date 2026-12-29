@@ -374,8 +374,9 @@ enum OldGroup {
 
 /// The volumes set while the game runs, 0 to 1, on top of each group's own in
 /// Project Settings > Sound: everything, and each group by its name (the
-/// editor's Tools > Sound Volumes; a players' options menu). A group not listed
-/// is at 1. Unreal: a Sound Mix's class adjusters.
+/// editor's Tools > Sound Volumes; a player's own are their settings',
+/// [`PlayerVolumes`](crate::settings::PlayerVolumes)). A group not listed is at 1.
+/// Unreal: a Sound Mix's class adjusters.
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct SoundVolumes {
     pub master: f32,

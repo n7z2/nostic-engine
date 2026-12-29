@@ -1,5 +1,6 @@
 #include "PlayerCharacter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -57,10 +58,13 @@ void PlayerCharacter::on_tick(float dt) {
         return;
     }
     // The view turns first, so walking goes where it faces now.
-    // Look's value is how far the mouse moved, y up; inverted, y down.
-    nos::Vec3 turn = input.action_value("Look") * look_sensitivity;
+    // Look's value is how far the mouse moved, y up; inverted, y down. The
+    // player's mouse speed and inverting are theirs, kept between runs.
+    float speed = std::max(0.0f, settings.number(mouse_speed_setting, 1.0f));
+    bool inverted = invert_look != settings.flag(invert_mouse_setting, false);
+    nos::Vec3 turn = input.action_value("Look") * (look_sensitivity * speed);
     motion.add_yaw_input(turn.x);
-    motion.add_pitch_input(invert_look ? -turn.y : turn.y);
+    motion.add_pitch_input(inverted ? -turn.y : turn.y);
 
     // Ahead and right of where the player looks, kept level.
     nos::Quat look = motion.control_rotation();

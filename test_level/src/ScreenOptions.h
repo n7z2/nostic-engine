@@ -26,9 +26,19 @@
 /// (`widgets.is_hovered`), which then does what it does (BACK, another line, or
 /// the waiting line again); a mouse button is chosen by clicking outside the
 /// menu. (In the editor's Play, Esc stops Play, as in Unreal: click to cancel.)
-/// The keys aren't saved between runs yet (no general saved-settings block for
-/// them in the engine): each run starts with the project's keys (Project
-/// Settings > Input, `project.ron`).
+/// The keys aren't saved between runs yet: each run starts with the project's
+/// keys (Project Settings > Input, `project.ron`).
+///
+/// In its place, through the tabs at its top, SOUND: a slider for each line of
+/// `volumes`, the volume of every sound or of one sound group
+/// (`settings.set_master_volume`, `set_sound_group_volume`), heard and saved at
+/// once. In the options, MOUSE SPEED (a slider) and INVERT MOUSE (a check box)
+/// keep the player's settings `mouse_speed_setting` and `invert_mouse_setting`
+/// (`settings.set_number`, `set_flag`, saved at once), which the PlayerCharacter
+/// reads.
+///
+/// What the player sets here is kept between runs, in their own folder for the
+/// game (the engine's `settings`).
 ///
 /// A menu opens it with the event "open" (the main menu's and the pause menu's
 /// OPTIONS): then BACK tells that menu "options_closed" and leaves the game paused and
@@ -63,6 +73,18 @@ public:
     /// The CONTROLS line (its name shown, "JUMP") waiting for a key as play
     /// starts; empty for none. Only with start open.
     std::string start_rebinding;
+    /// SOUND shown instead of CONTROLS as play starts. Only with start open.
+    bool start_on_sound = false;
+    /// What SOUND lists, separated by commas: the name shown and the sound group
+    /// (Project Settings > Sound) its slider sets for the player; a name alone
+    /// sets the volume of every sound. Empty: no SOUND (nor tabs).
+    std::string volumes = "VOLUME, MUSIC:Music, EFFECTS:Effects, AMBIENCE:Ambience, VOICES:Voice";
+    /// The player's setting MOUSE SPEED keeps (a number, 0.25 to 3, 1 while
+    /// unset), as the PlayerCharacter's field of that name reads it; empty: no
+    /// MOUSE SPEED.
+    std::string mouse_speed_setting = "mouse_speed";
+    /// The player's setting INVERT MOUSE keeps (a flag); empty: no INVERT MOUSE.
+    std::string invert_mouse_setting = "invert_mouse";
 
     static void fields(nos::Fields<ScreenOptions>& f) {
         f.add("scales", &ScreenOptions::scales);
@@ -70,6 +92,10 @@ public:
         f.add("per_pixel_options", &ScreenOptions::per_pixel_options);
         f.add("controls", &ScreenOptions::controls);
         f.add("start_rebinding", &ScreenOptions::start_rebinding).edit_condition("start_open").edit_condition_hides();
+        f.add("start_on_sound", &ScreenOptions::start_on_sound).edit_condition("start_open").edit_condition_hides();
+        f.add("volumes", &ScreenOptions::volumes);
+        f.add("mouse_speed_setting", &ScreenOptions::mouse_speed_setting);
+        f.add("invert_mouse_setting", &ScreenOptions::invert_mouse_setting);
     }
 
     static void answers(nos::EventList& e) {
@@ -111,6 +137,22 @@ private:
     };
     nos::Entity controls_panel;
     std::vector<Control> control_list;
+    /// MOUSE SPEED and INVERT MOUSE, if there are.
+    nos::Entity mouse_speed;
+    nos::Entity invert_mouse;
+    /// A line of SOUND: its name shown, the group it sets (none: every sound),
+    /// and its slider while SOUND is shown.
+    struct Volume {
+        std::string name;
+        std::string group;
+        bool every_sound;
+        nos::Entity slider;
+    };
+    /// The row of panels; SOUND, while it's shown instead of CONTROLS.
+    nos::Entity panels_row;
+    nos::Entity sound_panel;
+    bool sound_shown = false;
+    std::vector<Volume> volume_list;
     /// The line waiting for a key, or -1.
     int listening = -1;
     /// The line whose wait a click on the menu ended, until its button's click
@@ -138,8 +180,19 @@ private:
     void use_window_size(nos::UVec2 size);
     void next_render_scale();
     void next_window_size();
-    /// CONTROLS, from `controls`.
-    void make_controls(nos::Entity panels);
+    /// CONTROLS, from `controls`, beside the options.
+    void make_controls();
+    /// SOUND, from `volumes`, in CONTROLS' place.
+    void make_sound();
+    /// The title of CONTROLS or SOUND: with SOUND's lines, the tabs that show either.
+    void add_tabs(nos::Entity column, const std::string& title);
+    /// SOUND, or CONTROLS, beside the options.
+    void show_page(bool to_sound);
+    /// A row with a slider called `name`, from `low` to `high` by `step`.
+    nos::Entity add_slider(nos::Entity column, const std::string& label, const std::string& name, float low, float high,
+                           float step, float label_width);
+    /// The panels' parts the mouse can be over.
+    bool menu_hovered();
     /// The keys of a line, bound now.
     std::vector<std::string> keys_of(const Control& control);
     /// Each line shows its keys, or that it waits for one (its text set only

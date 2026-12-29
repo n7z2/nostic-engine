@@ -7,7 +7,8 @@
 //! folder) keeps what they chose. Game code changes them through the `settings`
 //! group (`ctx.settings()`, C++ `settings`): set what's wanted, then `apply` it
 //! (which also saves, as Unreal's `ApplySettings`). Guide:
-//! `docs/manual/ActorContext.md`, "settings".
+//! `docs/manual/ActorContext.md`, "settings". Their sound volumes and the game's
+//! own values kept for them are in a second file beside it ([`game_settings`]).
 //!
 //! A standalone game ([`crate::render::NosPresentPlugin`]) puts all of it on its
 //! window; in the editor's Play only the render scale, tone mapping, bloom,
@@ -33,6 +34,11 @@ use crate::{
     render::picture::EffectQuality,
     EngineMode,
 };
+
+mod game_settings;
+
+pub use game_settings::{PlayerValues, PlayerVolumes, GAME_SETTINGS_FILE};
+use game_settings::GameSettingsFile;
 
 /// The player's file, in their own folder for the game.
 pub const USER_SETTINGS_FILE: &str = "user_settings.ron";
@@ -224,15 +230,20 @@ impl PlayerFile {
     }
 }
 
-/// The player's screen settings (Unreal: `UGameUserSettings`): what they chose,
-/// what's in use, and the project's defaults. Game code uses the `settings`
-/// group; the engine reads [`UserSettings::applied`].
+/// The player's settings (Unreal: `UGameUserSettings`): the screen's they chose,
+/// what's in use, and the project's defaults; their sound volumes, chosen and in
+/// use; and the game's own values kept for them. Game code uses the `settings`
+/// group; the engine reads [`UserSettings::applied`] and
+/// [`UserSettings::applied_volumes`].
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct UserSettings {
     chosen: ScreenSettings,
     applied: ScreenSettings,
     defaults: ScreenSettings,
-    /// Where `save` writes; nowhere when `None` (tests, the editor).
+    chosen_volumes: PlayerVolumes,
+    applied_volumes: PlayerVolumes,
+    values: PlayerValues,
+    /// Where `save` writes the screen's; nowhere when `None` (tests, the editor).
     file: Option<PathBuf>,
     /// `--window`'s size: a window that size until game code applies settings;
     /// never chosen or saved.
@@ -241,18 +252,36 @@ pub struct UserSettings {
 
 impl UserSettings {
     /// The project's defaults with the player's file over them, in use from the
-    /// start. No file, or one that can't be read (said in the log), is the
-    /// defaults.
+    /// start, and the player's [`GAME_SETTINGS_FILE`] beside it. No file, or one
+    /// that can't be read (said in the log), is the defaults.
     pub fn new(defaults: ScreenSettings, file: Option<PathBuf>) -> Self {
         let defaults = defaults.clamped();
-        let chosen = match file.as_deref().map(std::fs::read_to_string) {
-            Some(Ok(text)) => Self::from_ron(&text, &defaults).unwrap_or_else(|e| {
-                warn!("{}: {e}; using the project's screen settings", file.as_deref().unwrap_or(Path::new("")).display());
+        let chosen = match file.as_deref().map(|path| (path, std::fs::read_to_string(path))) {
+            Some((path, Ok(text))) => Self::from_ron(&text, &defaults).unwrap_or_else(|e| {
+                // Outside `warn!`, which skips its arguments when nothing logs.
+                let aside = set_aside_broken(path);
+                warn!("{}: {e}; using the project's screen settings{aside}", path.display());
                 defaults.clone()
             }),
             _ => defaults.clone(),
         };
-        Self { applied: chosen.clone(), chosen, defaults, file, window_override: None }
+        let game = file.as_deref().map(game_file_beside).map_or_else(GameSettingsFile::default, |path| {
+            GameSettingsFile::read(&path).unwrap_or_else(|e| {
+                let aside = set_aside_broken(&path);
+                warn!("{}: {e}; using full volumes and none of the game's values{aside}", path.display());
+                GameSettingsFile::default()
+            })
+        });
+        Self {
+            applied: chosen.clone(),
+            chosen,
+            defaults,
+            applied_volumes: game.volumes.clone(),
+            chosen_volumes: game.volumes,
+            values: game.values,
+            file,
+            window_override: None,
+        }
     }
 
     /// The running game's: the project's defaults, the player's file
@@ -306,9 +335,41 @@ impl UserSettings {
         &self.defaults
     }
 
-    /// Where [`UserSettings::save`] writes.
+    /// Where [`UserSettings::save`] writes the screen's.
     pub fn file(&self) -> Option<&Path> {
         self.file.as_deref()
+    }
+
+    /// Where [`UserSettings::save`] writes the volumes and the game's values:
+    /// [`GAME_SETTINGS_FILE`] beside [`UserSettings::file`].
+    pub fn game_file(&self) -> Option<PathBuf> {
+        self.file.as_deref().map(game_file_beside)
+    }
+
+    /// The sound volumes the player chose, maybe not applied yet.
+    pub fn chosen_volumes(&self) -> &PlayerVolumes {
+        &self.chosen_volumes
+    }
+
+    /// The sound volumes in use: what the engine plays with.
+    pub fn applied_volumes(&self) -> &PlayerVolumes {
+        &self.applied_volumes
+    }
+
+    /// Changes the volumes chosen, kept in range; used once applied.
+    pub fn choose_volumes(&mut self, change: impl FnOnce(&mut PlayerVolumes)) {
+        change(&mut self.chosen_volumes);
+        self.chosen_volumes = std::mem::take(&mut self.chosen_volumes).clamped();
+    }
+
+    /// The game's own values kept for the player.
+    pub fn values(&self) -> &PlayerValues {
+        &self.values
+    }
+
+    /// The game's own values, to change; kept for later runs once saved.
+    pub fn values_mut(&mut self) -> &mut PlayerValues {
+        &mut self.values
     }
 
     /// Changes what's chosen, kept in range; nothing is used until applied.
@@ -317,36 +378,85 @@ impl UserSettings {
         self.chosen = self.chosen.clone().clamped();
     }
 
-    /// Puts what's chosen in use and saves it. Unreal: `ApplySettings`.
+    /// Puts what's chosen (the screen's and the volumes) in use and saves it.
+    /// Unreal: `ApplySettings`.
     pub fn apply(&mut self) {
         self.applied = self.chosen.clone();
+        self.applied_volumes = self.chosen_volumes.clone();
         self.window_override = None;
         self.save();
     }
 
-    /// Writes what's chosen to the player's file; a failure is said in the log.
-    /// Unreal: `SaveSettings`.
+    /// Writes what's chosen to the player's files: the screen's, and beside it
+    /// the volumes and the game's values; false unless both were written (a
+    /// failure is said in the log). Unreal: `SaveSettings`.
     pub fn save(&self) -> bool {
         let Some(path) = &self.file else { return false };
         let pretty = ron::ser::PrettyConfig::new().extensions(Extensions::IMPLICIT_SOME);
         let written = ron::ser::to_string_pretty(&PlayerFile::from_settings(&self.chosen), pretty)
             .map_err(|e| e.to_string())
-            .and_then(|text| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::write(path, text).map_err(|e| e.to_string())
-            });
+            .and_then(|text| write_safely(path, &text));
         if let Err(e) = &written {
             warn!("{}: can't save the player's settings: {e}", path.display());
         }
-        written.is_ok()
+        let game_path = game_file_beside(path);
+        let game = GameSettingsFile { volumes: self.chosen_volumes.clone(), values: self.values.clone() };
+        let game_written = game.write(&game_path);
+        if let Err(e) = &game_written {
+            warn!("{}: can't save the player's settings: {e}", game_path.display());
+        }
+        written.is_ok() && game_written.is_ok()
     }
 
-    /// Chooses the project's defaults again, not applied yet. Unreal: `SetToDefaults`.
+    /// Chooses the project's screen defaults and full volumes again, not applied
+    /// yet; the game's values stay (it sets its own back). Unreal: `SetToDefaults`.
     pub fn reset_to_defaults(&mut self) {
         self.chosen = self.defaults.clone();
+        self.chosen_volumes = PlayerVolumes::default();
     }
+}
+
+/// Writes `text` into `path` (its folder made) through a file beside it put in
+/// its place, so a crash or a full disk never leaves half a file.
+pub(crate) fn write_safely(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".tmp");
+    let beside = PathBuf::from(beside);
+    let written = std::fs::File::create(&beside).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    // Replaces the file that's there (on Windows too: MoveFileEx's replace).
+    let result = written.and_then(|()| std::fs::rename(&beside, path)).map_err(|e| e.to_string());
+    if result.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    result
+}
+
+/// What a player's file that can't be read is renamed to, beside it.
+pub const BROKEN_SUFFIX: &str = ".broken";
+
+/// A player's file that can't be read put aside as `<name>.broken` (over an
+/// older one), so saving the defaults doesn't lose what was in it; what became
+/// of it, for the log line.
+fn set_aside_broken(path: &Path) -> String {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(BROKEN_SUFFIX);
+    let aside = PathBuf::from(aside);
+    match std::fs::rename(path, &aside) {
+        Ok(()) => format!(" (the file kept as {})", aside.display()),
+        Err(e) => format!(" (the file couldn't be kept aside: {e})"),
+    }
+}
+
+/// [`GAME_SETTINGS_FILE`] in the folder of the screen's file `file`.
+fn game_file_beside(file: &Path) -> PathBuf {
+    file.with_file_name(GAME_SETTINGS_FILE)
 }
 
 /// The player's own folder for this game, where their settings and saves are kept:
@@ -732,8 +842,86 @@ mod tests {
         assert!(!partial.applied().vsync);
         assert_eq!(partial.applied().frame_rate_limit, 30.0);
 
-        std::fs::write(&file, "(vsync: \"no\")").unwrap();
+        std::fs::write(&file, "(resolution: (64").unwrap();
         assert_eq!(UserSettings::new(ScreenSettings::default(), Some(file.clone())).applied(), &ScreenSettings::default());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// The volumes and the game's values, in their own file beside the screen's:
+    /// volumes chosen, then applied and saved; values kept as set, saved with
+    /// either; both read back next time. A broken one is full volumes and no
+    /// values, the screen's still read.
+    #[test]
+    fn volumes_and_the_games_values_are_kept_beside_the_screens() {
+        let file = temp_file("game");
+        let beside = file.with_file_name(GAME_SETTINGS_FILE);
+        let mut settings = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!(settings.game_file(), Some(beside.clone()));
+        settings.choose_volumes(|v| {
+            v.master = 0.5;
+            v.set_group("Music", 0.25);
+        });
+        settings.values_mut().set_number("mouse_speed", 1.5);
+        settings.values_mut().set_flag("invert_mouse", true);
+        assert_eq!(settings.applied_volumes(), &PlayerVolumes::default(), "nothing heard until applied");
+        assert_eq!(settings.values().number("mouse_speed"), Some(1.5), "values count at once");
+        settings.choose(|s| s.vsync = false);
+        settings.apply();
+        assert_eq!((settings.applied_volumes().master, settings.applied_volumes().group("Music")), (0.5, 0.25));
+        assert!(file.exists() && beside.exists(), "both saved");
+
+        let again = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!(again.applied_volumes(), settings.applied_volumes());
+        assert_eq!(again.chosen_volumes(), settings.applied_volumes());
+        assert_eq!(again.values(), settings.values());
+        assert!(!again.applied().vsync);
+
+        // Saving keeps the values set since, the volumes chosen and not applied too.
+        let mut later = again.clone();
+        later.values_mut().set_number("mouse_speed", 0.5);
+        later.choose_volumes(|v| v.master = 0.75);
+        assert!(later.save());
+        let read = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!((read.values().number("mouse_speed"), read.applied_volumes().master), (Some(0.5), 0.75));
+
+        // Reset chooses full volumes (applied with the screen's), the values stay.
+        later.reset_to_defaults();
+        assert_eq!(later.chosen_volumes(), &PlayerVolumes::default());
+        assert_eq!(later.applied_volumes().master, 0.5, "neither applied yet");
+        assert_eq!(later.values().flag("invert_mouse"), Some(true));
+
+        std::fs::write(&beside, "(volumes: nope").unwrap();
+        let broken = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!((broken.applied_volumes(), broken.values()), (&PlayerVolumes::default(), &PlayerValues::default()));
+        assert!(!broken.applied().vsync, "the screen's still read");
+
+        let editor = UserSettings::for_editor(&ProjectSettings::default());
+        assert_eq!(editor.game_file(), None, "the editor keeps none");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// A player's file that can't be read is put aside as `.broken` before the
+    /// defaults are used, so saving them loses nothing; files are written whole,
+    /// through a `.tmp` beside them that doesn't stay.
+    #[test]
+    fn broken_files_are_kept_aside_and_saves_are_whole() {
+        let file = temp_file("broken");
+        let beside = file.with_file_name(GAME_SETTINGS_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "(resolution: (64").unwrap();
+        std::fs::write(&beside, "(volumes: (master: 0.3").unwrap();
+        let mut settings = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!((settings.applied(), settings.applied_volumes()), (&ScreenSettings::default(), &PlayerVolumes::default()));
+        let aside = |path: &Path| PathBuf::from(format!("{}{BROKEN_SUFFIX}", path.display()));
+        settings.choose_volumes(|v| v.master = 0.5);
+        settings.apply();
+        let names = || std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>();
+        assert_eq!(std::fs::read_to_string(aside(&file)).ok().as_deref(), Some("(resolution: (64"), "the old text kept: {:?}", names());
+        assert_eq!(std::fs::read_to_string(aside(&beside)).unwrap(), "(volumes: (master: 0.3");
+        assert_eq!(UserSettings::new(ScreenSettings::default(), Some(file.clone())).applied_volumes().master, 0.5, "saved anew");
+        let left = names();
+        assert!(left.iter().all(|name| !name.to_string_lossy().ends_with(".tmp")), "{left:?}");
+        assert_eq!(left.len(), 4, "the two files and the two set aside: {left:?}");
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
@@ -1018,6 +1206,8 @@ mod tests {
         set_mode(&mut app, EngineMode::Playing);
         let mut settings = app.world_mut().resource_mut::<UserSettings>();
         settings.choose(|s| s.render_scale = 0.25);
+        settings.choose_volumes(|v| v.master = 0.5);
+        settings.values_mut().set_flag("invert_mouse", true);
         settings.apply();
         assert!(!settings.save(), "nothing written in the editor");
         app.update();
@@ -1025,6 +1215,7 @@ mod tests {
         set_mode(&mut app, EngineMode::Editing);
         let after = app.world().resource::<UserSettings>();
         assert_eq!((after.applied().render_scale, after.chosen().render_scale), (0.5, 0.5), "back at Stop");
+        assert_eq!((after.applied_volumes().master, after.values().flag("invert_mouse")), (1.0, None), "volumes and values too");
     }
 
     #[test]

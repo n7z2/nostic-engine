@@ -178,6 +178,41 @@ fn groups_have_their_own_volume() {
     assert!((music / full - 1.0).abs() < 0.1, "the project's volume followed: {music} {full}");
 }
 
+/// The player's volumes (`settings.set_master_volume`, `set_sound_group_volume`)
+/// are heard once applied, on top of the group's own and Tools > Sound Volumes.
+#[test]
+fn the_players_volumes_are_heard_once_applied() {
+    use crate::settings::{ScreenSettings, UserSettings};
+    let mut app = listening();
+    with_speakers(&mut app);
+    with_groups(&mut app, 1.0);
+    app.insert_resource(UserSettings::new(ScreenSettings::default(), None));
+    place(&mut app, SoundSource { fade: 0.0, ..SoundSource::ambient("tone.wav") }, Vec3::ZERO);
+    record(&mut app, 10);
+    let full = record(&mut app, 20).0;
+    assert!(full > 0.05, "{full}");
+    let heard = |app: &mut App| {
+        record(app, 10);
+        record(app, 20).0 / full
+    };
+
+    let mut settings = app.world_mut().resource_mut::<UserSettings>();
+    settings.choose_volumes(|v| v.set_group("Effects", 0.5));
+    assert!((heard(&mut app) - 1.0).abs() < 0.1, "chosen, not applied");
+    app.world_mut().resource_mut::<UserSettings>().apply();
+    let half = heard(&mut app);
+    assert!((half - 0.5).abs() < 0.1, "the default group's at half: {half}");
+
+    app.world_mut().resource_mut::<SoundVolumes>().set_group("Effects", 0.5);
+    app.world_mut().resource_mut::<UserSettings>().choose_volumes(|v| v.master = 0.5);
+    app.world_mut().resource_mut::<UserSettings>().apply();
+    let eighth = heard(&mut app);
+    assert!((eighth - 0.125).abs() < 0.03, "everything at half on top: {eighth}");
+    app.world_mut().resource_mut::<UserSettings>().choose_volumes(|v| v.set_group("Music", 0.0));
+    app.world_mut().resource_mut::<UserSettings>().apply();
+    assert!((heard(&mut app) - 0.125).abs() < 0.03, "another group's changes nothing here");
+}
+
 #[test]
 fn outdoor_groups_are_quieter_indoors() {
     let mut app = listening();

@@ -67,7 +67,21 @@ the build; the menus, what is saved and when are written in the game.
         (Done 2026-12-29, Session 223.)
   - [ ] **3b: the player's settings kept between runs**: volumes, mouse, keys rebound in
         CONTROLS (GAME_CODE 8), in the player's own file beside `user_settings.ron`, set
-        from the Apartment's OPTIONS.
+        from the Apartment's OPTIONS. In 2 parts (planned 2026-12-29):
+    - [x] **3b1: volumes and the game's own values.** The player's `game_settings.ron`
+          beside `user_settings.ron`: their volumes (every sound, each sound group) chosen,
+          heard once applied, on top of the others in the mixer, and the game's own numbers,
+          flags and texts by name (`settings.set_master_volume`, `set_sound_group_volume`,
+          `set_number` / `number(name, default)`, `set_flag`, `set_text`; Unreal: a
+          `UGameUserSettings` subclass's config properties, `SaveConfig`; Unity
+          `PlayerPrefs`); the Apartment's OPTIONS with MOUSE SPEED / INVERT MOUSE,
+          which its PlayerCharacter turns by, and a SOUND tab beside CONTROLS. (Done 2026-12-29,
+          Session 224.)
+    - [ ] **3b2: keys rebound kept.** The keys a player rebinds kept in the same file and
+          bound again as play starts, after the project's keys, by context, action and
+          the value the key gives (GAME_CODE 8; Unreal: Enhanced Input's player-mappable
+          keys, `UEnhancedInputUserSettings::MapPlayerKey`, `SaveSettings`); the
+          Apartment's CONTROLS keeping them.
   - [ ] **3c: the game's name and icon**: Project Settings' icon on the window and the
         exported program (its Windows icon and version details), the name in both.
   - [ ] **3d: only the assets the exported levels use** (what they and their classes'
@@ -83,6 +97,10 @@ the build; the menus, what is saved and when are written in the game.
 - Later (part 2b1): `--start-at` and `--level` still work in a Final game, a mild cheat
   (the user decides whether Final ignores them, as it ignores `--run-commands` and
   `--open-console`).
+- Later (part 3b1): taking one of the game's values for the player away again (Unity
+  `PlayerPrefs.DeleteKey`, `HasKey`), and the game's values reset with
+  `reset_to_defaults` (Unreal: a subclass's own `SetToDefaults`); brightness for the
+  player (a gamma setting), once a game needs it.
 - Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
   pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
   down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the
@@ -91,7 +109,8 @@ the build; the menus, what is saved and when are written in the game.
 
 ## 1. Around the game
 - [x] Main menu, pause, quit (item 48 part 1)
-- [ ] Settings: volumes (the groups exist), mouse, resolution, brightness
+- [ ] Settings: volumes (the groups exist), mouse, resolution, brightness (volumes and
+      mouse kept for the player: item 48 part 3b1; keys: 3b2)
 - [ ] Loading screen, ending, credits (also from `assets/Sounds/CREDITS.md`)
 ## 2. Saving
 - [ ] Checkpoints and save points

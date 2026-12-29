@@ -167,6 +167,11 @@ on a camera's picture are part of that picture and stay at its size. Built in pa
       parent: `widgets.add(parent, WidgetType::Text, "Prompt")`,
       `widgets.remove(handle)` (`CreateWidget`, `AddChild`, `RemoveFromParent`)
       (item 16 part 1)
+- [ ] Later (found in item 48 part 3b1): a text in a Fill column of a vertical box
+      is measured as if wrapped word by word, so its row is many lines tall (the
+      Apartment's CONTROLS hints work round it with a fixed 15-pixel height,
+      `ScreenOptions.cpp`); measure it at the column's width, as UMG's
+      `UTextBlock` with auto-wrap off does, then drop that fixed height
 ## 2. Where widgets show
 - [x] Screen space: a root over the player's view (`widgets.create_on_screen(z_order)`,
       item 16 part 1; at the screen's size in part 2)

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 82
+#define NOS_API_VERSION 83
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1194,8 +1194,26 @@ struct NosApi {
     /* Saves what's chosen without using it; false if it couldn't be written.
        Unreal: SaveSettings. */
     bool (*settings_save)(void*);
-    /* Chooses the project's defaults again. Unreal: SetToDefaults. */
+    /* Chooses the project's screen settings and full volumes again; the game's
+       values stay. Unreal: SetToDefaults. */
     void (*settings_reset_to_defaults)(void*);
+    /* The volume of every sound, 0 to 1, chosen (heard once applied). */
+    void (*settings_set_master_volume)(void*, float volume);
+    float (*settings_master_volume)(void*);
+    /* A sound group's volume by its name (empty, or text that isn't UTF-8: the
+       Default Group), 0 to 1, chosen (heard once applied). */
+    void (*settings_set_sound_group_volume)(void*, const char* group, float volume);
+    float (*settings_sound_group_volume)(void*, const char* group);
+    /* The game's values kept for the player by name (text that isn't UTF-8 is no
+       name: nothing kept), saved with settings_save or settings_apply; each getter
+       gives `fallback` when none is kept. Unity: PlayerPrefs. */
+    void (*settings_set_number)(void*, const char* name, float value);
+    float (*settings_number)(void*, const char* name, float fallback);
+    void (*settings_set_flag)(void*, const char* name, bool on);
+    bool (*settings_flag)(void*, const char* name, bool fallback);
+    void (*settings_set_text)(void*, const char* name, const char* value);
+    /* The text into `out` (cut to `size`, ended with a 0), giving its whole length. */
+    uint32_t (*settings_text)(void*, const char* name, const char* fallback, char* out, uint32_t size);
 
     /* The data asset of the kind with the table `kind` called `name`: its path in
        assets/ ("Items/Tape.data.ron") or its file's name ("Tape"). Its values, an

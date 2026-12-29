@@ -12,7 +12,9 @@
 ///
 /// - "Look" (the mouse's movement, MouseXY): turns the view, `look_sensitivity`
 ///   radians a pixel, up and down within `pitch_min` and `pitch_max`; with
-///   `invert_look`, pushing the mouse away looks down.
+///   `invert_look`, pushing the mouse away looks down. The player's own settings
+///   (`settings`, kept between runs, set from the options menu's MOUSE: SPEED
+///   and INVERT) multiply it and turn it the other way.
 /// - "Move" (W, S, D, A, giving 0 1 0, 0 -1 0, 1 0 0, -1 0 0): walks the way the
 ///   view faces, kept level.
 /// - "Run" (Shift): walks at `run_speed` while held, else `walk_speed`.
@@ -43,7 +45,8 @@
 /// motion.control_rotation, movement.set_max_walk_speed, movement.jump,
 /// movement.set_orient_to_movement, camera.set_arm_length,
 /// input.set_mouse_captured, transform.teleport, on_fell_out_of_level,
-/// movement.velocity, hearing.emit, console.add_command): the
+/// movement.velocity, hearing.emit, console.add_command, settings.number,
+/// settings.flag): the
 /// engine reads none of these keys, nor the mouse, itself.
 class PlayerCharacter : public nos::Character {
 public:
@@ -59,6 +62,12 @@ public:
     float look_sensitivity = 0.0025f;
     /// Pushing the mouse away looks down.
     bool invert_look = false;
+    /// The player's setting (settings.number, kept between runs: the options
+    /// menu's mouse SPEED) `look_sensitivity` is multiplied by; 1 while there's none.
+    std::string mouse_speed_setting = "mouse_speed";
+    /// The player's setting (settings.flag: the options menu's mouse INVERT)
+    /// that, on, turns the view up and down the other way from `invert_look`.
+    std::string invert_mouse_setting = "invert_mouse";
     /// How far down the view turns.
     float pitch_min = -1.45f;
     /// How far up the view turns.
@@ -79,6 +88,8 @@ public:
         f.add("third_person", &PlayerCharacter::third_person);
         f.add("look_sensitivity", &PlayerCharacter::look_sensitivity).clamp_min(0);
         f.add("invert_look", &PlayerCharacter::invert_look);
+        f.add("mouse_speed_setting", &PlayerCharacter::mouse_speed_setting);
+        f.add("invert_mouse_setting", &PlayerCharacter::invert_mouse_setting);
         f.add("pitch_min", &PlayerCharacter::pitch_min).units(nos::Unit::Radians);
         f.add("pitch_max", &PlayerCharacter::pitch_max).units(nos::Unit::Radians);
         f.add("step_noise", &PlayerCharacter::step_noise).clamp_min(0);

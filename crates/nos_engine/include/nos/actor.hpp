@@ -3233,9 +3233,11 @@ private:
     std::map<uint64_t, std::vector<std::function<bool()>>> functions_;
 };
 
-/// `settings`: the player's screen settings, kept in their own file over the
-/// project's defaults. The setters choose; apply() uses what's chosen and saves
-/// it. The getters give what's chosen. Unreal: UGameUserSettings.
+/// `settings`: the player's settings, kept in their own files: the screen's over
+/// the project's defaults, the sound volumes, and the game's own values for the
+/// player (a mouse speed). The screen's and the volumes' setters choose; apply()
+/// uses what's chosen and saves it (the values too). The getters give what's
+/// chosen. Unreal: UGameUserSettings and a game's config properties on it.
 class SettingsGroup : public detail::Group {
 public:
     using Group::Group;
@@ -3314,8 +3316,56 @@ public:
     /// Saves what's chosen without using it; false if it couldn't be written.
     /// Unreal: SaveSettings.
     bool save() { return api().settings_save(ctx()); }
-    /// Chooses the project's defaults again (then apply). Unreal: SetToDefaults.
+    /// Chooses the project's screen settings and full volumes again (then
+    /// apply); the game's values stay. Unreal: SetToDefaults.
     void reset_to_defaults() { api().settings_reset_to_defaults(ctx()); }
+
+    /// The volume of every sound, 0 to 1: heard once applied, saved for the
+    /// player. Unreal: a game's overall volume (Lyra: SetOverallVolume); Unity:
+    /// AudioListener.volume.
+    void set_master_volume(float volume) { api().settings_set_master_volume(ctx(), volume); }
+    /// 1 unless chosen.
+    float master_volume() const { return api().settings_master_volume(ctx()); }
+    /// The volume of a sound group by its name in Project Settings > Sound
+    /// (empty: the Default Group), 0 to 1, on top of its own and of
+    /// sound.set_group_volume: heard once applied, saved for the player.
+    /// Unreal: a volume setting pushed to a Sound Class
+    /// (SetSoundMixClassOverride); Unity: AudioMixer.SetFloat.
+    void set_sound_group_volume(const std::string& group, float volume) {
+        api().settings_set_sound_group_volume(ctx(), group.c_str(), volume);
+    }
+    /// 1 unless chosen.
+    float sound_group_volume(const std::string& group) const {
+        return api().settings_sound_group_volume(ctx(), group.c_str());
+    }
+
+    /// A number of the game's kept for the player by a name of its own
+    /// ("mouse_speed"; capitals count, an empty one is none), apart from saved
+    /// games; kept for later runs once saved (save() or apply()). What isn't a
+    /// number (NaN, infinite) is left out. Unreal: a config property of a
+    /// UGameUserSettings subclass, then SaveConfig; Unity: PlayerPrefs.SetFloat.
+    void set_number(const std::string& name, float value) { api().settings_set_number(ctx(), name.c_str(), value); }
+    /// The number kept, or `fallback` if none is. Unity: PlayerPrefs.GetFloat.
+    float number(const std::string& name, float fallback = 0.0f) const {
+        return api().settings_number(ctx(), name.c_str(), fallback);
+    }
+    /// A flag of the game's kept for the player ("invert_mouse"), as a number is.
+    void set_flag(const std::string& name, bool on = true) { api().settings_set_flag(ctx(), name.c_str(), on); }
+    /// The flag kept, or `fallback` if none is.
+    bool flag(const std::string& name, bool fallback = false) const {
+        return api().settings_flag(ctx(), name.c_str(), fallback);
+    }
+    /// A text of the game's kept for the player (a language), as a number is;
+    /// "" is kept as empty. Unity: PlayerPrefs.SetString.
+    void set_text(const std::string& name, const std::string& value) {
+        api().settings_set_text(ctx(), name.c_str(), value.c_str());
+    }
+    /// The text kept, or `fallback` if none is. Unity: PlayerPrefs.GetString.
+    std::string text(const std::string& name, const std::string& fallback = "") const {
+        return detail::text([&](char* out, uint32_t size) {
+            return api().settings_text(ctx(), name.c_str(), fallback.c_str(), out, size);
+        });
+    }
 
 private:
     static UVec2 cpp(NosUVec2 v) { return {v.x, v.y}; }

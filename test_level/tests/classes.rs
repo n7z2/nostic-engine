@@ -4320,7 +4320,7 @@ fn cpp_settings_are_chosen_applied_and_saved() {
 
     let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
     tags.sort();
-    assert_eq!(tags, ["Chosen", "Clamped", "Desktop", "Reset", "Saved", "Supported"]);
+    assert_eq!(tags, ["Chosen", "Clamped", "Desktop", "Kept", "Reset", "Saved", "Supported"]);
     let wanted = ScreenSettings {
         resolution: UVec2::new(1920, 1080),
         window_mode: WindowMode::Borderless,
@@ -4338,6 +4338,11 @@ fn cpp_settings_are_chosen_applied_and_saved() {
     assert_eq!(settings.chosen(), &ScreenSettings::default(), "reset, not applied");
     let next_time = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
     assert_eq!(next_time.applied(), &wanted, "apply saved them for next time");
+    let volumes = next_time.applied_volumes();
+    assert_eq!((volumes.master, volumes.group("Music")), (0.5, 0.25), "the volumes too, beside them");
+    let values = next_time.values();
+    assert_eq!((values.number("mouse_speed"), values.flag("invert_mouse")), (Some(1.5), Some(true)));
+    assert_eq!(values.text("language"), Some("Deutsch"));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -4603,6 +4608,104 @@ fn apartment_options_menu_chooses_the_material_quality() {
         assert_eq!(app.world().resource::<UserSettings>().applied().material_quality, quality, "applied");
         assert_eq!(text_of(&mut app, "MaterialsQuality"), name);
     }
+}
+
+/// The options menu's SOUND sliders (a tab beside CONTROLS) set the player's
+/// volumes (the whole and a group's, heard at once), and the options' MOUSE SPEED
+/// and INVERT MOUSE their mouse settings, which the PlayerCharacter turns by: all
+/// kept for the next run, in the player's file beside the screen's. Opened again,
+/// the menu shows them.
+#[test]
+fn apartment_options_menu_keeps_the_players_volumes_and_mouse() {
+    use bevy::input::mouse::MouseMotion;
+    use nos_engine::{
+        settings::{ScreenSettings, UserSettings, GAME_SETTINGS_FILE},
+        widget::{ElementKind, WidgetEvent, WidgetPlugin, WidgetSays, WidgetValue},
+    };
+    let file = settings_file("sound_and_mouse");
+    let start = |file: &std::path::Path| {
+        let mut app = game_app((GamePlugin, WidgetPlugin));
+        app.insert_resource(UserSettings::new(ScreenSettings::default(), Some(file.to_path_buf())));
+        app.world_mut().spawn(monitor());
+        app.world_mut().spawn(player_camera());
+        spawn_object(app.world_mut(), &floor());
+        spawn_object(app.world_mut(), &player(Vec3::ZERO));
+        let options = LevelObjectData::new("Screen Options", Transform::IDENTITY, ObjectKind::Empty)
+            .with_actor(actor("ScreenOptions", &[("start_open", "true")]));
+        spawn_object(app.world_mut(), &options);
+        run(&mut app, 0.1);
+        app
+    };
+    let used = |app: &mut App, name: &str, says: WidgetSays| {
+        let (control, _) = element(app, name).unwrap();
+        app.world_mut().send_event(WidgetEvent { widget: Entity::PLACEHOLDER, part: String::new(), says, element: Some(control) });
+        run(app, 0.05);
+    };
+    let slider = |app: &mut App, name: &str| match element(app, name).unwrap().1.kind {
+        ElementKind::Slider(ref s) => (s.min, s.max, s.value),
+        _ => panic!("{name} isn't a slider"),
+    };
+    let checked = |app: &mut App, name: &str| matches!(element(app, name).unwrap().1.kind, ElementKind::CheckBox(ref c) if c.checked);
+
+    let mut app = start(&file);
+    assert!(element(&mut app, "Sound").is_none() && element(&mut app, "Controls").unwrap().1.visible, "CONTROLS first");
+    used(&mut app, "Tab SOUND", WidgetSays::Clicked);
+    assert!(element(&mut app, "Sound").unwrap().1.visible, "in CONTROLS' place");
+    assert!(element(&mut app, "Controls").is_none() && element(&mut app, "Key FORWARD").is_none());
+    for name in ["Volume VOLUME", "Volume MUSIC", "Volume EFFECTS", "Volume AMBIENCE", "Volume VOICES"] {
+        assert_eq!(slider(&mut app, name), (0.0, 1.0, 1.0), "{name}: full as nothing's chosen");
+    }
+    assert_eq!(slider(&mut app, "MouseSpeed"), (0.25, 3.0, 1.0));
+    assert!(!checked(&mut app, "InvertMouse"));
+
+    used(&mut app, "Volume VOLUME", WidgetSays::Changed(WidgetValue::Number(0.5)));
+    used(&mut app, "Volume MUSIC", WidgetSays::Changed(WidgetValue::Number(0.25)));
+    let heard = app.world().resource::<UserSettings>().applied_volumes().clone();
+    assert_eq!((heard.master, heard.group("Music"), heard.group("Voice")), (0.5, 0.25, 1.0), "heard at once");
+    used(&mut app, "MouseSpeed", WidgetSays::Changed(WidgetValue::Number(2.0)));
+    used(&mut app, "InvertMouse", WidgetSays::Changed(WidgetValue::Checked(true)));
+    assert!(file.with_file_name(GAME_SETTINGS_FILE).exists(), "saved at once");
+
+    // Back in the game, the mouse turns twice as fast, and away looks down.
+    used(&mut app, "Back", WidgetSays::Clicked);
+    run(&mut app, 0.05);
+    let pitch = |app: &mut App| app.world_mut().query_filtered::<&Pawn, With<PlayerController>>().single(app.world()).unwrap().pitch;
+    let before = pitch(&mut app);
+    app.world_mut().send_event(MouseMotion { delta: Vec2::new(0.0, -100.0) });
+    app.update();
+    let turned = pitch(&mut app) - before;
+    assert!((turned + 0.5).abs() < 1e-4, "2 x 0.0025 a pixel, inverted: {turned}");
+
+    // The next run starts with them, and the menu shows them.
+    let mut app = start(&file);
+    let heard = app.world().resource::<UserSettings>().applied_volumes().clone();
+    assert_eq!((heard.master, heard.group("Music")), (0.5, 0.25));
+    used(&mut app, "Tab SOUND", WidgetSays::Clicked);
+    assert_eq!(slider(&mut app, "Volume VOLUME").2, 0.5);
+    assert_eq!(slider(&mut app, "Volume MUSIC").2, 0.25);
+    assert_eq!(slider(&mut app, "MouseSpeed").2, 2.0);
+    assert!(checked(&mut app, "InvertMouse"));
+    used(&mut app, "Tab CONTROLS", WidgetSays::Clicked);
+    assert_eq!(text_of(&mut app, "Key OPTIONS"), "TAB", "CONTROLS back");
+    assert!(element(&mut app, "Sound").is_none());
+
+    // Open on SOUND as play starts (for a picture).
+    let mut app = game_app((GamePlugin, WidgetPlugin));
+    let fields = [("start_open", "true"), ("start_on_sound", "true")];
+    let options = LevelObjectData::new("Screen Options", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("ScreenOptions", &fields));
+    spawn_object(app.world_mut(), &options);
+    run(&mut app, 0.1);
+    assert!(element(&mut app, "Sound").unwrap().1.visible && element(&mut app, "Controls").is_none());
+
+    // A game that lists no volumes and names no mouse settings has none of them.
+    let mut app = game_app((GamePlugin, WidgetPlugin));
+    let fields = [("start_open", "true"), ("volumes", "\"\""), ("mouse_speed_setting", "\"\""), ("invert_mouse_setting", "\"\"")];
+    let options = LevelObjectData::new("Screen Options", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("ScreenOptions", &fields));
+    spawn_object(app.world_mut(), &options);
+    run(&mut app, 0.1);
+    assert!(element(&mut app, "Tab SOUND").is_none() && element(&mut app, "MouseSpeed").is_none());
+    assert!(element(&mut app, "InvertMouse").is_none() && element(&mut app, "Key FORWARD").is_some());
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
 /// The Apartment's PlayerCharacter frees the mouse with Esc and takes it back

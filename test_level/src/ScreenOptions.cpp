@@ -6,11 +6,19 @@
 #include <cstdlib>
 #include <optional>
 #include <sstream>
+#include <string>
 #include <vector>
 
 namespace {
 const nos::Colour bone{0.95f, 0.95f, 0.9f};
+
+/// Without the spaces around it.
+std::string trimmed(const std::string& part) {
+    size_t first = part.find_first_not_of(' ');
+    size_t last = part.find_last_not_of(' ');
+    return first == std::string::npos ? std::string() : part.substr(first, last - first + 1);
 }
+}  // namespace
 
 void ScreenOptions::on_begin() {
     // Its keys are actions in the project's mapping context "ScreenOptions".
@@ -25,6 +33,7 @@ void ScreenOptions::on_begin() {
         for (size_t i = 0; i < control_list.size(); i++) {
             if (control_list[i].name == start_rebinding) listen(static_cast<int>(i));
         }
+        if (start_on_sound) show_page(true);
     }
 }
 
@@ -78,10 +87,11 @@ nos::Entity ScreenOptions::add_row(nos::Entity column, const std::string& label,
 
 void ScreenOptions::make_menu() {
     // Dark panels at the left, over everything else on the screen: the
-    // options, and CONTROLS beside them, their tops in line. Together no wider than a
-    // picture that's a little narrower than 4:3.
+    // options, and CONTROLS (or SOUND, its tab) beside them, their tops in line.
+    // Together no wider than a picture that's a little narrower than 4:3.
     nos::Entity root = widgets.create_on_screen(10);
     nos::Entity panels = widgets.add(root, nos::WidgetType::Row, "Panels");
+    panels_row = panels;
     widgets.set_anchor(panels, nos::Anchor::Left);
     widgets.set_position(panels, 12.0f, 0.0f);
     widgets.set_gap(panels, 8.0f, 0.0f);
@@ -145,6 +155,25 @@ void ScreenOptions::make_menu() {
         fog_text = add_quality(column, "VOLUMETRIC FOG", "Fog", [this] { next_fog_quality(); });
     }
 
+    // The mouse, kept for the player at once (the PlayerCharacter reads it).
+    mouse_speed = nos::Entity();
+    invert_mouse = nos::Entity();
+    if (!mouse_speed_setting.empty()) {
+        mouse_speed = add_slider(column, "MOUSE SPEED", "MouseSpeed", 0.25f, 3.0f, 0.05f, 124.0f);
+        widgets.on_value_changed(mouse_speed, [this](float speed) {
+            settings.set_number(mouse_speed_setting, speed);
+            settings.save();
+        });
+    }
+    if (!invert_mouse_setting.empty()) {
+        invert_mouse = widgets.add(add_row(column, "INVERT MOUSE"), nos::WidgetType::CheckBox, "InvertMouse");
+        widgets.set_alignment(invert_mouse, nos::Align::Start, nos::Align::Centre);
+        widgets.on_check_changed(invert_mouse, [this](bool on) {
+            settings.set_flag(invert_mouse_setting, on);
+            settings.save();
+        });
+    }
+
     // The monitor's window sizes, in a list that scrolls.
     add_text(column, "WINDOW SIZE");
     nos::Entity sizes = widgets.add(column, nos::WidgetType::ScrollBox, "WindowSizes");
@@ -169,12 +198,105 @@ void ScreenOptions::make_menu() {
     add_text(back, "BACK");
     widgets.on_clicked(back, [this] { close_menu(); });
 
-    make_controls(panels);
+    // SOUND's lines: "NAME[:Group]", separated by commas; a name alone is every sound.
+    volume_list.clear();
+    std::istringstream list(volumes);
+    for (std::string line; std::getline(list, line, ',');) {
+        size_t colon = line.find(':');
+        std::string name = trimmed(line.substr(0, colon));
+        if (name.empty()) continue;
+        std::string group = colon == std::string::npos ? "" : trimmed(line.substr(colon + 1));
+        volume_list.push_back(Volume{name, group, colon == std::string::npos, nos::Entity()});
+    }
+    sound_shown = false;
+    sound_panel = nos::Entity();
+    make_controls();
 }
 
-void ScreenOptions::make_controls(nos::Entity panels) {
+nos::Entity ScreenOptions::add_slider(nos::Entity column, const std::string& label, const std::string& name, float low,
+                                      float high, float step, float label_width) {
+    nos::Entity slider = widgets.add(add_row(column, label, label_width), nos::WidgetType::Slider, name);
+    widgets.set_alignment(slider, nos::Align::Start, nos::Align::Centre);
+    widgets.set_range(slider, low, high, step);
+    widgets.set_colour(slider, {0.8f, 0.2f, 0.15f});
+    return slider;
+}
+
+void ScreenOptions::add_tabs(nos::Entity column, const std::string& title) {
+    if (volume_list.empty()) {
+        add_text(column, title, 20.0f);
+        return;
+    }
+    // CONTROLS and SOUND share the place beside the options: the one shown lit.
+    nos::Entity tabs = widgets.add(column, nos::WidgetType::Row, "Tabs");
+    widgets.set_gap(tabs, 16.0f, 0.0f);
+    for (bool to_sound : {false, true}) {
+        std::string name = to_sound ? "SOUND" : "CONTROLS";
+        nos::Entity tab = widgets.add(tabs, nos::WidgetType::Button, "Tab " + name);
+        widgets.set_button_colours(tab, {0.0f, 0.0f, 0.0f, 0.0f}, {0.3f, 0.3f, 0.32f}, {0.15f, 0.15f, 0.17f});
+        widgets.set_edge(tab, 0.0f, bone);
+        nos::Entity text = add_text(tab, name, 20.0f);
+        if (to_sound != sound_shown) widgets.set_colour(text, {0.45f, 0.45f, 0.45f});
+        widgets.on_clicked(tab, [this, to_sound] { show_page(to_sound); });
+    }
+}
+
+void ScreenOptions::show_page(bool to_sound) {
+    if (to_sound == sound_shown || volume_list.empty()) return;
+    // The other page in its place; a key waited for is forgotten.
+    listening = -1;
+    cancelled_by_click = -1;
+    if (sound_shown) {
+        widgets.remove(sound_panel);
+        sound_panel = nos::Entity();
+        for (Volume& volume : volume_list) volume.slider = nos::Entity();
+    } else {
+        widgets.remove(controls_panel);
+        controls_panel = nos::Entity();
+        control_list.clear();
+    }
+    sound_shown = to_sound;
+    if (to_sound) make_sound();
+    else make_controls();
+    nos::Entity shown = to_sound ? sound_panel : controls_panel;
+    widgets.set_visible(shown, open);
+    show_settings();
+    show_keys();
+}
+
+void ScreenOptions::make_sound() {
+    // A panel like CONTROLS, in its place.
+    sound_panel = widgets.add(panels_row, nos::WidgetType::Box, "Sound");
+    widgets.set_alignment(sound_panel, nos::Align::Start, nos::Align::Start);
+    widgets.set_size(sound_panel, 270.0f, 0.0f);
+    widgets.set_padding(sound_panel, 12.0f, 8.0f, 12.0f, 12.0f);
+    widgets.set_colour(sound_panel, {0.05f, 0.05f, 0.07f, 0.9f});
+    widgets.set_edge(sound_panel, 1.0f, bone);
+    widgets.set_visible(sound_panel, false);
+    nos::Entity column = widgets.add(sound_panel, nos::WidgetType::Column, "Sound Lines");
+    widgets.set_gap(column, 0.0f, 10.0f);
+    widgets.set_alignment(column, nos::Align::Fill, nos::Align::Start);
+    add_tabs(column, "SOUND");
+    for (Volume& volume : volume_list) {
+        volume.slider = add_slider(column, volume.name, "Volume " + volume.name, 0.0f, 1.0f, 0.05f, 104.0f);
+        Volume line = volume;
+        // Heard at once, and kept for the player.
+        widgets.on_value_changed(volume.slider, [this, line](float value) {
+            if (line.every_sound) settings.set_master_volume(value);
+            else settings.set_sound_group_volume(line.group, value);
+            settings.apply();
+        });
+    }
+}
+
+bool ScreenOptions::menu_hovered() {
+    nos::Entity beside = sound_shown ? sound_panel : controls_panel;
+    return widgets.is_hovered(menu) || widgets.is_hovered(beside);
+}
+
+void ScreenOptions::make_controls() {
     // A panel like the menu's, just right of it.
-    controls_panel = widgets.add(panels, nos::WidgetType::Box, "Controls");
+    controls_panel = widgets.add(panels_row, nos::WidgetType::Box, "Controls");
     widgets.set_alignment(controls_panel, nos::Align::Start, nos::Align::Start);
     widgets.set_size(controls_panel, 270.0f, 0.0f);
     widgets.set_padding(controls_panel, 12.0f, 8.0f, 12.0f, 8.0f);
@@ -184,7 +306,7 @@ void ScreenOptions::make_controls(nos::Entity panels) {
     nos::Entity column = widgets.add(controls_panel, nos::WidgetType::Column, "Control Lines");
     widgets.set_gap(column, 0.0f, 3.0f);
     widgets.set_alignment(column, nos::Align::Fill, nos::Align::Start);
-    add_text(column, "CONTROLS", 20.0f);
+    add_tabs(column, "CONTROLS");
 
     // "NAME:Context:Action[:x y z]", separated by commas.
     control_list.clear();
@@ -222,6 +344,9 @@ void ScreenOptions::make_controls(nos::Entity panels) {
     for (const char* line : {"CLICK ONE, THEN PRESS A KEY.", "MOUSE: CLICK OUTSIDE THE MENU.", "ESC OR A CLICK ON IT CANCELS."}) {
         nos::Entity hint = add_text(column, line, 12.0f);
         widgets.set_colour(hint, {0.6f, 0.6f, 0.6f});
+        // One line high: measured as wrapped word by word, the hints made the
+        // panel far taller than what's in it.
+        widgets.set_size(hint, 0.0f, 15.0f);
     }
 }
 
@@ -274,7 +399,7 @@ void ScreenOptions::use_pressed_key() {
     // key: it cancels and goes on to what it's on. A mouse button is chosen by
     // clicking outside the menu (Unreal's key selector: a click elsewhere takes
     // its focus, so it stops waiting).
-    bool on_menu = pressed.front() == "MouseLeft" && (widgets.is_hovered(menu) || widgets.is_hovered(controls_panel));
+    bool on_menu = pressed.front() == "MouseLeft" && menu_hovered();
     if (on_menu) cancelled_by_click = index;
     if (!escape && !on_menu) {
         // The old keys off, the new one on with the value they gave. The key
@@ -310,7 +435,7 @@ void ScreenOptions::open_menu() {
     show_settings();
     show_keys();
     widgets.set_visible(menu, true);
-    widgets.set_visible(controls_panel, true);
+    widgets.set_visible(sound_shown ? sound_panel : controls_panel, true);
     // The game waits (Unreal: SetGamePaused), the mouse for the menu, the keys
     // for nothing else (SetInputMode UI only).
     world.set_paused(true);
@@ -328,7 +453,7 @@ void ScreenOptions::close_menu() {
     open = false;
     listening = -1;
     widgets.set_visible(menu, false);
-    widgets.set_visible(controls_panel, false);
+    widgets.set_visible(sound_shown ? sound_panel : controls_panel, false);
     if (opener) {
         // Back to the menu that opened it, which keeps the game paused and the mouse.
         nos::Entity back_to = opener;
@@ -347,6 +472,12 @@ void ScreenOptions::show_settings() {
     widgets.set_value(render_scale, settings.render_scale());
     float limit = settings.frame_rate_limit();
     widgets.set_text(fps_limit, limit > 0.0f ? std::to_string(static_cast<int>(std::lround(limit))) : "");
+    for (const Volume& volume : volume_list) {
+        if (!volume.slider) continue;
+        widgets.set_value(volume.slider, volume.every_sound ? settings.master_volume() : settings.sound_group_volume(volume.group));
+    }
+    if (mouse_speed) widgets.set_value(mouse_speed, settings.number(mouse_speed_setting, 1.0f));
+    if (invert_mouse) widgets.set_checked(invert_mouse, settings.flag(invert_mouse_setting, false));
     const char* material_names[] = {"LOW", "MEDIUM", "HIGH"};
     widgets.set_text(materials_text, material_names[static_cast<uint32_t>(settings.material_quality()) % 3]);
     if (per_pixel_options) {
