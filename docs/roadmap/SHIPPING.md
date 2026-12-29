@@ -65,7 +65,7 @@ the build; the menus, what is saved and when are written in the game.
         the newest 10 kept) and said in a message box; the start-up error in one too; none
         in an unattended run; the console's `crash` command (not in Final) to try it.
         (Done 2026-12-29, Session 223.)
-  - [ ] **3b: the player's settings kept between runs**: volumes, mouse, keys rebound in
+  - [x] **3b: the player's settings kept between runs**: volumes, mouse, keys rebound in
         CONTROLS (GAME_CODE 8), in the player's own file beside `user_settings.ron`, set
         from the Apartment's OPTIONS. In 2 parts (planned 2026-12-29):
     - [x] **3b1: volumes and the game's own values.** The player's `game_settings.ron`
@@ -77,11 +77,15 @@ the build; the menus, what is saved and when are written in the game.
           `PlayerPrefs`); the Apartment's OPTIONS with MOUSE SPEED / INVERT MOUSE,
           which its PlayerCharacter turns by, and a SOUND tab beside CONTROLS. (Done 2026-12-29,
           Session 224.)
-    - [ ] **3b2: keys rebound kept.** The keys a player rebinds kept in the same file and
-          bound again as play starts, after the project's keys, by context, action and
-          the value the key gives (GAME_CODE 8; Unreal: Enhanced Input's player-mappable
-          keys, `UEnhancedInputUserSettings::MapPlayerKey`, `SaveSettings`); the
-          Apartment's CONTROLS keeping them.
+    - [x] **3b2: keys rebound kept.** The keys a player chooses kept in the same file,
+          by row (context, action and the value the keys give), played in place of the
+          game's keys of that row on top of every binding, the project's and game
+          code's, whenever made (`input.bind_player_key`, `unbind_player_key`,
+          `reset_player_key`, `reset_player_keys`, C API 84; Unreal:
+          `UEnhancedInputUserSettings::MapPlayerKey`, `UnMapPlayerKey`,
+          `ResetAllPlayerKeysInRow`, `SaveSettings`); the Apartment's CONTROLS keeping
+          them, with DEFAULT KEYS. A row whose context or action is gone stays in the
+          file doing nothing (a class may bind it later). (Done 2026-12-29, Session 225.)
   - [ ] **3c: the game's name and icon**: Project Settings' icon on the window and the
         exported program (its Windows icon and version details), the name in both.
   - [ ] **3d: only the assets the exported levels use** (what they and their classes'
@@ -101,6 +105,10 @@ the build; the menus, what is saved and when are written in the game.
   `PlayerPrefs.DeleteKey`, `HasKey`), and the game's values reset with
   `reset_to_defaults` (Unreal: a subclass's own `SetToDefaults`); brightness for the
   player (a gamma setting), once a game needs it.
+- Later (part 3b2): more than one key of the player's per row (Unreal's key slots,
+  `EPlayerMappableKeySlot`), a warning when a key chosen is already another action's,
+  a gamepad's keys kept apart from the keyboard's (Unreal's hardware device), and key
+  profiles; once a game needs them.
 - Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
   pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
   down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the
@@ -110,7 +118,7 @@ the build; the menus, what is saved and when are written in the game.
 ## 1. Around the game
 - [x] Main menu, pause, quit (item 48 part 1)
 - [ ] Settings: volumes (the groups exist), mouse, resolution, brightness (volumes and
-      mouse kept for the player: item 48 part 3b1; keys: 3b2)
+      mouse kept for the player: item 48 part 3b1; keys rebound kept: 3b2)
 - [ ] Loading screen, ending, credits (also from `assets/Sounds/CREDITS.md`)
 ## 2. Saving
 - [ ] Checkpoints and save points

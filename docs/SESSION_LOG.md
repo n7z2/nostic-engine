@@ -5,6 +5,68 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 225, the keys the player rebinds kept (item 48 part 3b2)
+
+**Done**
+- First, from 3b1's review: a `user_settings.ron` that's there but can't be read (not UTF-8, locked for a moment)
+  is now kept aside as `.broken` and logged, as a broken one is, instead of being saved over
+  (`settings::a_screen_file_that_cant_be_read_is_kept_aside`).
+- Engine `input_actions::PlayerKeys`: the keys a player chooses, by row (context, action and the value its keys
+  give, so each direction of "Move" is one), played in place of the game's keys of that row, on top of the bindings
+  whenever they're made (the project file's as play starts, game code's in `on_begin`, as the Inventory's), which
+  stay as they are; a row with no key reaches nothing; a row with nothing bound under it does nothing and stays in
+  the file. `keys_for_action` and `binding_value` give the keys as played. Kept in `game_settings.ron` (`keys`, by
+  key name) through `UserSettings::player_keys`, copied into play as it starts; the editor's Play keeps none and
+  Stop puts them back. Unreal: `UEnhancedInputUserSettings`' key profile.
+- New game-code functions in Rust, the C API (`NOS_API_VERSION` 84, pinned in `cpp_parity.rs`) and C++:
+  `input.bind_player_key(context, action, key, value)`, `unbind_player_key`, `reset_player_key` (one row),
+  `reset_player_keys` (Unreal `MapPlayerKey`, `UnMapPlayerKey`, `ResetAllPlayerKeysInRow`,
+  `ResetKeyProfileToDefault`; kept once `settings.save`, as `SaveSettings`). Three DOCS_TODO lines.
+- The Apartment (game code): CONTROLS' new key is the player's (`input.bind_player_key` with the line's value, saved
+  at once), DEFAULT KEYS under the hints puts the game's back (`input.reset_player_keys`).
+- After review: a key the player chose for a row wins over the game's binding of the same action and key in another
+  row (BACK chosen as W walks back with W, FORWARD left with none, as `bind_key` did before), tested in the engine
+  and the Apartment.
+- Plan changed from the roadmap's wording: saved keys aren't bound once as play starts but sit on top of every
+  binding (Unreal's way), so keys game code binds later (the Inventory's I, R, G) are kept too; a row whose context
+  or action is gone isn't dropped (a class may bind it later). Later lines: key slots, a warning for a key already
+  used, a gamepad's keys apart, key profiles.
+- Tests: engine `input_actions::the_players_keys_are_played_in_place_of_the_games` (rows, near values, bound after,
+  no key, reset), `play_starts_with_the_players_keys_from_their_settings`, `settings::the_players_keys_are_kept_with_the_volumes`,
+  the editor's Stop putting them back, `game_settings::` (written by name, "" for none, an unknown key and a line
+  without an action left out, the later of two), `actor::cpp::the_players_keys_through_the_c_table` (null and
+  non-UTF-8 names, an unknown key, saved, reset); Apartment `apartment_options_menu_keeps_the_players_keys` (FORWARD to
+  Up and INVENTORY to K saved, played in the next run over the project's W and the Inventory's own I, Up walks;
+  DEFAULT KEYS: W and I again in the next run).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings); the Apartment's C++ ok
+(`nos_build_tool -- test_level`, exit 0, no warnings); `cargo.exe test -j 4 --workspace --lib --bins --tests
+--no-fail-fast` exit 0: 37 results, 1788 passed, 0 failed, 2 ignored (38 min with compiling). `editor_speed` 4 passed
+(160.1 s), `export` 1 passed (13.9 s), the engine's lib 901 passed (2 ignored), `cpp_parity` 3 passed with the API
+pinned at 84. After the review's two fixes (the player's key winning over the game's same key, the CONTROLS panel
+fitting), not a full run: `cargo.exe build` exit 0 (no warnings), the Apartment's C++ exit 0 (no warnings), engine lib
+`input_actions::` + `settings::` + `players_keys` 42 passed, `cpp_parity` 3 passed, Apartment `classes` 168 passed.
+
+**Checked by eye** (`target/s128/i48p3b2`, a copy of the Apartment with the working `project.ron`, its ScreenOptions
+`start_open` and the intro's `play_on_start` off so the Player's keys show; `--level` its `Apartment.level.ron`, which
+the logs show; the player's files in `local/` with `--user-settings`, a `game_settings.ron` written there first:
+FORWARD Up, JUMP the right mouse button, INVENTORY K)
+- First pictures (`controls_720.png`, `controls_4x3.png`): the keys read from the file shown, but with DEFAULT KEYS
+  added the CONTROLS panel was about 730 px tall: the top borders of both panels and CONTROLS' bottom border off a
+  720-high screen (found in review). Fixed: CONTROLS' lines 1 px apart instead of 3, DEFAULT KEYS in the hints' size.
+- `controls_720_fit.png`, `controls_4x3_fit.png`: CONTROLS with FORWARD UP, JUMP MOUSERIGHT and INVENTORY K read
+  from the file (the Inventory's key bound by its class after the menu), the rest the game's; DEFAULT KEYS under
+  the hints; every border of both panels on screen at 16:9 and 4:3. Nothing else written into `local/`.
+
+**Unverified**
+- By hand: clicking a line and pressing a key with a real keyboard and mouse, clicking DEFAULT KEYS (the tests
+  click them through widget events); quitting and starting the exported game again with a real player's
+  `%LOCALAPPDATA%` folder (tests and pictures used their own).
+
+**Next**: item 48 part 3c, the game's name and icon.
+
+---
+
 ## 2026-12-29: Session 224, the player's volumes and the game's own settings kept (item 48 part 3b1)
 
 **Done**

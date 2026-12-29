@@ -25,6 +25,7 @@ use crate::{
     pause::not_held,
     player::{InputMode, LookDelta, PlayerInput, PlayerKeysSet},
     project::{ProjectInput, ProjectSettings},
+    settings::UserSettings,
     widget, EngineMode,
 };
 
@@ -262,6 +263,140 @@ struct Binding {
     value: Vec3,
 }
 
+/// How near two binding values count as the same (a value written in a file).
+const SAME_VALUE: f32 = 0.001;
+
+/// One row of the keys the player chose: in `context`, the keys bound to
+/// `action` that give `value` are played as `key` instead, or as none (the
+/// player took the row's key off). Unreal: an `FPlayerKeyMapping` of a key
+/// profile (its mapping name being our context, action and value).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerKey {
+    pub context: String,
+    pub action: String,
+    pub value: Vec3,
+    pub key: Option<InputKey>,
+}
+
+impl PlayerKey {
+    fn is_row(&self, context: &str, action: &str, value: Vec3) -> bool {
+        self.context == context && self.action == action && (self.value - value).abs().max_element() < SAME_VALUE
+    }
+}
+
+/// The keys the player chose in place of the game's, by row (a context, an
+/// action and the value its keys give, so each of "Move"'s four directions is a
+/// row). They sit on top of the bindings made from the project file and by game
+/// code, whenever those are made: a row's keys are played as the player's one
+/// key. A row with no binding under it does nothing. Kept in the player's
+/// [`game_settings.ron`](crate::settings::GAME_SETTINGS_FILE) with their other
+/// settings. Unreal: `UEnhancedInputUserSettings`' key profile
+/// (`UEnhancedPlayerMappableKeyProfile`), saved with `SaveSettings`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "Vec<PlayerKeyLine>", into = "Vec<PlayerKeyLine>")]
+pub struct PlayerKeys {
+    rows: Vec<PlayerKey>,
+}
+
+impl PlayerKeys {
+    fn set(&mut self, context: &str, action: &str, value: Vec3, key: Option<InputKey>) -> bool {
+        if context.is_empty() || action.is_empty() || !value.is_finite() {
+            return false;
+        }
+        match self.rows.iter_mut().find(|r| r.is_row(context, action, value)) {
+            Some(row) => row.key = key,
+            None => self.rows.push(PlayerKey { context: context.to_owned(), action: action.to_owned(), value, key }),
+        }
+        true
+    }
+
+    /// The row's keys played as `key`; false (nothing kept) for an empty context
+    /// or action, or a value that isn't a number. Unreal: `MapPlayerKey`.
+    pub fn bind(&mut self, context: &str, action: &str, key: InputKey, value: Vec3) -> bool {
+        self.set(context, action, value, Some(key))
+    }
+
+    /// The row's keys played as none: the action isn't reached through that row
+    /// until it's bound or reset again. Unreal: `UnMapPlayerKey`.
+    pub fn unbind(&mut self, context: &str, action: &str, value: Vec3) -> bool {
+        self.set(context, action, value, None)
+    }
+
+    /// The row back to the game's keys; false if the player had chosen none for
+    /// it. Unreal: `ResetAllPlayerKeysInRow`.
+    pub fn reset(&mut self, context: &str, action: &str, value: Vec3) -> bool {
+        let before = self.rows.len();
+        self.rows.retain(|r| !r.is_row(context, action, value));
+        self.rows.len() != before
+    }
+
+    /// Every row back to the game's keys. Unreal: `ResetKeyProfileToDefault`.
+    pub fn reset_all(&mut self) {
+        self.rows.clear();
+    }
+
+    /// What the player chose for the row: `None` if nothing (the game's keys),
+    /// `Some(None)` if no key.
+    pub fn key(&self, context: &str, action: &str, value: Vec3) -> Option<Option<InputKey>> {
+        self.rows.iter().find(|r| r.is_row(context, action, value)).map(|r| r.key)
+    }
+
+    /// Every row chosen, in the order first chosen.
+    pub fn rows(&self) -> &[PlayerKey] {
+        &self.rows
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
+/// A [`PlayerKey`] as written in the player's file: the key by its name, ""
+/// for none.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct PlayerKeyLine {
+    context: String,
+    action: String,
+    value: [f32; 3],
+    key: String,
+}
+
+impl From<Vec<PlayerKeyLine>> for PlayerKeys {
+    /// A line whose key no key is called, or without a context or action, is
+    /// left out (said in the log); of two for one row, the later counts.
+    fn from(lines: Vec<PlayerKeyLine>) -> Self {
+        let mut keys = PlayerKeys::default();
+        for line in lines {
+            let value = Vec3::from_array(line.value);
+            let name = line.key.trim();
+            let kept = match InputKey::from_name(name) {
+                _ if name.is_empty() => keys.unbind(&line.context, &line.action, value),
+                Some(key) => keys.bind(&line.context, &line.action, key, value),
+                None => false,
+            };
+            if !kept {
+                warn!("the player's keys: {}: {}: \"{name}\" is left out", line.context, line.action);
+            }
+        }
+        keys
+    }
+}
+
+impl From<PlayerKeys> for Vec<PlayerKeyLine> {
+    fn from(keys: PlayerKeys) -> Self {
+        keys.rows
+            .into_iter()
+            .map(|r| PlayerKeyLine {
+                context: r.context,
+                action: r.action,
+                value: r.value.to_array(),
+                key: r.key.map(InputKey::name).unwrap_or_default(),
+            })
+            .collect()
+    }
+}
+
 /// What the player's keys and mouse do this frame, for [`InputActions::update`].
 #[derive(Clone, Debug, Default)]
 pub struct HeldInput {
@@ -323,6 +458,9 @@ pub struct InputActions {
     ignored: HashSet<Live>,
     /// Contexts turned on since the last update whose held keys count at once.
     keep_held: HashSet<String>,
+    /// The keys the player chose, on top of the bindings: the player's settings'
+    /// as play starts, changed with them.
+    player_keys: PlayerKeys,
 }
 
 /// A binding that counts: its context, action and key.
@@ -367,7 +505,49 @@ impl InputActions {
     pub fn binding_value(&self, context: &str, action: &str, key: impl Into<InputKey>) -> Option<Vec3> {
         let key = key.into();
         let c = self.contexts.iter().find(|c| c.name == context)?;
-        c.bindings.iter().find(|b| b.action == action && b.key == key).map(|b| b.value)
+        self.bindings_of(c).into_iter().find(|b| b.action == action && b.key == key).map(|b| b.value)
+    }
+
+    /// The keys the player chose, played in place of the game's.
+    pub fn player_keys(&self) -> &PlayerKeys {
+        &self.player_keys
+    }
+
+    /// The player's keys, played from the next update on. Unreal: the Enhanced
+    /// Input subsystem rebuilding its mappings once the user settings change.
+    pub fn set_player_keys(&mut self, keys: PlayerKeys) {
+        self.player_keys = keys;
+    }
+
+    /// The bindings of `context` as played: each key the player chose for a row
+    /// in place of the row's, one binding of an action per key. A key the player
+    /// chose for a row wins over the game's binding of the same action and key
+    /// in another row (BACK chosen as W: W goes back, FORWARD has none left);
+    /// of two the player chose, or two of the game's, the first counts.
+    fn bindings_of(&self, context: &MappingContext) -> Vec<Binding> {
+        if self.player_keys.is_empty() {
+            return context.bindings.clone();
+        }
+        // Each binding as played, and whether the player chose its key.
+        let chosen: Vec<(Binding, bool)> = context
+            .bindings
+            .iter()
+            .filter_map(|b| match self.player_keys.key(&context.name, &b.action, b.value) {
+                None => Some((b.clone(), false)),
+                Some(None) => None,
+                Some(Some(key)) => Some((Binding { action: b.action.clone(), key, value: b.value }, true)),
+            })
+            .collect();
+        let players: Vec<(&str, InputKey)> =
+            chosen.iter().filter(|(_, mine)| *mine).map(|(b, _)| (b.action.as_str(), b.key)).collect();
+        let mut played: Vec<Binding> = Vec::new();
+        for (b, mine) in &chosen {
+            let taken_by_player = !mine && players.contains(&(b.action.as_str(), b.key));
+            if !taken_by_player && !played.iter().any(|p| p.action == b.action && p.key == b.key) {
+                played.push(b.clone());
+            }
+        }
+        played
     }
 
     /// Takes every key off `action` in `context`. Unreal:
@@ -411,19 +591,20 @@ impl InputActions {
     /// made where equal), each with the bindings that count: a key bound in a
     /// context that's on is only that context's, and those of equal priority
     /// (Unreal: the action's Consume Input).
-    fn live_bindings(&self) -> Vec<(&str, &Binding)> {
+    fn live_bindings(&self) -> Vec<(&str, Binding)> {
         let mut on: Vec<&MappingContext> = self.contexts.iter().filter(|c| c.priority.is_some()).collect();
         on.sort_by_key(|c| std::cmp::Reverse(c.priority));
+        let on: Vec<(&MappingContext, Vec<Binding>)> = on.into_iter().map(|c| (c, self.bindings_of(c))).collect();
         let mut owner: HashMap<InputKey, i32> = HashMap::new();
-        for c in &on {
-            for b in &c.bindings {
+        for (c, bindings) in &on {
+            for b in bindings {
                 owner.entry(b.key).or_insert(c.priority.unwrap_or_default());
             }
         }
         let owner = &owner;
-        on.iter()
-            .flat_map(|c| {
-                c.bindings.iter().filter(move |b| owner.get(&b.key) == c.priority.as_ref()).map(|b| (c.name.as_str(), b))
+        on.into_iter()
+            .flat_map(|(c, bindings)| {
+                bindings.into_iter().filter(move |b| owner.get(&b.key) == c.priority.as_ref()).map(move |b| (c.name.as_str(), b))
             })
             .collect()
     }
@@ -437,7 +618,7 @@ impl InputActions {
         let live: Vec<(Live, Vec3)> = self
             .live_bindings()
             .into_iter()
-            .map(|(c, b)| ((c.to_string(), b.action.clone(), b.key), b.value))
+            .map(|(c, b)| ((c.to_string(), b.action, b.key), b.value))
             .collect();
         // A binding that's begun to count (bound, its context on, a key taken
         // from or given back to another context) while its key was already held
@@ -575,9 +756,17 @@ fn update_actions(world: &mut World) {
     world.get_resource_or_init::<InputActions>().update(&input, paused);
 }
 
-/// The project's keys as play starts ([`InputActions::add_project_input`]); what
-/// can't be used is said in the log.
-fn use_project_input(project: Option<Res<ProjectSettings>>, mut actions: ResMut<InputActions>) {
+/// The project's keys as play starts ([`InputActions::add_project_input`]), what
+/// can't be used said in the log, and the keys the player chose on top of them
+/// and of those game code binds (their settings', [`UserSettings::player_keys`]).
+fn use_project_input(
+    project: Option<Res<ProjectSettings>>,
+    settings: Option<Res<UserSettings>>,
+    mut actions: ResMut<InputActions>,
+) {
+    if let Some(settings) = settings {
+        actions.set_player_keys(settings.player_keys().clone());
+    }
     let Some(project) = project else { return };
     for problem in actions.add_project_input(&project.input) {
         warn!("Project Settings > Input: {problem}");
@@ -953,6 +1142,93 @@ mod tests {
         app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
         app.update();
         assert_eq!(app.world().resource::<InputActions>().keys_for_action("Use"), [E]);
+    }
+
+    /// The player's keys sit on the game's bindings, made before or after: a
+    /// row's keys (by context, action and value) played as the player's, the
+    /// game's left as they are, a row with no key reaching nothing, reset back.
+    #[test]
+    fn the_players_keys_are_played_in_place_of_the_games() {
+        const UP: InputKey = InputKey::Key(KeyCode::ArrowUp);
+        const Q: InputKey = InputKey::Key(KeyCode::KeyQ);
+        let mut actions = InputActions::default();
+        actions.bind_key("Walk", "Move", W, Vec3::Y);
+        actions.bind_key("Walk", "Move", S, Vec3::NEG_Y);
+        actions.bind_key("Walk", "Move", InputKey::Key(KeyCode::ArrowDown), Vec3::NEG_Y);
+        actions.add_context("Walk", 0, true);
+        let mut player = PlayerKeys::default();
+        assert!(player.bind("Walk", "Move", UP, Vec3::Y));
+        assert!(player.bind("Walk", "Move", Q, Vec3::new(0.0, -1.0, 0.0004)), "near enough is the same row");
+        assert!(!player.bind("", "Move", UP, Vec3::Y) && !player.bind("Walk", "", UP, Vec3::Y));
+        assert!(!player.bind("Walk", "Move", UP, Vec3::NAN));
+        assert_eq!(player.rows().len(), 2);
+        actions.set_player_keys(player.clone());
+
+        assert_eq!(actions.keys_for_action("Move"), [UP, Q], "both of a row's keys played as its one");
+        assert_eq!(actions.binding_value("Walk", "Move", UP), Some(Vec3::Y));
+        assert_eq!(actions.binding_value("Walk", "Move", W), None, "W replaced");
+        actions.update(&keys(&[W]), false);
+        assert_eq!(actions.state("Move").value, Vec3::ZERO);
+        actions.update(&keys(&[UP]), false);
+        assert_eq!(actions.state("Move").value, Vec3::Y);
+        actions.update(&keys(&[Q]), false);
+        assert_eq!(actions.state("Move").value, Vec3::NEG_Y);
+
+        // BACK chosen as W, FORWARD's own key: the player's wins, W goes back and
+        // FORWARD (the game's W) has none left, whichever row comes first.
+        let mut back_to_w = PlayerKeys::default();
+        back_to_w.bind("Walk", "Move", W, Vec3::NEG_Y);
+        actions.set_player_keys(back_to_w);
+        assert_eq!(actions.keys_for_action("Move"), [W]);
+        assert_eq!(actions.binding_value("Walk", "Move", W), Some(Vec3::NEG_Y));
+        actions.update(&keys(&[W]), false);
+        assert_eq!(actions.state("Move").value, Vec3::NEG_Y, "W walks back");
+        actions.update(&keys(&[]), false);
+        actions.set_player_keys(player.clone());
+
+        // Bound by game code after: played as the player's too.
+        actions.bind_key("Hands", "Use", E, Vec3::X);
+        actions.add_context("Hands", 0, true);
+        player.bind("Hands", "Use", SPACE, Vec3::X);
+        actions.set_player_keys(player.clone());
+        assert_eq!(actions.keys_for_action("Use"), [SPACE]);
+        // A row with no key: the action isn't reached through it.
+        player.unbind("Walk", "Move", Vec3::Y);
+        actions.set_player_keys(player.clone());
+        assert_eq!(actions.keys_for_action("Move"), [Q]);
+        assert_eq!(player.key("Walk", "Move", Vec3::Y), Some(None));
+        // Reset: the game's keys again, which stayed as they were.
+        assert!(player.reset("Walk", "Move", Vec3::Y));
+        assert!(!player.reset("Walk", "Move", Vec3::Y), "none chosen now");
+        actions.set_player_keys(player.clone());
+        assert_eq!(actions.keys_for_action("Move"), [W, Q]);
+        player.reset_all();
+        actions.set_player_keys(player);
+        assert_eq!(actions.keys_for_action("Move"), [W, S, InputKey::Key(KeyCode::ArrowDown)]);
+        assert_eq!(actions.keys_for_action("Use"), [E]);
+        // A row with no binding under it does nothing.
+        let mut player = PlayerKeys::default();
+        player.bind("Gone", "Nothing", E, Vec3::X);
+        actions.set_player_keys(player);
+        assert_eq!(actions.keys_for_action("Nothing"), []);
+    }
+
+    /// As play starts the keys in the player's settings are played over the
+    /// project's.
+    #[test]
+    fn play_starts_with_the_players_keys_from_their_settings() {
+        use crate::{project::ProjectSettings, settings::UserSettings};
+        let mut app = test_app(60.0);
+        let mut settings = UserSettings::default();
+        settings.player_keys_mut().bind("Walk", "Use", InputKey::Key(KeyCode::KeyF), Vec3::X);
+        app.insert_resource(settings);
+        app.insert_resource(ProjectSettings { input: project_input(), ..default() });
+        app.update();
+        let actions = app.world().resource::<InputActions>();
+        assert_eq!(actions.keys_for_action("Use"), [InputKey::Key(KeyCode::KeyF)], "the player's, over the project's E");
+        key(&mut app, KeyCode::KeyF, ButtonState::Pressed);
+        app.update();
+        assert!(app.world().resource::<InputActions>().state("Use").started);
     }
 
     fn app_with_use() -> App {

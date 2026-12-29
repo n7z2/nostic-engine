@@ -263,9 +263,8 @@ does, notes) are written by the game from these, never added to the engine.
         editor's Stop, so there a click cancels. The key pressed doesn't also do its
         action (read in `Widgets`, and held as the menu closes it waits to be
         pressed again); `start_rebinding` opens it waiting for one line's key.
-        Not saved between runs: the engine's saved settings
-        (`UserSettings`) are the screen's only, so keeping keys waits for
-        "Settings for players" (8). Where it differs from Unreal: no conflict
+        Not saved between runs then; kept since item 48 part 3b2 (the player's
+        keys, "Settings for players", 8). Where it differs from Unreal: no conflict
         check (a key can end up on two actions, as Enhanced Input allows)
 - [ ] Chorded actions and other triggers (hold, tap, a key with Alt held; Unreal's
       Chorded Action, Hold, Tap triggers); the actions and their keys edited in
@@ -319,13 +318,12 @@ roadmap item 16).
 - [ ] Settings for players: volume, brightness, keys, stored apart from saves
       (volumes and the game's own values for the player, a mouse speed: item 48 part
       3b1, `settings.set_master_volume`, `set_sound_group_volume`, `set_number`,
-      `set_flag`, `set_text`, in `game_settings.ron`; keys: 3b2)
-      (the keys rebound in the Apartment's CONTROLS, item 18 part 5, are kept
-      only until the game quits: save them here, through
-      `input.keys_for_action` / `binding_value`, and bind them again as play starts,
-      after the project file's keys (item 22 part 2a), looked up by context and
-      action; a saved key whose context or action is gone is dropped and logged, as
-      Unreal's `UEnhancedInputUserSettings` key profiles)
+      `set_flag`, `set_text`, in `game_settings.ron`; keys: 3b2, done:
+      `input.bind_player_key`, `unbind_player_key`, `reset_player_key`,
+      `reset_player_keys`, rows by context, action and value played over the
+      project's and game code's bindings whenever made, as Unreal's
+      `UEnhancedInputUserSettings` key profiles; a row whose context or action is
+      gone stays, doing nothing; the Apartment's CONTROLS keeps them)
 ## 9. Tools for writing code
 - [ ] `ctx.draw_line`, `draw_sphere`, `log` shown in the editor while playing
       (`Debug.DrawLine`, `DrawDebugSphere`)

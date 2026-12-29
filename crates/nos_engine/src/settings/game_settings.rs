@@ -3,14 +3,16 @@
 //! file `game_settings.ron` beside `user_settings.ron`. Unreal: what a game keeps
 //! in a `UGameUserSettings` subclass's config properties (`SaveConfig`), as Lyra
 //! keeps its volumes and mouse settings; Unity: `PlayerPrefs`. Game code reaches
-//! them through the `settings` group, as the screen's.
+//! them through the `settings` group, as the screen's. The keys they chose in
+//! place of the game's are kept here too ([`PlayerKeys`], set through the
+//! `input` group, as Unreal's `UEnhancedInputUserSettings`).
 
 use std::{collections::BTreeMap, path::Path};
 
 use ron::extensions::Extensions;
 use serde::{Deserialize, Serialize};
 
-use crate::project::clamp_group_volume;
+use crate::{input_actions::PlayerKeys, project::clamp_group_volume};
 
 /// The player's file of these, in their own folder for the game, beside
 /// [`USER_SETTINGS_FILE`](super::USER_SETTINGS_FILE).
@@ -125,6 +127,9 @@ impl PlayerValues {
 pub(crate) struct GameSettingsFile {
     pub volumes: PlayerVolumes,
     pub values: PlayerValues,
+    /// The keys the player chose in place of the game's.
+    #[serde(skip_serializing_if = "PlayerKeys::is_empty")]
+    pub keys: PlayerKeys,
 }
 
 impl GameSettingsFile {
@@ -138,7 +143,7 @@ impl GameSettingsFile {
         };
         let options = ron::Options::default().with_default_extension(Extensions::IMPLICIT_SOME);
         let file: Self = options.from_str(&text).map_err(|e| e.to_string())?;
-        Ok(Self { volumes: file.volumes.clamped(), values: file.values.cleaned() })
+        Ok(Self { volumes: file.volumes.clamped(), values: file.values.cleaned(), keys: file.keys })
     }
 
     /// Writes it at `path`, making its folder; whole or not at all.
@@ -197,7 +202,11 @@ mod tests {
         file.values.set_number("mouse_speed", 2.0);
         file.values.set_flag("invert_mouse", true);
         file.values.set_text("language", "Deutsch");
+        file.keys.bind("Player", "Move", crate::input_actions::InputKey::from_name("Up").unwrap(), bevy::math::Vec3::Y);
+        file.keys.unbind("Player", "Jump", bevy::math::Vec3::X);
         file.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("key: \"Up\"") && text.contains("key: \"\""), "by name, \"\" for none: {text}");
         assert_eq!(GameSettingsFile::read(&path), Ok(file));
 
         // Written by hand: out of range, a nameless value, a line left out.
@@ -205,6 +214,18 @@ mod tests {
         let read = GameSettingsFile::read(&path).unwrap();
         assert_eq!((read.volumes.master, read.volumes.group("Voice")), (1.0, 0.0));
         assert_eq!((read.values.number(""), read.values.number("a")), (None, Some(2.0)));
+        // Keys: one no key is called, one without an action, two for one row.
+        std::fs::write(
+            &path,
+            "(keys: [(context: \"A\", action: \"B\", value: (1.0, 0.0, 0.0), key: \"Nope\"), \
+             (context: \"A\", value: (1.0, 0.0, 0.0), key: \"Q\"), \
+             (context: \"A\", action: \"B\", value: (1.0, 0.0, 0.0), key: \"Q\"), \
+             (context: \"A\", action: \"B\", value: (1.0, 0.0, 0.0004), key: \"Tab\")])",
+        )
+        .unwrap();
+        let read = GameSettingsFile::read(&path).unwrap();
+        assert_eq!(read.keys.rows().len(), 1, "{:?}", read.keys);
+        assert_eq!(read.keys.key("A", "B", bevy::math::Vec3::X), Some(crate::input_actions::InputKey::from_name("Tab")), "the later");
         std::fs::write(&path, "(volumes: oops").unwrap();
         assert!(GameSettingsFile::read(&path).is_err(), "broken");
         let _ = std::fs::remove_dir_all(&dir);

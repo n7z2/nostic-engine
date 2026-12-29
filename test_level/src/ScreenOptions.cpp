@@ -304,7 +304,8 @@ void ScreenOptions::make_controls() {
     widgets.set_edge(controls_panel, 1.0f, bone);
     widgets.set_visible(controls_panel, false);
     nos::Entity column = widgets.add(controls_panel, nos::WidgetType::Column, "Control Lines");
-    widgets.set_gap(column, 0.0f, 3.0f);
+    // Lines 1 px apart: with DEFAULT KEYS the panel stays inside a 720-high screen.
+    widgets.set_gap(column, 0.0f, 1.0f);
     widgets.set_alignment(column, nos::Align::Fill, nos::Align::Start);
     add_tabs(column, "CONTROLS");
 
@@ -348,6 +349,11 @@ void ScreenOptions::make_controls() {
         // panel far taller than what's in it.
         widgets.set_size(hint, 0.0f, 15.0f);
     }
+    nos::Entity defaults = widgets.add(column, nos::WidgetType::Button, "Default Keys");
+    widgets.set_alignment(defaults, nos::Align::End, nos::Align::Start);
+    widgets.set_padding(defaults, 8.0f, 1.0f, 8.0f, 1.0f);
+    add_text(defaults, "DEFAULT KEYS", 12.0f);
+    widgets.on_clicked(defaults, [this] { use_default_keys(); });
 }
 
 std::vector<std::string> ScreenOptions::keys_of(const Control& control) {
@@ -402,18 +408,24 @@ void ScreenOptions::use_pressed_key() {
     bool on_menu = pressed.front() == "MouseLeft" && menu_hovered();
     if (on_menu) cancelled_by_click = index;
     if (!escape && !on_menu) {
-        // The old keys off, the new one on with the value they gave. The key
-        // pressed does nothing now: the game reads no keys while the menu is
-        // open, and the keys held as it closes count once pressed again.
+        // The player's key for the line, played in place of the game's keys that
+        // give its value, and kept for them in later runs. The key pressed does
+        // nothing now: the game reads no keys while the menu is open, and the
+        // keys held as it closes count once pressed again.
         const std::string& key = pressed.front();
-        std::vector<std::string> old = keys_of(control);
-        if (input.bind_key(control.context, control.action, key, control.value)) {
-            for (const std::string& was : old) {
-                if (was != key) input.unbind_key(control.context, control.action, was);
-            }
+        if (input.bind_player_key(control.context, control.action, key, control.value)) {
+            settings.save();
             log.info(control.name + " is " + key);
         }
     }
+}
+
+void ScreenOptions::use_default_keys() {
+    // The player's keys forgotten: the game's own again, in later runs too.
+    input.reset_player_keys();
+    settings.save();
+    listening = -1;
+    show_keys();
 }
 
 nos::Entity ScreenOptions::add_quality(nos::Entity column, const std::string& label, const std::string& name,

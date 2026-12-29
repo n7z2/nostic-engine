@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 83;
+pub const NOS_API_VERSION: u32 = 84;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -895,6 +895,14 @@ pub struct NosApi {
     pub input_key_for_action: extern "C" fn(Ctx, Text, u32, *mut c_char, u32) -> u32,
     /// Context, action, key name, out; false if it isn't bound there.
     pub input_binding_value: extern "C" fn(Ctx, Text, Text, Text, *mut NosVec3) -> bool,
+    /// Context, action, key name, value; false for a key it doesn't know or an
+    /// empty context or action.
+    pub input_bind_player_key: extern "C" fn(Ctx, Text, Text, Text, NosVec3) -> bool,
+    /// Context, action, value; false for an empty context or action.
+    pub input_unbind_player_key: extern "C" fn(Ctx, Text, Text, NosVec3) -> bool,
+    /// Context, action, value; false if the player had chosen none for it.
+    pub input_reset_player_key: extern "C" fn(Ctx, Text, Text, NosVec3) -> bool,
+    pub input_reset_player_keys: extern "C" fn(Ctx),
     pub input_set_mouse_captured: extern "C" fn(Ctx, bool),
     pub input_is_mouse_captured: extern "C" fn(Ctx) -> bool,
     pub input_key_count_just_pressed: extern "C" fn(Ctx) -> u32,
@@ -1650,6 +1658,22 @@ extern "C" fn api_input_binding_value(ctx: Ctx, context: Text, action: Text, key
         unsafe { *out = value.into() };
     }
     true
+}
+extern "C" fn api_input_bind_player_key(ctx: Ctx, context: Text, action: Text, key: Text, value: NosVec3) -> bool {
+    let Some(key) = InputKey::from_name(text(key)) else {
+        warn!("input.bind_player_key: no key {:?}", text(key));
+        return false;
+    };
+    with(ctx, |ctx| ctx.input().bind_player_key(text(context), text(action), key, value.into()))
+}
+extern "C" fn api_input_unbind_player_key(ctx: Ctx, context: Text, action: Text, value: NosVec3) -> bool {
+    with(ctx, |ctx| ctx.input().unbind_player_key(text(context), text(action), value.into()))
+}
+extern "C" fn api_input_reset_player_key(ctx: Ctx, context: Text, action: Text, value: NosVec3) -> bool {
+    with(ctx, |ctx| ctx.input().reset_player_key(text(context), text(action), value.into()))
+}
+extern "C" fn api_input_reset_player_keys(ctx: Ctx) {
+    with(ctx, |ctx| ctx.input().reset_player_keys())
 }
 extern "C" fn api_input_set_mouse_captured(ctx: Ctx, captured: bool) {
     with(ctx, |ctx| ctx.input().set_mouse_captured(captured))
@@ -3015,6 +3039,10 @@ static API: NosApi = NosApi {
     input_key_count_for_action: api_input_key_count_for_action,
     input_key_for_action: api_input_key_for_action,
     input_binding_value: api_input_binding_value,
+    input_bind_player_key: api_input_bind_player_key,
+    input_unbind_player_key: api_input_unbind_player_key,
+    input_reset_player_key: api_input_reset_player_key,
+    input_reset_player_keys: api_input_reset_player_keys,
     input_set_mouse_captured: api_input_set_mouse_captured,
     input_is_mouse_captured: api_input_is_mouse_captured,
     input_key_count_just_pressed: api_input_key_count_just_pressed,
@@ -5011,6 +5039,61 @@ mod tests {
         (API.settings_reset_to_defaults)(ctx);
         assert_eq!((API.settings_master_volume)(ctx), 1.0, "reset: full volumes");
         assert_eq!((API.settings_number)(ctx, c"mouse_speed".as_ptr(), 1.0), 1.5, "the values stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The player's keys through the C table: played at once over the game's,
+    /// in the player's settings and saved with them; an unknown key, a null or
+    /// non-UTF-8 context binds nothing; unbound, reset by row and all.
+    #[test]
+    fn the_players_keys_through_the_c_table() {
+        use crate::settings::{ScreenSettings, UserSettings};
+        let dir = std::env::temp_dir().join(format!("nos_engine_cpp_player_keys_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(crate::settings::USER_SETTINGS_FILE);
+        let mut app = test_app(60.0);
+        app.insert_resource(UserSettings::new(ScreenSettings::default(), Some(file.clone())));
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+        let up = NosVec3 { x: 0.0, y: 1.0, z: 0.0 };
+        let plain = NosVec3 { x: 1.0, y: 0.0, z: 0.0 };
+        let first_key = |ctx: Ctx, action: &CStr| {
+            let mut out = [0 as c_char; 32];
+            (API.input_key_for_action)(ctx, action.as_ptr(), 0, out.as_mut_ptr(), 32);
+            // SAFETY: put_text ended it with a NUL.
+            unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap().to_owned()
+        };
+
+        assert!((API.input_bind_key)(ctx, c"Walk".as_ptr(), c"Move".as_ptr(), c"W".as_ptr(), up));
+        assert!((API.input_bind_key)(ctx, c"Walk".as_ptr(), c"Jump".as_ptr(), c"Space".as_ptr(), plain));
+        (API.input_add_context)(ctx, c"Walk".as_ptr(), 0, true);
+        assert!((API.input_bind_player_key)(ctx, c"Walk".as_ptr(), c"Move".as_ptr(), c"Up".as_ptr(), up));
+        assert!(!(API.input_bind_player_key)(ctx, c"Walk".as_ptr(), c"Move".as_ptr(), c"Nope".as_ptr(), up));
+        assert!(!(API.input_bind_player_key)(ctx, std::ptr::null(), c"Move".as_ptr(), c"Q".as_ptr(), up));
+        assert!(!(API.input_bind_player_key)(ctx, not_utf8.as_ptr(), c"Move".as_ptr(), c"Q".as_ptr(), up));
+        assert_eq!(first_key(ctx, c"Move"), "Up", "played at once");
+        let mut value = NosVec3 { x: 0.0, y: 0.0, z: 0.0 };
+        assert!((API.input_binding_value)(ctx, c"Walk".as_ptr(), c"Move".as_ptr(), c"Up".as_ptr(), &mut value));
+        assert_eq!((value.x, value.y, value.z), (0.0, 1.0, 0.0), "the row's value");
+        assert!((API.input_unbind_player_key)(ctx, c"Walk".as_ptr(), c"Jump".as_ptr(), plain));
+        assert!(!(API.input_unbind_player_key)(ctx, c"Walk".as_ptr(), std::ptr::null(), plain));
+        assert_eq!((API.input_key_count_for_action)(ctx, c"Jump".as_ptr()), 0, "no key");
+        assert_eq!(actx.ecs.resource::<UserSettings>().player_keys().rows().len(), 2, "in the player's settings");
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        assert!((API.settings_save)(ctx));
+        let read = UserSettings::new(ScreenSettings::default(), Some(file));
+        assert_eq!(read.player_keys().key("Walk", "Move", Vec3::Y), InputKey::from_name("Up").map(Some));
+
+        assert!((API.input_reset_player_key)(ctx, c"Walk".as_ptr(), c"Jump".as_ptr(), plain));
+        assert!(!(API.input_reset_player_key)(ctx, c"Walk".as_ptr(), c"Jump".as_ptr(), plain), "none now");
+        assert_eq!(first_key(ctx, c"Jump"), "Space");
+        (API.input_reset_player_keys)(ctx);
+        assert_eq!(first_key(ctx, c"Move"), "W");
+        assert!(actx.ecs.resource::<UserSettings>().player_keys().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

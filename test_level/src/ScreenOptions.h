@@ -17,17 +17,18 @@
 /// works the menu and the game reads no keys (input mode Widgets); BACK gives
 /// them back and the game goes on.
 ///
-/// Beside it, CONTROLS: the actions in `controls` with the keys bound to them
-/// now (`input.keys_for_action`). Click one and press a key: it's bound instead
-/// (`input.unbind_key`, `input.bind_key`, with the value the old key gave:
-/// `input.binding_value`), read with `input.keys_just_pressed`, which a menu
+/// Beside it, CONTROLS: the actions in `controls` with the keys played for them
+/// now (`input.keys_for_action`, `input.binding_value`). Click one and press a
+/// key: it's the player's key for the line instead (`input.bind_player_key`,
+/// in place of the game's keys that give the line's value; saved at once),
+/// read with `input.keys_just_pressed`, which a menu
 /// gets in the Widgets mode while the game reads no keys; so the key pressed
 /// doesn't also do its action. Escape cancels, and so does a click on the menu
 /// (`widgets.is_hovered`), which then does what it does (BACK, another line, or
 /// the waiting line again); a mouse button is chosen by clicking outside the
 /// menu. (In the editor's Play, Esc stops Play, as in Unreal: click to cancel.)
-/// The keys aren't saved between runs yet: each run starts with the project's
-/// keys (Project Settings > Input, `project.ron`).
+/// DEFAULT KEYS puts the game's own keys back (`input.reset_player_keys`): those
+/// of Project Settings > Input and of the classes that bind their own.
 ///
 /// In its place, through the tabs at its top, SOUND: a slider for each line of
 /// `volumes`, the volume of every sound or of one sound group
@@ -200,6 +201,8 @@ private:
     void show_keys();
     /// Waits for a key for line `index`.
     void listen(int index);
-    /// The key pressed while waiting: bound to the line's action, or Escape cancels.
+    /// The key pressed while waiting: the player's for the line, or Escape cancels.
     void use_pressed_key();
+    /// DEFAULT KEYS: the game's own keys again, for this run and later ones.
+    void use_default_keys();
 };

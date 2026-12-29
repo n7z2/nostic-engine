@@ -4827,6 +4827,91 @@ fn apartment_options_menu_rebinds_keys() {
     assert_eq!(text_of(&mut app, "Key JUMP"), "J");
 }
 
+/// The keys chosen in CONTROLS are the player's: kept in their settings file and
+/// played in the next run over the project's keys and over those a class binds
+/// in its on_begin (the Inventory's I); DEFAULT KEYS puts the game's back, in
+/// later runs too.
+#[test]
+fn apartment_options_menu_keeps_the_players_keys() {
+    use bevy::window::PrimaryWindow;
+    use nos_engine::{
+        settings::{ScreenSettings, UserSettings, GAME_SETTINGS_FILE},
+        widget::{WidgetEvent, WidgetPlugin, WidgetSays},
+    };
+    let file = settings_file("keys");
+    let start = |file: &std::path::Path| {
+        let mut app = game_app((GamePlugin, WidgetPlugin));
+        app.insert_resource(UserSettings::new(ScreenSettings::default(), Some(file.to_path_buf())));
+        app.world_mut().spawn(monitor());
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut().spawn(player_camera());
+        spawn_object(app.world_mut(), &floor());
+        spawn_object(app.world_mut(), &player(Vec3::ZERO));
+        let options = LevelObjectData::new("Screen Options", Transform::IDENTITY, ObjectKind::Empty)
+            .with_actor(actor("ScreenOptions", &[("start_open", "true")]));
+        spawn_object(app.world_mut(), &options);
+        let inventory = LevelObjectData::new("Inventory", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("Inventory", &[]));
+        spawn_object(app.world_mut(), &inventory);
+        run(&mut app, 0.1);
+        app
+    };
+    let click = |app: &mut App, name: &str| {
+        let (button, _) = element(app, name).unwrap();
+        let says = WidgetSays::Clicked;
+        app.world_mut().send_event(WidgetEvent { widget: Entity::PLACEHOLDER, part: String::new(), says, element: Some(button) });
+        run(app, 0.05);
+    };
+    let walk_up = |app: &mut App| {
+        let before = position(app, "Player").z;
+        key(app, KeyCode::ArrowUp, ButtonState::Pressed);
+        run(app, 0.3);
+        key(app, KeyCode::ArrowUp, ButtonState::Released);
+        run(app, 0.05);
+        position(app, "Player").z < before - 0.1
+    };
+
+    let mut app = start(&file);
+    assert_eq!(text_of(&mut app, "Key INVENTORY"), "I", "the Inventory's own, bound in its on_begin");
+    click(&mut app, "Rebind FORWARD");
+    tap(&mut app, KeyCode::ArrowUp);
+    click(&mut app, "Rebind INVENTORY");
+    tap(&mut app, KeyCode::KeyK);
+    assert_eq!((text_of(&mut app, "Key FORWARD"), text_of(&mut app, "Key INVENTORY")), ("UP".into(), "K".into()));
+    let saved = std::fs::read_to_string(file.with_file_name(GAME_SETTINGS_FILE)).unwrap();
+    assert!(saved.contains("\"Up\"") && saved.contains("\"OpenInventory\""), "saved at once: {saved}");
+
+    // The next run plays them, over the project's W and the Inventory's I.
+    let mut app = start(&file);
+    assert_eq!(text_of(&mut app, "Key FORWARD"), "UP");
+    assert_eq!(text_of(&mut app, "Key INVENTORY"), "K");
+    assert_eq!(text_of(&mut app, "Key BACK"), "S", "the other lines as the game's");
+    click(&mut app, "Back");
+    run(&mut app, 0.1);
+    assert!(walk_up(&mut app), "Up walks ahead");
+
+    // DEFAULT KEYS: W and I again, in this run and the next.
+    tap(&mut app, KeyCode::Tab);
+    click(&mut app, "Default Keys");
+    assert_eq!((text_of(&mut app, "Key FORWARD"), text_of(&mut app, "Key INVENTORY")), ("W".into(), "I".into()));
+    let mut app = start(&file);
+    assert_eq!((text_of(&mut app, "Key FORWARD"), text_of(&mut app, "Key INVENTORY")), ("W".into(), "I".into()));
+    click(&mut app, "Back");
+    run(&mut app, 0.1);
+    assert!(!walk_up(&mut app), "Up no more");
+
+    // BACK chosen as W, FORWARD's own key: W walks back, FORWARD has none left.
+    tap(&mut app, KeyCode::Tab);
+    click(&mut app, "Rebind BACK");
+    tap(&mut app, KeyCode::KeyW);
+    assert_eq!((text_of(&mut app, "Key BACK"), text_of(&mut app, "Key FORWARD")), ("W".into(), "-".into()));
+    click(&mut app, "Back");
+    run(&mut app, 0.1);
+    let before = position(&mut app, "Player").z;
+    walk(&mut app, 0.3);
+    assert!(position(&mut app, "Player").z > before + 0.1, "W walks back");
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
 /// The options menu pauses the game: a crate hangs in the air while it's open,
 /// and Shift let go of meanwhile doesn't leave the player running.
 #[test]

@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     actor::StopSet,
+    input_actions::PlayerKeys,
     material::MaterialQuality,
     project::{clamp_render_scale, ProjectSettings},
     render::picture::EffectQuality,
@@ -232,7 +233,8 @@ impl PlayerFile {
 
 /// The player's settings (Unreal: `UGameUserSettings`): the screen's they chose,
 /// what's in use, and the project's defaults; their sound volumes, chosen and in
-/// use; and the game's own values kept for them. Game code uses the `settings`
+/// use; the game's own values kept for them; and the keys they chose in place of
+/// the game's (set through the `input` group). Game code uses the `settings`
 /// group; the engine reads [`UserSettings::applied`] and
 /// [`UserSettings::applied_volumes`].
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
@@ -243,6 +245,8 @@ pub struct UserSettings {
     chosen_volumes: PlayerVolumes,
     applied_volumes: PlayerVolumes,
     values: PlayerValues,
+    /// The keys the player chose in place of the game's.
+    player_keys: PlayerKeys,
     /// Where `save` writes the screen's; nowhere when `None` (tests, the editor).
     file: Option<PathBuf>,
     /// `--window`'s size: a window that size until game code applies settings;
@@ -263,6 +267,13 @@ impl UserSettings {
                 warn!("{}: {e}; using the project's screen settings{aside}", path.display());
                 defaults.clone()
             }),
+            // Not there yet is the defaults; there but not read (not UTF-8, locked
+            // for a moment) is kept aside as a broken one, so saving loses nothing.
+            Some((path, Err(e))) if e.kind() != std::io::ErrorKind::NotFound => {
+                let aside = set_aside_broken(path);
+                warn!("{}: {e}; using the project's screen settings{aside}", path.display());
+                defaults.clone()
+            }
             _ => defaults.clone(),
         };
         let game = file.as_deref().map(game_file_beside).map_or_else(GameSettingsFile::default, |path| {
@@ -279,6 +290,7 @@ impl UserSettings {
             applied_volumes: game.volumes.clone(),
             chosen_volumes: game.volumes,
             values: game.values,
+            player_keys: game.keys,
             file,
             window_override: None,
         }
@@ -372,6 +384,18 @@ impl UserSettings {
         &mut self.values
     }
 
+    /// The keys the player chose in place of the game's, played from the start
+    /// of play (the input group changes them: `input.bind_player_key`).
+    pub fn player_keys(&self) -> &PlayerKeys {
+        &self.player_keys
+    }
+
+    /// The player's keys, to change; kept for later runs once saved. While
+    /// playing, the input group changes them and what's played together.
+    pub fn player_keys_mut(&mut self) -> &mut PlayerKeys {
+        &mut self.player_keys
+    }
+
     /// Changes what's chosen, kept in range; nothing is used until applied.
     pub fn choose(&mut self, change: impl FnOnce(&mut ScreenSettings)) {
         change(&mut self.chosen);
@@ -388,7 +412,7 @@ impl UserSettings {
     }
 
     /// Writes what's chosen to the player's files: the screen's, and beside it
-    /// the volumes and the game's values; false unless both were written (a
+    /// the volumes, the game's values and the player's keys; false unless both were written (a
     /// failure is said in the log). Unreal: `SaveSettings`.
     pub fn save(&self) -> bool {
         let Some(path) = &self.file else { return false };
@@ -400,7 +424,11 @@ impl UserSettings {
             warn!("{}: can't save the player's settings: {e}", path.display());
         }
         let game_path = game_file_beside(path);
-        let game = GameSettingsFile { volumes: self.chosen_volumes.clone(), values: self.values.clone() };
+        let game = GameSettingsFile {
+            volumes: self.chosen_volumes.clone(),
+            values: self.values.clone(),
+            keys: self.player_keys.clone(),
+        };
         let game_written = game.write(&game_path);
         if let Err(e) = &game_written {
             warn!("{}: can't save the player's settings: {e}", game_path.display());
@@ -409,7 +437,8 @@ impl UserSettings {
     }
 
     /// Chooses the project's screen defaults and full volumes again, not applied
-    /// yet; the game's values stay (it sets its own back). Unreal: `SetToDefaults`.
+    /// yet; the game's values and the player's keys stay (it sets its own back,
+    /// and `input.reset_player_keys` the keys). Unreal: `SetToDefaults`.
     pub fn reset_to_defaults(&mut self) {
         self.chosen = self.defaults.clone();
         self.chosen_volumes = PlayerVolumes::default();
@@ -925,6 +954,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
+    /// A screen's file that's there but can't be read as text (not UTF-8) is
+    /// kept aside too, not saved over: only a missing one is simply the defaults.
+    #[test]
+    fn a_screen_file_that_cant_be_read_is_kept_aside() {
+        let file = temp_file("unreadable");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"(vsync: \xff\xfe false)").unwrap();
+        let mut settings = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!(settings.applied(), &ScreenSettings::default());
+        let aside = PathBuf::from(format!("{}{BROKEN_SUFFIX}", file.display()));
+        assert_eq!(std::fs::read(&aside).unwrap(), b"(vsync: \xff\xfe false)", "kept aside as it was");
+        settings.choose(|s| s.vsync = false);
+        settings.apply();
+        assert!(!UserSettings::new(ScreenSettings::default(), Some(file.clone())).applied().vsync, "saved anew");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"(vsync: \xff\xfe false)", "not saved over");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    /// The keys the player chose are kept beside the volumes, read back next
+    /// time, and left as they are by reset_to_defaults.
+    #[test]
+    fn the_players_keys_are_kept_with_the_volumes() {
+        use crate::input_actions::InputKey;
+        let file = temp_file("keys");
+        let mut settings = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert!(settings.player_keys().is_empty());
+        settings.player_keys_mut().bind("Player", "Move", InputKey::Key(KeyCode::ArrowUp), Vec3::Y);
+        settings.player_keys_mut().unbind("Player", "Jump", Vec3::X);
+        assert!(settings.save());
+        let mut again = UserSettings::new(ScreenSettings::default(), Some(file.clone()));
+        assert_eq!(again.player_keys(), settings.player_keys());
+        assert_eq!(again.player_keys().key("Player", "Move", Vec3::Y), Some(Some(InputKey::Key(KeyCode::ArrowUp))));
+        assert_eq!(again.player_keys().key("Player", "Jump", Vec3::X), Some(None));
+        again.reset_to_defaults();
+        assert_eq!(again.player_keys().rows().len(), 2, "reset_to_defaults leaves the keys");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     #[test]
     fn choices_are_kept_in_range_and_reset() {
         let mut settings = UserSettings::default();
@@ -1208,6 +1275,7 @@ mod tests {
         settings.choose(|s| s.render_scale = 0.25);
         settings.choose_volumes(|v| v.master = 0.5);
         settings.values_mut().set_flag("invert_mouse", true);
+        settings.player_keys_mut().bind("Player", "Jump", crate::input_actions::InputKey::Key(KeyCode::KeyJ), Vec3::X);
         settings.apply();
         assert!(!settings.save(), "nothing written in the editor");
         app.update();
@@ -1216,6 +1284,7 @@ mod tests {
         let after = app.world().resource::<UserSettings>();
         assert_eq!((after.applied().render_scale, after.chosen().render_scale), (0.5, 0.5), "back at Stop");
         assert_eq!((after.applied_volumes().master, after.values().flag("invert_mouse")), (1.0, None), "volumes and values too");
+        assert!(after.player_keys().is_empty(), "and the keys");
     }
 
     #[test]

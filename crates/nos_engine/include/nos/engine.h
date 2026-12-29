@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 83
+#define NOS_API_VERSION 84
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -524,6 +524,19 @@ struct NosApi {
        was bound with) into `out`; false if it isn't bound there. Unreal: the
        key mapping's modifiers (UInputMappingContext::GetMappings). */
     bool (*input_binding_value)(void*, const char* context, const char* action, const char* key, NosVec3* out);
+    /* The player's own key for a row: in the context, the action's keys that
+       give `value` played as `key` (by name) instead, kept once the player's
+       settings are saved. False for a key it doesn't know or an empty context
+       or action. Unreal: UEnhancedInputUserSettings::MapPlayerKey. */
+    bool (*input_bind_player_key)(void*, const char* context, const char* action, const char* key, NosVec3 value);
+    /* The row played as no key; false for an empty context or action. Unreal:
+       UnMapPlayerKey. */
+    bool (*input_unbind_player_key)(void*, const char* context, const char* action, NosVec3 value);
+    /* The row back to the game's keys; false if the player had chosen none.
+       Unreal: ResetAllPlayerKeysInRow. */
+    bool (*input_reset_player_key)(void*, const char* context, const char* action, NosVec3 value);
+    /* Every row back to the game's keys. Unreal: ResetKeyProfileToDefault. */
+    void (*input_reset_player_keys)(void*);
     /* Takes the mouse for the game or frees it (the cursor shows), at once; only
        in NOS_INPUT_MODE_GAME. Unreal: FViewport::CaptureMouse, HasMouseCapture. */
     void (*input_set_mouse_captured)(void*, bool captured);

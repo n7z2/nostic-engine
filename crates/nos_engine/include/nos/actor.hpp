@@ -1157,6 +1157,29 @@ public:
         if (!api().input_binding_value(ctx(), context.c_str(), action.c_str(), key.c_str(), &value)) return std::nullopt;
         return detail::cpp(value);
     }
+    /// The player's own key for a row of the game's: in `context`, the keys
+    /// bound to `action` that give `value` ({1, 0, 0} for a button, one
+    /// direction of a "Move") are played as `key` instead, from now on and in
+    /// every run once the player's settings are saved (settings.save()). It sits
+    /// on top of the game's bindings, whenever they're made. False for a key it
+    /// doesn't know or an empty context or action. Unreal:
+    /// UEnhancedInputUserSettings::MapPlayerKey, then SaveSettings.
+    bool bind_player_key(const std::string& context, const std::string& action, const std::string& key,
+                         Vec3 value = Vec3(1.0f, 0.0f, 0.0f)) {
+        return api().input_bind_player_key(ctx(), context.c_str(), action.c_str(), key.c_str(), detail::c(value));
+    }
+    /// The player takes the row's key off: played as none until bound or reset
+    /// again. False for an empty context or action. Unreal: UnMapPlayerKey.
+    bool unbind_player_key(const std::string& context, const std::string& action, Vec3 value = Vec3(1.0f, 0.0f, 0.0f)) {
+        return api().input_unbind_player_key(ctx(), context.c_str(), action.c_str(), detail::c(value));
+    }
+    /// The row back to the game's own keys; false if the player had chosen none
+    /// for it. Unreal: ResetAllPlayerKeysInRow.
+    bool reset_player_key(const std::string& context, const std::string& action, Vec3 value = Vec3(1.0f, 0.0f, 0.0f)) {
+        return api().input_reset_player_key(ctx(), context.c_str(), action.c_str(), detail::c(value));
+    }
+    /// Every row back to the game's own keys. Unreal: ResetKeyProfileToDefault.
+    void reset_player_keys() { api().input_reset_player_keys(ctx()); }
     /// Takes the mouse for the game (hidden, its movement the mouse axes) or
     /// frees it (the cursor shows, the keys stay the game's), at once. Only in
     /// InputMode::Game; the engine frees it for no key itself. Unreal:

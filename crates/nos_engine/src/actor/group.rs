@@ -20,7 +20,7 @@ use crate::{
     character::{Character, CharacterMotion, Pawn},
     level::{clean_tag, components::component_entities, spawn_object, LevelObject, LevelObjectData, ListOrder, ObjectComponent, Tags},
     material::MaterialQuality,
-    input_actions::{ActionState, InputActions, InputKey},
+    input_actions::{ActionState, InputActions, InputKey, PlayerKeys},
     player::{InputMode, PlayerController, PlayerInput, VIEW_PITCH_LIMIT},
     render::{
         draw_mode::{DrawMode, ShowFlag, ShowFlags},
@@ -267,6 +267,8 @@ impl InputGroup<'_, '_> {
     /// action's value gets `value` added (`Vec3::X` for a plain button; `-Z`,
     /// `X`... for the keys of a direction). Bound again, the value changes. Works
     /// while playing: rebinding is [`unbind_key`](Self::unbind_key) then this.
+    /// These are the game's own keys; the keys a player chooses, kept for them,
+    /// sit on top ([`bind_player_key`](Self::bind_player_key)).
     /// Unreal: `UInputMappingContext::MapKey`, with Negate / Swizzle / Scalar
     /// modifiers for `value`.
     pub fn bind_key(mut self, context: &str, action: &str, key: impl Into<InputKey>, value: Vec3) {
@@ -281,12 +283,60 @@ impl InputGroup<'_, '_> {
 
     /// What `key` gives `action` in `context` while held: the `value` it was
     /// bound with ([`bind_key`](Self::bind_key)), `None` if it isn't bound
-    /// there. To rebind one key of an action whose keys give different values
-    /// (the four of "Move"): find it by its value, then `unbind_key` it and
-    /// `bind_key` the new one with the same value. Unreal: the modifiers of a
+    /// there. As played: a key the player chose gives its row's value, a key of
+    /// the game's they replaced gives none. To rebind one key of an action whose
+    /// keys give different values (the four of "Move"): find it by its value,
+    /// then `unbind_key` it and `bind_key` the new one with the same value (or,
+    /// for the player, `bind_player_key` with it). Unreal: the modifiers of a
     /// key's `FEnhancedActionKeyMapping` (`UInputMappingContext::GetMappings`).
     pub fn binding_value(mut self, context: &str, action: &str, key: impl Into<InputKey>) -> Option<Vec3> {
         self.actions().binding_value(context, action, key)
+    }
+
+    /// The player's keys changed, in their settings (kept once saved) and in
+    /// what's played, at once.
+    fn change_player_keys<R>(&mut self, change: impl FnOnce(&mut PlayerKeys) -> R) -> R {
+        let world = &mut *self.ctx.ecs;
+        let mut keys = world.get_resource::<InputActions>().map(|a| a.player_keys().clone()).unwrap_or_default();
+        let result = change(&mut keys);
+        if let Some(mut settings) = world.get_resource_mut::<crate::settings::UserSettings>() {
+            *settings.player_keys_mut() = keys.clone();
+        }
+        world.get_resource_or_init::<InputActions>().set_player_keys(keys);
+        result
+    }
+
+    /// The player's own key for a row of the game's: in `context`, the keys
+    /// bound to `action` that give `value` (`Vec3::X` for a plain button, one
+    /// direction of a "Move") are played as `key` instead, from now on and in
+    /// every run once the player's settings are saved (`settings.save`). It sits
+    /// on top of the game's bindings, whenever they're made (the project file's
+    /// as play starts, game code's in `on_begin`), which stay as they are. False
+    /// (nothing changed) for an empty context or action. Unreal:
+    /// `UEnhancedInputUserSettings::MapPlayerKey`, then `SaveSettings`.
+    pub fn bind_player_key(mut self, context: &str, action: &str, key: impl Into<InputKey>, value: Vec3) -> bool {
+        let key = key.into();
+        self.change_player_keys(|keys| keys.bind(context, action, key, value))
+    }
+
+    /// The player takes the row's key off: the keys bound to `action` in
+    /// `context` that give `value` are played as none, until bound or reset
+    /// again. False for an empty context or action. Unreal:
+    /// `UEnhancedInputUserSettings::UnMapPlayerKey`.
+    pub fn unbind_player_key(mut self, context: &str, action: &str, value: Vec3) -> bool {
+        self.change_player_keys(|keys| keys.unbind(context, action, value))
+    }
+
+    /// The row back to the game's own keys; false if the player had chosen
+    /// none for it. Unreal: `UEnhancedInputUserSettings::ResetAllPlayerKeysInRow`.
+    pub fn reset_player_key(mut self, context: &str, action: &str, value: Vec3) -> bool {
+        self.change_player_keys(|keys| keys.reset(context, action, value))
+    }
+
+    /// Every row back to the game's own keys. Unreal:
+    /// `UEnhancedInputUserSettings::ResetKeyProfileToDefault`.
+    pub fn reset_player_keys(mut self) {
+        self.change_player_keys(PlayerKeys::reset_all);
     }
 
     /// Takes every key off `action` in `context`. Unreal:
