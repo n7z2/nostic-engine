@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nos_engine::export::{export_game, ExportEvent, ExportGame};
+use nos_engine::export::{export_game, BuildKind, EngineSource, ExportEvent, ExportGame};
 
 /// The engine's game program, built beside the editor (`cargo build` builds it).
 fn the_game_program() -> PathBuf {
@@ -20,7 +20,8 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     let into = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apartment-export");
     let _ = std::fs::remove_dir_all(&into);
     let mut copied = 0;
-    let export = ExportGame { project: game.clone(), program: the_game_program(), into: into.clone() };
+    // Development whatever the project chose: the Final kind's real build takes minutes.
+    let export = ExportGame { project: game.clone(), program: the_game_program(), into: into.clone(), build: BuildKind::Development, engine: EngineSource::this_engine() };
     let report = export_game(&export, &mut |event| {
         if let ExportEvent::Copied { files, .. } = event {
             copied = files;

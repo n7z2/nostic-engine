@@ -12,6 +12,7 @@
 //! command's name and shortcut, as Unreal's.
 
 use bevy_egui::egui;
+use nos_engine::export::BuildKind;
 
 use crate::{
     menu::{self, MenuCommand, MenuContext},
@@ -124,6 +125,8 @@ impl EditorMode {
 pub enum Choice {
     Mode(EditorMode),
     Play(PlayIn),
+    /// Export's Game Build (Unreal: Platforms > Binary Configuration).
+    Build(BuildKind),
 }
 
 /// A line of a toolbar dropdown.
@@ -151,7 +154,12 @@ pub fn dropdown(tool: Tool) -> Vec<Line> {
             lines
         }
         Tool::Create => vec![Line::CreateMenu],
-        Tool::Export => vec![Line::Command(MenuCommand::ExportGame), Line::Command(MenuCommand::ExportSettings)],
+        Tool::Export => {
+            let mut lines = vec![Line::Command(MenuCommand::ExportGame), Line::Heading("GAME BUILD")];
+            lines.extend(BuildKind::ALL.map(|kind| Line::Radio(Choice::Build(kind))));
+            lines.push(Line::Command(MenuCommand::ExportSettings));
+            lines
+        }
         Tool::Save | Tool::Build | Tool::Play | Tool::Simulate | Tool::Stop | Tool::Pause | Tool::Step | Tool::Detach => Vec::new(),
     }
 }
@@ -162,6 +170,8 @@ pub struct ToolbarChoices {
     pub mode: EditorMode,
     /// Kept in Preferences.
     pub play_in: PlayIn,
+    /// Kept in the project's settings (Project Settings > Export).
+    pub build: BuildKind,
 }
 
 impl ToolbarChoices {
@@ -169,6 +179,7 @@ impl ToolbarChoices {
         match choice {
             Choice::Mode(mode) => self.mode == mode,
             Choice::Play(place) => self.play_in == place,
+            Choice::Build(kind) => self.build == kind,
         }
     }
 
@@ -176,6 +187,7 @@ impl ToolbarChoices {
         match choice {
             Choice::Mode(mode) => self.mode = mode,
             Choice::Play(place) => self.play_in = place,
+            Choice::Build(kind) => self.build = kind,
         }
     }
 }
@@ -357,13 +369,20 @@ fn draw_tool(
             parent = ui.id();
             egui::menu::menu_custom_button(ui, button, |ui| {
                 let mut after_radios = false;
-                for line in dropdown(tool) {
+                for (i, line) in dropdown(tool).into_iter().enumerate() {
                     match line {
-                        Line::Heading(text) => theme::menu_heading(ui, text),
+                        Line::Heading(text) => {
+                            // A section after the lines above it.
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            theme::menu_heading(ui, text);
+                        }
                         Line::Radio(choice) => {
                             let clicked = match choice {
                                 Choice::Mode(mode) => ui.radio(choices.is_chosen(choice), mode.name()).clicked(),
                                 Choice::Play(place) => place.line(ui, choices.play_in),
+                                Choice::Build(kind) => ui.radio(choices.is_chosen(choice), kind.name()).on_hover_text(build_hint(kind)).clicked(),
                             };
                             if clicked {
                                 choices.choose(choice);
@@ -387,6 +406,17 @@ fn draw_tool(
         .inner;
     let response = if enabled { shown.response.on_hover_text(hint) } else { shown.response.on_disabled_hover_text("Not while playing") };
     dropdowns.push((tool, parent, response));
+}
+
+/// What Export's Game Build choice does, as its radio button's hint.
+pub fn build_hint(kind: BuildKind) -> &'static str {
+    match kind {
+        BuildKind::Development => "The game's program beside the editor, and its C++ as Build C++ last made it: quick, to try the export out",
+        BuildKind::Final => {
+            "The game built to hand out first: its program optimised, its C++ in Release, no game console \
+             (minutes the first time, then only what changed)"
+        }
+    }
 }
 
 #[cfg(test)]
@@ -470,7 +500,22 @@ mod tests {
 
     #[test]
     fn export_holds_export_game_and_its_settings_as_unreals_platforms() {
-        assert_eq!(dropdown(Tool::Export), [Line::Command(MenuCommand::ExportGame), Line::Command(MenuCommand::ExportSettings)]);
+        assert_eq!(
+            dropdown(Tool::Export),
+            [
+                Line::Command(MenuCommand::ExportGame),
+                Line::Heading("GAME BUILD"),
+                Line::Radio(Choice::Build(BuildKind::Development)),
+                Line::Radio(Choice::Build(BuildKind::Final)),
+                Line::Command(MenuCommand::ExportSettings),
+            ]
+        );
+        // The game build is one of two, as Unreal's Binary Configuration.
+        let mut choices = ToolbarChoices::default();
+        assert!(choices.is_chosen(Choice::Build(BuildKind::Development)));
+        choices.choose(Choice::Build(BuildKind::Final));
+        assert!(choices.is_chosen(Choice::Build(BuildKind::Final)) && !choices.is_chosen(Choice::Build(BuildKind::Development)));
+        assert!(build_hint(BuildKind::Final).contains("no game console"));
         assert_eq!(MenuCommand::ExportGame.label(), "Export Game...");
         assert_eq!(MenuCommand::ExportGame.tooltip(&MenuContext::default()), "Export Game...");
         let exporting = MenuContext { exporting: true, ..default() };

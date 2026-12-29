@@ -673,7 +673,7 @@ mod tests {
     /// A fake build tool: the command prompt running `script`.
     fn fake(script: &str) -> Vec<BuildStep> {
         let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
-        vec![BuildStep { name: "build".into(), program: cmd, args: vec!["/d".into(), "/c".into(), script.into()] }]
+        vec![BuildStep { name: "build the game's C++".into(), program: cmd, args: vec!["/d".into(), "/c".into(), script.into()], ..Default::default() }]
     }
 
     fn until_ended(builds: &mut CppBuilds, toasts: &mut Toasts) -> Ended {

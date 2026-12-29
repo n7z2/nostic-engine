@@ -7,6 +7,10 @@ license.workspace = true
 
 [features]
 default = []
+# The game as it's handed out (Export Game's Final kind builds it so, optimised):
+# no game console, and no console window of its own on Windows. Unreal: a Shipping
+# build.
+final = []
 video-ffmpeg = ["nos_engine/video-ffmpeg"]
 
 [dependencies]

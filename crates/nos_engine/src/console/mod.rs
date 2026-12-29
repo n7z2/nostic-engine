@@ -281,13 +281,17 @@ pub fn split_words(line: &str) -> Vec<String> {
     words
 }
 
-/// Runs what was asked since last frame, and `--run-commands`' at their frames.
+/// Runs what was asked since last frame, and `--run-commands`' at their frames (none
+/// while the game's console is turned off, [`GameConsole::set_enabled`]: a game
+/// handed out takes no commands from its command line).
 fn run_typed_commands(world: &mut World, mut frame: Local<u32>) {
     *frame += 1;
     let now = *frame;
+    let off = world.get_resource::<GameConsole>().is_some_and(|console| !console.is_enabled());
     let mut input = world.resource_mut::<ConsoleInput>();
     let mut lines = std::mem::take(&mut input.waiting);
-    let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut input.later).into_iter().partition(|(at, _)| *at <= now);
+    let from_args = if off { Vec::new() } else { std::mem::take(&mut input.later) };
+    let (due, later): (Vec<_>, Vec<_>) = from_args.into_iter().partition(|(at, _)| *at <= now);
     input.later = later;
     lines.extend(due.into_iter().map(|(_, line)| line));
     for line in lines {

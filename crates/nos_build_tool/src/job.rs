@@ -28,12 +28,38 @@ use std::{
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// One program a build runs, and what it's called in what's said about it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildStep {
-    /// What it does, said if it fails: "set up", "build".
+    /// What it does, said as it starts and if it fails: "set up the game's C++",
+    /// "build the game's program".
     pub name: String,
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// The folder it runs in; none: this program's own.
+    pub dir: Option<PathBuf>,
+    /// Environment variables it runs without (one that would send its output
+    /// elsewhere).
+    pub env_removed: Vec<String>,
+}
+
+impl BuildStep {
+    /// The program as this step runs it: its arguments, folder and environment,
+    /// its input closed and its output read.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        // On Windows without a console window (the compiler never opens one).
+        command.args(&self.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
+        for name in &self.env_removed {
+            command.env_remove(name);
+        }
+        // MSBuild's workers end with the build (its job is closed then), so none
+        // is left for another build, Visual Studio's, to take up and lose.
+        command.env("MSBUILDDISABLENODEREUSE", "1");
+        command
+    }
 }
 
 /// What a running build says.
@@ -140,12 +166,7 @@ impl Drop for BuildJob {
 fn run_steps(steps: &[BuildStep], group: &Group, sender: &Sender<BuildEvent>) -> BuildEnd {
     for step in steps {
         let _ = sender.send(BuildEvent::Step(step.name.clone()));
-        let mut command = Command::new(&step.program);
-        // On Windows without a console window (the compiler never opens one).
-        command.args(&step.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        // MSBuild's workers end with the build (its job is closed then), so none
-        // is left for another build, Visual Studio's, to take up and lose.
-        command.env("MSBUILDDISABLENODEREUSE", "1");
+        let mut command = step.command();
         let started = group.spawn(&mut command);
         if let Some(note) = group.take_note() {
             let _ = sender.send(BuildEvent::Line(format!("warning: {note}")));
@@ -182,9 +203,9 @@ fn run_steps(steps: &[BuildStep], group: &Group, sender: &Sender<BuildEvent>) ->
             Ok(status) if status.success() => {}
             Ok(status) => {
                 let code = status.code().map_or_else(|| "it was stopped".to_string(), |c| format!("exit code {c}"));
-                return BuildEnd::Failed(format!("{} couldn't {} the game's C++ ({code})", program_name(step), step.name));
+                return BuildEnd::Failed(format!("{} couldn't {} ({code})", program_name(step), step.name));
             }
-            Err(e) => return BuildEnd::Failed(format!("{} couldn't {} the game's C++: {e}", program_name(step), step.name)),
+            Err(e) => return BuildEnd::Failed(format!("{} couldn't {}: {e}", program_name(step), step.name)),
         }
     }
     BuildEnd::Succeeded
@@ -467,7 +488,7 @@ mod tests {
     /// A fake build tool: Windows' own command prompt running `script`.
     fn step(name: &str, script: &str) -> BuildStep {
         let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
-        BuildStep { name: name.into(), program: cmd, args: vec!["/d".into(), "/c".into(), script.into()] }
+        BuildStep { name: name.into(), program: cmd, args: vec!["/d".into(), "/c".into(), script.into()], ..Default::default() }
     }
 
     fn lines(said: &[BuildEvent]) -> Vec<&str> {
@@ -491,6 +512,22 @@ mod tests {
         assert!(said.iter().position(|e| *e == BuildEvent::Step("build".into())) > said.iter().position(|e| *e == BuildEvent::Line("configured".into())));
     }
 
+    /// A step runs in its folder, without the variables it leaves out.
+    #[test]
+    fn a_step_runs_in_its_folder_without_what_it_leaves_out() {
+        let dir = std::env::temp_dir().join(format!("nos_build_step_dir_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("NOS_STEP_TEST_LEFT_OUT", "there");
+        let mut step = step("build", "cd& echo [%NOS_STEP_TEST_LEFT_OUT%]");
+        step.dir = Some(dir.clone());
+        step.env_removed = vec!["NOS_STEP_TEST_LEFT_OUT".into()];
+        let said = BuildJob::start(vec![step]).wait(Duration::from_secs(30));
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(canon(std::path::Path::new(lines(&said)[0])), canon(&dir), "{said:?}");
+        assert_eq!(lines(&said)[1], "[%NOS_STEP_TEST_LEFT_OUT%]", "left out: cmd doesn't expand it");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// MSBuild leaves no worker for another build to take up: the build's
     /// job ends them.
     #[test]
@@ -501,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_failing_step_ends_it_with_why_and_the_next_doesnt_run() {
-        let mut job = BuildJob::start(vec![step("build", "echo Door.cpp(7,5): error C2065: oops& exit 2"), step("never", "echo never")]);
+        let mut job = BuildJob::start(vec![step("build the game's C++", "echo Door.cpp(7,5): error C2065: oops& exit 2"), step("never", "echo never")]);
         let said = job.wait(Duration::from_secs(30));
         assert_eq!(lines(&said), ["Door.cpp(7,5): error C2065: oops"]);
         assert_eq!(end(&said), Some(&BuildEnd::Failed("cmd couldn't build the game's C++ (exit code 2)".into())));
@@ -510,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_program_that_isnt_there_says_so() {
-        let missing = BuildStep { name: "build".into(), program: PathBuf::from(r"C:\nowhere\cmake.exe"), args: vec![] };
+        let missing = BuildStep { name: "build".into(), program: PathBuf::from(r"C:\nowhere\cmake.exe"), ..Default::default() };
         let said = BuildJob::start(vec![missing]).wait(Duration::from_secs(30));
         let Some(BuildEnd::Failed(why)) = end(&said) else { panic!("{said:?}") };
         assert!(why.starts_with(r"couldn't run CMake (C:\nowhere\cmake.exe)"), "{why}");

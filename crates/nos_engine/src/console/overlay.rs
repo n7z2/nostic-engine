@@ -46,9 +46,28 @@ pub struct GameConsole {
     back: usize,
     /// The first log line it shows: the first said after it opened.
     from: u64,
+    /// Turned off ([`set_enabled`](Self::set_enabled)): it never opens.
+    off: bool,
 }
 
 impl GameConsole {
+    /// Turns the console on or off: off, neither its key nor `--open-console` opens
+    /// it (and it closes if it's open) and `--run-commands`' commands are dropped, as
+    /// in a game handed out (the game program's `final` feature, Export Game's Final
+    /// kind). Commands game code runs (`console.run`) still run. Unreal: a Shipping
+    /// build has no console (`ALLOW_CONSOLE`).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.off = !enabled;
+        if self.off {
+            self.close();
+        }
+    }
+
+    /// It can be opened ([`set_enabled`](Self::set_enabled)).
+    pub fn is_enabled(&self) -> bool {
+        !self.off
+    }
+
     /// It's open, with the keys.
     pub fn is_open(&self) -> bool {
         self.open
@@ -93,7 +112,7 @@ fn console_keys(world: &mut World, mut cursor: Local<EventCursor<KeyboardInput>>
     let Some(events) = world.get_resource::<Events<KeyboardInput>>() else { return };
     let pressed: Vec<KeyboardInput> = cursor.read(events).filter(|e| e.state == ButtonState::Pressed).cloned().collect();
     let playing = world.get_resource::<State<EngineMode>>().is_some_and(|mode| *mode.get() == EngineMode::Playing);
-    let key = console_key(world, &mut warned);
+    let key = console_key(world, &mut warned).filter(|_| world.resource::<GameConsole>().is_enabled());
     let open = world.resource::<GameConsole>().open;
     if !playing || key.is_none() || is_input_away(world) {
         if open {
@@ -168,7 +187,7 @@ fn console_keys(world: &mut World, mut cursor: Local<EventCursor<KeyboardInput>>
 /// without an `@`) with that typed in it, for pictures.
 fn open_from_args(mut asked: Local<Option<Option<(u32, String)>>>, mut frame: Local<u32>, mode: Option<Res<State<EngineMode>>>, log: Res<OutputLog>, mut console: ResMut<GameConsole>) {
     let asked = asked.get_or_insert_with(|| open_console_arg(&std::env::args().collect::<Vec<_>>()));
-    if asked.is_none() || mode.is_none_or(|mode| *mode.get() != EngineMode::Playing) {
+    if asked.is_none() || !console.is_enabled() || mode.is_none_or(|mode| *mode.get() != EngineMode::Playing) {
         return;
     }
     *frame += 1;

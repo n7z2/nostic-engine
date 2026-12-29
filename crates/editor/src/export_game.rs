@@ -1,5 +1,7 @@
 //! Export > Export Game: the game made into a folder to hand out, without the
-//! editor (`nos_engine::export`), from the top bar's Export dropdown. As Unreal
+//! editor (`nos_engine::export`), from the top bar's Export dropdown, of the kind
+//! its Game Build has chosen (Development, or Final: built first, what the build
+//! says in the toast and the Console; Unreal's Binary Configuration). As Unreal
 //! 5.8's Platforms > Package Project: a folder is chosen in the computer's own
 //! window (the last one offered again), the export runs in the background with a
 //! pending toast saying how far it is, and a toast says where it went or why it
@@ -17,8 +19,8 @@ use std::{
 
 use bevy::prelude::*;
 use nos_engine::{
-    export::{ExportEvent, ExportGame, ExportReport, GameExport},
-    project::project_dir,
+    export::{BuildKind, EngineSource, ExportEvent, ExportGame, ExportReport, GameExport},
+    project::{project_dir, ProjectSettings},
     standalone::game_program,
 };
 
@@ -43,6 +45,8 @@ struct Running {
     toast: ToastId,
     /// What wasn't saved as it started, said as it ends.
     unsaved: Option<String>,
+    /// What's being built, in words ("Building the game's program").
+    building: String,
 }
 
 impl GameExports {
@@ -59,14 +63,19 @@ impl GameExports {
     /// level and the data files isn't saved, in words. False if an export runs
     /// already (said in a toast).
     pub fn start(&mut self, export: ExportGame, unsaved: Option<String>, toasts: &mut Toasts) -> bool {
+        let kind = export.build;
         if self.is_running() {
             toasts.info("Already exporting the game");
             return false;
         }
-        info!("Exporting the game into {}", export.into.display());
-        let toast = toasts.pending("Exporting the game");
-        toasts.set_sub_text(toast, "Asking the game's program which engine it's of");
-        self.running = Some(Running { job: GameExport::start(export), toast, unsaved });
+        info!("Exporting the game ({}) into {}", kind.name(), export.into.display());
+        let toast = toasts.pending(format!("Exporting the game ({})", kind.name()));
+        let first = match kind {
+            BuildKind::Development => "Asking the game's program which engine it's of",
+            BuildKind::Final => "Looking at the game's files and folders",
+        };
+        toasts.set_sub_text(toast, first);
+        self.running = Some(Running { job: GameExport::start(export), toast, unsaved, building: String::new() });
         true
     }
 
@@ -77,6 +86,16 @@ impl GameExports {
         let mut ended = None;
         for event in running.job.poll() {
             match event {
+                ExportEvent::Building(what) => {
+                    running.building = format!("Building {what}");
+                    toasts.set_sub_text(running.toast, &running.building);
+                }
+                ExportEvent::BuildSaid(line) => {
+                    info!(target: "export", "{line}");
+                    if !line.trim().is_empty() {
+                        toasts.set_sub_text(running.toast, format!("{}\n{}", running.building, shortened(line.trim())));
+                    }
+                }
                 ExportEvent::Copying { files } => toasts.set_sub_text(running.toast, format!("Copying {files} files")),
                 ExportEvent::Copied { files, of, bytes } => {
                     toasts.set_sub_text(running.toast, format!("{files} of {of} files, {}", size(bytes)));
@@ -90,6 +109,15 @@ impl GameExports {
         let (kind, text, sub_text) = export_toast(&ended, running.unsaved.as_deref());
         toasts.finish(running.toast, kind, text, sub_text);
         Some(ended)
+    }
+}
+
+/// A line a build said, cut to fit a toast.
+fn shortened(line: &str) -> String {
+    const MOST: usize = 90;
+    match line.char_indices().nth(MOST) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line.to_string(),
     }
 }
 
@@ -111,7 +139,7 @@ pub fn export_toast(ended: &Result<ExportReport, String>, unsaved: Option<&str>)
             if let Some(unsaved) = unsaved {
                 said.push(format!("{unsaved} as saved: its unsaved changes aren't in it"));
             }
-            (ToastKind::Success, "Exported the game".into(), said.join("\n"))
+            (ToastKind::Success, format!("Exported the game ({})", report.build.name()), said.join("\n"))
         }
         Err(why) => (ToastKind::Fail, "Couldn't export the game".into(), why.clone()),
     }
@@ -185,10 +213,24 @@ pub fn export_into(world: &mut World, into: PathBuf) {
         let _ = std::fs::write(last_folder_file(), into.display().to_string());
     }
     let unsaved = unsaved_now(world);
-    let export = ExportGame { project: project_dir(), program: game_program(), into };
+    // The kind as the editor has it: what its Game Build shows.
+    let build = world.get_resource::<ProjectSettings>().map(|p| p.export.build).unwrap_or_default();
+    let export = ExportGame { project: project_dir(), program: game_program(), into, build, engine: EngineSource::this_engine() };
     let mut state = world.resource_mut::<EditorState>();
     let state = &mut *state;
     state.exports.start(export, unsaved, &mut state.toasts);
+}
+
+/// Export > Game Build: the kind of game Export Game makes, saved in the project's
+/// settings (Project Settings > Export > Game Build). Unreal: Platforms > Binary
+/// Configuration.
+pub fn choose_build(world: &mut World, kind: BuildKind) {
+    let Some(mut project) = world.get_resource_mut::<ProjectSettings>() else { return };
+    project.export.build = kind;
+    let saved = project.save(&ProjectSettings::file());
+    if let Err(e) = saved {
+        world.resource_mut::<EditorState>().toasts.fail(format!("Project Settings not saved: {e}"));
+    }
 }
 
 /// Export > Export Settings...: Project Settings at its Export section (Unreal's
@@ -248,14 +290,24 @@ mod tests {
             files: 412,
             bytes: 69 * 1024 * 1024,
             levels: vec!["levels/MainMenu.level.ron".into(), "levels/Apartment.level.ron".into()],
+            build: BuildKind::Development,
         };
         let (kind, text, sub) = export_toast(&Ok(report.clone()), None);
-        assert_eq!((kind, text.as_str()), (ToastKind::Success, "Exported the game"));
+        assert_eq!((kind, text.as_str()), (ToastKind::Success, "Exported the game (Development)"));
+        let (_, text, _) = export_toast(&Ok(ExportReport { build: BuildKind::Final, ..report.clone() }), None);
+        assert_eq!(text, "Exported the game (Final)");
         assert_eq!(sub, "D:/Out/Apartment\n412 files, 69.0 MB, 2 levels");
         let (_, _, sub) = export_toast(&Ok(ExportReport { levels: vec![], bytes: 2000, ..report }), Some("The level is"));
         assert!(sub.ends_with("0 levels\nThe level is as saved: its unsaved changes aren't in it") && sub.contains("2 KB"), "{sub}");
         let (kind, text, sub) = export_toast(&Err("no start level".into()), None);
         assert_eq!((kind, text.as_str(), sub.as_str()), (ToastKind::Fail, "Couldn't export the game", "no start level"));
+    }
+
+    #[test]
+    fn a_long_line_a_build_says_is_cut_to_fit_the_toast() {
+        assert_eq!(shortened("   Compiling bevy v0.16.1"), "   Compiling bevy v0.16.1");
+        let long = "é".repeat(100);
+        assert_eq!(shortened(&long), format!("{}...", "é".repeat(90)));
     }
 
     #[test]
@@ -276,7 +328,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("editor_export_follow_{}", std::process::id()));
         let mut toasts = Toasts::default();
         let mut exports = GameExports::default();
-        let export = ExportGame { project: dir.join("none"), program: dir.join("nos_game.exe"), into: dir.join("out") };
+        let engine = EngineSource { folder: dir.join("engine"), target: dir.join("engine/target") };
+        let export = ExportGame { project: dir.join("none"), program: dir.join("nos_game.exe"), into: dir.join("out"), build: BuildKind::Development, engine };
         assert!(exports.start(export.clone(), None, &mut toasts));
         assert!(!exports.start(export, None, &mut toasts), "one at a time");
         let ended = loop {

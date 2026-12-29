@@ -35,7 +35,9 @@ set(NOS_ENGINE_INCLUDE "${NOS_ENGINE_ROOT}/crates/nos_engine/include")
 # build tool give theirs; otherwise, or if it's gone, the newer of the engine's
 # target/release and target/debug ones, looked for again at every configure, so a
 # stale one isn't kept); NOS_FIELD_COMMENTS_DIR, a folder where
-# nos_field_comments.h is written already, so the header tool isn't run.
+# nos_field_comments.h is written already, so the header tool isn't run;
+# NOS_BINARIES_DIR, the folder the library goes into instead of Binaries/ (Export
+# Game's Final kind builds Release into its own, so the editor's isn't replaced).
 function(nos_add_game name folder)
     get_filename_component(folder "${folder}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     file(GLOB sources CONFIGURE_DEPENDS "${folder}/*.cpp")
@@ -47,7 +49,11 @@ function(nos_add_game name folder)
     add_library(${name} SHARED ${sources} ${headers})
     target_compile_features(${name} PRIVATE cxx_std_17)
     target_include_directories(${name} PRIVATE "${NOS_ENGINE_INCLUDE}" "${folder}")
-    set(binaries "${CMAKE_CURRENT_SOURCE_DIR}/Binaries")
+    if(NOS_BINARIES_DIR)
+        set(binaries "${NOS_BINARIES_DIR}")
+    else()
+        set(binaries "${CMAKE_CURRENT_SOURCE_DIR}/Binaries")
+    endif()
     set_target_properties(${name} PROPERTIES
         CXX_EXTENSIONS OFF
         # Only what NOS_GAME_EXPORT marks is seen from outside (as on Windows).

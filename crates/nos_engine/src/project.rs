@@ -830,7 +830,7 @@ mod tests {
                 ],
             },
             navigation: crate::nav::ProjectNavigation { walker_radius: 0.3, walker_height: 1.6, step_height: 0.25, max_slope_degrees: 40.0, rebuild_at_play: true },
-            export: crate::export::ProjectExport { levels: vec!["levels/Hall.level.ron".into()] },
+            export: crate::export::ProjectExport { levels: vec!["levels/Hall.level.ron".into()], build: crate::export::BuildKind::Final },
         };
         let text = settings.to_ron();
         assert!(text.starts_with("// "), "says what the file is");

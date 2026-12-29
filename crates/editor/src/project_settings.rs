@@ -11,8 +11,8 @@
 //! (object kinds, ray kinds and collision filters: `project_collision`), Rendering
 //! (the screen's defaults, the PS2 switches: `project_rendering`), Sound (its
 //! sound groups: `project_sound`) and Navigation (the walker navigation meshes are
-//! made for: `project_navigation`) and Export (which levels Export > Export Game puts
-//! in the game it makes: Unreal's Packaging). A search box over the list keeps the
+//! made for: `project_navigation`) and Export (the kind of game Export > Export Game
+//! makes and the levels it puts in it: Unreal's Packaging). A search box over the list keeps the
 //! sections whose title, description or rows have what's typed, as Unreal's
 //! search over its categories. A text row's text counts on Enter or when it's
 //! left, as Unreal's ([`text_box`]).
@@ -22,7 +22,7 @@ use bevy::{ecs::system::InMut, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
     actor::{game_classes::GameClass, ActorRegistry},
-    export::ProjectExport,
+    export::{BuildKind, ProjectExport},
     project::{ProjectDescription, ProjectLevels, ProjectSettings},
 };
 
@@ -113,7 +113,7 @@ impl Section {
                 "The size of the walker the levels' navigation meshes are made for, in their Navigation Bounds: \
                  where characters can find their way. And whether play builds them itself."
             }
-            Self::Export => "What goes into the game Export > Export Game makes: which levels.",
+            Self::Export => "What Export > Export Game makes: which kind of game, with which levels.",
         }
     }
 
@@ -133,7 +133,7 @@ impl Section {
             ],
             Self::Sound => &["Groups", "Default Group", "Sound Groups", "Add Group", "Volume", "Reverb", "Outdoors", "Plays While Paused"],
             Self::Navigation => &["Walker", "Walker Radius", "Walker Height", "Step Height", "Max Slope", "Play", "Rebuild At Play"],
-            Self::Export => &["Levels", "Levels to Export", "Add Level"],
+            Self::Export => &["Build", "Game Build", "Development", "Final", "Levels", "Levels to Export", "Add Level"],
         }
     }
 
@@ -336,10 +336,22 @@ fn page(
     }
 }
 
-/// Export's Levels: the levels the exported game has, each chosen from the game's;
-/// none listed, every level (Unreal: Packaging's List of maps to include in a
-/// packaged build).
+/// Export's Build: the kind of game exported (Unreal: Packaging's Build
+/// Configuration); its Levels: the levels the exported game has, each chosen from
+/// the game's; none listed, every level (Unreal: Packaging's List of maps to include
+/// in a packaged build).
 fn export_page(ui: &mut egui::Ui, export: &mut ProjectExport, files: &[String], library: &Library, commands: &mut Commands) {
+    theme::section(ui, "Build", |ui| {
+        rows(ui, "project export build", |ui| {
+            let hint = "The kind of game Export Game makes, as the Export dropdown's Game Build chooses: \
+                        Development to try the export out, Final to hand it out.";
+            setting(ui, "Game Build", hint, &mut export.build, &BuildKind::default(), |ui, build| {
+                for kind in BuildKind::ALL {
+                    ui.radio_value(build, kind, kind.name()).on_hover_text(crate::toolbar::build_hint(kind));
+                }
+            });
+        });
+    });
     theme::section(ui, "Levels", |ui| {
         let about = "The levels the exported game has. None listed: every level of the game. The Start Level \
                      (Levels) is always in, and every other file of the game's assets.";
@@ -623,7 +635,7 @@ mod tests {
 
         // Export: every level while none is listed, else each listed one.
         let texts = draw(Section::Export, &mut project, &files);
-        for row in ["Export", "LEVELS", "Levels to Export", "Every level", "Add Level"] {
+        for row in ["Export", "BUILD", "Game Build", "Development", "Final", "LEVELS", "Levels to Export", "Every level", "Add Level"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
         project.export.levels = vec!["levels/Hall.level.ron".into()];
@@ -639,6 +651,7 @@ mod tests {
         assert_eq!(found("REVERB"), [Section::Sound], "any case");
         assert_eq!(found("slope"), [Section::Navigation]);
         assert_eq!(found("rebuild at play"), [Section::Navigation]);
+        assert_eq!(found("game build"), [Section::Export]);
         assert_eq!(found("editor start"), [Section::Levels], "every word");
         assert_eq!(found(""), Section::ALL, "nothing typed: all of them");
         assert!(found("teleport").is_empty());

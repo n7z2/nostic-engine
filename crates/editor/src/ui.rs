@@ -556,7 +556,8 @@ pub fn ui_menu_bar(
         let args = crate::screenshot::args();
         args.iter().position(|a| a == "--top-bar-menu").and_then(|i| args.get(i + 1)).and_then(|n| Tool::named(n))
     });
-    let mut choices = ToolbarChoices { mode: state.mode, play_in: now.play_in };
+    let build = project.as_ref().map(|p| p.export.build).unwrap_or_default();
+    let mut choices = ToolbarChoices { mode: state.mode, play_in: now.play_in, build };
     // The menus and Create both put commands in: one at a time, never both at once.
     let sound_groups = project.map(|p| p.sound.group_names()).unwrap_or_default();
     let parts = std::cell::RefCell::new(MenuParts { layout: &mut layout, volumes: &mut volumes, sound_groups, commands: &mut commands, open: None, play_in: None });
@@ -574,6 +575,10 @@ pub fn ui_menu_bar(
     let pressed = toolbar::draw(ctx, &now, &mut choices, &mut menus, &mut quick_add, forced_tool.take());
     state.mode = choices.mode;
     let MenuParts { open: opened, play_in, .. } = parts.into_inner();
+    if choices.build != build {
+        let kind = choices.build;
+        commands.queue(move |world: &mut World| crate::export_game::choose_build(world, kind));
+    }
     let play_in = play_in.unwrap_or(choices.play_in);
     if play_in != now.play_in {
         preferences.play_in = play_in;

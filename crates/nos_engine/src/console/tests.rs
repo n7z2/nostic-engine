@@ -485,6 +485,44 @@ fn the_games_console_opens_with_its_key_and_runs_what_is_typed() {
     assert!(!console(&app).0, "only while playing");
 }
 
+/// A game handed out (the game program's `final` feature) has its console turned
+/// off: its key opens nothing, and one open closes.
+#[test]
+fn a_console_turned_off_never_opens() {
+    let mut app = console_app();
+    app.update();
+    press(&mut app, CONSOLE_KEY, Key::Character("`".into()), Some("`"));
+    app.update();
+    assert!(console(&app).0);
+    app.world_mut().resource_mut::<GameConsole>().set_enabled(false);
+    assert!(!console(&app).0 && !app.world().resource::<GameConsole>().is_enabled(), "closed as it's turned off");
+    press(&mut app, CONSOLE_KEY, Key::Character("`".into()), Some("`"));
+    app.update();
+    assert!(!console(&app).0, "its key opens nothing");
+    assert!(!crate::widget::input::typing(app.world()), "the keys stay the game's");
+    app.world_mut().resource_mut::<GameConsole>().set_enabled(true);
+    press(&mut app, CONSOLE_KEY, Key::Character("`".into()), Some("`"));
+    app.update();
+    assert!(console(&app).0, "on again");
+}
+
+/// Turned off, the command line's `--run-commands` run nothing; what game code runs
+/// still runs.
+#[test]
+fn a_console_turned_off_takes_no_commands_from_the_command_line() {
+    let mut app = console_app();
+    app.world_mut().resource_mut::<ConsoleInput>().later = vec![(1, "stats fps".into()), (3, "time_scale 0.5".into())];
+    app.world_mut().resource_mut::<GameConsole>().set_enabled(false);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(!app.world().resource::<ShownStats>().fps, "--run-commands dropped");
+    assert!(app.world().resource::<ConsoleInput>().later.is_empty());
+    app.world_mut().resource_mut::<ConsoleInput>().run("stats fps");
+    app.update();
+    assert!(app.world().resource::<ShownStats>().fps, "game code's commands still run");
+}
+
 #[test]
 fn the_project_chooses_the_console_key_or_none() {
     let mut app = console_app();

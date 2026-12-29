@@ -26,9 +26,16 @@
 //! empty), so a folder of those names that isn't an export, and the game's own
 //! folder, are never touched.
 //!
-//! What's left for later parts of roadmap item 48: a final kind built without the
-//! `profiler` feature, the levels' navigation meshes built again, only the assets the
-//! levels use, packed.
+//! Two kinds ([`BuildKind`], Project Settings > Export > Game Build, or the Export
+//! dropdown): Development copies the game program beside the editor and the game's
+//! `Binaries/` as they are; Final builds both for handing out first
+//! ([`final_build`]: the program optimised without the `profiler` feature, with no
+//! game console; the game's C++ in Release), then copies those.
+//!
+//! What's left for later parts of roadmap item 48: the levels' navigation meshes
+//! built again, only the assets the levels use, packed.
+
+pub mod final_build;
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -60,6 +67,34 @@ pub struct ProjectExport {
     /// always in. Unreal: List of maps to include in a packaged build
     /// (`UProjectPackagingSettings::MapsToCook`), every map when it's empty.
     pub levels: Vec<String>,
+    /// Which kind of game is exported. Unreal: Project Settings > Packaging > Build
+    /// Configuration, Platforms > Windows > Binary Configuration.
+    pub build: BuildKind,
+}
+
+/// Which kind of game Export Game makes. Unreal: `EProjectPackagingBuildConfigurations`
+/// (Development, Shipping).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuildKind {
+    /// The game program beside the editor and the game's C++ as the editor built
+    /// it: quick, to try the export out; the game's console opens.
+    #[default]
+    Development,
+    /// Both built for handing out first ([`final_build`]): optimised, without what
+    /// only measuring or a debugger needs, no game console.
+    Final,
+}
+
+impl BuildKind {
+    pub const ALL: [Self; 2] = [Self::Development, Self::Final];
+
+    /// Its name, as the editor shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Development => "Development",
+            Self::Final => "Final",
+        }
+    }
 }
 
 impl ProjectExport {
@@ -94,6 +129,31 @@ pub struct ExportGame {
     pub program: PathBuf,
     /// The folder chosen: the game goes into a folder of its name in it.
     pub into: PathBuf,
+    /// Which kind of game to make (the project's [`ProjectExport::build`], as the
+    /// editor has it).
+    pub build: BuildKind,
+    /// Where the Final kind builds the game's program from, and into.
+    pub engine: EngineSource,
+}
+
+/// The engine's source the Final kind builds the game's program from, and the
+/// folder Cargo builds it in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineSource {
+    /// The engine's source folder (its workspace's `Cargo.toml`).
+    pub folder: PathBuf,
+    /// Cargo's target folder for it.
+    pub target: PathBuf,
+}
+
+impl EngineSource {
+    /// This engine's: the source it was built from
+    /// ([`final_build::engine_source_dir`]), built in
+    /// [`final_build::final_target_dir`].
+    pub fn this_engine() -> Self {
+        let folder = final_build::engine_source_dir();
+        Self { target: final_build::final_target_dir(&folder), folder }
+    }
 }
 
 /// An export made.
@@ -108,11 +168,17 @@ pub struct ExportReport {
     pub bytes: u64,
     /// The levels in it, as paths in `assets/`.
     pub levels: Vec<String>,
+    /// The kind of game it is.
+    pub build: BuildKind,
 }
 
 /// What became of an export since it was last asked ([`GameExport::poll`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportEvent {
+    /// The Final kind: this is being built ("the game's program", "the game's C++").
+    Building(String),
+    /// A line of what the build said.
+    BuildSaid(String),
     /// The program said it's of this engine; the files are being copied.
     Copying { files: usize },
     /// So many files copied, of how many, and their bytes so far.
@@ -176,11 +242,24 @@ impl GameExport {
     }
 }
 
-/// Makes `export` now, telling `progress` how it goes: the program checked, then
+/// Makes `export` now, telling `progress` how it goes: the Final kind's program and
+/// C++ built (after the folders and files are checked), the program checked, then
 /// the files copied ([`GameExport`] runs it in the background).
 pub fn export_game(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Result<ExportReport, String> {
-    check_program(&export.program).map_err(|why| program_words(&why))?;
-    copy_game(export, progress)
+    let kind = export.build;
+    match kind {
+        BuildKind::Development => {
+            check_program(&export.program).map_err(|why| program_words(&why))?;
+            copy_game(export, kind, &export.program, None, progress)
+        }
+        BuildKind::Final => {
+            // What could stop it said before the build, which takes minutes.
+            let ready = prepare(export)?;
+            let built = final_build::build_final(&export.engine, &ready.project, progress)?;
+            check_program(&built.program).map_err(|why| program_words(&why))?;
+            copy_game(export, kind, &built.program, built.binaries.as_deref(), progress)
+        }
+    }
 }
 
 /// Why the game's program can't be used, in words.
@@ -253,13 +332,33 @@ pub fn files_to_export(project: &Path, settings: &ProjectSettings) -> Result<Exp
     if binaries.is_dir() {
         let mut built = Vec::new();
         walk(&binaries, "", &mut built).map_err(|e| format!("{}: {e}", binaries.display()))?;
-        let needed = |place: &str| {
-            let ending = place.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-            !BUILD_ONLY.contains(&ending.as_str())
-        };
-        files.extend(built.into_iter().filter(|(_, place)| needed(place)).map(|(file, place)| (file, format!("{BINARIES_DIR}/{place}"))));
+        files.extend(built.into_iter().filter(|(_, place)| !is_build_only(place)).map(|(file, place)| (file, format!("{BINARIES_DIR}/{place}"))));
     }
     Ok(ExportFiles { files, levels })
+}
+
+impl ExportFiles {
+    /// The game's `Binaries/` with the files in `folder` (another build of its C++)
+    /// in place of those of the same name, and added beside them; what only a
+    /// debugger or a linker reads left out.
+    pub fn with_binaries_from(mut self, folder: &Path) -> Result<Self, String> {
+        let mut built = Vec::new();
+        walk(folder, "", &mut built).map_err(|e| format!("{}: {e}", folder.display()))?;
+        for (file, place) in built.into_iter().filter(|(_, place)| !is_build_only(place)) {
+            let place = format!("{BINARIES_DIR}/{place}");
+            match self.files.iter_mut().find(|(_, kept)| kept.eq_ignore_ascii_case(&place)) {
+                Some(kept) => kept.0 = file,
+                None => self.files.push((file, place)),
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// A file only a debugger or a linker reads, by its ending.
+fn is_build_only(place: &str) -> bool {
+    let ending = place.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    BUILD_ONLY.contains(&ending.as_str())
 }
 
 /// Every file under `dir` but hidden ones (and what's in hidden folders), with its
@@ -373,8 +472,18 @@ fn clear(place: &Path) -> Result<(), String> {
     }
 }
 
-/// [`export_game`] without asking the program which engine it's made from.
-fn copy_game(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Result<ExportReport, String> {
+/// What an export is made of, once it's known it can be made.
+struct Prepared {
+    project: PathBuf,
+    program_name: String,
+    folder: PathBuf,
+    making: PathBuf,
+    replaced: PathBuf,
+    plan: ExportFiles,
+}
+
+/// The project, its folders checked ([`check_place`]) and its files listed.
+fn prepare(export: &ExportGame) -> Result<Prepared, String> {
     let project = crate::project::find_project(&export.project)?;
     let settings = ProjectSettings::load(&project.join(PROJECT_FILE));
     let name = exported_name(&settings.description.name);
@@ -392,10 +501,28 @@ fn copy_game(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Resu
         check_place(place, &project)?;
     }
     let plan = files_to_export(&project, &settings)?;
+    Ok(Prepared { project, program_name, folder, making, replaced, plan })
+}
+
+/// [`export_game`] of the `kind` with `program` as the game's, without asking it
+/// which engine it's made from; `binaries`: another build of the game's C++ over its
+/// `Binaries/`.
+fn copy_game(
+    export: &ExportGame,
+    kind: BuildKind,
+    program: &Path,
+    binaries: Option<&Path>,
+    progress: &mut dyn FnMut(ExportEvent),
+) -> Result<ExportReport, String> {
+    let Prepared { program_name, folder, making, replaced, plan, .. } = prepare(export)?;
+    let plan = match binaries {
+        Some(binaries) => plan.with_binaries_from(binaries)?,
+        None => plan,
+    };
     progress(ExportEvent::Copying { files: plan.files.len() + 1 });
     clear(&making)?;
     clear(&replaced)?;
-    let made = copy_files(&export.program, &program_name, &plan, &making, progress);
+    let made = copy_files(program, &program_name, &plan, &making, progress);
     let (files, bytes) = match made {
         Ok(made) => made,
         Err(why) => {
@@ -427,7 +554,7 @@ fn copy_game(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Resu
     }
     // Left behind if it can't go now (a file of it still open): the next export clears it.
     let _ = clear(&replaced);
-    Ok(ExportReport { program: folder.join(&program_name), folder, files, bytes, levels: plan.levels })
+    Ok(ExportReport { program: folder.join(&program_name), folder, files, bytes, levels: plan.levels, build: kind })
 }
 
 /// Copies the program and `plan`'s files into `making`, after its [`EXPORT_MARKER`]:
@@ -495,6 +622,16 @@ mod tests {
         dir
     }
 
+    /// [`copy_game`] with the export's own program, its `Binaries/` as they are.
+    fn copy(export: &ExportGame, progress: &mut dyn FnMut(ExportEvent)) -> Result<ExportReport, String> {
+        copy_game(export, BuildKind::Development, &export.program, None, progress)
+    }
+
+    /// No engine's source: only the Development kind can be made.
+    fn no_engine(dir: &Path) -> EngineSource {
+        EngineSource { folder: dir.join("no engine"), target: dir.join("no engine/target") }
+    }
+
     fn places(files: &ExportFiles) -> Vec<&str> {
         files.files.iter().map(|(_, place)| place.as_str()).collect()
     }
@@ -555,9 +692,9 @@ mod tests {
     #[test]
     fn the_export_is_a_folder_named_after_the_game_with_its_program_renamed() {
         let dir = project("made", MENU_FIRST);
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out") };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
         let mut said = Vec::new();
-        let report = copy_game(&export, &mut |event| said.push(event)).unwrap();
+        let report = copy(&export, &mut |event| said.push(event)).unwrap();
         let folder = dir.join("Out/The Flat");
         assert_eq!(whole(&report.folder), whole(&folder));
         let program = folder.join(format!("The Flat{}", std::env::consts::EXE_SUFFIX));
@@ -578,7 +715,7 @@ mod tests {
             std::fs::create_dir_all(dir.join(left)).unwrap();
             std::fs::write(dir.join(left).join(EXPORT_MARKER), "").unwrap();
         }
-        copy_game(&export, &mut |_| {}).unwrap();
+        copy(&export, &mut |_| {}).unwrap();
         assert!(!folder.join("assets/old.png").exists() && program.is_file());
         assert!(!dir.join("Out/The Flat (exporting)").exists() && !dir.join("Out/The Flat (replaced)").exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -587,24 +724,24 @@ mod tests {
     #[test]
     fn a_folder_that_isnt_an_export_or_the_game_itself_is_never_written_over() {
         let dir = project("refused", MENU_FIRST);
-        let mut export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out") };
+        let mut export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
         std::fs::create_dir_all(dir.join("Out/The Flat")).unwrap();
         std::fs::write(dir.join("Out/The Flat/notes.txt"), "mine").unwrap();
-        let why = copy_game(&export, &mut |_| {}).unwrap_err();
+        let why = copy(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("aren't an exported game"), "{why}");
         assert_eq!(std::fs::read_to_string(dir.join("Out/The Flat/notes.txt")).unwrap(), "mine");
 
         // Nor one with the game's program and settings but not the export's file.
         std::fs::write(dir.join("Out/The Flat/The Flat.exe"), "a program").unwrap();
         std::fs::write(dir.join("Out/The Flat/project.ron"), "()").unwrap();
-        assert!(copy_game(&export, &mut |_| {}).unwrap_err().contains("aren't an exported game"));
+        assert!(copy(&export, &mut |_| {}).unwrap_err().contains("aren't an exported game"));
         std::fs::remove_dir_all(dir.join("Out/The Flat")).unwrap();
 
         // Nor a folder of the names it's made in or moved aside to.
         for (name, kept) in [("The Flat (exporting)", "mine too"), ("The Flat (replaced)", "and mine")] {
             std::fs::create_dir_all(dir.join("Out").join(name)).unwrap();
             std::fs::write(dir.join("Out").join(name).join("notes.txt"), kept).unwrap();
-            let why = copy_game(&export, &mut |_| {}).unwrap_err();
+            let why = copy(&export, &mut |_| {}).unwrap_err();
             assert!(why.contains(name) && why.contains("aren't an exported game"), "{why}");
             assert_eq!(std::fs::read_to_string(dir.join("Out").join(name).join("notes.txt")).unwrap(), kept);
             std::fs::remove_dir_all(dir.join("Out").join(name)).unwrap();
@@ -614,17 +751,17 @@ mod tests {
         // A project whose own folder has the name an export is made in.
         std::fs::rename(dir.join("Game"), dir.join("The Flat (exporting)")).unwrap();
         let inside = ExportGame { project: dir.join("The Flat (exporting)"), into: dir.clone(), ..export.clone() };
-        let why = copy_game(&inside, &mut |_| {}).unwrap_err();
+        let why = copy(&inside, &mut |_| {}).unwrap_err();
         assert!(why.contains("the game's own folder"), "{why}");
         assert!(dir.join("The Flat (exporting)/src/Door.cpp").is_file(), "the project is untouched");
         std::fs::rename(dir.join("The Flat (exporting)"), dir.join("Game")).unwrap();
 
         // Into its own assets, or a folder whose game-named folder is the project.
         export.into = dir.join("Game/assets/levels");
-        assert!(copy_game(&export, &mut |_| {}).unwrap_err().contains("assets folder"));
+        assert!(copy(&export, &mut |_| {}).unwrap_err().contains("assets folder"));
         std::fs::write(dir.join("Game/project.ron"), "()").unwrap();
         export.into = dir.clone();
-        let why = copy_game(&export, &mut |_| {}).unwrap_err();
+        let why = copy(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("the game's own folder"), "{why}");
         assert!(dir.join("Game/src/Door.cpp").is_file());
         let _ = std::fs::remove_dir_all(dir);
@@ -645,8 +782,8 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(made, "mklink /J needs no rights");
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: link.join("levels") };
-        let why = copy_game(&export, &mut |_| {}).unwrap_err();
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: link.join("levels"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let why = copy(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("assets folder"), "{why}");
         assert!(!assets.join("levels/The Flat").exists());
         // The junction itself goes, not what it leads to.
@@ -657,7 +794,7 @@ mod tests {
     #[test]
     fn a_program_that_isnt_there_or_of_another_engine_stops_it_before_anything_is_copied() {
         let dir = project("program", MENU_FIRST);
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("missing.exe"), into: dir.join("Out") };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("missing.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
         let why = export_game(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("isn't there") && why.contains("cargo build"), "{why}");
         assert!(!dir.join("Out").exists());
@@ -687,5 +824,94 @@ mod tests {
         let text = settings.to_ron();
         assert!(text.contains("levels/Menu.level.ron"), "{text}");
         assert_eq!(ProjectSettings::from_ron(&text).unwrap(), settings);
+        settings.export = ProjectExport { build: BuildKind::Final, ..Default::default() };
+        let text = settings.to_ron();
+        assert!(text.contains("build: Final"), "{text}");
+        assert_eq!(ProjectSettings::from_ron(&text).unwrap().export.build, BuildKind::Final);
+        assert_eq!(ProjectSettings::from_ron("(export: (levels: []))").unwrap().export.build, BuildKind::Development, "the first kind");
+        assert_eq!(BuildKind::ALL.map(BuildKind::name), ["Development", "Final"]);
+    }
+
+    #[test]
+    fn another_build_of_the_games_cpp_takes_the_place_of_its_binaries() {
+        let dir = project("binaries", MENU_FIRST);
+        let release = dir.join("Release");
+        for (file, text) in [("Game.dll", "release library"), ("Game.pdb", "debugger"), ("Game.exp", "linker"), ("extra.dll", "new")] {
+            std::fs::create_dir_all(&release).unwrap();
+            std::fs::write(release.join(file), text).unwrap();
+        }
+        let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
+        let files = files_to_export(&dir.join("Game"), &settings).unwrap().with_binaries_from(&release).unwrap();
+        let binaries: Vec<_> = files.files.iter().filter(|(_, place)| place.starts_with("Binaries/")).collect();
+        assert_eq!(
+            binaries.iter().map(|(file, place)| (std::fs::read_to_string(file).unwrap(), place.as_str())).collect::<Vec<_>>(),
+            [("release library".to_string(), "Binaries/Game.dll"), ("theirs".into(), "Binaries/fmod.dll"), ("new".into(), "Binaries/extra.dll")],
+            "the release library in the editor's place, the DLLs the game ships kept, no debugger's or linker's file"
+        );
+        assert!(files_to_export(&dir.join("Game"), &settings).unwrap().with_binaries_from(&dir.join("gone")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An engine's source to build from: a workspace of one small program named as the
+    /// game program, answering with this engine's version only when built with
+    /// `final`, so the export takes its program only if it was built as the Final kind.
+    fn small_engine(dir: &Path) -> EngineSource {
+        let engine = dir.join("Engine");
+        let main = format!(
+            "fn main() {{\n    if std::env::args().any(|a| a == \"--engine-version\") {{\n        println!(\"{{}}\", if cfg!(feature = \"final\") {{ {:?} }} else {{ \"not final\" }});\n    }}\n}}\n",
+            crate::standalone::engine_version()
+        );
+        let cargo = "[workspace]\nmembers = [\"crates/nos_game\"]\nresolver = \"2\"\n";
+        let game = "[package]\nname = \"nos_game\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nfinal = []\nvideo-ffmpeg = []\n";
+        for (file, text) in [("Cargo.toml", cargo), ("crates/nos_game/Cargo.toml", game), ("crates/nos_game/src/main.rs", &main)] {
+            std::fs::create_dir_all(engine.join(file).parent().unwrap()).unwrap();
+            std::fs::write(engine.join(file), text).unwrap();
+        }
+        EngineSource { target: engine.join("target"), folder: engine }
+    }
+
+    /// The Final kind for real, on a small engine (a few seconds: Cargo builds one
+    /// small program in release); the game has no C++ to build.
+    #[test]
+    fn the_final_kind_builds_the_program_with_cargo_and_exports_that_one() {
+        // The kind asked for, whatever the project's file says (Development here).
+        let dir = project("final", MENU_FIRST);
+        std::fs::remove_file(dir.join("Game/CMakeLists.txt")).unwrap();
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: small_engine(&dir) };
+        let mut said = Vec::new();
+        let report = export_game(&export, &mut |event| said.push(event)).unwrap_or_else(|why| panic!("{why}"));
+        assert_eq!(report.build, BuildKind::Final);
+        assert_eq!(said.first(), Some(&ExportEvent::Building("the game's program".into())), "{said:?}");
+        assert!(said.iter().any(|e| matches!(e, ExportEvent::BuildSaid(line) if line.contains("Compiling nos_game"))), "{said:?}");
+        assert!(!said.contains(&ExportEvent::Building("the game's C++".into())), "no C++ to build");
+        let built = final_build::final_program(&export.engine.target);
+        assert_eq!(std::fs::read(&report.program).unwrap(), std::fs::read(&built).unwrap(), "the program built, not the one beside the editor");
+        assert!(report.folder.join("Binaries/Game.dll").is_file(), "the game's Binaries/ as they are without C++ to build");
+
+        // A build that fails says why, with what Cargo said, and nothing is made.
+        std::fs::write(export.engine.folder.join("crates/nos_game/src/main.rs"), "fn main() { not rust }").unwrap();
+        let _ = std::fs::remove_dir_all(dir.join("Out"));
+        let why = export_game(&export, &mut |_| {}).unwrap_err();
+        assert!(why.starts_with("Cargo couldn't build the game's program") || why.starts_with("cargo couldn't build the game's program"), "{why}");
+        assert!(why.contains("error"), "what Cargo said: {why}");
+        assert!(!dir.join("Out/The Flat").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Final kind says first what would stop the export, before a build that takes
+    /// minutes.
+    #[test]
+    fn the_final_kind_checks_its_folders_before_it_builds() {
+        let dir = project("final_first", MENU_FIRST);
+        std::fs::create_dir_all(dir.join("Out/The Flat")).unwrap();
+        std::fs::write(dir.join("Out/The Flat/notes.txt"), "mine").unwrap();
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir) };
+        let mut said = Vec::new();
+        let why = export_game(&export, &mut |event| said.push(event)).unwrap_err();
+        assert!(why.contains("aren't an exported game") && said.is_empty(), "{why} {said:?}");
+        std::fs::remove_dir_all(dir.join("Out")).unwrap();
+        let why = export_game(&export, &mut |_| {}).unwrap_err();
+        assert!(why.contains("The engine's source isn't in"), "then the engine's source: {why}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

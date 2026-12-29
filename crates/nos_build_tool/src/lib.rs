@@ -46,6 +46,17 @@ pub const BUILD_FOLDER: &str = if cfg!(windows) { "build" } else { "build-linux"
 /// The configuration built: optimised, with what a debugger needs (Unreal's
 /// Development).
 pub const BUILD_CONFIG: &str = "RelWithDebInfo";
+/// The folder in [`BUILD_FOLDER`] the game's C++ is built in for a game handed out
+/// (Export Game's Final kind): CMake's own, the library in its `Binaries/`, so the
+/// editor's library in the game's `Binaries/` is never replaced by it. Unreal:
+/// `Intermediate/Build/Win64/<Game>/Shipping`.
+pub const FINAL_FOLDER: &str = "Final";
+/// The configuration built for a game handed out: optimised, without what a
+/// debugger needs (Unreal's Shipping).
+pub const FINAL_CONFIG: &str = "Release";
+/// `NosGame.cmake`'s setting for the folder the library is built into (the game's
+/// `Binaries/` without it).
+const BINARIES_SETTING: &str = "NOS_BINARIES_DIR";
 /// `NosGame.cmake`'s setting for the engine's header tool to run.
 const HEADER_TOOL_SETTING: &str = "NOS_HEADER_TOOL";
 
@@ -136,6 +147,18 @@ impl GameBuild {
         Self::new(project, project.join(BUILD_FOLDER), BUILD_CONFIG).set(HEADER_TOOL_SETTING, tool)
     }
 
+    /// The build of the game in `project` that's handed out (Export Game's Final
+    /// kind): as [`of_project`](Self::of_project)'s, in [`FINAL_CONFIG`], in a
+    /// folder of its own ([`FINAL_FOLDER`]) and into its own `Binaries/`
+    /// ([`final_binaries`]).
+    pub fn final_of_project(project: &Path) -> Self {
+        let mut build = Self::of_project(project);
+        build.build_dir = build.build_dir.join(FINAL_FOLDER);
+        build.config = FINAL_CONFIG.into();
+        let binaries = cmake_path(&final_binaries(project));
+        build.set(BINARIES_SETTING, binaries)
+    }
+
     /// A setting for CMake (`-DNAME=value`), as the game's `CMakeLists.txt` or
     /// `NosGame.cmake` reads it. A path: [`cmake_path`].
     pub fn set(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
@@ -166,11 +189,17 @@ impl GameBuild {
     /// The two runs of `cmake` that build it, "set up" and "build", for a
     /// [`BuildJob`] (Unreal: the editor running UnrealBuildTool).
     pub fn steps(&self, cmake: &Path) -> Vec<BuildStep> {
-        [("set up", self.configure_args()), ("build", self.build_args())]
+        [("set up the game's C++", self.configure_args()), ("build the game's C++", self.build_args())]
             .into_iter()
-            .map(|(name, args)| BuildStep { name: name.into(), program: cmake.to_path_buf(), args })
+            .map(|(name, args)| BuildStep { name: name.into(), program: cmake.to_path_buf(), args, ..Default::default() })
             .collect()
     }
+}
+
+/// Where [`GameBuild::final_of_project`] puts the game's library and what's built
+/// with it: in its own build folder.
+pub fn final_binaries(project: &Path) -> PathBuf {
+    project.join(BUILD_FOLDER).join(FINAL_FOLDER).join("Binaries")
 }
 
 /// A build that didn't work: what went wrong, and what CMake and the compiler said.
@@ -253,7 +282,9 @@ pub fn run(args: &[String], mut say: impl FnMut(&str)) -> Result<(), String> {
     run_steps(GameBuild::of_project(&project).steps(&cmake), say)
 }
 
-fn run_steps(steps: Vec<BuildStep>, mut say: impl FnMut(&str)) -> Result<(), String> {
+/// Runs `steps` one after the other and waits for them ([`BuildJob`]), each line
+/// they say given to `say` as it's said; why one failed, in words.
+pub fn run_steps(steps: Vec<BuildStep>, mut say: impl FnMut(&str)) -> Result<(), String> {
     let mut job = BuildJob::start(steps);
     loop {
         for event in job.wait(std::time::Duration::from_millis(100)) {
@@ -300,7 +331,7 @@ mod tests {
         assert!(run_on(&[&dir.join("nowhere")]).unwrap_err().starts_with("there's no folder"));
         assert_eq!(run_on(&[&dir]), Ok(()), "a game without C++");
         assert!(said[0].ends_with("no C++ to build"), "{said:?}");
-        let gone = BuildStep { name: "build".into(), program: dir.join("gone.exe"), args: Vec::new() };
+        let gone = BuildStep { name: "build".into(), program: dir.join("gone.exe"), ..Default::default() };
         assert!(run_steps(vec![gone], |_| {}).is_err(), "a step that can't run");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -311,8 +342,22 @@ mod tests {
         assert_eq!(build.configure_args(), ["-S", "game", "-B", "game/build", "-DCMAKE_BUILD_TYPE=Release", "-DNOS_SOMETHING=C:/a/b"]);
         assert_eq!(build.build_args(), ["--build", "game/build", "--config", "Release", "--parallel"]);
         let steps = build.steps(Path::new("cmake.exe"));
-        assert_eq!(steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["set up", "build"]);
+        assert_eq!(steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["set up the game's C++", "build the game's C++"]);
         assert_eq!((steps[0].args.clone(), steps[1].args.clone()), (build.configure_args(), build.build_args()));
+    }
+
+    #[test]
+    fn the_final_build_is_release_in_a_folder_of_its_own_with_its_own_binaries() {
+        let game = Path::new("game");
+        let usual = GameBuild::of_project(game);
+        let handed_out = GameBuild::final_of_project(game);
+        assert_eq!(handed_out.build_dir, game.join(BUILD_FOLDER).join("Final"));
+        assert_eq!(handed_out.config, "Release");
+        assert_eq!(final_binaries(game), game.join(BUILD_FOLDER).join("Final").join("Binaries"));
+        assert_eq!(handed_out.settings[..usual.settings.len()], usual.settings[..], "the same header tool");
+        assert_eq!(handed_out.settings.last(), Some(&("NOS_BINARIES_DIR".to_string(), cmake_path(&final_binaries(game)))));
+        assert!(handed_out.configure_args().contains(&format!("-DNOS_BINARIES_DIR={}", cmake_path(&final_binaries(game)))));
+        assert!(!usual.configure_args().iter().any(|a| a.contains("NOS_BINARIES_DIR")), "the editor's goes into Binaries/");
     }
 
     #[test]

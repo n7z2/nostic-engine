@@ -17,12 +17,22 @@
 //! `--start-at x,y,z,turn` has the player start there (metres and degrees), and
 //! `--engine-version` only says which engine it's made from: both are the editor's
 //! (Play > In Its Own Program, `nos_engine::standalone`).
+//!
+//! Built with the `final` feature (Export Game's Final kind: `cargo build --release
+//! -p nos_game --features final`), it's the game as it's handed out: the game's
+//! console can't be opened, and on Windows no console window opens beside the
+//! game's (what it says still goes to whoever started it with its output taken).
+//! Unreal: a Shipping build.
+
+// No console window for a game handed out.
+#![cfg_attr(all(feature = "final", windows), windows_subsystem = "windows")]
 
 use std::process::ExitCode;
 
 use bevy::prelude::*;
 use nos_engine::{
     actor::cpp::ProjectCppPlugin,
+    console::GameConsole,
     prelude::*,
     project::{open_project, open_project_in_args, project_dir, ProjectSettings, PROJECT_FILE, PROJECT_FLAG},
     standalone::{engine_version, VERSION_FLAG},
@@ -39,8 +49,8 @@ fn main() -> ExitCode {
     }
     // Project Settings > Description: the window's title.
     let project = ProjectSettings::load(&ProjectSettings::file());
-    let ended = App::new()
-        .add_plugins(default_plugins(&project.name()))
+    let mut app = App::new();
+    app.add_plugins(default_plugins(&project.name()))
         .insert_resource(project)
         .add_plugins((
             NosEnginePlugin {
@@ -50,13 +60,17 @@ fn main() -> ExitCode {
             DemoPlugin,
             ProjectCppPlugin,
         ))
-        .add_systems(Startup, setup)
-        .run();
+        .add_systems(Startup, setup);
+    app.world_mut().resource_mut::<GameConsole>().set_enabled(HAS_CONSOLE);
+    let ended = app.run();
     match ended {
         AppExit::Success => ExitCode::SUCCESS,
         AppExit::Error(code) => ExitCode::from(code.get()),
     }
 }
+
+/// The game's console can be opened: not in a game handed out (the `final` feature).
+const HAS_CONSOLE: bool = !cfg!(feature = "final");
 
 /// The project the command line names, else the one the exe is in (an exported
 /// game's, Export > Export Game: whatever folder a shell started it from, or what

@@ -5,6 +5,89 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 220, Export Game's Development / Final (item 48 part 2b1)
+
+**Done**
+- Part 2b split in two (`docs/roadmap/SHIPPING.md`): 2b1 the Final kind (this one), 2b2 every level's navigation
+  mesh built again before an export.
+- Engine `export` (Unreal: Packaging's Build Configuration, Platforms > Binary Configuration): `BuildKind`
+  (Development, Final) in `ProjectExport::build` (`project.ron`'s `export: (build: Final)`, not written while
+  Development). Development is 2a's export. Final first checks the folders and files (`prepare`: a refused folder
+  is said before a build of minutes), then builds (`export::final_build`): the game program by Cargo from the
+  engine's source (`cargo build --release -p nos_game --bin nos_game --features final`, never `profiler`, video
+  support passed on if the engine has it, in `<Cargo's target>/final` so it never waits for the engine's own
+  builds), then the game's C++ in Release (`GameBuild::final_of_project`: `build/Final`, `NOS_BINARIES_DIR` there,
+  so the editor's `Binaries/Apartment.dll` is never replaced); then it asks the built program its engine version
+  and copies it, the Release library taking the place of `Binaries/`' own (`ExportFiles::with_binaries_from`).
+  Both builds run as Build C++ runs (`BuildJob`: no windows, each line passed on, stopped with the editor); a
+  failed one says why with its last 40 lines. Cargo runs in the engine's folder (its `.cargo/config.toml` counts
+  wherever the editor started) without `CARGO_BUILD_TARGET` (`BuildStep::dir`, `env_removed`). `ExportGame::build`
+  (the kind asked for: the editor's in-memory setting, never re-read from `project.ron`), `ExportGame::engine`
+  (`EngineSource::this_engine`: the source the editor was built from), `ExportReport::build`,
+  `ExportEvent::Building` / `BuildSaid`.
+- `nos_game`'s `final` feature (Unreal's Shipping): `GameConsole::set_enabled(false)` (neither the Console Key nor
+  `--open-console` opens it, `--run-commands` is dropped; game code's commands still run), and
+  `windows_subsystem = "windows"`: no console window beside the game. SHIPPING.md: part 3 notes that `Couldn't
+  start the game` reaches no player now (for the crash log); "Later": `--start-at` / `--level` still work in Final.
+- Build tool: `GameBuild::final_of_project`, `final_binaries`, `run_steps` public; a step's name is said whole
+  ("cargo couldn't build the game's program", "CMake couldn't build the game's C++").
+- Editor: the Export dropdown has a GAME BUILD section between Export Game... and Export Settings... with
+  Development / Final radio buttons (saved to `project.ron` at once); Project Settings > Export > Build > Game Build
+  (radio buttons, reset arrow); the toast says the kind ("Exporting the game (Final)"), "Building the game's
+  program" / "Building the game's C++" with the last line the build said (all of them in the Console, target
+  `export`). EDITOR.md: the console line in section 11 ticked; "Later": a DebugGame-like third kind, Show Output Log
+  on the toast, the game's icon. `own_names`: Binary Configuration, Build Configuration, Shipping.
+- Tests: engine `export::` (the Final kind for real on a small engine workspace in the temp folder: Cargo builds
+  it, its program answers the engine's version only when built with `final`, the export holds that program;
+  a build that fails says Cargo's errors and makes nothing; the folders checked before the build; the release
+  library over `Binaries/`; the kind written and read), `export::final_build::` (Cargo's arguments: release,
+  `final`, never `profiler`, in the engine's folder without `CARGO_BUILD_TARGET`; the target folder; no engine
+  source), `console::` (a console turned off never opens, and takes no `--run-commands`), build tool (the Final
+  build's folder, configuration and setting; a step runs in its folder without the variables it leaves out); editor (the dropdown's lines and radio
+  buttons, the toast with the kind, a long build line cut, the Export page's rows and search).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings); the Apartment's C++ ok;
+`cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`: 37 results, 37 ok, 1756 passed, 0 failed
+(1375 s; `editor_speed` 4 passed, `export` 1 passed). A first full run stopped at `own_names`' table length (the
+three new names); fixed, then the whole check above ran again. The narrow real-build test
+(`the_final_kind_builds_the_program_with_cargo_and_exports_that_one`, a small workspace built in release) alone:
+0.71 s.
+After review round 1 (`--run-commands` dropped, Cargo in the engine's folder, the kind in `ExportGame`):
+`cargo.exe build` ok (no warnings); `-j 4 -p nos_build_tool` ok, 26 passed; `-p nos_game` ok, 3 passed; `-p
+nos_engine --lib` ok, 875 passed (2 ignored); `-p editor --lib` ok, 568 passed; `-p apartment_tests --test export
+--test classes`: classes 165 passed, export 1 passed. The workspace's full run wasn't repeated after them.
+
+**Checked by eye** (`target/s128/i48p2b1`, a copy of the project with `export: (build: Final)` and its
+`CMakeLists.txt` pointed at the engine; the log showed the copy's `MainMenu.level.ron`)
+- `export_menu.png` (crop `export_menu_crop.png`): Export > Export Game..., GAME BUILD with Development / Final
+  (Final chosen), Export Settings....
+- `settings_export.png` (crop `settings_export_half.png`, retaken after review round 1): Project Settings > Export,
+  "What Export > Export Game makes: which kind of game, with which levels.", Build > Game Build (Final, its reset
+  arrow) above Levels.
+- `final_building.png`: the pending toast "Exporting the game (Final)", "Building the game's C++" and CMake's line.
+- `final_exported.png`: "Exported the game (Final)", 314 files, 150.1 MB (2a's Development export: 173.2 MB).
+  The exported `Apartment.exe` is byte for byte the release program; `Binaries/Apartment.dll` the Release one
+  (567 KB, the editor's 2.4 MB one untouched); its Windows subsystem is GUI (the dev program's is console).
+- `final_game_console.png` / `development_game_console.png`: the exported game run hidden from another folder with
+  `--open-console "help@120"`: the Final program shows the main menu with no console line, the dev program on the
+  same folder shows `> help_`.
+- After review round 1: the editor's Final export again (Cargo, now in the engine's folder, rebuilt nos_engine and
+  nos_game in release in 4 min 4 s; the exported program byte for byte the new one). `final_game_commands.png` /
+  `development_game_commands.png` (corners `*_corner.png`): with `--run-commands "stats fps"` the Final game shows
+  no stats and its log no command; the dev program shows "164 FPS 6.1 ms".
+- The release program's first build, by hand with the same Cargo command the export runs (`-j 4`): 16 min 26 s;
+  the editor's export after it: Cargo up to date in 0.9 s, the C++ in Release about 70 s, then the copy.
+
+**Unverified**
+- Windows' folder window and the radio buttons clicked by hand (the pictures use `--export-game` and a project file
+  already set to Final; the click path is the same `ToolbarChoices` as Play's options, tested).
+- The Final kind started from an editor without the engine's source or without Rust (said in words, tested only
+  without the source).
+- A double-clicked exported game with no console window (the exe's subsystem was read, no window opened by hand).
+- The export on a computer without Rust (item 48's last check).
+
+**Next**: item 48 part 2b2, every exported level's navigation mesh built again before an export.
+
 ## 2026-12-28: Session 219, Export > Export Game (item 48 part 2a)
 
 **Done**

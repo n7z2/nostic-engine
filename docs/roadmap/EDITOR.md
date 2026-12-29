@@ -1989,9 +1989,10 @@ a game needs them:
       levels, names and attachments found through a map rather than by looking at every
       object for each one; a model's own files (its textures) that can't be read listed too
       (only files the level names are)
-- [ ] The game's console in an exported game: on now; off in Export Game's final kind,
+- [x] The game's console in an exported game: on now; off in Export Game's final kind,
       as Unreal's Shipping builds, once Export Game has a development and a final kind;
-      Export Game's final kind builds without the `profiler` feature
+      Export Game's final kind builds without the `profiler` feature (item 48 part 2b1:
+      Game Build > Final, the game program's `final` feature)
 - [ ] Timeline (item 44 part 2a): zoom and scroll along the timeline (it fits the sequence's
       length now), keys chosen with a box, copy and paste of keys, a section's end dragged
       to trim it, a sound's section as long as its sound, folders of tracks, tracks with
@@ -2434,3 +2435,7 @@ a game needs them:
       it went to (Unreal's packaging toast has Cancel and Show Output Log; ours have no
       buttons yet), unsaved levels and data files offered for saving first (Unreal's Save
       Content prompt; now its toast says they went in as saved)
+- [ ] Export > Game Build (item 48 part 2b1): a third kind with the game's C++ built for a
+      debugger (Unreal's DebugGame), Show Output Log on the toast while the Final kind builds
+      (what it says is in the Console, the toast shows the last line), the game's own icon on
+      its program (item 48 part 3)

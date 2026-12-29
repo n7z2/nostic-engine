@@ -12,7 +12,7 @@
 use std::path::Path;
 
 /// Unreal's names and wording, and what ours are.
-const UNREAL: [(&str, &str); 101] = [
+const UNREAL: [(&str, &str); 104] = [
     ("Outliner", "Scene"),
     ("Details", "Properties"),
     ("World Settings", "Level Settings"),
@@ -118,6 +118,10 @@ const UNREAL: [(&str, &str); 101] = [
     ("Package Project", "Export Game"),
     ("Packaging", "Export"),
     ("List of maps to include", "Levels to Export"),
+    // Export's kinds (item 48 part 2b1).
+    ("Binary Configuration", "Game Build"),
+    ("Build Configuration", "Game Build"),
+    ("Shipping", "Final"),
 ];
 
 /// The string literals of `source` before its tests, each with the line it
