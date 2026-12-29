@@ -5,6 +5,53 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-29: Session 222, the intro's voice line recorded, not synthesised (item 48 part 2c)
+
+**Done**
+- The intro's stand-in (Windows' speech synthesis, item 44) replaced by a person's recording: two takes of
+  "Fearing Hello" by qubodup, https://freesound.org/people/qubodup/sounds/50940/, **CC0** as read on that page
+  (creativecommons.org/publicdomain/zero/1.0; "I pretend to asking "hello?" while being afraid", Zoom H2, 2008).
+  Made from the page's preview (`-hq.mp3`, no login). `Sounds/Voice/hello.wav` (22050 Hz, mono, 16 bits, 4.97 s,
+  214 KB, each take evened to 0.7) and its subtitle lines, by `tools/make_voice.py <recording>` (rewritten: cuts the
+  two takes from the recording, places them where the old lines were, writes the subtitles; ffmpeg and numpy, the
+  same file on every run). `tv_on_again.wav` and its settings deleted.
+- **The words changed to match the recording** (no CC0 line saying "Somebody left the TV on again." / "I live
+  alone." was found): the subtitles are now "Hello?" (seq. 1.15 s) and "Hello?" (5.15 s), and the TV's whisper (the
+  sequence's own subtitle key) "[TV, whispering] ...Hello." instead of "...No, you don't." (which answered "I live
+  alone."). Timing, cameras and events as before.
+- `Sounds/CREDITS.md`: the row for `Voice/hello` (author, page, CC0, read 2026-12-29); its header no longer says a
+  stand-in is left. No stand-in left, so no Export warning was made: a Later line in SHIPPING.md (an asset check
+  before export, Unreal's Data Validation). CINEMATICS.md's Later line ticked. No engine, editor or C++ change.
+- How the words were checked (runs are silent, so nothing was heard): the page's description names them; an
+  offline recogniser (Vosk, English) on the recording heard "hello" in all 8 takes, and in the finished file "hello"
+  at 0.15 s and 4.23 s (confidence 1.0). Other candidates looked at: OpenGameArt's voice packs (Kenney, Steampunk
+  Fantasy, RPG packs: game callouts, none fits), Freesound CC0 "Who's There" by iccleste and qubodup's "Fear Talk"
+  (their "who's there" / "anybody here" takes were heard as different words by two recognisers, so not used), CC-BY
+  and CC-BY-NC lines left out.
+- Tests: the intro test's texts; a new `cutscene::the_intros_voice_is_a_credited_recording_in_the_apartments_sound_format`
+  (the sequence plays `hello.wav`, mono 22050 Hz under 6 s, its credit row with the page and CC0, no speech synthesis
+  in the credits).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` ok (no warnings); the Apartment's C++
+ok (`nos_build_tool -- test_level`, exit 0); `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`:
+37 results, 1766 passed, 0 failed, 2 ignored (all of the workspace's lib, bin and test targets; this also covers
+2b2's fix round, which had only targeted runs). `editor_speed` 4 passed (123.2 s), `export` 1 passed (14.1 s),
+`classes` 166 passed (the cutscene tests among them). An earlier full run of the same code without `-j 4`: the same
+1766 passed, 0 failed. Only `tools/make_voice.py`'s docstring changed after that run began (not built or tested;
+the tool run again afterwards made the same files byte for byte).
+
+**Checked by eye** (`target/s128/i48p2c`, a copy of the Apartment with the committed `project.ron`, `--level` its
+Apartment, 1280x720): `game_150.png` (room shot, "Hello?"), `game_420.png` / `game_540.png` (the pause, no line),
+`game_600.png` / `game_640.png` (the blend to the TV, "Hello?"), `game_850.png` / `game_1000.png` (the TV pushed in,
+"[TV, whispering] ...Hello."). "[Space] Skip" in each.
+
+**Unverified**
+- The line heard: no run plays sound aloud; the words rest on the page's description and the recogniser. Whether
+  the whispered takes sound right over the rain and TV hiss is for the user's ears.
+- Freesound's original file (behind a login) wasn't used; the preview was.
+
+**Next**: item 48 part 3 (the player's settings kept, packed assets, name, icon, crash log, ending and credits).
+
 ## 2026-12-29: Session 221, the levels' navigation meshes built again before an export (item 48 part 2b2)
 
 **Done**

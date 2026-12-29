@@ -142,7 +142,8 @@ object (and bone) move tracks and the editor's Sequencer tab previewing them
   actions (now `Cutscene`'s `skip_key`, bound from code, as `project.ron` held the user's
   own changes); the contexts it turns off put back at the priority they had (all 0 in the
   Apartment; the engine can't say a context's priority yet: Unreal's `HasMappingContext`
-  with `OutFoundPriority`); a recorded voice line instead of the speech synthesis; the
+  with `OutFoundPriority`); a recorded voice line instead of the speech synthesis (done
+  in item 48 part 2c: a recorded, CC0 "Hello?" twice, the TV whispering "...Hello."); the
   intro not played again after a saved game is continued (item 48)
 - [x] (item 47 part 1) `drive_active_sequence` no longer an exclusive system: an ordinary one
   that takes the world to itself (a command) only in a frame that poses, so the Timeline's

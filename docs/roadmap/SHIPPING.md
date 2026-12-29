@@ -48,15 +48,22 @@ the build; the menus, what is saved and when are written in the game.
           built only where it isn't up to date (the level's objects, the walker and a
           new fingerprint of what's solid, kept in the `.navmesh`), into the export
           only, never beside the level.)
-  - [ ] **2c: the voice line.** The intro's stand-in voice line (Windows speech
+  - [x] **2c: the voice line.** The intro's stand-in voice line (Windows speech
         synthesis, item 44) replaced by a recorded or CC0 one whose licence is checked
-        and credited, and Export warning while a stand-in is left.
+        and credited, and Export warning while a stand-in is left. (Done 2026-12-29,
+        Session 222: two takes of qubodup's "Fearing Hello" (Freesound, CC0, read on its
+        page), `Sounds/Voice/hello.wav` by `tools/make_voice.py`, 22050 Hz mono; the
+        subtitles changed to match, "Hello?" twice, and the TV's whisper to "...Hello.";
+        no stand-in is left, so no Export warning was made.)
 - [ ] **Part 3: the rest of handing it out.** The player's settings kept between
       runs (volumes, mouse, keys rebound in CONTROLS; GAME_CODE 8), only the assets the
       levels use packed into a few files, the game's name and icon, a crash log, an
       ending and credits (also from `assets/Sounds/CREDITS.md`). The Final program has
       no console window (part 2b1), so `Couldn't start the game` (`nos_game/src/main.rs`)
       reaches no player: the crash log (or a message box) says it.
+- Later (part 2c): a check of a game's assets before an export, warning about any marked
+  as stand-ins (Unreal: Data Validation), once a game keeps stand-ins it means to replace
+  (the Apartment has none now).
 - Later (part 2b1): `--start-at` and `--level` still work in a Final game, a mild cheat
   (the user decides whether Final ignores them, as it ignores `--run-commands` and
   `--open-console`).

@@ -40,7 +40,7 @@
     sounds: [
         (
             time: 1.0,
-            sound: "Sounds/Voice/tv_on_again.wav",
+            sound: "Sounds/Voice/hello.wav",
             volume: 1.0,
             group: "Voice",
         ),
@@ -48,7 +48,7 @@
     subtitles: [
         (
             time: 7.2,
-            text: "[TV, whispering] ...No, you don't.",
+            text: "[TV, whispering] ...Hello.",
             seconds: 1.6,
         ),
     ],

@@ -70,15 +70,15 @@ fn the_apartments_intro_plays_as_it_starts_and_gives_the_controls_back() {
     walk(&mut app, 0.5);
     assert!(position(&mut app, "Player").distance(start) < 0.01, "the player can't walk");
 
-    // The voice line from 1 s, its lines from its import settings.
+    // The voice line from 1 s (two recorded takes), its lines from its import settings.
     run(&mut app, 0.5);
     assert!(shown(&mut app, "Subtitle"));
-    assert_eq!(text_of(&mut app, "Subtitle"), "Somebody left the TV on again.");
+    assert_eq!(text_of(&mut app, "Subtitle"), "Hello?");
     run(&mut app, 2.5);
     assert!(!shown(&mut app, "Subtitle"), "off after its own seconds, in the pause");
     run(&mut app, 1.5);
     assert!(shown(&mut app, "Subtitle"));
-    assert_eq!(text_of(&mut app, "Subtitle"), "I live alone.");
+    assert_eq!(text_of(&mut app, "Subtitle"), "Hello?", "the second take's line");
     run(&mut app, 1.0);
     let tv = position(&mut app, "Intro Camera: TV");
     assert!(view_from(&mut app).distance(tv) < 0.01, "blended to the second camera: {}", view_from(&mut app));
@@ -90,7 +90,7 @@ fn the_apartments_intro_plays_as_it_starts_and_gives_the_controls_back() {
     run(&mut app, 0.75);
     assert!(!tv_light_on(&mut app), "turned off by an event key");
     assert!(shown(&mut app, "Subtitle"), "the sequence's own subtitle key");
-    assert_eq!(text_of(&mut app, "Subtitle"), "[TV, whispering] ...No, you don't.");
+    assert_eq!(text_of(&mut app, "Subtitle"), "[TV, whispering] ...Hello.");
     let tv = position(&mut app, "Intro Camera: TV");
     assert!(tv.distance(TV_CAMERA_END) < pushed_from.distance(TV_CAMERA_END) - 0.03, "pushing in: {tv}");
     assert!(view_from(&mut app).distance(tv) < 0.01, "the view goes with it: {}", view_from(&mut app));
@@ -176,4 +176,17 @@ fn the_apartments_intro_plays_through_its_sequence_player_and_its_when_finished_
     let start = position(&mut app, "Player");
     walk(&mut app, 0.5);
     assert!(position(&mut app, "Player").distance(start) > 0.5, "the controls back at its end");
+}
+
+#[test]
+fn the_intros_voice_is_a_credited_recording_in_the_apartments_sound_format() {
+    let sequence = std::fs::read_to_string(asset_root().join("Cutscenes/Intro.sequence.ron")).unwrap();
+    assert!(sequence.contains(r#"sound: "Sounds/Voice/hello.wav""#), "the intro plays the recorded line");
+    let header = nos_engine::sound::wave::SoundHeader::read(&asset_root().join("Sounds/Voice/hello.wav")).expect("a WAV file");
+    assert_eq!((header.channels, header.rate), (1, 22050), "mono at 22050 Hz, as the Apartment's other voice and music");
+    assert!(header.length.is_some_and(|seconds| seconds < 6.0), "short and small: {:?}", header.length);
+    let credits = std::fs::read_to_string(asset_root().join("Sounds/CREDITS.md")).unwrap();
+    let row = credits.lines().find(|row| row.starts_with("| Voice/hello |")).expect("the voice is credited");
+    assert!(row.contains("https://freesound.org/people/qubodup/sounds/50940/") && row.contains("CC0"), "{row}");
+    assert!(!credits.contains("speech synthesis"), "no stand-in voice left");
 }
