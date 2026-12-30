@@ -5,6 +5,122 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 227, only the assets the game uses exported (item 48 part 3d)
+
+**Done**
+- Engine `export::assets_used` (Unreal: the cook taking only what the maps reference, and what those reference):
+  Export Game now copies only the assets the game uses. It starts from the exported levels (with their navigation
+  meshes and lightmaps), the texts in quotes of `project.ron` (the icon among them), every data asset (game code
+  finds them by name or kind at run time, `data.get` / `data.all`, as Unreal's Asset Manager cooks its primary
+  assets), the texts the game's classes and kinds of data hold by default (`export::class_defaults`, passed in
+  `ExportGame::class_defaults`; the editor gives its loaded classes'; Unreal: a class default object's references)
+  and Project Settings > Export > Always Export. From those it follows what each `.ron` file (level, prefab,
+  material and its parent, block group, data asset, sequence, Animation States, import settings) names by a path
+  in quotes (a folder: the files in it, as a sound folder is read), and what a `.gltf` / `.glb` names from its own
+  folder (`%20` read as a space). Each file goes with its `.import.ron`, and the `CREDITS.md` of its folder and
+  those above it goes too. Paths are matched in any case. A level not in Levels to Export stays out even when
+  something names it.
+- **What's left out is listed**: `assets_left_out.txt` in the export, `LEFT_OUT_FILE`. It gives each file left out
+  with why ("nothing exported names it", "not in ... Levels to Export, though X names it", "its level, X, isn't
+  exported") and the paths named that aren't in the assets, with what names them. The editor's toast gives the
+  counts; the Console has a line with the count and a warning for each missing path. `ExportReport::left_out` /
+  `not_found`.
+- **Project Settings > Export > Assets > Always Export** (`ProjectExport::always_export`, left out of `project.ron`
+  while empty; Unreal: Additional Asset Directories to Cook / Directories to Always Package): files and folders
+  (with all inside them) that always go in, for what game code opens by a path of its own. The Apartment's C++ opens
+  nothing by a path string, so it needs no entry: **nothing to add to `test_level/project.ron`**. That file wasn't
+  touched (the user's own edits). The icon line from 3c is still the user's to add: `icon: "icon.png",`.
+- One reader of `.ron` quotes: `quoted` / `Quoted` / `unescape` moved from the editor's `references.rs` into the
+  engine's new `asset_names`, with the field names that are never paths (`NOT_PATHS`, the editor's `NAMES` before),
+  `may_be_path`. The editor's referencers use them unchanged.
+- Found by eye on the first export: the levels' Scene folders (`folder: "Lights"`, `"Characters"`, `"Events"`) matched
+  asset folders and took their prefabs in. Fixed by `NOT_PATHS`.
+- Docs: four DOCS_TODO lines (Always Export, the export's following, `asset_names`, a Blender-guide line on a
+  `.gltf`'s relative paths); EDITOR.md "Later": a picker for Always Export; SHIPPING.md "Later (part 3d)": class
+  fields known to name objects left unfollowed, why each file went in, a warning before the export.
+- Tests: engine `asset_names::` (quotes, names, raw strings, `may_be_path` on a level, a `.gltf` and `.glb`'s texts,
+  `%` decoding); `export::assets_used::` (paths cleaned from a folder, file-like endings, side files' levels);
+  `export::only_what_the_game_uses_goes_in_and_what_is_left_out_is_listed` (a game with each kind of reference:
+  a model with `#Scene0`, its import settings naming a sound, a folder of sounds in another case and not its
+  folders, a material and its parent and texture with its settings, a `.gltf` a class default names with its
+  buffer and `../` picture, a data asset's picture, Always Export's folder and file, the icon, credits of used
+  folders only; what's left out with each why; what's named but missing; every level when none is listed; nothing
+  of the class default without it), `the_texts_classes_hold_by_default_are_followed`, the list file in an export;
+  `project::` round trip with `always_export`; editor: the toast's counts, the Export page's Assets rows, search.
+  Apartment `export`: the export is made with the Apartment's loaded classes' defaults. Each asset file is either
+  exported or listed with why. Nothing named is missing. Some files every kind of reference brings are checked
+  in. The exported game runs hidden from another folder twice: its start level, then the Apartment for 900 frames
+  (past the intro), by the exported level's path. Neither log has a line of a file not found or not loaded.
+
+- After review:
+  - A shader's `#import "Shaders/common.wgsl"::...` is followed: `.wgsl` files are read for paths in quotes, each a
+    path from `assets/` as Bevy 0.16's shader loader reads it. Before, such an import was left out
+    silently.
+  - What a model names is read only from its buffers' and pictures' `uri`s with serde_json, so a material named
+    `rug.png` isn't reported as missing. `import::files_a_model_names` reads `.gltf` and `.glb`, and
+    `files_of_gltf` is now built on it; the duplicate reader in `asset_names` is gone.
+  - A level left out of Levels to Export that something exported names (`LeftOut::named_by`) gets a Console
+    warning ("loading it will fail") and its own toast line, not counted among those "nothing uses".
+  - Always Export's hint and doc example say `Music`.
+  - Tests: the export test's game has a shader importing one file that is there and one
+    that isn't, a commented-out import, and a model's material named like a file; `import::` checks the
+    model reader on a `.gltf` and a `.glb`; `asset_names::` checks a shader's imports; the editor's toast test has
+    a named level.
+
+**Tests** (Windows `cargo.exe`, a full run on the code before the review's changes): `cargo.exe build` exit 0 (no warnings); the Apartment's C++
+(`nos_build_tool -- test_level`) exit 0 (no warnings); `cargo.exe test -j 4 --workspace --lib --bins --tests
+--no-fail-fast` exit 0: 37 results, 1802 passed, 0 failed, 2 ignored. Engine lib 914 passed (2 ignored), editor lib
+568, Apartment `export` 2 passed (125.4 s), `editor_speed` 4 passed (141.9 s), `cpp_parity` 3 (API unchanged), `own_names`
+6. The previous session was cut off during its full run, so the run was done again from the start
+on the final code (logs in `target/s128/i48p3d/full.log`). Before it, while working: engine `export::` + `asset_names::`
+28 passed, editor `references` + `project_settings` + `export_game` 36 passed, Apartment `--test export` 2 passed.
+
+**Tests after the review's changes**: the full suite was not rerun after them; only these were (the full run
+above is from before them): `cargo.exe build` exit 0 (no warnings), the Apartment's C++ (`nos_build_tool -- test_level`) exit 0 (no
+warnings); `-p nos_engine --lib -- export:: asset_names:: import::` 46 passed; `-p editor --lib` 568 passed;
+`-p apartment_tests --test export` 2 passed (135.44 s). After shader imports were made to be read only from `assets/`,
+`-p nos_engine --lib -- export:: asset_names::` 28 passed.
+
+**Checked by eye** (`target/s128/i48p3d`, a copy of the Apartment with the working `project.ron` (start level MainMenu)
+plus `icon: "icon.png"` and Always Export `Sounds/Voice`; exported into `target/s128/i48p3d/out`)
+- `settings_export.png`, then `export_toast.png`: Project Settings > Export with ASSETS under LEVELS: its words,
+  Always Export with "Only what's used" while empty, then a `Sounds/Voice` row with its bin and Add Path. The
+  toast after `--export-game`: "Exported the game (Development)", 242 files, 163.5 MB, 12 levels, "73 asset files
+  nothing uses left out (assets_left_out.txt)". An earlier picture caught it at 242 of 242 files; that run closed
+  before the export ended, leaving `Apartment (exporting)`, which the next export cleared as it should.
+- `out/Apartment/assets_left_out.txt` read through: 73 files, nothing named missing. Each group checked against how
+  the game uses it:
+  - prefabs only for placing (nothing names them; `EventZone::prefab` is set by no level);
+  - pictures packed inside `woods_trees.glb`, `woods_ground.glb`, `meadow.glb` and `bed.glb` (their JSON names
+    buffer views, not files);
+  - `texture_test` models TextureTest doesn't place;
+  - `Shaders/Vignette.wgsl` (Storage Vignette is a material graph);
+  - `leaf.png`, `layers_test/grass.png`, which nothing names.
+
+  The assets went from 66 MB to 56 MB.
+- The exported `Apartment.exe` run hidden and unattended from another folder:
+  - `menu.png`: the main menu over the TV's static; the log loaded the export's `MainMenu.level.ron`, with no
+    warnings but frame hitches.
+  - `intro_330.png`: the intro's TV close-up with "[TV, whispering] ...Hello.".
+  - `intro_1000.png`: past the intro's end, the player's view of the flat, with its textures, neon, kitchen lights
+    and the VHS sign. It is the same as `whole_1000.png`, the same frame from the whole project, apart from the
+    microwave's clock. Neither log has a warning or error but frame hitches.
+  - A first try passed `--level levels/Apartment.level.ron` and got "Load failed": `--level` takes a file's path.
+    The Apartment test had made the same mistake and would have passed anyway. It now passes the exported level's
+    path, checks the "Loaded" line, and counts "Load failed" and "cannot find" as missing files.
+
+**Unverified**
+- Sound wasn't heard (the runs were unattended, so silent); the voice file and the sounds are in the export, and the
+  logs said nothing of a sound not found.
+- The main menu's START pressed by hand, and the levels other than MainMenu and the Apartment played from the export;
+  the Final kind's export (the same file list, built by the same function; its build takes minutes).
+- Files game code opens by a path string of its own can't be found by reading files. That is what Always Export is
+  for, but no game uses it yet, so it was only tested in the engine's test.
+
+**Next**: item 48 part 3e, an ending and credits.
+
+---
+
 ## 2026-12-30: Session 226, the game's name and icon (item 48 part 3c)
 
 **Done**

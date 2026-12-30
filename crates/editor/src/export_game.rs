@@ -19,7 +19,8 @@ use std::{
 
 use bevy::prelude::*;
 use nos_engine::{
-    export::{BuildKind, EngineSource, ExportEvent, ExportGame, ExportReport, GameExport},
+    actor::{ActorRegistry, DataRegistry},
+    export::{class_defaults, BuildKind, EngineSource, ExportEvent, ExportGame, ExportReport, GameExport, LEFT_OUT_FILE},
     project::{project_dir, ProjectSettings},
     standalone::game_program,
 };
@@ -136,6 +137,23 @@ pub fn export_toast(ended: &Result<ExportReport, String>, unsaved: Option<&str>)
                 n => format!("{n} levels"),
             };
             let mut said = vec![report.folder.display().to_string(), format!("{} files, {}, {levels}", report.files, size(report.bytes))];
+            // A level something names but that isn't exported is said apart: loading it will fail.
+            let named = report.left_out.iter().filter(|one| !one.named_by.is_empty()).count();
+            match report.left_out.len() - named {
+                0 => {}
+                1 => said.push(format!("1 asset file nothing uses left out ({LEFT_OUT_FILE})")),
+                n => said.push(format!("{n} asset files nothing uses left out ({LEFT_OUT_FILE})")),
+            }
+            match named {
+                0 => {}
+                1 => said.push("1 level named isn't in Levels to Export: see the Console".into()),
+                n => said.push(format!("{n} levels named aren't in Levels to Export: see the Console")),
+            }
+            match report.not_found.len() {
+                0 => {}
+                1 => said.push("1 file named isn't in the game's assets: see the Console".into()),
+                n => said.push(format!("{n} files named aren't in the game's assets: see the Console")),
+            }
             if let Some(unsaved) = unsaved {
                 said.push(format!("{unsaved} as saved: its unsaved changes aren't in it"));
             }
@@ -215,7 +233,9 @@ pub fn export_into(world: &mut World, into: PathBuf) {
     let unsaved = unsaved_now(world);
     // The kind as the editor has it: what its Game Build shows.
     let build = world.get_resource::<ProjectSettings>().map(|p| p.export.build).unwrap_or_default();
-    let export = ExportGame { project: project_dir(), program: game_program(), into, build, engine: EngineSource::this_engine() };
+    // What the game's classes name by default goes in too, as the editor has them loaded.
+    let class_defaults = class_defaults(world.get_resource::<ActorRegistry>(), world.get_resource::<DataRegistry>());
+    let export = ExportGame { project: project_dir(), program: game_program(), into, build, engine: EngineSource::this_engine(), class_defaults };
     let mut state = world.resource_mut::<EditorState>();
     let state = &mut *state;
     state.exports.start(export, unsaved, &mut state.toasts);
@@ -266,13 +286,26 @@ fn follow(world: &mut World) {
     }
     let state = &mut *state;
     match state.exports.follow(&mut state.toasts) {
-        Some(Ok(report)) => info!(
-            "Exported the game into {}: {} files, {} levels; {} starts it",
-            report.folder.display(),
-            report.files,
-            report.levels.len(),
-            report.program.display()
-        ),
+        Some(Ok(report)) => {
+            info!(
+                "Exported the game into {}: {} files, {} levels, {} asset files left out (listed in {LEFT_OUT_FILE} there); {} starts it",
+                report.folder.display(),
+                report.files,
+                report.levels.len(),
+                report.left_out.len(),
+                report.program.display()
+            );
+            for missing in &report.not_found {
+                warn!("Exported without {}: {} names it, but it isn't in the game's assets", missing.name, missing.by);
+            }
+            for level in report.left_out.iter().filter(|one| !one.named_by.is_empty()) {
+                warn!(
+                    "Exported without the level {}: {} names it, but it isn't in Project Settings > Export > Levels to Export, so loading it will fail",
+                    level.place,
+                    level.named_by.join(", ")
+                );
+            }
+        }
         Some(Err(why)) => warn!("Couldn't export the game: {why}"),
         None => {}
     }
@@ -291,14 +324,29 @@ mod tests {
             bytes: 69 * 1024 * 1024,
             levels: vec!["levels/MainMenu.level.ron".into(), "levels/Apartment.level.ron".into()],
             build: BuildKind::Development,
+            left_out: vec![],
+            not_found: vec![],
         };
         let (kind, text, sub) = export_toast(&Ok(report.clone()), None);
         assert_eq!((kind, text.as_str()), (ToastKind::Success, "Exported the game (Development)"));
         let (_, text, _) = export_toast(&Ok(ExportReport { build: BuildKind::Final, ..report.clone() }), None);
         assert_eq!(text, "Exported the game (Final)");
         assert_eq!(sub, "D:/Out/Apartment\n412 files, 69.0 MB, 2 levels");
-        let (_, _, sub) = export_toast(&Ok(ExportReport { levels: vec![], bytes: 2000, ..report }), Some("The level is"));
+        let (_, _, sub) = export_toast(&Ok(ExportReport { levels: vec![], bytes: 2000, ..report.clone() }), Some("The level is"));
         assert!(sub.ends_with("0 levels\nThe level is as saved: its unsaved changes aren't in it") && sub.contains("2 KB"), "{sub}");
+        // What was left out, and what's named but not there.
+        let left = |place: &str| nos_engine::export::LeftOut { place: place.into(), why: "nothing exported names it".into(), named_by: vec![] };
+        let missing = nos_engine::export::NotFound { name: "Textures/gone.png".into(), by: "levels/Hall.level.ron".into() };
+        let level = nos_engine::export::LeftOut {
+            place: "levels/Cellar.level.ron".into(),
+            why: "not in Levels to Export".into(),
+            named_by: vec!["levels/Hall.level.ron".into()],
+        };
+        let left_out = vec![left("a.png"), left("b.wav"), level];
+        let (_, _, sub) = export_toast(&Ok(ExportReport { left_out, not_found: vec![missing], ..report }), None);
+        let said = "2 levels\n2 asset files nothing uses left out (assets_left_out.txt)\n1 level named isn't in Levels to Export: see the Console\n\
+                    1 file named isn't in the game's assets: see the Console";
+        assert!(sub.ends_with(said), "{sub}");
         let (kind, text, sub) = export_toast(&Err("no start level".into()), None);
         assert_eq!((kind, text.as_str(), sub.as_str()), (ToastKind::Fail, "Couldn't export the game", "no start level"));
     }
@@ -329,7 +377,7 @@ mod tests {
         let mut toasts = Toasts::default();
         let mut exports = GameExports::default();
         let engine = EngineSource { folder: dir.join("engine"), target: dir.join("engine/target") };
-        let export = ExportGame { project: dir.join("none"), program: dir.join("nos_game.exe"), into: dir.join("out"), build: BuildKind::Development, engine };
+        let export = ExportGame { project: dir.join("none"), program: dir.join("nos_game.exe"), into: dir.join("out"), build: BuildKind::Development, engine, class_defaults: vec![] };
         assert!(exports.start(export.clone(), None, &mut toasts));
         assert!(!exports.start(export, None, &mut toasts), "one at a time");
         let ended = loop {

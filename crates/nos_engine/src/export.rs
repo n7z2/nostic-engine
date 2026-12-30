@@ -11,12 +11,16 @@
 //!   company and copyright, Project Settings > Description) written into it
 //!   ([`program_details`]);
 //! - `project.ron`;
-//! - `assets/`: every file of the game's but the levels left out, with their
-//!   navigation meshes and lightmaps ([`ProjectExport::levels`]), and hidden files
+//! - `assets/`: only the files the game uses ([`assets_used`]: the levels exported,
+//!   [`ProjectExport::levels`], with their navigation meshes and lightmaps, and what
+//!   they, the project's settings, the game's data assets, its classes' defaults and
+//!   [`ProjectExport::always_export`] name, and what those name), never hidden files
 //!   (`.gitkeep`);
 //! - `Binaries/`: the game's C++ library and the DLLs it ships, without what only a
 //!   debugger or a linker reads (`.pdb`, `.lib`, `.exp`, `.ilk`);
-//! - [`EXPORT_MARKER`], saying it's an export and of which engine.
+//! - [`EXPORT_MARKER`], saying it's an export and of which engine;
+//! - [`LEFT_OUT_FILE`], the game's assets left out and why, and the paths named
+//!   that aren't there, so a missing asset can be traced.
 //!
 //! The program is asked first which engine it's made from, as Play > In Its Own
 //! Program asks: one built before the engine changed could read the levels
@@ -41,11 +45,13 @@
 //! folder; the export takes those in place of the meshes kept beside the levels, and
 //! the game's own files stay as they are.
 //!
-//! What's left for later parts of roadmap item 48: only the assets the levels use,
-//! packed.
+//! Packing the assets into a few files is roadmap item 56's (cooking and packing).
 
+pub mod assets_used;
 pub mod final_build;
 pub mod program_details;
+
+pub use assets_used::{LeftOut, NotFound, ALWAYS_EXPORT, CREDITS_FILE};
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -58,13 +64,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::cpp_game::BINARIES_DIR,
+    actor::{cpp_game::BINARIES_DIR, ActorRegistry, DataRegistry},
     level::LEVEL_EXTENSION,
-    lightmap::level_of_lightmap_file,
-    nav::{
-        build_levels::{levels_with_bounds, LevelsNavigationBuild},
-        saved::level_of_navigation_file,
-    },
+    nav::build_levels::{levels_with_bounds, LevelsNavigationBuild},
     project::{ProjectSettings, PROJECT_FILE},
     standalone::{check_program, NotStarted},
     ASSET_DIR,
@@ -83,6 +85,14 @@ pub struct ProjectExport {
     /// Which kind of game is exported. Unreal: Project Settings > Packaging > Build
     /// Configuration, Platforms > Windows > Binary Configuration.
     pub build: BuildKind,
+    /// Files and folders of `assets/` (`Music`) that always go in, with what
+    /// they name: those game code opens by a path of its own at run time, which
+    /// nothing else names. A folder with all that's in it, its folders too. Levels go
+    /// in by [`levels`](Self::levels) only. Unreal: Project Settings > Packaging >
+    /// Additional Asset Directories to Cook (`DirectoriesToAlwaysCook`) and
+    /// Directories to Always Package.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub always_export: Vec<String>,
 }
 
 /// Which kind of game Export Game makes. Unreal: `EProjectPackagingBuildConfigurations`
@@ -129,6 +139,11 @@ pub const REPLACED_SUFFIX: &str = " (replaced)";
 /// manifests a packaged build has beside its exe.
 pub const EXPORT_MARKER: &str = "exported_game.txt";
 
+/// The file every export carries in its folder listing the game's assets left out
+/// and why, and the paths something exported names that aren't in `assets/`. Unreal:
+/// what the cook says in its log.
+pub const LEFT_OUT_FILE: &str = "assets_left_out.txt";
+
 /// Files of `Binaries/` an exported game doesn't need: a debugger's and a linker's.
 const BUILD_ONLY: [&str; 4] = ["pdb", "lib", "exp", "ilk"];
 
@@ -147,6 +162,10 @@ pub struct ExportGame {
     pub build: BuildKind,
     /// Where the Final kind builds the game's program from, and into.
     pub engine: EngineSource,
+    /// The texts the game's classes and kinds of data hold by default, in their code
+    /// ([`class_defaults`]): what they name goes in, as Unreal cooks what a class's
+    /// default object references. Empty: none followed.
+    pub class_defaults: Vec<String>,
 }
 
 /// The engine's source the Final kind builds the game's program from, and the
@@ -183,6 +202,10 @@ pub struct ExportReport {
     pub levels: Vec<String>,
     /// The kind of game it is.
     pub build: BuildKind,
+    /// The game's assets left out, and why ([`LEFT_OUT_FILE`] lists them).
+    pub left_out: Vec<LeftOut>,
+    /// Paths something exported names that aren't in the game's assets.
+    pub not_found: Vec<NotFound>,
 }
 
 /// What became of an export since it was last asked ([`GameExport::poll`]).
@@ -376,17 +399,22 @@ pub fn exported_name(game: &str) -> String {
 }
 
 /// The files an export of `project` copies (its program aside): each one's file
-/// and its place in the export, `/` between folders; and the levels in it.
+/// and its place in the export, `/` between folders; the levels in it; the game's
+/// assets left out, and why; and the paths named that aren't there.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportFiles {
     pub files: Vec<(PathBuf, String)>,
     pub levels: Vec<String>,
+    pub left_out: Vec<LeftOut>,
+    pub not_found: Vec<NotFound>,
 }
 
 /// What an export of the project in `project`, with these settings, copies (its
-/// program aside); why it can't be made, in words: no start level, a level it names
+/// program aside): `project.ron`, the assets the game uses ([`assets_used`]; what
+/// `class_defaults` names among them, [`ExportGame::class_defaults`]) and its
+/// `Binaries/`; why it can't be made, in words: no start level, a level it names
 /// missing.
-pub fn files_to_export(project: &Path, settings: &ProjectSettings) -> Result<ExportFiles, String> {
+pub fn files_to_export(project: &Path, settings: &ProjectSettings, class_defaults: &[String]) -> Result<ExportFiles, String> {
     let assets = project.join(ASSET_DIR);
     let start = settings.levels.start_level.trim().replace('\\', "/");
     if start.is_empty() {
@@ -402,19 +430,15 @@ pub fn files_to_export(project: &Path, settings: &ProjectSettings) -> Result<Exp
     let kept = |level: &str| chosen.is_empty() || level == start || chosen.iter().any(|c| c == level);
     let mut found = Vec::new();
     walk(&assets, "", &mut found).map_err(|e| format!("{}: {e}", assets.display()))?;
-    let mut files = vec![(project.join(PROJECT_FILE), PROJECT_FILE.to_string())];
+    let project_file = project.join(PROJECT_FILE);
+    let project_text = std::fs::read_to_string(&project_file).unwrap_or_default();
+    let roots = assets_used::Roots { is_exported_level: &kept, project_text: &project_text, class_defaults, always: &settings.export.always_export };
+    let used = assets_used::assets_used(&found, &roots);
+    let mut files = vec![(project_file, PROJECT_FILE.to_string())];
     let mut levels = Vec::new();
-    for (file, place) in found {
-        let (folder, name) = place.rsplit_once('/').map_or(("", place.as_str()), |(f, n)| (f, n));
-        let beside = |level: String| if folder.is_empty() { level } else { format!("{folder}/{level}") };
-        let level_of = level_of_navigation_file(name).or_else(|| level_of_lightmap_file(name)).map(beside);
-        if name.ends_with(&format!(".{LEVEL_EXTENSION}")) {
-            if !kept(&place) {
-                continue;
-            }
+    for (file, place) in used.taken.into_iter().map(|i| found[i].clone()) {
+        if place.to_lowercase().ends_with(&format!(".{LEVEL_EXTENSION}")) {
             levels.push(place.clone());
-        } else if level_of.is_some_and(|level| !kept(&level)) {
-            continue;
         }
         files.push((file, format!("{ASSET_DIR}/{place}")));
     }
@@ -424,7 +448,58 @@ pub fn files_to_export(project: &Path, settings: &ProjectSettings) -> Result<Exp
         walk(&binaries, "", &mut built).map_err(|e| format!("{}: {e}", binaries.display()))?;
         files.extend(built.into_iter().filter(|(_, place)| !is_build_only(place)).map(|(file, place)| (file, format!("{BINARIES_DIR}/{place}"))));
     }
-    Ok(ExportFiles { files, levels })
+    Ok(ExportFiles { files, levels, left_out: used.left_out, not_found: used.not_found })
+}
+
+/// The texts the fields of the game's classes and kinds of data hold by default (in
+/// their code), in lists and maps too, each once: for [`ExportGame::class_defaults`].
+/// Unreal: what a class's default object references, which the cook takes.
+pub fn class_defaults(classes: Option<&ActorRegistry>, data: Option<&DataRegistry>) -> Vec<String> {
+    fn texts(value: &ron::Value, found: &mut std::collections::BTreeSet<String>) {
+        match value {
+            ron::Value::String(text) if !text.trim().is_empty() => {
+                found.insert(text.clone());
+            }
+            ron::Value::Option(Some(inner)) => texts(inner, found),
+            ron::Value::Seq(items) => items.iter().for_each(|item| texts(item, found)),
+            ron::Value::Map(map) => map.iter().for_each(|(key, item)| {
+                texts(key, found);
+                texts(item, found);
+            }),
+            _ => {}
+        }
+    }
+    let mut found = std::collections::BTreeSet::new();
+    let classes = classes.into_iter().flat_map(|classes| classes.0.values().map(|class| &class.fields));
+    let kinds = data.into_iter().flat_map(|kinds| kinds.0.values().map(|kind| &kind.fields));
+    for fields in classes.chain(kinds) {
+        fields.defaults.iter().for_each(|(_, value)| texts(value, &mut found));
+    }
+    found.into_iter().collect()
+}
+
+/// What [`LEFT_OUT_FILE`] says: the game's assets left out and why, and the paths
+/// named that aren't in them.
+pub fn left_out_list(left_out: &[LeftOut], not_found: &[NotFound]) -> String {
+    let mut text = String::from(
+        "The game's assets left out of this export, and why. Export Game takes only what the exported levels, the \
+         game's settings, data assets and classes, and Project Settings > Export > Always Export name, and what \
+         those name. A file game code opens by a path of its own goes in Always Export.\n\nLeft out:\n",
+    );
+    if left_out.is_empty() {
+        text += "  nothing\n";
+    }
+    for one in left_out {
+        text += &format!("  {}: {}\n", one.place, one.why);
+    }
+    text += "\nNamed, but not in the game's assets:\n";
+    if not_found.is_empty() {
+        text += "  nothing\n";
+    }
+    for one in not_found {
+        text += &format!("  {}: named by {}\n", one.name, one.by);
+    }
+    text
 }
 
 impl ExportFiles {
@@ -606,7 +681,7 @@ fn prepare(export: &ExportGame) -> Result<Prepared, String> {
     for place in [&folder, &making, &replaced] {
         check_place(place, &project)?;
     }
-    let plan = files_to_export(&project, &settings)?;
+    let plan = files_to_export(&project, &settings, &export.class_defaults)?;
     Ok(Prepared { project, program_name, folder, making, replaced, plan, details })
 }
 
@@ -634,9 +709,15 @@ fn copy_game(
     progress(ExportEvent::Copying { files: plan.files.len() + 1 });
     clear(&making)?;
     clear(&replaced)?;
-    // The game's icon and Windows details written into its program once it's copied.
+    // The game's icon and Windows details written into its program once it's copied,
+    // and what was left out beside it.
+    let list = left_out_list(&plan.left_out, &plan.not_found);
     let made = copy_files(program, &program_name, &plan, &making, progress)
-        .and_then(|made| details.write_into(&making.join(&program_name)).map(|()| made));
+        .and_then(|made| details.write_into(&making.join(&program_name)).map(|()| made))
+        .and_then(|made| {
+            let file = making.join(LEFT_OUT_FILE);
+            std::fs::write(&file, list).map_err(|e| format!("Couldn't write {}: {e}", file.display())).map(|()| made)
+        });
     let (files, bytes) = match made {
         Ok(made) => made,
         Err(why) => {
@@ -668,7 +749,8 @@ fn copy_game(
     }
     // Left behind if it can't go now (a file of it still open): the next export clears it.
     let _ = clear(&replaced);
-    Ok(ExportReport { program: folder.join(&program_name), folder, files, bytes, levels: plan.levels, build: kind })
+    let ExportFiles { levels, left_out, not_found, .. } = plan;
+    Ok(ExportReport { program: folder.join(&program_name), folder, files, bytes, levels, build: kind, left_out, not_found })
 }
 
 /// Copies the program and `plan`'s files into `making`, after its [`EXPORT_MARKER`]:
@@ -705,8 +787,8 @@ mod tests {
     use super::*;
 
     /// A project in the system's temp folder: its settings, two levels with their
-    /// side files, a model, a hidden file, its C++ built with a debugger's file,
-    /// and what only the editor and the build use.
+    /// side files, a model the Hall has, a hidden file, its C++ built with a
+    /// debugger's file, and what only the editor and the build use.
     fn project(name: &str, settings: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nos_export_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -715,7 +797,7 @@ mod tests {
             ("project.ron", settings),
             ("assets/levels/Menu.level.ron", "(name: \"Menu\", objects: [])"),
             ("assets/levels/Menu.navmesh", "mesh"),
-            ("assets/levels/Hall.level.ron", "(name: \"Hall\", objects: [])"),
+            ("assets/levels/Hall.level.ron", HALL),
             ("assets/levels/Hall.lightmaps", "light"),
             ("assets/levels/Hall.navmesh", "mesh"),
             ("assets/Meshes/chair.glb", "model"),
@@ -752,11 +834,15 @@ mod tests {
 
     const MENU_FIRST: &str = "(description: (name: \"The Flat\"), levels: (start_level: \"levels/Menu.level.ron\"))";
 
+    /// A level with a chair.
+    const HALL: &str = "(name: \"Hall\", objects: [(name: \"Chair\", transform: (translation: (0.0, 0.0, 0.0), \
+                        rotation: (0.0, 0.0, 0.0, 1.0), scale: (1.0, 1.0, 1.0)), kind: Model(path: \"Meshes/chair.glb\"))])";
+
     #[test]
     fn every_level_and_asset_and_the_library_go_in_but_not_what_only_the_editor_and_build_use() {
         let dir = project("all", MENU_FIRST);
         let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
-        let files = files_to_export(&dir.join("Game"), &settings).unwrap();
+        let files = files_to_export(&dir.join("Game"), &settings, &[]).unwrap();
         assert_eq!(
             places(&files),
             [
@@ -781,32 +867,199 @@ mod tests {
         let dir = project("chosen", MENU_FIRST);
         let mut settings = ProjectSettings::load(&dir.join("Game/project.ron"));
         settings.export.levels = vec!["levels/Menu.level.ron".into()];
-        let files = files_to_export(&dir.join("Game"), &settings).unwrap();
+        let files = files_to_export(&dir.join("Game"), &settings, &[]).unwrap();
         assert_eq!(files.levels, ["levels/Menu.level.ron"]);
         assert!(!places(&files).iter().any(|p| p.contains("Hall")), "nor the left-out level's mesh and lightmaps: {:?}", places(&files));
         assert!(places(&files).contains(&"assets/levels/Menu.navmesh"));
 
         // The start level is in even when it isn't listed.
         settings.export.levels = vec!["levels/Hall.level.ron".into()];
-        let files = files_to_export(&dir.join("Game"), &settings).unwrap();
+        let files = files_to_export(&dir.join("Game"), &settings, &[]).unwrap();
         assert_eq!(files.levels, ["levels/Hall.level.ron", "levels/Menu.level.ron"]);
 
         settings.export.levels = vec!["levels/Gone.level.ron".into()];
-        let why = files_to_export(&dir.join("Game"), &settings).unwrap_err();
+        let why = files_to_export(&dir.join("Game"), &settings, &[]).unwrap_err();
         assert!(why.contains("levels/Gone.level.ron") && why.contains("Levels to Export"), "{why}");
         settings.export.levels.clear();
         settings.levels.start_level.clear();
-        let why = files_to_export(&dir.join("Game"), &settings).unwrap_err();
+        let why = files_to_export(&dir.join("Game"), &settings, &[]).unwrap_err();
         assert!(why.contains("no start level"), "{why}");
         settings.levels.start_level = "levels/Gone.level.ron".into();
-        assert!(files_to_export(&dir.join("Game"), &settings).unwrap_err().contains("isn't in the game's assets"));
+        assert!(files_to_export(&dir.join("Game"), &settings, &[]).unwrap_err().contains("isn't in the game's assets"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A game's files for [`only_what_the_game_uses_goes_in_and_what_is_left_out_is_listed`]:
+    /// what its levels, settings, data, classes and Always Export name, and what
+    /// those name, and some files nothing names.
+    fn used_project(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nos_export_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = "(levels: (start_level: \"levels/Menu.level.ron\"), description: (icon: \"icon.png\"), \
+                        export: (levels: [\"levels/Menu.level.ron\"], always_export: [\"Voice\", \"Gone\", \"Voice/hello.wav\"]))";
+        let menu = r#"(name: "Menu", objects: [(name: "Door", kind: Model(path: "Meshes/door.glb#Scene0"),
+            actor: Some((class: "Door", fields: {"open_sound": "sounds\\doors", "look": "Materials/Wood.material.ron",
+            "picture": "Textures/gone.png", "next": "levels/Hall.level.ron", "label": "CAM 1", "effect": "Shaders/Look.wgsl"})))])"#;
+        let gltf = r#"{"materials": [{"name": "rug.png"}], "buffers": [{"uri": "table.bin"}],
+            "images": [{"uri": "../Textures/Table%20Top.png"}, {"uri": "data:image/png;base64,AAAA"}]}"#;
+        let shader = "#import \"Shaders/common.wgsl\"::tint\n#import \"Shaders/gone.wgsl\"::x\n\
+                      // #import \"Shaders/VHS.wgsl\"::old\n#import bevy_pbr::forward_io";
+        for (file, text) in [
+            ("project.ron", settings),
+            ("assets/levels/Menu.level.ron", menu),
+            ("assets/levels/Menu.navmesh", "mesh"),
+            ("assets/levels/Hall.level.ron", HALL),
+            ("assets/levels/Hall.navmesh", "mesh"),
+            ("assets/icon.png", "picture"),
+            ("assets/Meshes/door.glb", "a model"),
+            ("assets/Meshes/door.glb.import.ron", "(events: [(clip: \"Open\", sound: \"Sounds/creak.wav\")])"),
+            ("assets/Meshes/chair.glb", "the Hall's"),
+            ("assets/Meshes/table.gltf", gltf),
+            ("assets/Meshes/table.bin", "buffer"),
+            ("assets/Materials/Wood.material.ron", "(texture: Some(\"Textures/wood.png\"), parent: Some(\"Materials/Base.material.ron\"))"),
+            ("assets/Materials/Base.material.ron", "(colour: (1.0, 1.0, 1.0, 1.0))"),
+            ("assets/Textures/wood.png", "picture"),
+            ("assets/Textures/wood.png.import.ron", "(largest: 64)"),
+            ("assets/Textures/Table Top.png", "picture"),
+            ("assets/Textures/unused.png", "picture"),
+            ("assets/Textures/CREDITS.md", "credits"),
+            ("assets/Sounds/CREDITS.md", "credits"),
+            ("assets/Sounds/creak.wav", "sound"),
+            ("assets/Sounds/Doors/open.wav", "sound"),
+            ("assets/Sounds/Doors/Close/close.wav", "sound"),
+            ("assets/Items/Key.data.ron", "(kind: \"Item\", fields: {\"picture\": \"Textures/key.png\"})"),
+            ("assets/Textures/key.png", "picture"),
+            ("assets/Voice/hello.wav", "sound"),
+            ("assets/Voice/Takes/take_1.wav", "sound"),
+            ("assets/Shaders/VHS.wgsl", "shader"),
+            ("assets/Shaders/Look.wgsl", shader),
+            ("assets/Shaders/common.wgsl", "fn tint() {}"),
+            ("assets/Unused/CREDITS.md", "credits"),
+            ("assets/Unused/rock.glb", "model"),
+        ] {
+            let file = dir.join("Game").join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn only_what_the_game_uses_goes_in_and_what_is_left_out_is_listed() {
+        let dir = used_project("used");
+        let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
+        assert_eq!(settings.export.always_export, ["Voice", "Gone", "Voice/hello.wav"]);
+        let classes = ["Meshes/table.gltf".to_string(), "CAM 2".into(), "Sounds/missing.ogg".into()];
+        let files = files_to_export(&dir.join("Game"), &settings, &classes).unwrap();
+        let mut taken: Vec<&str> = places(&files).into_iter().filter_map(|place| place.strip_prefix("assets/")).collect();
+        taken.sort_unstable();
+        assert_eq!(
+            taken,
+            [
+                "Items/Key.data.ron",          // every data asset: found by name at run time
+                "Materials/Base.material.ron", // the parent of
+                "Materials/Wood.material.ron", // what the level's class field names
+                "Meshes/door.glb",             // the level's model, without its part's name
+                "Meshes/door.glb.import.ron",  // with its import settings
+                "Meshes/table.bin",            // what the model a class names by default names
+                "Meshes/table.gltf",
+                "Shaders/Look.wgsl",   // a class field names it
+                "Shaders/common.wgsl", // it imports this, from `assets/`
+                "Sounds/CREDITS.md", // the credits of what's used in its folder
+                "Sounds/Doors/open.wav", // a folder of sounds named in another case, not its folders
+                "Sounds/creak.wav",  // named by the model's import settings
+                "Textures/CREDITS.md",
+                "Textures/Table Top.png", // from the model's folder, %20 a space
+                "Textures/key.png",       // named by a data asset
+                "Textures/wood.png",      // the material's
+                "Textures/wood.png.import.ron",
+                "Voice/Takes/take_1.wav", // Always Export: a folder, with those in it
+                "Voice/hello.wav",
+                "icon.png", // named by the project's settings
+                "levels/Menu.level.ron",
+                "levels/Menu.navmesh",
+            ]
+        );
+        assert_eq!(files.levels, ["levels/Menu.level.ron"]);
+        let left: Vec<(&str, &str)> = files.left_out.iter().map(|one| (one.place.as_str(), one.why.as_str())).collect();
+        let nothing = "nothing exported names it";
+        assert_eq!(
+            left,
+            [
+                ("Meshes/chair.glb", nothing),
+                ("Shaders/VHS.wgsl", nothing),
+                ("Sounds/Doors/Close/close.wav", nothing),
+                ("Textures/unused.png", nothing),
+                ("Unused/CREDITS.md", nothing),
+                ("Unused/rock.glb", nothing),
+                ("levels/Hall.level.ron", "not in Project Settings > Export > Levels to Export, though levels/Menu.level.ron names it"),
+                ("levels/Hall.navmesh", "its level, levels/Hall.level.ron, isn't exported"),
+            ]
+        );
+        let named: Vec<&LeftOut> = files.left_out.iter().filter(|one| !one.named_by.is_empty()).collect();
+        assert_eq!(named.len(), 1, "only the level something exported names");
+        assert_eq!((named[0].place.as_str(), named[0].named_by.as_slice()), ("levels/Hall.level.ron", &["levels/Menu.level.ron".to_string()][..]));
+        let not_found: Vec<(&str, &str)> = files.not_found.iter().map(|one| (one.name.as_str(), one.by.as_str())).collect();
+        assert_eq!(
+            not_found,
+            [
+                ("Sounds/missing.ogg", "a class's default"),
+                ("Gone", ALWAYS_EXPORT),
+                ("Textures/gone.png", "levels/Menu.level.ron"),
+                ("Shaders/gone.wgsl", "Shaders/Look.wgsl"),
+            ],
+            "nor a material's name in a model, nor what a shader's comment says"
+        );
+
+        let list = left_out_list(&files.left_out, &files.not_found);
+        assert!(list.contains("\n  Shaders/VHS.wgsl: nothing exported names it\n"), "{list}");
+        assert!(list.contains("\n  Textures/gone.png: named by levels/Menu.level.ron\n"), "{list}");
+
+        // Every level when none is listed: the Hall, its mesh and its chair go in too.
+        let mut every = settings.clone();
+        every.export.levels.clear();
+        let files = files_to_export(&dir.join("Game"), &every, &classes).unwrap();
+        for place in ["assets/levels/Hall.level.ron", "assets/levels/Hall.navmesh", "assets/Meshes/chair.glb"] {
+            assert!(places(&files).contains(&place), "{place}");
+        }
+        // Without the class's default, its model and what it names stay out.
+        let files = files_to_export(&dir.join("Game"), &every, &[]).unwrap();
+        assert!(!places(&files).iter().any(|place| place.contains("table")), "{:?}", places(&files));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A class that names files by default, as game code would write one.
+    #[derive(bevy::prelude::Component, Serialize, Deserialize, crate::actor::ClassFields)]
+    #[serde(default)]
+    struct Radio {
+        song: String,
+        playlist: Vec<String>,
+        volume: f32,
+        label: String,
+    }
+
+    impl Default for Radio {
+        fn default() -> Self {
+            Self { song: "Sounds/song.wav".into(), playlist: vec!["Sounds/Music".into(), "".into()], volume: 1.0, label: String::new() }
+        }
+    }
+
+    impl crate::actor::Actor for Radio {}
+
+    #[test]
+    fn the_texts_classes_hold_by_default_are_followed() {
+        use crate::actor::ActorAppExt;
+        let mut app = bevy::prelude::App::new();
+        app.add_actor::<Radio>();
+        let texts = class_defaults(app.world().get_resource::<ActorRegistry>(), None);
+        assert_eq!(texts, ["Sounds/Music", "Sounds/song.wav"], "each text once, none empty, in lists too");
+        assert!(class_defaults(None, None).is_empty());
     }
 
     #[test]
     fn the_export_is_a_folder_named_after_the_game_with_its_program_renamed() {
         let dir = project("made", MENU_FIRST);
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir), class_defaults: vec![] };
         let mut said = Vec::new();
         let report = copy(&export, &mut |event| said.push(event)).unwrap();
         let folder = dir.join("Out/The Flat");
@@ -817,6 +1070,9 @@ mod tests {
         assert!(folder.join("Binaries/Game.dll").is_file() && !folder.join("Binaries/Game.pdb").exists());
         assert!(!folder.join("src").exists() && !folder.join(".editor").exists() && !folder.join("CMakeLists.txt").exists());
         assert!(folder.join(EXPORT_MARKER).is_file(), "marked as an export");
+        let list = std::fs::read_to_string(folder.join(LEFT_OUT_FILE)).unwrap();
+        assert!(list.contains("Left out:\n  nothing\n") && list.contains("not in the game's assets:\n  nothing\n"), "{list}");
+        assert!(report.left_out.is_empty() && report.not_found.is_empty());
         assert!(!dir.join("Out/The Flat (exporting)").exists(), "made beside, then put in its place");
         assert_eq!(report.files, 10);
         assert_eq!(said.first(), Some(&ExportEvent::Copying { files: 10 }));
@@ -838,7 +1094,7 @@ mod tests {
     #[test]
     fn a_folder_that_isnt_an_export_or_the_game_itself_is_never_written_over() {
         let dir = project("refused", MENU_FIRST);
-        let mut export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let mut export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir), class_defaults: vec![] };
         std::fs::create_dir_all(dir.join("Out/The Flat")).unwrap();
         std::fs::write(dir.join("Out/The Flat/notes.txt"), "mine").unwrap();
         let why = copy(&export, &mut |_| {}).unwrap_err();
@@ -896,7 +1152,7 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(made, "mklink /J needs no rights");
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: link.join("levels"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: link.join("levels"), build: BuildKind::Development, engine: no_engine(&dir), class_defaults: vec![] };
         let why = copy(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("assets folder"), "{why}");
         assert!(!assets.join("levels/The Flat").exists());
@@ -913,7 +1169,7 @@ mod tests {
         // A Windows program (this test's own), so they can be written into it.
         let program = dir.join("nos_game.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-        let export = ExportGame { project: dir.join("Game"), program, into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program, into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir), class_defaults: vec![] };
 
         // Not there: said before anything is copied, with where it's chosen.
         let why = copy(&export, &mut |_| {}).unwrap_err();
@@ -936,7 +1192,7 @@ mod tests {
     #[test]
     fn a_program_that_isnt_there_or_of_another_engine_stops_it_before_anything_is_copied() {
         let dir = project("program", MENU_FIRST);
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("missing.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("missing.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir), class_defaults: vec![] };
         let why = export_game(&export, &mut |_| {}).unwrap_err();
         assert!(why.contains("isn't there") && why.contains("cargo build"), "{why}");
         assert!(!dir.join("Out").exists());
@@ -983,14 +1239,14 @@ mod tests {
             std::fs::write(release.join(file), text).unwrap();
         }
         let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
-        let files = files_to_export(&dir.join("Game"), &settings).unwrap().with_binaries_from(&release).unwrap();
+        let files = files_to_export(&dir.join("Game"), &settings, &[]).unwrap().with_binaries_from(&release).unwrap();
         let binaries: Vec<_> = files.files.iter().filter(|(_, place)| place.starts_with("Binaries/")).collect();
         assert_eq!(
             binaries.iter().map(|(file, place)| (std::fs::read_to_string(file).unwrap(), place.as_str())).collect::<Vec<_>>(),
             [("release library".to_string(), "Binaries/Game.dll"), ("theirs".into(), "Binaries/fmod.dll"), ("new".into(), "Binaries/extra.dll")],
             "the release library in the editor's place, the DLLs the game ships kept, no debugger's or linker's file"
         );
-        assert!(files_to_export(&dir.join("Game"), &settings).unwrap().with_binaries_from(&dir.join("gone")).is_err());
+        assert!(files_to_export(&dir.join("Game"), &settings, &[]).unwrap().with_binaries_from(&dir.join("gone")).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1005,7 +1261,7 @@ mod tests {
             std::fs::write(built.join(file), text).unwrap();
         }
         let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
-        let files = files_to_export(&dir.join("Game"), &settings).unwrap().with_assets_from(&built).unwrap();
+        let files = files_to_export(&dir.join("Game"), &settings, &[]).unwrap().with_assets_from(&built).unwrap();
         let read = |place: &str| files.files.iter().find(|(_, p)| p == place).map(|(file, _)| std::fs::read_to_string(file).unwrap());
         assert_eq!(read("assets/levels/Hall.navmesh").as_deref(), Some("built again"));
         assert_eq!(read("assets/levels/Menu.navmesh").as_deref(), Some("mesh"), "the one kept: up to date");
@@ -1049,7 +1305,7 @@ mod tests {
         let hall = dir.join("Game/assets/levels/Hall.level.ron");
         let bounds = crate::level::LevelObjectData::new("Bounds", bevy::prelude::Transform::IDENTITY, crate::level::ObjectKind::NavigationBounds(Default::default()));
         crate::level::Level { objects: vec![bounds], ..crate::level::Level::empty("Hall") }.save(&hall).unwrap();
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("gone.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("gone.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir), class_defaults: vec![] };
         let mut said = Vec::new();
         let why = export_game(&export, &mut |event| said.push(event)).unwrap_err();
         assert!(why.contains("game program isn't there") && said.is_empty(), "{why} {said:?}");
@@ -1085,7 +1341,7 @@ mod tests {
         // The kind asked for, whatever the project's file says (Development here).
         let dir = project("final", MENU_FIRST);
         std::fs::remove_file(dir.join("Game/CMakeLists.txt")).unwrap();
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: small_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: small_engine(&dir), class_defaults: vec![] };
         let mut said = Vec::new();
         let report = export_game(&export, &mut |event| said.push(event)).unwrap_or_else(|why| panic!("{why}"));
         assert_eq!(report.build, BuildKind::Final);
@@ -1118,7 +1374,7 @@ mod tests {
         let dir = project("final_first", MENU_FIRST);
         std::fs::create_dir_all(dir.join("Out/The Flat")).unwrap();
         std::fs::write(dir.join("Out/The Flat/notes.txt"), "mine").unwrap();
-        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir) };
+        let export = ExportGame { project: dir.join("Game"), program: dir.join("nos_game.exe"), into: dir.join("Out"), build: BuildKind::Final, engine: no_engine(&dir), class_defaults: vec![] };
         let mut said = Vec::new();
         let why = export_game(&export, &mut |event| said.push(event)).unwrap_err();
         assert!(why.contains("aren't an exported game") && said.is_empty(), "{why} {said:?}");

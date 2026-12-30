@@ -1965,6 +1965,9 @@ by freezing the editor.
 ## Later
 Extras left out by rule 15 (Unreal-like, core first), one line each, built when
 a game needs them:
+- [ ] Project Settings > Export > Always Export (item 48 part 3d): a picker of the game's folders and
+      files instead of typing the path (Unreal's directory picker), and a warning on a path that isn't there
+      as it's typed (the export says it now)
 - [ ] Console (item 45 part 1): the history kept from one run to the next, a choice of
       how times are shown (Unreal's Timestamp Mode), word wrap, lines cleared as Play
       starts, a file or code line in a message opened with a click, the filters kept

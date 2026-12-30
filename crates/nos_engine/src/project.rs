@@ -881,12 +881,17 @@ mod tests {
                 ],
             },
             navigation: crate::nav::ProjectNavigation { walker_radius: 0.3, walker_height: 1.6, step_height: 0.25, max_slope_degrees: 40.0, rebuild_at_play: true },
-            export: crate::export::ProjectExport { levels: vec!["levels/Hall.level.ron".into()], build: crate::export::BuildKind::Final },
+            export: crate::export::ProjectExport {
+                levels: vec!["levels/Hall.level.ron".into()],
+                build: crate::export::BuildKind::Final,
+                always_export: vec!["Sounds/Voice".into()],
+            },
         };
         let text = settings.to_ron();
         assert!(text.starts_with("// "), "says what the file is");
         assert!(!text.contains('\r'), "the same file on every system");
         assert!(text.contains("start_level: \"levels/Hall.level.ron\""), "{text}");
+        assert!(text.contains("always_export: [\n            \"Sounds/Voice\",\n        ],"), "{text}");
         assert!(text.contains("value: (0.0, 1.0, 0.0)"), "{text}");
         assert_eq!(text.matches("value:").count(), 1, "a plain press has no value line: {text}");
         assert_eq!(ProjectSettings::from_ron(&text).unwrap(), settings);

@@ -132,6 +132,25 @@ fn a_gltf_says_what_files_it_is_made_of() {
     assert!(files_of_gltf(&folder.0.join("broken.gltf")).is_err());
 }
 
+/// What a `.gltf` or a `.glb` names, wherever it is (Export Game follows these): only its
+/// buffers' and pictures' files, not its materials' or nodes' names.
+#[test]
+fn a_model_names_its_buffers_and_pictures_only() {
+    let json = r#"{"materials": [{"name": "wood.png"}], "buffers": [{"uri": "bed.bin"}],
+        "images": [{"uri": "..\/Shared/wood%20dark.png"}, {"uri": "data:image/png;base64,AAAA"}, {"bufferView": 0}]}"#;
+    let named = ["bed.bin".to_string(), "../Shared/wood dark.png".into()];
+    assert_eq!(files_a_model_names("Bed.gltf", json.as_bytes()), Ok(named.to_vec()));
+    let mut glb = b"glTF".to_vec();
+    glb.extend(2u32.to_le_bytes());
+    glb.extend(0u32.to_le_bytes());
+    glb.extend((json.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(json.as_bytes());
+    assert_eq!(files_a_model_names("Bed.GLB", &glb), Ok(named.to_vec()));
+    assert!(files_a_model_names("bed.glb", b"not one").is_err() && files_a_model_names("bed.glb", &glb[..24]).is_err());
+    assert!(files_a_model_names("bed.gltf", b"{").is_err());
+}
+
 /// A folder of files for one test, gone after it.
 struct Folder(std::path::PathBuf);
 

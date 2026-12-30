@@ -94,11 +94,22 @@ the build; the menus, what is saved and when are written in the game.
         the Windows details into the exported program with Windows' own resource functions,
         so no resource compiler; the Apartment's `assets/icon.png`, made by
         `tools/make_icon.py`.)
-  - [ ] **3d: only the assets the exported levels use** (what they and their classes'
+  - [x] **3d: only the assets the exported levels use** (what they and their classes'
         fields name, and what those name, and the game's icon), as Unreal cooks only what the
         maps reference.
         Packing them into a few files is roadmap item 56's (cooking and packing), not
-        this item's.
+        this item's. (Done 2026-12-30, Session 227: engine `export::assets_used` follows
+        what's named from the exported levels (with their navigation meshes and lightmaps),
+        `project.ron`, every data asset (`data.get` / `data.all` find them at run time, as
+        Unreal's Asset Manager cooks primary assets), the classes' defaults and Project
+        Settings > Export > Always Export (Unreal: Additional Asset Directories to Cook), then
+        what `.ron` files name in quotes (a folder: the files in it; never an object's name or
+        a Scene folder) and what a glTF names from its folder, each file's `.import.ron` and
+        the `CREDITS.md` above it; what's left out and why, and paths named but missing, in the
+        export's `assets_left_out.txt` and the Console. The `.ron` quote reader moved from the
+        editor's referencers into the engine (`asset_names`). The Apartment: 73 files left out
+        (prefabs only for placing, pictures packed in models, unplaced test models), 66 MB of
+        assets to 56 MB; its main menu and intro play from the export with nothing missing.)
   - [ ] **3e: an ending and credits**, game code in `test_level/` built from widgets and
         level loading, the credits read from `assets/Sounds/CREDITS.md` and the other
         CREDITS files.
@@ -119,6 +130,11 @@ the build; the menus, what is saved and when are written in the game.
 - Later (part 3c): Unreal's other Description rows, an `.ico` chosen as it
   is, a splash picture (EDITOR.md, "Later"); the engine's own default icon for a game with
   none (Unreal gives its own; ours is Windows' plain one).
+- Later (part 3d): class fields known to name objects or say plain words (as the editor's
+  referencers know them) left unfollowed, so an object's name that's also a folder's doesn't take
+  that folder's files in (over-including is harmless, nothing is left out by it); why each file went
+  in, listed too (Unreal's Size Map, the cook's dependency list); a warning before the export for
+  a path named that isn't there (the export says it after).
 - Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
   pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
   down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the
@@ -140,6 +156,7 @@ the build; the menus, what is saved and when are written in the game.
       name) on the right of the editor's top bar, after Select (left out of
       roadmap item 21 part 3 until it exists); packaging settings (which levels,
       the start level) in Project Settings (item 48 part 2a)
-- [ ] Only the assets the game's levels use go in, packed into a few files
+- [ ] Only the assets the game's levels use go in (item 48 part 3d), packed into a few files
+      (item 56)
 - [ ] Name, icon, crash log (the crash report and start-up message: item 48 part 3a)
 - [ ] Tested on a computer without Rust

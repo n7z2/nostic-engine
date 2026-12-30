@@ -570,26 +570,51 @@ pub fn asset_of_settings(path: &str) -> Option<&str> {
 /// its folder: its data and its textures. (A `.glb` has them inside.) `Err` in words
 /// where one isn't in its folder or a folder in that, so it can't be kept together.
 pub fn files_of_gltf(gltf: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(gltf).map_err(|e| e.to_string())?;
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(gltf).map_err(|e| e.to_string())?;
+    let files = files_a_model_names(&gltf.to_string_lossy(), &bytes)?;
+    // Only plain names down from its folder: no "..", no drive, no "C:" or "#".
+    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':', '#', '*', '?']);
+    if let Some(file) = files.iter().find(|file| !file.split('/').all(plain)) {
+        return Err(format!("it uses {file}, which isn't in its folder"));
+    }
+    Ok(files)
+}
+
+/// The files a model's file names besides itself, as its JSON writes them (from its
+/// folder, `%20` and the like read as letters): its buffers' and pictures' `uri`s, each
+/// once, but those written inside it (`data:`). `file` is its name, `.gltf` or `.glb`
+/// (a `.glb`'s JSON is its first chunk); `bytes` what's in it. `Err` in words where it
+/// can't be read as one.
+pub fn files_a_model_names(file: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+    let json = if file.to_ascii_lowercase().ends_with(".glb") {
+        glb_json(bytes).ok_or("it isn't a .glb")?
+    } else {
+        bytes
+    };
+    let json: serde_json::Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     for list in ["buffers", "images"] {
         for uri in json[list].as_array().into_iter().flatten().filter_map(|one| one["uri"].as_str()) {
             if uri.starts_with("data:") {
-                continue; // written in the .gltf itself
+                continue; // written in the file itself
             }
             let file = without_percents(uri);
-            // Only plain names down from its folder: no "..", no drive, no "C:" or "#".
-            let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', ':', '#', '*', '?']);
-            if !file.split('/').all(plain) {
-                return Err(format!("it uses {file}, which isn't in its folder"));
-            }
             if !files.contains(&file) {
                 files.push(file);
             }
         }
     }
     Ok(files)
+}
+
+/// The JSON of a `.glb`: its first chunk, after the 12 bytes saying it's one (`glTF`,
+/// its version and length) and the chunk's length and kind (`JSON`).
+fn glb_json(bytes: &[u8]) -> Option<&[u8]> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if bytes.get(..4) != Some(b"glTF") || word(16)? != 0x4E4F_534A {
+        return None;
+    }
+    bytes.get(20..20usize.checked_add(word(12)? as usize)?)
 }
 
 /// `%20` and the like as the letters they stand for.

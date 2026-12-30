@@ -29,6 +29,7 @@ extern crate self as nos_engine;
 
 pub mod actor;
 pub mod anim;
+pub mod asset_names;
 pub mod bake;
 pub mod cctv;
 pub mod character;

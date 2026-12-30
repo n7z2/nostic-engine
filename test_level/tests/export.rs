@@ -4,11 +4,14 @@
 //! another folder, without `--project`, hidden. The levels' navigation meshes are
 //! looked at first and built again where they aren't up to date, into the export.
 //! It's made from a copy of the Apartment with its icon chosen, so the game's icon
-//! and Windows details are checked in its program and on its window.
+//! and Windows details are checked in its program and on its window. Only the assets
+//! the game uses go in, what its classes name by default among them, and those left
+//! out are listed in the export; the game in it plays its main menu and the
+//! Apartment's intro with none of its files missing.
 
 use std::path::{Path, PathBuf};
 
-use nos_engine::export::{export_game, BuildKind, EngineSource, ExportEvent, ExportGame};
+use nos_engine::export::{class_defaults, export_game, BuildKind, EngineSource, ExportEvent, ExportGame, LEFT_OUT_FILE};
 
 /// The engine's game program, built beside the editor (`cargo build` builds it).
 fn the_game_program() -> PathBuf {
@@ -51,6 +54,58 @@ fn the_apartment_with_its_icon(apartment: &Path) -> PathBuf {
     copy
 }
 
+/// Every file under `folder`, as paths in it with `/`s, hidden ones too.
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut folders = vec![(folder.to_path_buf(), String::new())];
+    while let Some((dir, at)) = folders.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let place = format!("{at}{}", entry.file_name().to_string_lossy());
+            if entry.path().is_dir() {
+                folders.push((entry.path(), format!("{place}/")));
+            } else {
+                found.push(place);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// What the game's classes (its C++, loaded as the editor loads it) hold by default.
+fn the_apartments_class_defaults() -> Vec<String> {
+    let app = apartment_tests::test_app_with(30.0, apartment_tests::GamePlugin);
+    let world = app.world();
+    assert!(world.resource::<nos_engine::actor::ActorRegistry>().0.contains_key("Door"), "the Apartment's classes are loaded");
+    class_defaults(world.get_resource(), world.get_resource())
+}
+
+/// Runs the exported game's `program` as a player starts it: from `from`, with no
+/// project named, nor the folder cargo runs tests from, hidden; with `args`. What it
+/// said; it ended well.
+fn play(program: &Path, from: &Path, name: &str, args: &[&str]) -> String {
+    let log = from.join(format!("{name}.log"));
+    let output = std::fs::File::create(&log).unwrap();
+    let status = std::process::Command::new(program)
+        .current_dir(from)
+        .env_remove("CARGO_MANIFEST_DIR")
+        .env_remove("BEVY_ASSET_ROOT")
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .args(args)
+        .status()
+        .unwrap();
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(status.success(), "the exported game ended with {status}:\n{said}");
+    said
+}
+
+/// Lines of what the game said that tell of a file it didn't find or couldn't read.
+fn missing_files(said: &str) -> Vec<&str> {
+    let words = ["Path not found", "Failed to load", "Load failed", "couldn't be read", "cannot find", "No sounds in", "isn't in the game's assets", "not found"];
+    said.lines().filter(|line| words.iter().any(|w| line.contains(w))).collect()
+}
+
 /// How many icons Windows finds in `program`, as Explorer finds them.
 #[cfg(windows)]
 fn icons_in(program: &Path) -> u32 {
@@ -74,7 +129,8 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     let navmesh = game.join("assets/levels/Apartment.navmesh");
     let kept = std::fs::read(&navmesh).expect("the Apartment's navigation mesh, written by the editor");
     // Development whatever the project chose: the Final kind's real build takes minutes.
-    let export = ExportGame { project: game.clone(), program: the_game_program(), into: into.clone(), build: BuildKind::Development, engine: EngineSource::this_engine() };
+    let class_defaults = the_apartments_class_defaults();
+    let export = ExportGame { project: game.clone(), program: the_game_program(), into: into.clone(), build: BuildKind::Development, engine: EngineSource::this_engine(), class_defaults };
     let report = export_game(&export, &mut |event| match event {
         ExportEvent::Copied { files, .. } => copied = files,
         other => said.push(other),
@@ -126,25 +182,52 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     }
     assert!(report.levels.iter().any(|level| level == "levels/MainMenu.level.ron"), "every level: none are listed");
 
+    // Only what the game uses: each file of its assets either in the export or listed
+    // as left out with why, none named that isn't there.
+    let (all, exported) = (files_in(&game.join("assets")), files_in(&folder.join("assets")));
+    let left_out: Vec<&str> = report.left_out.iter().map(|one| one.place.as_str()).collect();
+    for place in &all {
+        let hidden = place.split('/').any(|part| part.starts_with('.'));
+        let (is_in, is_left) = (exported.contains(place), left_out.contains(&place.as_str()));
+        assert!(hidden && !is_in && !is_left || !hidden && is_in != is_left, "{place}: exported {is_in}, left out {is_left}");
+    }
+    assert!(exported.iter().all(|place| all.contains(place)), "nothing but the game's own");
+    assert!(report.not_found.is_empty(), "the Apartment names nothing it hasn't: {:?}", report.not_found);
+    for used in [
+        "Cutscenes/Intro.sequence.ron",                    // the intro's, a class's field names it
+        "Sounds/Voice/hello.wav",                          // the sequence names it
+        "Sounds/Voice/hello.wav.import.ron",               // with its import settings
+        "Sounds/Doors/Open/door_open_1.wav",               // a folder of sounds the Door names
+        "Items/Bedroom Key.data.ron",                      // a data asset
+        "Items/bedroom_key.glb",                           // what it names
+        "Textures/Shared/wood_dark.png",                   // a level object's texture
+        "Materials/Neon.material.ron",                     // a parent of a material
+        "Sounds/CREDITS.md",                               // the credits of what's used
+        "icon.png",                                        // the project's settings name it
+    ] {
+        assert!(exported.iter().any(|place| place == used), "{used} goes in: {:?}", report.left_out);
+    }
+    let list = std::fs::read_to_string(folder.join(LEFT_OUT_FILE)).unwrap();
+    for one in &report.left_out {
+        assert!(list.contains(&format!("  {}: {}\n", one.place, one.why)), "{} in the list:\n{list}", one.place);
+    }
+
     // Started as a player starts it: from another folder, with no project named,
     // nor the folder cargo runs tests from.
-    let (picture, log) = (into.join("game.png"), into.join("game.log"));
-    let output = std::fs::File::create(&log).unwrap();
-    let status = std::process::Command::new(&report.program)
-        .current_dir(&into)
-        .env_remove("CARGO_MANIFEST_DIR")
-        .env_remove("BEVY_ASSET_ROOT")
-        .stdout(output.try_clone().unwrap())
-        .stderr(output)
-        .args(["--screenshot", &picture.to_string_lossy(), "--frames", "120"])
-        .status()
-        .unwrap();
-    let said = std::fs::read_to_string(&log).unwrap_or_default();
-    assert!(status.success(), "the exported game ended with {status}:\n{said}");
+    let picture = into.join("game.png");
+    let said = play(&report.program, &into, "game", &["--unattended", "--screenshot", &picture.to_string_lossy(), "--frames", "120"]);
     let library = folder.join("Binaries").join("Apartment.dll");
     assert!(said.contains("Loaded the game's C++ from") && said.contains(&library.display().to_string()), "its own library:\n{said}");
-    assert!(picture.is_file(), "it drew its start level:\n{said}");
+    let start = nos_engine::project::ProjectSettings::load(&game.join("project.ron")).levels.start_level;
+    assert!(picture.is_file() && said.contains(&start), "it drew its start level, {start}:\n{said}");
     assert!(said.contains("The window's icon is icon.png"), "its window has the game's icon:\n{said}");
+    assert_eq!(missing_files(&said), Vec::<&str>::new(), "none of its files missing");
+    // The Apartment played past its intro's end (9 s): none of what it uses missing.
+    let (picture, level) = (into.join("apartment.png"), folder.join("assets/levels/Apartment.level.ron"));
+    let args = ["--unattended", "--level", &level.to_string_lossy(), "--screenshot", &picture.to_string_lossy(), "--frames", "900"];
+    let said = play(&report.program, &into, "apartment", &args);
+    assert!(said.contains(&format!("Loaded {}", level.display())) && picture.is_file(), "it played the exported Apartment:\n{said}");
+    assert_eq!(missing_files(&said), Vec::<&str>::new(), "none of its files missing:\n{said}");
     let _ = std::fs::remove_dir_all(&into);
     let _ = std::fs::remove_dir_all(game.parent().unwrap());
 }

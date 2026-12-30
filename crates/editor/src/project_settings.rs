@@ -115,7 +115,7 @@ impl Section {
                 "The size of the walker the levels' navigation meshes are made for, in their Navigation Bounds: \
                  where characters can find their way. And whether play builds them itself."
             }
-            Self::Export => "What Export > Export Game makes: which kind of game, with which levels.",
+            Self::Export => "What Export > Export Game makes: which kind of game, with which levels and assets.",
         }
     }
 
@@ -135,7 +135,7 @@ impl Section {
             ],
             Self::Sound => &["Groups", "Default Group", "Sound Groups", "Add Group", "Volume", "Reverb", "Outdoors", "Plays While Paused"],
             Self::Navigation => &["Walker", "Walker Radius", "Walker Height", "Step Height", "Max Slope", "Play", "Rebuild At Play"],
-            Self::Export => &["Build", "Game Build", "Development", "Final", "Levels", "Levels to Export", "Add Level"],
+            Self::Export => &["Build", "Game Build", "Development", "Final", "Levels", "Levels to Export", "Add Level", "Assets", "Always Export", "Add Path"],
         }
     }
 
@@ -347,7 +347,8 @@ fn page(
 /// Export's Build: the kind of game exported (Unreal: Packaging's Build
 /// Configuration); its Levels: the levels the exported game has, each chosen from
 /// the game's; none listed, every level (Unreal: Packaging's List of maps to include
-/// in a packaged build).
+/// in a packaged build); its Assets: the files and folders always exported besides
+/// what's used (Unreal: Packaging's Additional Asset Directories to Cook).
 fn export_page(ui: &mut egui::Ui, export: &mut ProjectExport, files: &[String], library: &Library, commands: &mut Commands) {
     theme::section(ui, "Build", |ui| {
         rows(ui, "project export build", |ui| {
@@ -362,7 +363,7 @@ fn export_page(ui: &mut egui::Ui, export: &mut ProjectExport, files: &[String], 
     });
     theme::section(ui, "Levels", |ui| {
         let about = "The levels the exported game has. None listed: every level of the game. The Start Level \
-                     (Levels) is always in, and every other file of the game's assets.";
+                     (Levels) is always in.";
         ui.label(egui::RichText::new(about).small().color(theme::TEXT_DIM));
         ui.add_space(2.0);
         rows(ui, "project export", |ui| {
@@ -390,6 +391,45 @@ fn export_page(ui: &mut egui::Ui, export: &mut ProjectExport, files: &[String], 
                 let add = egui::Button::new(format!("{}  Add Level", icons::PLUS));
                 if ui.add(add).on_hover_text("A level for the list: the first one listed means only those listed go in").clicked() {
                     export.levels.push(String::new());
+                }
+            });
+            ui.end_row();
+        });
+    });
+    theme::section(ui, "Assets", |ui| {
+        let about = "Only the files the game uses go in: what the exported levels, these settings, the data assets and \
+                     the classes' defaults name, and what those name, with their import settings and credits. A file or \
+                     folder game code opens by a path of its own goes in this list. The Console and the export's \
+                     assets_left_out.txt say what was left out.";
+        ui.label(egui::RichText::new(about).small().color(theme::TEXT_DIM));
+        ui.add_space(2.0);
+        rows(ui, "project export assets", |ui| {
+            let hint = "Files and folders of the game's assets that always go in, with what they name: a folder with \
+                        everything in it. Levels go in by Levels to Export.";
+            let label = ui.label("Always Export").on_hover_text(hint);
+            if is_asked_row(ui, "Always Export") {
+                label.scroll_to_me(Some(egui::Align::Center));
+            }
+            ui.vertical(|ui| {
+                let mut remove = None;
+                for (i, path) in export.always_export.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let field = egui::TextEdit::singleline(path).id_salt(("project export always", i)).hint_text("Music").desired_width(220.0);
+                        ui.add(field).on_hover_text("A file or folder in the game's assets, as a path from there");
+                        if theme::icon_button(ui, icons::TRASH, "Take this path out of the list").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    export.always_export.remove(i);
+                }
+                if export.always_export.is_empty() {
+                    ui.label(egui::RichText::new("Only what's used").color(theme::TEXT_DIM));
+                }
+                let add = egui::Button::new(format!("{}  Add Path", icons::PLUS));
+                if ui.add(add).on_hover_text("A file or folder that always goes in").clicked() {
+                    export.always_export.push(String::new());
                 }
             });
             ui.end_row();
@@ -702,13 +742,17 @@ mod tests {
 
         // Export: every level while none is listed, else each listed one.
         let texts = draw(Section::Export, &mut project, &files);
-        for row in ["Export", "BUILD", "Game Build", "Development", "Final", "LEVELS", "Levels to Export", "Every level", "Add Level"] {
+        for row in ["Export", "BUILD", "Game Build", "Development", "Final", "LEVELS", "Levels to Export", "Every level", "Add Level", "ASSETS", "Always Export", "Only what's used", "Add Path"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
         project.export.levels = vec!["levels/Hall.level.ron".into()];
         let texts = draw(Section::Export, &mut project, &files);
         assert!(texts.iter().any(|t| t.contains("Hall")) && !texts.iter().any(|t| t == "Every level"), "{texts:?}");
         assert_eq!(project.export.levels, ["levels/Hall.level.ron"], "drawing changes nothing");
+        project.export.always_export = vec!["Sounds/Voice".into()];
+        let texts = draw(Section::Export, &mut project, &files);
+        assert!(!texts.iter().any(|t| t == "Only what's used"), "{texts:?}");
+        assert_eq!(project.export.always_export, ["Sounds/Voice"]);
     }
 
     #[test]
@@ -719,6 +763,7 @@ mod tests {
         assert_eq!(found("slope"), [Section::Navigation]);
         assert_eq!(found("rebuild at play"), [Section::Navigation]);
         assert_eq!(found("game build"), [Section::Export]);
+        assert_eq!(found("always export"), [Section::Export]);
         assert_eq!(found("editor start"), [Section::Levels], "every word");
         assert_eq!(found(""), Section::ALL, "nothing typed: all of them");
         assert!(found("teleport").is_empty());
