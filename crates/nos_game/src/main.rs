@@ -10,7 +10,9 @@
 //! `Binaries/`. Unreal: `UnrealEditor.exe Game.uproject -game`, and a packaged
 //! game's exe.
 //!
-//! The window follows the player's settings (`project.ron`'s `screen` section,
+//! The window has the game's name and icon (Project Settings > Description; an
+//! exported program has them in its Windows details too, `nos_engine::export`).
+//! It follows the player's settings (`project.ron`'s `screen` section,
 //! with the player's own file over it). `--window 1280x720` opens a window that
 //! size in pixels; `--user-settings file.ron` uses another player's file;
 //! `--screenshot out.png [--frames N]` saves the window at frame N and quits.
@@ -46,6 +48,7 @@ use nos_engine::{
     console::{ConsoleCommands, GameConsole},
     crash::{self, CrashHandling},
     export::BuildKind,
+    game_icon::GameIconPlugin,
     nav::build_levels::LevelsNavigationBuild,
     prelude::*,
     project::{open_project, open_project_in_args, project_dir, ProjectSettings, PROJECT_FILE, PROJECT_FLAG},
@@ -77,7 +80,7 @@ fn main() -> ExitCode {
         None => None,
     };
     let start_mode = if navigation.is_some() { EngineMode::Editing } else { EngineMode::Playing };
-    // Project Settings > Description: the window's title.
+    // Project Settings > Description: the window's title (and its icon, `GameIconPlugin`).
     let project = ProjectSettings::load(&ProjectSettings::file());
     let handling = CrashHandling {
         game: project.name(),
@@ -93,6 +96,7 @@ fn main() -> ExitCode {
             NosPresentPlugin,
             DemoPlugin,
             ProjectCppPlugin,
+            GameIconPlugin,
         ))
         .add_systems(Startup, setup);
     app.world_mut().resource_mut::<GameConsole>().set_enabled(HAS_CONSOLE);

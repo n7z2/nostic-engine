@@ -361,13 +361,45 @@ impl ProjectKeyBinding {
     }
 }
 
-/// Project Settings > Description.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Project Settings > Description: what the game is called, its version, who makes
+/// it and its icon, on its window and in its exported program's Windows details
+/// (Unreal: `UGeneralProjectSettings`, and Platforms > Windows > Game Icon). The
+/// lines after `name` aren't written while they're as a new project has them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectDescription {
     /// The game's name, also its folder for each player's own files (Unreal:
     /// Project Name). Empty: the name of the folder holding `project.ron`.
     pub name: String,
+    /// The game's version, numbers with dots between ("1.2", up to 4 of them; text
+    /// after a number is kept in the text the program shows). Unreal: Project Version.
+    #[serde(skip_serializing_if = "is_default_version")]
+    pub version: String,
+    /// Who makes the game. Unreal: Company Name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub company: String,
+    /// The game's copyright line ("© 2027 Someone"). Unreal: Copyright Notice.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub copyright: String,
+    /// The game's icon: a square picture in `assets/` (PNG, JPEG, TGA or BMP; 256 by
+    /// 256 is the largest Windows shows), on its window and its exported program
+    /// (`crate::game_icon`). Empty: the system's own. Unreal: Platforms > Windows >
+    /// Game Icon.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+}
+
+/// [`ProjectDescription::version`] of a new project, as Unreal's.
+pub const DEFAULT_VERSION: &str = "1.0.0.0";
+
+fn is_default_version(version: &str) -> bool {
+    version == DEFAULT_VERSION
+}
+
+impl Default for ProjectDescription {
+    fn default() -> Self {
+        Self { name: String::new(), version: DEFAULT_VERSION.into(), company: String::new(), copyright: String::new(), icon: String::new() }
+    }
 }
 
 /// Project Settings > Levels: which level opens first (Unreal: Maps & Modes'
@@ -589,6 +621,12 @@ impl ProjectSettings {
         folder.filter(|n| !n.is_empty()).unwrap_or_else(|| "Game".to_string())
     }
 
+    /// [`ProjectDescription::icon`] as a file in the running game's `assets/`; none
+    /// if it isn't set.
+    pub fn icon(&self) -> Option<PathBuf> {
+        asset_file(&self.description.icon)
+    }
+
     /// [`ProjectLevels::start_level`] as a file in the running game's `assets/`;
     /// none if it isn't set. Unreal: `UGameMapsSettings::GetGameDefaultMap`.
     pub fn start_level(&self) -> Option<PathBuf> {
@@ -680,6 +718,13 @@ mod tests {
         assert_eq!(named.name(), "Apartment");
         assert_eq!(named.screen, ProjectScreen { window_mode: WindowMode::Borderless, ..default() });
         assert!(!ProjectSettings::default().name().is_empty(), "the folder's name without one");
+        // Description: version 1.0.0.0, no company, copyright or icon, none of them written.
+        assert_eq!((named.description.version.as_str(), named.description.icon.as_str()), (DEFAULT_VERSION, ""));
+        assert_eq!(named.icon(), None);
+        let written = named.to_ron();
+        for left_out in ["version", "company", "copyright", "icon"] {
+            assert!(!written.contains(left_out), "{left_out} isn't written as a new project has it:\n{written}");
+        }
 
         let keys = ProjectSettings::from_ron("(input: (contexts: [(name: \"Hands\", bindings: [(action: \"Use\", key: \"E\")])]))").unwrap();
         let hands = &keys.input.contexts[0];
@@ -784,7 +829,13 @@ mod tests {
     #[test]
     fn saved_settings_read_back_the_same() {
         let settings = ProjectSettings {
-            description: ProjectDescription { name: "Hall \"One\"".into() },
+            description: ProjectDescription {
+                name: "Hall \"One\"".into(),
+                version: "2.1 beta".into(),
+                company: "Night Shift".into(),
+                copyright: "© 2027 Night Shift".into(),
+                icon: "Icons/hall.png".into(),
+            },
             levels: ProjectLevels { start_level: "levels/Hall.level.ron".into(), editor_start_level: String::new(), ..default() },
             input: ProjectInput {
                 contexts: vec![

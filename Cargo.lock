@@ -4117,6 +4117,7 @@ dependencies = [
  "crossbeam-channel",
  "ffmpeg-next",
  "glam 0.33.12",
+ "image",
  "kira",
  "libloading",
  "naga",
@@ -4130,6 +4131,7 @@ dependencies = [
  "symphonia",
  "tracing",
  "uuid",
+ "winit",
 ]
 
 [[package]]

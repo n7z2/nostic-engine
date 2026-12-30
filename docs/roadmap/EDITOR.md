@@ -2437,5 +2437,9 @@ a game needs them:
       Content prompt; now its toast says they went in as saved)
 - [ ] Export > Game Build (item 48 part 2b1): a third kind with the game's C++ built for a
       debugger (Unreal's DebugGame), Show Output Log on the toast while the Final kind builds
-      (what it says is in the Console, the toast shows the last line), the game's own icon on
-      its program (item 48 part 3)
+      (what it says is in the Console, the toast shows the last line); the game's own icon on
+      its program was done in item 48 part 3c
+- [ ] Project Settings > Description (item 48 part 3c): Unreal's other rows (Description,
+      Homepage, Support Contact, Licensing Terms, Privacy Policy, the company's distinguished
+      name), an `.ico` file chosen as it is, a splash
+      picture while the game starts (Platforms > Windows > Splash); once a game needs them

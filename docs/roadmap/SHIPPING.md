@@ -86,10 +86,17 @@ the build; the menus, what is saved and when are written in the game.
           `ResetAllPlayerKeysInRow`, `SaveSettings`); the Apartment's CONTROLS keeping
           them, with DEFAULT KEYS. A row whose context or action is gone stays in the
           file doing nothing (a class may bind it later). (Done 2026-12-29, Session 225.)
-  - [ ] **3c: the game's name and icon**: Project Settings' icon on the window and the
-        exported program (its Windows icon and version details), the name in both.
+  - [x] **3c: the game's name and icon**: Project Settings' icon on the window and the
+        exported program (its Windows icon and version details), the name in both. (Done
+        2026-12-30, Session 226: Project Settings > Description's Version, Icon, Company and
+        Copyright (Unreal: Description, Platforms > Windows > Game Icon); engine `game_icon`,
+        the icon on the game program's window and taskbar; Export Game writing the icon and
+        the Windows details into the exported program with Windows' own resource functions,
+        so no resource compiler; the Apartment's `assets/icon.png`, made by
+        `tools/make_icon.py`.)
   - [ ] **3d: only the assets the exported levels use** (what they and their classes'
-        fields name, and what those name), as Unreal cooks only what the maps reference.
+        fields name, and what those name, and the game's icon), as Unreal cooks only what the
+        maps reference.
         Packing them into a few files is roadmap item 56's (cooking and packing), not
         this item's.
   - [ ] **3e: an ending and credits**, game code in `test_level/` built from widgets and
@@ -109,6 +116,9 @@ the build; the menus, what is saved and when are written in the game.
   `EPlayerMappableKeySlot`), a warning when a key chosen is already another action's,
   a gamepad's keys kept apart from the keyboard's (Unreal's hardware device), and key
   profiles; once a game needs them.
+- Later (part 3c): Unreal's other Description rows, an `.ico` chosen as it
+  is, a splash picture (EDITOR.md, "Later"); the engine's own default icon for a game with
+  none (Unreal gives its own; ours is Windows' plain one).
 - Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
   pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
   down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the

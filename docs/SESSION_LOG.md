@@ -5,6 +5,85 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 226, the game's name and icon (item 48 part 3c)
+
+**Done**
+- Project Settings > Description (Unreal: Description's Project Name / Project Version, Publisher's Company Name,
+  Legal's Copyright Notice, Platforms > Windows > Game Icon): under GAME, Name, **Version** (default `1.0.0.0`, as
+  Unreal's) and **Icon** (a picture from `assets/`, PNG / JPEG / TGA / BMP, with its thumbnail); under STUDIO,
+  **Company** and **Copyright**. `ProjectDescription::version`, `company`, `copyright`, `icon`, each left out of
+  `project.ron` while it's as a new project has it (so a missing line is the default), `ProjectSettings::icon`.
+- Engine `game_icon`: `GameIcon` (read from its picture; one that isn't square set in a clear square; made larger
+  with sharp pixels, smaller blended) and `GameIconPlugin`, which the game program (`nos_game`) adds: once its window
+  is open it gets the icon on its title bar and the taskbar at the screen's scale (24 and 48 px at 150 %); an icon
+  that can't be read is said in the log. The editor's window keeps its own. The window's title was already the name.
+- Engine `export::program_details`: Export Game writes into the exported program, after copying it, the game's icon
+  (16, 24, 32, 48, 64 and 256 px, the 256 as a PNG inside) and its Windows details (File description, Product name,
+  File and Product version, Company, Copyright, Original filename), for both the Development and Final kinds. How:
+  Windows' own resource functions (`BeginUpdateResourceW` / `UpdateResourceW` / `EndUpdateResourceW` in kernel32),
+  chosen over `winres` / `embed-resource` because those need a resource compiler (`rc.exe`) at build time and would
+  build one icon into the engine's single game program, while the icon is each game's: writing into the copy needs
+  no tool and the same program serves every game (Electron's `rcedit` works the same way). Only a Windows program
+  (`MZ`) gets them. An icon chosen that can't be read stops the export before anything is built or copied.
+- No game-code function: these are project settings. Four DOCS_TODO lines; EDITOR.md "Later": Unreal's other
+  Description rows, an `.ico` as it is, a splash picture.
+- The Apartment: its icon `test_level/assets/icon.png`, a flat's door ajar at night drawn as 32 by 32 pixels by our
+  own `test_level/tools/make_icon.py` (made for this project, nothing downloaded). **`test_level/project.ron` was
+  not changed** (it has the user's own edits): to use the icon, add this line in its `description` section, after
+  `name: "Apartment",`:  `icon: "icon.png",`  (or choose it in Project Settings > Description > Icon).
+- Tests: engine `game_icon::` (read, sizes, sharp when larger, none / missing / not a picture, not square),
+  `program_details::` (version numbers, the icon group and bitmaps, the version resource's layout, a program that
+  isn't a Windows one left alone, and on Windows the details and icon written into a copy of the test program read
+  back with `GetFileVersionInfoW` / `VerQueryValueW` / `ExtractIconExW`, the copy still running),
+  `export::the_games_icon_and_details_go_into_its_program_and_an_icon_that_cant_be_read_stops_it`, the Final kind's
+  test now asking the exported program which engine it is (its bytes change); `project::` defaults and round trip;
+  the editor's Description page; Apartment `export` and `the_apartments_icon_is_a_game_icon`.
+- After review: the Apartment's `export` test exports a copy of the Apartment (in Cargo's test temp folder, its C++
+  build folder left out but for a file) with Icon `icon.png` and Version 0.9.1 chosen through `ProjectSettings::save`,
+  as the editor saves them, so the icon is always checked without touching `test_level/project.ron`: the exported
+  program has its details (name, file name, version) and one icon as Explorer finds it (`ExtractIconExW`),
+  `assets/icon.png` goes with it, and the exported game run hidden says its window got the icon. A doc example in
+  `program_details.rs` says `Game.exe` (rule 9).
+
+**Tests** (Windows `cargo.exe`, on the final code): `cargo.exe build` exit 0 (no warnings); the Apartment's C++
+(`nos_build_tool -- test_level`) exit 0 (no warnings); `cargo.exe test -j 4 --workspace --lib --bins --tests
+--no-fail-fast` exit 101: 37 results, 1796 passed, 1 failed, 2 ignored. The one failure is `editor_speed`'s
+`playing_the_apartment_has_steady_frames_in_both_lighting_methods` (per-vertex playing in the editor, its middle
+frame over 16.7 ms), with Windows awake (no Kernel-Power standby events) but the user's own Unreal Editor open
+(4.7 GB, since 01:52) beside it. Nothing this part adds runs in the editor's Play. Every round written down: the
+first full run failed it too (and `own_names` on a hint saying "Windows details", fixed: "file information"); alone
+afterwards, 3 rounds: failed (middle 23.8 ms), failed (18.2 ms), passed; after the final full run, 3 more: failed
+(17.0 ms), passed, failed (22.0 ms). Engine lib 909 passed (2 ignored), `cpp_parity` 3 passed (API unchanged, 84),
+Apartment `export` 2 passed (119.9 s), editor lib 568 passed.
+After the review's fixes (not a full run): `cargo.exe build` finished, no warnings or errors; Apartment `--test export`
+`test result: ok. 2 passed; 0 failed` (133.4 s). `editor_speed`'s `playing_the_apartment_has_steady_frames_in_both_lighting_methods`
+alone 3 times (awake, no standby events; the user's Unreal Editor still open): passed each time, per-vertex middle
+frame 15.2, 14.6 and 16.2 ms (per-pixel 22.0, 20.9, 23.3 ms).
+
+**Checked by eye** (`target/s128/i48p3c`, a copy of the Apartment with the working `project.ron` plus `version:
+"0.9.2 beta"`, `company: "Nostic Test"`, `copyright: "© 2026 Nostic Test"`, `icon: "icon.png"`; display at 150 %)
+- `settings_description.png`: Project Settings > Description: GAME with Name, Version 0.9.2 beta, Icon with the
+  door's thumbnail and `icon.png`, STUDIO with Company and Copyright, reset arrows where changed.
+- Export Game from the editor (`--export-game`) into `target/s128/i48p3c/out`: PowerShell's `VersionInfo` and
+  Explorer's own columns (Shell.Application) on `Apartment.exe`: File description Apartment, Product name Apartment,
+  File version 0.9.2.0, Product version 0.9.2 beta, Company Nostic Test, Copyright © 2026 Nostic Test, Original
+  filename Apartment.exe; one icon group. The icon as Windows takes it from the program at 16, 32, 48 and 256 px
+  (`exe_icon_*.png`): the door, sharp at 256.
+- The exported game run hidden and unattended: its window (found by process, `window_icon.ps1`) titled `Apartment`
+  with a 24 x 24 title-bar icon and a 48 x 48 taskbar icon of the door (`window_icon-small.png`, `-big.png`); the
+  same from `nos_game --project` on the copy. A first try found the window still without its icon: the script stopped
+  looking after 60 s while the newly exported program was still starting (first run); found on the reruns.
+
+**Unverified**
+- The icon on a visible title bar, the taskbar and in Explorer's views by eye (runs were hidden: read through
+  Windows' functions instead); Explorer keeps icons it has seen in its cache, so an export over an earlier one at
+  the same place may show the old icon until it refreshes. A window moved to a screen of another scale keeps the
+  icon's first size (Windows scales it).
+
+**Next**: item 48 part 3d, only the assets the exported levels use (the game's icon among them).
+
+---
+
 ## 2026-12-29: Session 225, the keys the player rebinds kept (item 48 part 3b2)
 
 **Done**

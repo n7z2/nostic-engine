@@ -7,7 +7,9 @@
 //! What it makes, in the folder chosen: `<Name>/` (the game's name, Project
 //! Settings > Description), holding
 //! - `<Name>.exe`: the engine's game program (`nos_game`), renamed; it opens the
-//!   project beside it;
+//!   project beside it; the game's icon and Windows details (its name, version,
+//!   company and copyright, Project Settings > Description) written into it
+//!   ([`program_details`]);
 //! - `project.ron`;
 //! - `assets/`: every file of the game's but the levels left out, with their
 //!   navigation meshes and lightmaps ([`ProjectExport::levels`]), and hidden files
@@ -43,6 +45,7 @@
 //! packed.
 
 pub mod final_build;
+pub mod program_details;
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -580,19 +583,22 @@ struct Prepared {
     making: PathBuf,
     replaced: PathBuf,
     plan: ExportFiles,
+    /// The game's name, version and icon, for its program's Windows details.
+    details: program_details::ProgramDetails,
 }
 
 /// The project, its folders checked ([`check_place`]) and its files listed.
 fn prepare(export: &ExportGame) -> Result<Prepared, String> {
     let project = crate::project::find_project(&export.project)?;
     let settings = ProjectSettings::load(&project.join(PROJECT_FILE));
-    let name = exported_name(&settings.description.name);
-    let name = if settings.description.name.trim().is_empty() {
-        exported_name(&project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-    } else {
-        name
+    // As `ProjectSettings::name` gives it, of this project's folder.
+    let game = match settings.description.name.trim() {
+        "" => project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        name => name.to_owned(),
     };
+    let name = exported_name(&game);
     let program_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let details = program_details::ProgramDetails::of_project(&settings, &project.join(ASSET_DIR), &game, &program_name)?;
     let into = whole(&export.into);
     let folder = into.join(&name);
     let making = into.join(format!("{name}{EXPORTING_SUFFIX}"));
@@ -601,7 +607,7 @@ fn prepare(export: &ExportGame) -> Result<Prepared, String> {
         check_place(place, &project)?;
     }
     let plan = files_to_export(&project, &settings)?;
-    Ok(Prepared { project, program_name, folder, making, replaced, plan })
+    Ok(Prepared { project, program_name, folder, making, replaced, plan, details })
 }
 
 /// [`export_game`] of the `kind` with `program` as the game's, without asking it
@@ -616,7 +622,7 @@ fn copy_game(
     navigation: Option<&Path>,
     progress: &mut dyn FnMut(ExportEvent),
 ) -> Result<ExportReport, String> {
-    let Prepared { program_name, folder, making, replaced, plan, .. } = prepare(export)?;
+    let Prepared { program_name, folder, making, replaced, plan, details, .. } = prepare(export)?;
     let plan = match binaries {
         Some(binaries) => plan.with_binaries_from(binaries)?,
         None => plan,
@@ -628,7 +634,9 @@ fn copy_game(
     progress(ExportEvent::Copying { files: plan.files.len() + 1 });
     clear(&making)?;
     clear(&replaced)?;
-    let made = copy_files(program, &program_name, &plan, &making, progress);
+    // The game's icon and Windows details written into its program once it's copied.
+    let made = copy_files(program, &program_name, &plan, &making, progress)
+        .and_then(|made| details.write_into(&making.join(&program_name)).map(|()| made));
     let (files, bytes) = match made {
         Ok(made) => made,
         Err(why) => {
@@ -898,6 +906,34 @@ mod tests {
     }
 
     #[test]
+    fn the_games_icon_and_details_go_into_its_program_and_an_icon_that_cant_be_read_stops_it() {
+        let settings = "(description: (name: \"The Flat\", version: \"0.9\", company: \"Night Shift\", icon: \"Icons/flat.png\"), \
+                        levels: (start_level: \"levels/Menu.level.ron\"))";
+        let dir = project("details", settings);
+        // A Windows program (this test's own), so they can be written into it.
+        let program = dir.join("nos_game.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let export = ExportGame { project: dir.join("Game"), program, into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
+
+        // Not there: said before anything is copied, with where it's chosen.
+        let why = copy(&export, &mut |_| {}).unwrap_err();
+        assert!(why.contains("Icons/flat.png") && why.contains("Description > Icon"), "{why}");
+        assert!(!dir.join("Out").exists());
+
+        std::fs::create_dir_all(dir.join("Game/assets/Icons")).unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([90, 20, 20, 255])).save(dir.join("Game/assets/Icons/flat.png")).unwrap();
+        let report = copy(&export, &mut |_| {}).unwrap();
+        let written = std::fs::read(&report.program).unwrap();
+        let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        for text in ["The Flat", "0.9", "Night Shift", "The Flat.exe"] {
+            assert!(written.windows(wide(text).len()).any(|w| w == wide(text).as_slice()), "{text} in its details");
+        }
+        assert!(report.folder.join("assets/Icons/flat.png").is_file(), "the window's icon goes with the game");
+        assert_ne!(written, std::fs::read(&export.program).unwrap(), "the engine's own program as it was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_program_that_isnt_there_or_of_another_engine_stops_it_before_anything_is_copied() {
         let dir = project("program", MENU_FIRST);
         let export = ExportGame { project: dir.join("Game"), program: dir.join("missing.exe"), into: dir.join("Out"), build: BuildKind::Development, engine: no_engine(&dir) };
@@ -1056,8 +1092,13 @@ mod tests {
         assert_eq!(said.first(), Some(&ExportEvent::Building("the game's program".into())), "{said:?}");
         assert!(said.iter().any(|e| matches!(e, ExportEvent::BuildSaid(line) if line.contains("Compiling nos_game"))), "{said:?}");
         assert!(!said.contains(&ExportEvent::Building("the game's C++".into())), "no C++ to build");
+        // The program built (only it answers so), with the game's details written into
+        // it, still running; not the one beside the editor.
+        let answer = std::process::Command::new(&report.program).arg("--engine-version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&answer.stdout).trim(), crate::standalone::engine_version(), "the program built, not the one beside the editor");
         let built = final_build::final_program(&export.engine.target);
-        assert_eq!(std::fs::read(&report.program).unwrap(), std::fs::read(&built).unwrap(), "the program built, not the one beside the editor");
+        let exported = std::fs::read(&report.program).unwrap();
+        assert!(program_details::is_windows_program(&built) == (exported != std::fs::read(&built).unwrap()), "its details written into a Windows program");
         assert!(report.folder.join("Binaries/Game.dll").is_file(), "the game's Binaries/ as they are without C++ to build");
 
         // A build that fails says why, with what Cargo said, and nothing is made.

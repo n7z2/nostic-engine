@@ -5,7 +5,8 @@
 //! to the game's `project.ron` at once ([`ProjectSettings::save`]), as Unreal
 //! writes its `Config/Default*.ini`; the game reads that file when it starts.
 //!
-//! The game's own sections: Description (its name), Levels (the level the game
+//! The game's own sections: Description (its name, version, icon, company and
+//! copyright), Levels (the level the game
 //! opens first, and the editor; the classes a level's game runs with when its
 //! Level Settings > Game chooses none), Input (its keys: `project_input`), Collision
 //! (object kinds, ray kinds and collision filters: `project_collision`), Rendering
@@ -23,7 +24,8 @@ use bevy_egui::egui;
 use nos_engine::{
     actor::{game_classes::GameClass, ActorRegistry},
     export::{BuildKind, ProjectExport},
-    project::{ProjectDescription, ProjectLevels, ProjectSettings},
+    game_icon::is_icon_picture,
+    project::{ProjectDescription, ProjectLevels, ProjectSettings, DEFAULT_VERSION},
 };
 
 use crate::{
@@ -94,7 +96,7 @@ impl Section {
     /// The line under its title: what it's for.
     fn about(self) -> &'static str {
         match self {
-            Self::Description => "What the game is called.",
+            Self::Description => "What the game is called, its version and icon, and who makes it.",
             Self::Levels => "Which level opens first, in the game and in the editor, and the classes a level's game runs with.",
             Self::Input => {
                 "The keys the game ships with: sets of them (contexts) that game code turns on and off, each \
@@ -120,7 +122,7 @@ impl Section {
     /// The names of its rows and headings, which the search box finds.
     fn rows(self) -> &'static [&'static str] {
         match self {
-            Self::Description => &["Game", "Name"],
+            Self::Description => &["Game", "Name", "Version", "Icon", "Studio", "Company", "Copyright"],
             Self::Levels => &["Start Levels", "Start Level", "Editor Start Level", "Default Classes", "Rules Class", "Player Class", "HUD Class"],
             Self::Input => &["Console", "Console Key", "Contexts", "Add Context", "Name", "Priority", "On at Start", "Actions", "Add Action", "Value"],
             Self::Collision => &[
@@ -214,6 +216,7 @@ pub fn ui_project_settings(
     registry: Option<Res<ActorRegistry>>,
 ) {
     let levels = state.content.files_of(ContentKind::Level);
+    let icon_pictures: Vec<String> = state.content.files_of(ContentKind::Image).into_iter().filter(|p| is_icon_picture(p)).collect();
     let classes: Vec<String> = registry.map(|r| r.0.keys().cloned().collect()).unwrap_or_default();
     let in_browser = state.content.selected().map(str::to_owned);
     let pictures = thumbs.as_deref_mut().zip(images.as_deref());
@@ -235,7 +238,10 @@ pub fn ui_project_settings(
     let shown = shown_section(section, &search);
     egui::CentralPanel::default().frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, ..default() })).show_inside(ui, |ui| {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match shown {
-            Some(section) => page(ui, section, &mut edited, Choices { levels: &levels, classes: &classes, library: &library }, &mut commands, &mut capture),
+            Some(section) => {
+                let choices = Choices { levels: &levels, classes: &classes, pictures: &icon_pictures, library: &library };
+                page(ui, section, &mut edited, choices, &mut commands, &mut capture)
+            }
             None => {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(format!("No settings match \"{}\".", search.trim())).color(theme::TEXT_DIM));
@@ -296,10 +302,12 @@ fn section_list(ui: &mut egui::Ui, section: &mut Section) {
     });
 }
 
-/// What the window's pickers choose from: the game's levels and classes.
+/// What the window's pickers choose from: the game's levels, classes and the
+/// pictures an icon can be.
 struct Choices<'a, 'w> {
     levels: &'a [String],
     classes: &'a [String],
+    pictures: &'a [String],
     library: &'a Library<'w>,
 }
 
@@ -322,7 +330,7 @@ fn page(
         .on_hover_text(file.display().to_string());
     ui.add_space(6.0);
     match section {
-        Section::Description => description(ui, &mut project.description),
+        Section::Description => description(ui, &mut project.description, choices.pictures, choices.library, commands),
         Section::Levels => {
             start_levels(ui, &mut project.levels, choices.levels, choices.library, commands);
             default_classes(ui, &mut project.levels, choices.classes);
@@ -389,7 +397,10 @@ fn export_page(ui: &mut egui::Ui, export: &mut ProjectExport, files: &[String], 
     });
 }
 
-fn description(ui: &mut egui::Ui, description: &mut ProjectDescription) {
+/// Description's Game (Unreal: Description > About, Project Name and Version, and
+/// Platforms > Windows > Game Icon) and Studio (Unreal: Publisher's Company Name,
+/// Legal's Copyright Notice).
+fn description(ui: &mut egui::Ui, description: &mut ProjectDescription, pictures: &[String], library: &Library, commands: &mut Commands) {
     let default = ProjectDescription::default();
     theme::section(ui, "Game", |ui| {
         rows(ui, "project description", |ui| {
@@ -397,12 +408,60 @@ fn description(ui: &mut egui::Ui, description: &mut ProjectDescription) {
             setting(
                 ui,
                 "Name",
-                "The game's name: the title of its window, and the folder each player's own settings are \
-                 kept in. Empty: the name of the game's folder.",
+                "The game's name: the title of its window, its exported program's name and file information, and \
+                 the folder each player's own settings are kept in. Empty: the name of the game's folder.",
                 &mut description.name,
                 &default.name,
                 |ui, name| {
                     text_box(ui, egui::Id::new("project name"), name, &folder, 220.0);
+                },
+            );
+            setting(
+                ui,
+                "Version",
+                "The game's version, numbers with dots between (up to 4, \"1.2\"; words after a number are kept \
+                 in the text): in its exported program's file information (Windows: Properties).",
+                &mut description.version,
+                &default.version,
+                |ui, version| {
+                    text_box(ui, egui::Id::new("project version"), version, DEFAULT_VERSION, 120.0);
+                },
+            );
+            setting(
+                ui,
+                "Icon",
+                "The game's icon, a square picture (PNG, JPEG, TGA or BMP; 256 by 256 is the largest Windows \
+                 shows): on its window, and its exported program's in Explorer and on the taskbar. None: the \
+                 system's own.",
+                &mut description.icon,
+                &default.icon,
+                |ui, icon| {
+                    let choice = Choice { kind: ContentKind::Image, none: "None", files: pictures, required: false, data_kind: "" };
+                    asset_picker_text(ui, "project icon", icon, choice, library, commands);
+                },
+            );
+        });
+    });
+    theme::section(ui, "Studio", |ui| {
+        rows(ui, "project publisher", |ui| {
+            setting(
+                ui,
+                "Company",
+                "Who makes the game: in its exported program's file information (Windows: Properties).",
+                &mut description.company,
+                &default.company,
+                |ui, company| {
+                    text_box(ui, egui::Id::new("project company"), company, "None", 220.0);
+                },
+            );
+            setting(
+                ui,
+                "Copyright",
+                "The game's copyright line (\"© 2027 Your Name\"): in its exported program's file information (Windows: Properties).",
+                &mut description.copyright,
+                &default.copyright,
+                |ui, copyright| {
+                    text_box(ui, egui::Id::new("project copyright"), copyright, "None", 220.0);
                 },
             );
         });
@@ -577,7 +636,8 @@ mod tests {
         let library = Library::default();
         for _ in 0..2 {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
-                let choices = Choices { levels: files, classes: &["Hero".to_owned()], library: &library };
+                let pictures = ["Icons/hall.png".to_owned()];
+                let choices = Choices { levels: files, classes: &["Hero".to_owned()], pictures: &pictures, library: &library };
                 egui::CentralPanel::default().show(ctx, |ui| page(ui, section, project, choices, &mut commands, &mut KeyCapture::default()));
             });
             texts = output
@@ -597,7 +657,14 @@ mod tests {
         let files = vec!["levels/Hall.level.ron".to_owned()];
         let mut project = ProjectSettings::default();
         let texts = draw(Section::Description, &mut project, &files);
-        assert!(texts.iter().any(|t| t == "Name"), "{texts:?}");
+        for row in ["Name", "Version", "Icon", "STUDIO", "Company", "Copyright"] {
+            assert!(texts.iter().any(|t| t == row), "{row} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t == "1.0.0.0"), "the version a new project has: {texts:?}");
+        project.description.icon = "Icons/hall.png".into();
+        let texts = draw(Section::Description, &mut project, &files);
+        assert!(texts.iter().any(|t| t.contains("hall")), "the icon chosen: {texts:?}");
+        assert_eq!(project.description.icon, "Icons/hall.png", "drawing changes nothing");
         assert!(texts.iter().any(|t| t.contains("Saved with the game in project.ron")), "{texts:?}");
 
         project.levels.start_level = "levels/Hall.level.ron".into();

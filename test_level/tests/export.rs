@@ -3,6 +3,8 @@
 //! the game in it starts on its own, as a player starts it: its program run from
 //! another folder, without `--project`, hidden. The levels' navigation meshes are
 //! looked at first and built again where they aren't up to date, into the export.
+//! It's made from a copy of the Apartment with its icon chosen, so the game's icon
+//! and Windows details are checked in its program and on its window.
 
 use std::path::{Path, PathBuf};
 
@@ -15,9 +17,56 @@ fn the_game_program() -> PathBuf {
     program
 }
 
+/// Copies the folder `from` into `to`, all but what `skip` says.
+fn copy_folder(from: &Path, to: &Path, skip: &dyn Fn(&Path) -> bool) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        if skip(&path) {
+            continue;
+        }
+        let place = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_folder(&path, &place, skip);
+        } else {
+            std::fs::copy(&path, &place).unwrap();
+        }
+    }
+}
+
+/// A copy of the Apartment's folder with its icon chosen (Project Settings >
+/// Description > Icon, saved as the editor saves it), so its own `project.ron` stays
+/// as it is: its C++ build folder left out but for a file, to see it isn't exported.
+fn the_apartment_with_its_icon(apartment: &Path) -> PathBuf {
+    let copy = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apartment-export-project").join("Apartment");
+    let _ = std::fs::remove_dir_all(copy.parent().unwrap());
+    copy_folder(apartment, &copy, &|path| path == apartment.join("build") || path.ends_with("target"));
+    std::fs::create_dir_all(copy.join("build")).unwrap();
+    std::fs::write(copy.join("build/Apartment.sln"), "the C++ build's").unwrap();
+    let file = copy.join("project.ron");
+    let mut settings = nos_engine::project::ProjectSettings::load(&file);
+    settings.description.icon = "icon.png".into();
+    settings.description.version = "0.9.1".into();
+    settings.save(&file).unwrap();
+    copy
+}
+
+/// How many icons Windows finds in `program`, as Explorer finds them.
+#[cfg(windows)]
+fn icons_in(program: &Path) -> u32 {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ExtractIconExW(file: *const u16, index: i32, large: *mut isize, small: *mut isize, icons: u32) -> u32;
+    }
+    let file: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `file` ends with 0; index -1 only counts, writing into no buffers.
+    unsafe { ExtractIconExW(file.as_ptr(), -1, std::ptr::null_mut(), std::ptr::null_mut(), 0) }
+}
+
 #[test]
 fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
-    let game = apartment_tests::open_the_apartment();
+    let game = the_apartment_with_its_icon(&apartment_tests::open_the_apartment());
     let into = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apartment-export");
     let _ = std::fs::remove_dir_all(&into);
     let mut copied = 0;
@@ -60,6 +109,16 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     assert!(folder.join("assets/Sounds/CREDITS.md").is_file(), "the credits go with the sounds");
     assert!(folder.join("Binaries/Apartment.dll").is_file());
     assert!(folder.join(nos_engine::export::EXPORT_MARKER).is_file(), "marked as an export, so the next replaces it");
+    // Its Windows details: the game's name, as its program's file description and
+    // original file name, and its version; its icon in the program, and in its
+    // assets for the window.
+    let program = std::fs::read(&report.program).unwrap();
+    let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let has = |text: &str| program.windows(wide(text).len()).any(|w| w == wide(text).as_slice());
+    assert!(has("VS_VERSION_INFO") && has("Apartment.exe") && has("0.9.1"), "the program's details are the game's");
+    #[cfg(windows)]
+    assert_eq!(icons_in(&report.program), 1, "the Apartment's icon in its program");
+    assert!(folder.join("assets/icon.png").is_file(), "the window's icon");
     // Nothing of the project being worked on: no sources, build files, debugger's
     // file or the editor's own.
     for left_out in ["src", "build", "tests", "tools", "CMakeLists.txt", ".editor", "Binaries/Apartment.pdb", "assets/videos/.gitkeep"] {
@@ -85,5 +144,18 @@ fn the_exported_apartment_has_what_a_player_needs_and_starts_on_its_own() {
     let library = folder.join("Binaries").join("Apartment.dll");
     assert!(said.contains("Loaded the game's C++ from") && said.contains(&library.display().to_string()), "its own library:\n{said}");
     assert!(picture.is_file(), "it drew its start level:\n{said}");
+    assert!(said.contains("The window's icon is icon.png"), "its window has the game's icon:\n{said}");
     let _ = std::fs::remove_dir_all(&into);
+    let _ = std::fs::remove_dir_all(game.parent().unwrap());
+}
+
+/// The Apartment's icon (`assets/icon.png`, made by `tools/make_icon.py`), which
+/// Project Settings > Description > Icon can choose: a picture the engine takes as a
+/// game's icon, as large as Windows shows one.
+#[test]
+fn the_apartments_icon_is_a_game_icon() {
+    let assets = apartment_tests::asset_root();
+    let icon = nos_engine::game_icon::GameIcon::read(&assets.join("icon.png")).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(icon.picture.dimensions(), (256, 256));
+    assert_eq!(icon.at_size(16).dimensions(), (16, 16));
 }

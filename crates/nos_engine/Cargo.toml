@@ -47,6 +47,11 @@ ron = { workspace = true }
 serde_json = "1"
 uuid = "1"
 ffmpeg-next = { version = "7", optional = true }
+# The game's icon (`game_icon`) read from its picture and made the sizes Windows shows:
+# the reader Bevy's own textures use, with the kinds of picture the workspace gives it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
+# The game's icon on its window (`game_icon`): the window library Bevy opens windows with.
+winit = { version = "0.30", default-features = false }
 # Checks a game's screen-effect shader as Bevy's renderer will compile it, so a
 # mistake shows in Details instead of stopping the engine. The versions Bevy
 # 0.16 uses: they move with Bevy.
