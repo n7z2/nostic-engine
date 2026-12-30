@@ -3,8 +3,10 @@
 #include "Camcorder.h"
 #include "CctvOverlay.h"
 #include "Clock.h"
+#include "Credits.h"
 #include "Cutscene.h"
 #include "Door.h"
+#include "Ending.h"
 #include "EventZone.h"
 #include "Flashlight.h"
 #include "FloatUpDown.h"
@@ -37,8 +39,10 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Camcorder),
     NOS_CLASS(CctvOverlay),
     NOS_CLASS(Clock),
+    NOS_CLASS(Credits),
     NOS_CLASS(Cutscene),
     NOS_CLASS(Door),
+    NOS_CLASS(Ending),
     NOS_CLASS(EventZone),
     NOS_CLASS(Flashlight),
     NOS_CLASS(FloatUpDown),

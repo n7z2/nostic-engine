@@ -3424,6 +3424,97 @@
             )),
         ),
         (
+            name: "Credits",
+            folder: "Events",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "Credits",
+                fields: {
+                    "opening_lines": [
+                        "THE APARTMENT",
+                        "What isn't listed here was made for this game.",
+                    ],
+                },
+            )),
+        ),
+        (
+            name: "Ending",
+            folder: "Events",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "Ending",
+                fields: {
+                    "credits": "Credits",
+                    "lines": [
+                        "You made it through the night.",
+                        "THE END",
+                    ],
+                    "next_level": "levels/MainMenu.level.ron",
+                },
+            )),
+        ),
+        (
+            name: "Zone: ending",
+            folder: "Events",
+            transform: (
+                translation: (3.0, 1.35, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "EventZone",
+                fields: {
+                    "tell": [
+                        {
+                            "event": "sleep",
+                            "object": "Stalker",
+                        },
+                        {
+                            "event": "play",
+                            "object": "Ending",
+                        },
+                    ],
+                },
+            )),
+            volume: Some((
+                shape: Box(
+                    half_size: (1.8, 1.35, 0.6),
+                ),
+                offset: (0.0, 0.0, 0.0),
+                filter: "Overlap Characters",
+                only_tag: "",
+            )),
+        ),
+        (
             name: "Music",
             folder: "Sounds",
             transform: (

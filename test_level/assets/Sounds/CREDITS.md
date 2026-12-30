@@ -20,4 +20,4 @@ evened out in loudness.
 | Electric/neon_buzz | bonder | https://opengameart.org/content/electric-buzz |
 | Voice/hello | qubodup ("Fearing Hello", the author's own recording, its licence CC0 on that page, read 2026-12-29): two of its takes, at 22050 Hz (`tools/make_voice.py`) | https://freesound.org/people/qubodup/sounds/50940/ |
 
-Add a line here for every sound you download.
+<!-- Add a line here for every sound you download. (The game's credits show this file, but not this note.) -->

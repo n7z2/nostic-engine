@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 84;
+pub const NOS_API_VERSION: u32 = 85;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1417,6 +1417,11 @@ pub struct NosApi {
     pub console_add_command: extern "C" fn(Ctx, Text, Text) -> bool,
     pub console_remove_command: extern "C" fn(Ctx, Text) -> bool,
     pub console_run: extern "C" fn(Ctx, Text),
+    /// A file of assets/ as text into `out`: 0 if it can't be read, else its whole
+    /// length + 1.
+    pub files_load_text: extern "C" fn(Ctx, Text, *mut c_char, u32) -> u32,
+    /// Folder, name, subfolders: the paths found, one a line, into `out`; the whole length.
+    pub files_find: extern "C" fn(Ctx, Text, Text, bool, *mut c_char, u32) -> u32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1835,6 +1840,32 @@ extern "C" fn api_console_remove_command(ctx: Ctx, name: Text) -> bool {
 }
 extern "C" fn api_console_run(ctx: Ctx, line: Text) {
     with(ctx, |ctx| ctx.console().run(text(line)))
+}
+
+// files
+/// C++'s text, "" for none; none if it isn't UTF-8 (so it names nothing, not
+/// `assets/` itself).
+fn text_or_none<'a>(p: Text) -> Option<&'a str> {
+    if p.is_null() {
+        return Some("");
+    }
+    // SAFETY: C++ passes NUL-terminated text that lives through the call.
+    unsafe { CStr::from_ptr(p) }.to_str().ok()
+}
+extern "C" fn api_files_load_text(ctx: Ctx, path: Text, out: *mut c_char, size: u32) -> u32 {
+    let read = text_or_none(path).and_then(|path| with(ctx, |ctx| ctx.files().load_text(path)));
+    // (One too long to say its length + 1 in a u32 can't be given.)
+    match read.filter(|text| text.len() < u32::MAX as usize) {
+        Some(text) => put_text(&text, out, size) + 1,
+        None => 0,
+    }
+}
+extern "C" fn api_files_find(ctx: Ctx, folder: Text, name: Text, subfolders: bool, out: *mut c_char, size: u32) -> u32 {
+    let found = match (text_or_none(folder), text_or_none(name)) {
+        (Some(folder), Some(name)) => with(ctx, |ctx| ctx.files().find(folder, name, subfolders)),
+        _ => Vec::new(),
+    };
+    put_text(&found.join("\n"), out, size)
 }
 
 // widgets
@@ -3383,6 +3414,8 @@ static API: NosApi = NosApi {
     console_add_command: api_console_add_command,
     console_remove_command: api_console_remove_command,
     console_run: api_console_run,
+    files_load_text: api_files_load_text,
+    files_find: api_files_find,
 };
 
 // --- C++ objects in the world ---
@@ -4977,6 +5010,29 @@ mod tests {
         let left = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(left, 0, "nothing written but the slot");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The files group through the C table: nothing read or found for no path, one
+    /// that isn't UTF-8 or one out of assets/, and a length of 0 then (a file that's
+    /// there gives its length + 1: the Apartment's credits test reads one).
+    #[test]
+    fn files_through_the_c_table_read_nothing_out_of_assets() {
+        let mut app = test_app(60.0);
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+        let mut out = [1 as c_char; 8];
+        for path in [std::ptr::null(), not_utf8.as_ptr(), c"".as_ptr(), c"../Cargo.toml".as_ptr(), c"no such file.txt".as_ptr()] {
+            assert_eq!((API.files_load_text)(ctx, path, out.as_mut_ptr(), out.len() as u32), 0);
+        }
+        assert_eq!((API.files_load_text)(ctx, c"../Cargo.toml".as_ptr(), std::ptr::null_mut(), 0), 0);
+        assert_eq!((API.files_find)(ctx, c"..".as_ptr(), c"*".as_ptr(), true, out.as_mut_ptr(), out.len() as u32), 0, "nothing out of assets/");
+        assert_eq!(out[0], 0, "an empty text written");
+        assert_eq!((API.files_find)(ctx, not_utf8.as_ptr(), c"*".as_ptr(), true, std::ptr::null_mut(), 0), 0);
+        assert_eq!((API.files_find)(ctx, c"".as_ptr(), not_utf8.as_ptr(), true, std::ptr::null_mut(), 0), 0);
     }
 
     /// The player's volumes and the game's values kept for them, through the C

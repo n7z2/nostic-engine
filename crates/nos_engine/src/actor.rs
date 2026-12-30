@@ -32,6 +32,7 @@ mod hot_reload;
 mod field_info;
 mod field_list;
 mod filters;
+mod files;
 mod game_values;
 mod forces;
 pub mod game_classes;

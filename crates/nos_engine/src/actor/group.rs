@@ -145,6 +145,10 @@ groups! {
     /// Sequences (cutscenes) played, paused, skipped and jumped, like Unreal's
     /// `ULevelSequencePlayer`.
     sequences -> SequencesGroup;
+    /// Text files of the game's `assets/` read whole, and its files found by name,
+    /// like Unreal's `FFileHelper::LoadFileToString` and
+    /// `IFileManager::FindFilesRecursive`.
+    files -> FilesGroup;
 }
 
 impl InputGroup<'_, '_> {

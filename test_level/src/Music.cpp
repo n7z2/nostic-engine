@@ -3,10 +3,10 @@
 #include <cmath>
 
 void Music::on_begin() {
-    const std::string* files[] = {&calm_layer, &tense_layer, &chase_layer};
+    const std::string* layer_files[] = {&calm_layer, &tense_layer, &chase_layer};
     for (int i = 0; i < 3; ++i) {
         nos::SoundSource layer;
-        layer.sound = *files[i];
+        layer.sound = *layer_files[i];
         layer.looping = true;
         layer.volume = volume;
         layer.group = group;

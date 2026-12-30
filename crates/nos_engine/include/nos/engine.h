@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 84
+#define NOS_API_VERSION 85
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1434,6 +1434,17 @@ struct NosApi {
     /* Runs the line as if typed in the console, later this frame. Unreal:
        APlayerController::ConsoleCommand. */
     void (*console_run)(void*, const char* line);
+
+    /* A text file of assets/ by its path there, into `out` (cut to `size`, ended with
+       a 0): 0 if it can't be read (no such file, not UTF-8 text, or a path that leaves
+       assets/), else its whole length + 1. Unreal:
+       FFileHelper::LoadFileToString. */
+    uint32_t (*files_load_text)(void*, const char* path, char* out, uint32_t size);
+    /* The files of a folder of assets/ ("" for all of it) called `name` (any case, *
+       and ? wildcards), and in its folders too if `subfolders`: their paths from
+       assets/, one a line ("\n" between them), into `out` (cut to `size`, ended with
+       a 0), giving the whole length. Unreal: IFileManager::FindFilesRecursive. */
+    uint32_t (*files_find)(void*, const char* folder, const char* name, bool subfolders, char* out, uint32_t size);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

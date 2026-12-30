@@ -5,6 +5,76 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 228, an ending and credits (item 48 part 3e; item 48 done)
+
+**Done**
+- Engine `files` group (C API 85): `files.load_text(path)` (Rust `Option<String>`, C++ `std::optional<std::string>`;
+  Unreal `FFileHelper::LoadFileToString`) reads a text file of `assets/` whole, without a UTF-8 BOM; `files.find(folder,
+  name, subfolders)` (Unreal `IFileManager::FindFilesRecursive` / `FindFiles`) gives the files of a folder of `assets/`
+  by name in any case with `*` / `?`, as paths from `assets/` in order, hidden ones left out. A path leaving `assets/`
+  (`..`, a drive, from the root) reads nothing and is said in the log. `crates/nos_engine/src/actor/files.rs`.
+- The Apartment's **Credits** (`test_level/src/Credits.*`): every `CREDITS.md` of `assets/` read as they open (rule 7's
+  files, so a line added shows without a build), paged over black: a first page (`title`, `opening_lines`), then a page
+  per heading (6 credits a page at most), a table row a credit (first cell, then the others under it, smaller), the
+  header row and `<!-- -->` notes left out, links shown by their words. Each page fades in, stays 6 s, fades out;
+  Enter / Space go on, Escape ends; the opener is told `credits_closed`. `Sounds/CREDITS.md`'s last line ("Add a line
+  here...") is now such a note.
+- The Apartment's **Ending** (`test_level/src/Ending.*`), played by a new "Zone: ending" (an EventZone) beside the bed,
+  past the locked bedroom door, which also tells the Stalker `sleep`: the player's contexts off and the Widgets input
+  mode, a 2 s fade to black, the game paused, its lines ("You made it through the night." / "THE END"), the credits,
+  then `next_level` (the main menu). Lines, times, credits and next level are its fields in the level. The `ending`
+  console command plays it.
+- **MainMenu**: CREDITS between OPTIONS and QUIT, shown when its `credits` field names a Credits object (the menu
+  level has one).
+- `test_level/project.ron` not touched: nothing needed there. `Music.cpp`'s local `files` renamed (it hid the new
+  `files` member: a C4458 warning).
+- `Apartment.navmesh` built again, as saving the level in the editor does, since the level's objects changed (the
+  game program's `--build-navigation` on a copy, the mesh copied in; the same 30 polygons). The Apartment tests that
+  count its zones, the events they tell and its classes now count the new ones.
+- Docs: three DOCS_TODO lines; SHIPPING.md "Later (part 3e)": scrolling credits, the ending clearing the save,
+  `files.save_text`.
+- Tests: engine `actor::files::` (reading only inside the folder, `\` and `./`, BOM, finding by name and wildcards,
+  hidden files, nothing outside), `files_through_the_c_table_read_nothing_out_of_assets`; Apartment
+  `menus::the_ending_fades_out_plays_the_credits_and_opens_the_main_menu` (the zone fires; the player's controls off;
+  paused once black; the lines; the credits' pages from `Sounds/CREDITS.md` with Enter: header, note and markdown marks
+  left out, 6 a page; then the main menu) and `the_main_menu_plays_the_credits_and_escape_ends_them` (CREDITS, a page
+  after its time, Escape back to the menu; the `ending` command).
+
+**Tests** (Windows `cargo.exe`, a full run on the final code; logs in `target/s128/i48p3e/full4.log`): `cargo.exe build`
+exit 0 (no warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0 (no warnings); `cargo.exe test -j 4
+--workspace --lib --bins --tests --no-fail-fast` exit 0: 37 results, 1809 passed, 0 failed, 2 ignored. Engine lib 919
+passed (2 ignored), editor lib 568, Apartment `classes` 170, `export` 2 (137.1 s), `editor_speed` 4 (147.9 s),
+`cpp_parity` 3 (API 85 pinned). Earlier full runs: the first had 5 failures, fixed: the Apartment's zone, event and
+class counts (3 tests) and its navigation mesh, stale after the level changed (built again, above); and
+`editor_speed`'s per-vertex Play at 17.05 ms over 16.7, with Windows awake (the last Kernel-Power 506/507 at 12:39,
+before the run) and no Unreal Editor open; it passed in the second full run (147.9 s) and in this one, so it wasn't
+rerun alone. The second full run (exit 0, 1809 passed) was before the credits' cells got a line each.
+
+**Checked by eye** (`target/s128/i48p3e`, a copy of the Apartment with its `project.ron` (start level MainMenu) and
+its intro taken out of the copy's level; the game run hidden with `--run-commands "ending@300"`)
+- `fade.png`: one second into the fade, the living room half dark (against last session's `intro_1000.png`).
+- `ending_520.png`: the lines on black. `ending_880.png`: CREDITS, THE APARTMENT and the opening line.
+- `ending_1300.png`: a Sounds page (Ambience to Music), each file over who made it and where from. The long Voice
+  row's link broke over two lines once the lines were narrowed, so each cell now has a line of its own:
+  `lines_1300.png` and `lines_1650.png` (the final layout; Voice/hello's words wrapped, its link whole).
+- `ending_2900.png`: back in the main menu, with CREDITS.
+- `zone_start.png` / `zone_fired.png`: the player standing at the bedroom door doesn't set it off (the bed ahead);
+  standing beside the bed, the zone plays the ending by itself (the lines at frame 120).
+- `editor_credits.png`: in the editor's Play of MainMenu, CREDITS clicked shows the first page in the viewport.
+- The copy exported with Export Game into `out/` (241 files; `assets/Sounds/CREDITS.md` in it), and the exported
+  `Apartment.exe` run hidden from another folder: `export_credits_960.png` (the paragraph and the first rows),
+  `export_credits.png`, `export_credits_1480.png` (neon_buzz and Voice/hello, its long line wrapped), and at 1700
+  frames the main menu again. Exported again with the final C++ into `out2/`: `export2_credits_1480.png`, the
+  Voice/hello page as in the game.
+
+**Unverified**
+- Enter, Space and Escape pressed by hand (the tests press them); the walk into the bedroom by hand (the zone's place
+  was checked by standing the player in and out of it).
+- Sound: the world's sounds stop as the game pauses once black; not heard (the runs were silent).
+- CONTINUE after the ending loads the last save, from before the ending (a SHIPPING.md "Later" line).
+
+**Next**: item 48 is done; item 49 is paused, so item 50 (the effects editor).
+
 ## 2026-12-30: Session 227, only the assets the game uses exported (item 48 part 3d)
 
 **Done**

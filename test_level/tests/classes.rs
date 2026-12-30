@@ -799,7 +799,7 @@ fn apartment_event_zones_have_volumes() {
     let level = Level::load(&level_path("Apartment")).unwrap();
     let zones: Vec<&LevelObjectData> =
         level.objects.iter().filter(|o| o.actor.as_ref().is_some_and(|a| a.class == "EventZone")).collect();
-    assert_eq!(zones.len(), 8);
+    assert_eq!(zones.len(), 9);
     for zone in zones {
         let volume = zone.volume.as_ref().unwrap_or_else(|| panic!("{} has no volume", zone.name));
         assert_eq!(volume.filter, "Overlap Characters", "{}: only the player and characters", zone.name);
@@ -3868,7 +3868,7 @@ fn apartment_keypad_and_zones_name_objects_of_the_level() {
             let text = |call: &serde_json::Value, key: &str| call[key].as_str().unwrap_or_default().to_owned();
             calls.as_array().unwrap().iter().map(|call| (text(call, "object"), text(call, "event"))).collect::<Vec<_>>()
         }).collect();
-    assert_eq!(calls.len(), 10, "{calls:?}");
+    assert_eq!(calls.len(), 12, "{calls:?}");
     // (The Stalker is an animated model.)
     let mut app = app(&[]);
     app.init_asset::<bevy::gltf::Gltf>();

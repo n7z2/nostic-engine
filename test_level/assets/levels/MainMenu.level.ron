@@ -158,6 +158,7 @@
             actor: Some((
                 class: "MainMenu",
                 fields: {
+                    "credits": "Credits",
                     "first_level": "levels/Apartment.level.ron",
                     "options": "Options",
                     "view": "Menu View",
@@ -202,6 +203,31 @@
             actor: Some((
                 class: "LoadingScreen",
                 fields: {},
+            )),
+        ),
+        (
+            name: "Credits",
+            folder: "Menu",
+            transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            kind: Empty,
+            static_geometry: false,
+            blob_shadow: None,
+            orbit: None,
+            flicker: false,
+            physics: None,
+            footsteps: "",
+            actor: Some((
+                class: "Credits",
+                fields: {
+                    "opening_lines": [
+                        "THE APARTMENT",
+                        "What isn't listed here was made for this game.",
+                    ],
+                },
             )),
         ),
     ],

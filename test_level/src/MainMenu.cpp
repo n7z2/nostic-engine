@@ -35,6 +35,7 @@ void MainMenu::on_begin() {
         widgets.set_button_colours(continue_button, clear, clear, clear);
     }
     add_button(menu, "Open Options", "OPTIONS", [this] { open_options(); });
+    if (credits) add_button(menu, "Credits", "CREDITS", [this] { play_credits(); });
     add_button(menu, "Quit", "QUIT", [this] { world.quit(); });
 }
 
@@ -77,9 +78,17 @@ void MainMenu::open_options() {
     events.send(options, "open");
 }
 
+void MainMenu::play_credits() {
+    widgets.set_visible(menu, false);
+    events.send(credits, "open");
+}
+
 void MainMenu::on_event(const std::string& name, nos::Entity) {
-    if (name != "options_closed") return;
-    // The options paused the game while they were open; the menu's level goes on.
-    world.set_paused(false);
-    widgets.set_visible(menu, true);
+    if (name == "options_closed") {
+        // The options paused the game while they were open; the menu's level goes on.
+        world.set_paused(false);
+        widgets.set_visible(menu, true);
+    } else if (name == "credits_closed") {
+        widgets.set_visible(menu, true);
+    }
 }

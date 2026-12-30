@@ -55,7 +55,7 @@ the build; the menus, what is saved and when are written in the game.
         page), `Sounds/Voice/hello.wav` by `tools/make_voice.py`, 22050 Hz mono; the
         subtitles changed to match, "Hello?" twice, and the TV's whisper to "...Hello.";
         no stand-in is left, so no Export warning was made.)
-- [ ] **Part 3: the rest of handing it out**, in 5 parts (planned 2026-12-29):
+- [x] **Part 3: the rest of handing it out**, in 5 parts (planned 2026-12-29):
   - [x] **3a: the crash report and the start-up message.** The Final program has no
         console window (part 2b1), so `Couldn't start the game` reached no player. Engine
         `crash` (Unreal: the crash handler around `GuardedMain`, `Saved/Crashes`,
@@ -110,9 +110,15 @@ the build; the menus, what is saved and when are written in the game.
         editor's referencers into the engine (`asset_names`). The Apartment: 73 files left out
         (prefabs only for placing, pictures packed in models, unplaced test models), 66 MB of
         assets to 56 MB; its main menu and intro play from the export with nothing missing.)
-  - [ ] **3e: an ending and credits**, game code in `test_level/` built from widgets and
+  - [x] **3e: an ending and credits**, game code in `test_level/` built from widgets and
         level loading, the credits read from `assets/Sounds/CREDITS.md` and the other
-        CREDITS files.
+        CREDITS files. (Done 2026-12-30, Session 228: engine `files.load_text` /
+        `files.find` (C API 85; Unreal `FFileHelper::LoadFileToString`,
+        `IFileManager::FindFilesRecursive`); the Apartment's Credits (every `CREDITS.md`
+        of `assets/` read as they open, paged over black, Enter / Space next, Escape
+        ends) and Ending (the bedroom's "Zone: ending": a fade to black, the game paused,
+        its lines, the credits, then the main menu; lines, times, credits and next level
+        its fields); CREDITS in the main menu.)
 - Later (part 2c): a check of a game's assets before an export, warning about any marked
   as stand-ins (Unreal: Data Validation), once a game keeps stand-ins it means to replace
   (the Apartment has none now).
@@ -135,6 +141,10 @@ the build; the menus, what is saved and when are written in the game.
   that folder's files in (over-including is harmless, nothing is left out by it); why each file went
   in, listed too (Unreal's Size Map, the cook's dependency list); a warning before the export for
   a path named that isn't there (the export says it after).
+- Later (part 3e): credits that scroll (a widget's size once laid out, Unreal's
+  `GetDesiredSize`, isn't given to game code yet); the ending clearing or marking the save,
+  so CONTINUE after it doesn't go back to before the ending (the user's call); writing a text
+  file (`files.save_text`, Unreal's `SaveStringToFile`) once a game needs one.
 - Later (part 3a): a crash of the game's C++ library that isn't a C++ exception (a bad
   pointer: Windows' structured exceptions, Unreal's `__try` around `GuardedMain`) written
   down too; every run's whole log in a file (Unreal's `Saved/Logs/<Game>.log`); the
@@ -145,7 +155,8 @@ the build; the menus, what is saved and when are written in the game.
 - [x] Main menu, pause, quit (item 48 part 1)
 - [ ] Settings: volumes (the groups exist), mouse, resolution, brightness (volumes and
       mouse kept for the player: item 48 part 3b1; keys rebound kept: 3b2)
-- [ ] Loading screen, ending, credits (also from `assets/Sounds/CREDITS.md`)
+- [x] Loading screen, ending, credits (also from `assets/Sounds/CREDITS.md`) (item 48
+      parts 1 and 3e)
 ## 2. Saving
 - [ ] Checkpoints and save points
 - [ ] What's saved: level, position, doors, inventory, flags

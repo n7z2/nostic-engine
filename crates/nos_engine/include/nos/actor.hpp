@@ -3542,6 +3542,50 @@ public:
     bool is_paused(Entity player) const { return api().sequences_is_paused(ctx(), player.bits()); }
 };
 
+/// `files`: text files of the game's assets/ read whole, and its files found by
+/// name, for what the game reads at run time that isn't an asset of a kind the
+/// engine loads (a credits list, a text file of its own). A path is one in assets/
+/// ("Sounds/CREDITS.md"; a \ is read as /); one that leaves it (.., a drive, from the
+/// root) reads nothing, said in the log. Unreal: FFileHelper and IFileManager.
+class FilesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// The file's text, whole, without a UTF-8 BOM; none if there's no such file,
+    /// it isn't UTF-8 text or the path leaves assets/. Read anew each time. Unreal:
+    /// FFileHelper::LoadFileToString; Unity: Resources.Load<TextAsset>.
+    std::optional<std::string> load_text(const std::string& path) const {
+        std::string out(256, '\0');
+        uint32_t got = api().files_load_text(ctx(), path.c_str(), out.data(), static_cast<uint32_t>(out.size()));
+        // (Again with room for all of it, as long as it grew between the two.)
+        while (got > out.size()) {
+            out.assign(got, '\0');
+            got = api().files_load_text(ctx(), path.c_str(), out.data(), static_cast<uint32_t>(out.size()));
+        }
+        if (got == 0) return std::nullopt;
+        out.resize(got - 1);
+        return out;
+    }
+    /// The files of a folder of assets/ ("" for all of it) called `name`, in any
+    /// case, * standing for any letters and ? for one ("CREDITS.md", "*.level.ron";
+    /// "" for all), with those in its folders too if `subfolders`: their paths from
+    /// assets/ ("Sounds/CREDITS.md"), in order; hidden ones (.name) left out.
+    /// Unreal: IFileManager::FindFilesRecursive (FindFiles without subfolders);
+    /// Unity: Directory.GetFiles.
+    std::vector<std::string> find(const std::string& folder, const std::string& name, bool subfolders = true) const {
+        std::string all = detail::text([&](char* out, uint32_t size) {
+            return api().files_find(ctx(), folder.c_str(), name.c_str(), subfolders, out, size);
+        });
+        std::vector<std::string> paths;
+        for (size_t at = 0; at < all.size();) {
+            size_t end = all.find('\n', at);
+            if (end == std::string::npos) end = all.size();
+            paths.push_back(all.substr(at, end - at));
+            at = end + 1;
+        }
+        return paths;
+    }
+};
+
 // --- Classes to build on -------------------------------------------------------
 
 /// A class of game object, like Unreal's AActor: override the events it needs
@@ -3671,6 +3715,7 @@ protected:
     HearingGroup hearing{link_};
     PerceptionGroup perception{link_};
     SequencesGroup sequences{link_};
+    FilesGroup files{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,

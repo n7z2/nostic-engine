@@ -201,3 +201,106 @@ fn the_pause_menu_goes_on_shows_the_options_and_opens_the_main_menu() {
     assert_eq!(loading_screens, 1, "the main menu's own went: the kept one shows the screen");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// What every text made from code called `name` says, in the order they were made.
+fn texts_named(app: &mut App, name: &str) -> Vec<String> {
+    use nos_engine::widget::WidgetElement;
+    let mut query = app.world_mut().query::<(Entity, &WidgetElement)>();
+    let mut found: Vec<(Entity, String)> =
+        query.iter(app.world()).filter(|(_, e)| e.0.name == name).map(|(entity, e)| (entity, look_of(&e.0).text)).collect();
+    found.sort_by_key(|(entity, _)| entity.index());
+    found.into_iter().map(|(_, text)| text).collect()
+}
+
+/// The credits' pages from the one shown to their end, Enter going on to the next:
+/// each page's heading and credits (what each is, then who made it).
+fn credit_pages(app: &mut App) -> Vec<(String, Vec<String>, Vec<String>)> {
+    let mut pages = Vec::new();
+    for _ in 0..40 {
+        if !shown(app, "Credits Screen") {
+            break;
+        }
+        pages.push((text_of(app, "Credits Heading"), texts_named(app, "Credit What"), texts_named(app, "Credit From")));
+        tap(app, KeyCode::Enter);
+        // Its fade out, then the next page.
+        run(app, 0.7);
+    }
+    pages
+}
+
+/// The ending: walking into the bedroom's ending zone stops the player's controls and
+/// fades the screen to black, the game pauses under the ending's lines, the credits
+/// show what the CREDITS files of assets/ say page by page (Enter: the next one;
+/// Escape: their end), then the main menu opens.
+#[test]
+fn the_ending_fades_out_plays_the_credits_and_opens_the_main_menu() {
+    let folder = temp_folder("ending");
+    let mut app = open("Apartment", &folder, |level| {
+        without_intro(level);
+        let zone = level.objects.iter().find(|o| o.name == "Zone: ending").expect("the Apartment's ending zone");
+        let [x, _, z] = zone.transform.translation;
+        let player = level.objects.iter_mut().find(|o| o.name == "Player").unwrap();
+        player.transform = (&Transform::from_xyz(x, 0.0, z)).into();
+    });
+    run(&mut app, 0.3);
+    assert!(shown(&mut app, "Ending"), "the zone played the ending");
+    assert_eq!(app.world().resource::<PlayerInput>().mode, InputMode::Widgets, "the player's controls stopped");
+    assert!(!app.world().resource::<InputActions>().has_context("Player") && !app.world().resource::<InputActions>().has_context("PauseMenu"));
+    assert!(!nos_engine::pause::is_paused(app.world()), "the world goes on while the screen fades");
+    run(&mut app, 2.0);
+    assert!(nos_engine::pause::is_paused(app.world()), "black: paused");
+    assert_eq!(texts_named(&mut app, "Ending Line"), ["You made it through the night.", "THE END"]);
+    assert!(!shown(&mut app, "Credits Screen"));
+    run(&mut app, 6.2);
+    assert!(shown(&mut app, "Credits Screen"), "the credits after the lines");
+
+    let pages = credit_pages(&mut app);
+    let (heading, first, _) = &pages[0];
+    assert_eq!((heading.as_str(), first[0].as_str()), ("CREDITS", "THE APARTMENT"), "the title and the opening lines first");
+    let sounds: Vec<&(String, Vec<String>, Vec<String>)> = pages.iter().filter(|(heading, ..)| heading == "Sounds").collect();
+    assert!(sounds.len() >= 2, "Sounds/CREDITS.md over pages of 6 at most: {pages:?}");
+    let whats: Vec<&String> = sounds.iter().flat_map(|(_, whats, _)| whats).collect();
+    let froms: Vec<&String> = sounds.iter().flat_map(|(_, _, froms)| froms).collect();
+    assert!(sounds.iter().all(|(_, whats, froms)| whats.len().max(froms.len()) <= 6));
+    assert!(whats.iter().any(|w| w.as_str() == "Voice/hello") && whats.iter().any(|w| w.starts_with("Footsteps/Wood")), "{whats:?}");
+    assert!(froms.iter().any(|f| f.starts_with("qubodup") && f.ends_with("\nhttps://freesound.org/people/qubodup/sounds/50940/")), "who, and where on a line of its own: {froms:?}");
+    assert!(froms.iter().any(|f| f.starts_with("All of these are CC0")), "the paragraph, its link's words: {froms:?}");
+    assert!(!whats.iter().any(|w| w.as_str() == "Files"), "not the table's header");
+    let all = format!("{pages:?}");
+    assert!(!all.contains("Add a line here") && !all.contains("](") && !all.contains('`'), "no note nor markdown marks: {all}");
+    assert!(!shown(&mut app, "Credits Screen"), "Enter through every page ends them");
+    for _ in 0..700 {
+        if level_name(&app) == "MainMenu" && !app.world().resource::<LevelLoading>().is_loading() {
+            break;
+        }
+        app.update();
+    }
+    run(&mut app, 0.5);
+    assert_eq!(level_name(&app), "MainMenu", "the ending's next level");
+    assert!(!nos_engine::pause::is_paused(app.world()) && shown(&mut app, "Main Menu"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// CREDITS in the main menu plays the credits over it, Escape ends them and the
+/// menu shows again; the ending's console command plays the ending.
+#[test]
+fn the_main_menu_plays_the_credits_and_escape_ends_them() {
+    let folder = temp_folder("credits");
+    let mut app = open("MainMenu", &folder, |_| {});
+    assert_eq!(text_of(&mut app, "Credits Text"), "CREDITS");
+    click(&mut app, "Credits");
+    assert!(shown(&mut app, "Credits Screen") && !shown(&mut app, "Main Menu"));
+    assert_eq!(text_of(&mut app, "Credits Heading"), "CREDITS");
+    run(&mut app, 7.3);
+    assert_eq!(text_of(&mut app, "Credits Heading"), "Sounds", "the next page after its time");
+    tap(&mut app, KeyCode::Escape);
+    assert!(!shown(&mut app, "Credits Screen") && shown(&mut app, "Main Menu"), "Escape ends them: the menu again");
+    assert_eq!(app.world().resource::<PlayerInput>().mode, InputMode::Widgets, "the menu has the mouse still");
+    stop(&mut app);
+
+    let mut app = open("Apartment", &folder, |level| without_intro(level));
+    nos_engine::console::run_command(app.world_mut(), "ending");
+    run(&mut app, 0.2);
+    assert!(shown(&mut app, "Ending"), "the ending command played it");
+    let _ = std::fs::remove_dir_all(&folder);
+}

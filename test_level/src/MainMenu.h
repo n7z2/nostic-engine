@@ -6,7 +6,8 @@
 #include <vector>
 
 /// The Apartment's main menu, in a level of its own (levels/MainMenu.level.ron): the
-/// game's name over a placed camera's view, and START, CONTINUE, OPTIONS and QUIT.
+/// game's name over a placed camera's view, and START, CONTINUE, OPTIONS, CREDITS and
+/// QUIT.
 ///
 /// - START begins a new game: the game's values cleared (game.clear), `first_level`
 ///   opened (world.load_level), with the loading screen (LoadingScreen).
@@ -16,6 +17,8 @@
 ///   the intro doesn't play again (Cutscene's seen_flag).
 /// - OPTIONS opens the screen options (`options`, a ScreenOptions object, sent "open"),
 ///   which tell this "options_closed" as they close.
+/// - CREDITS, there only with `credits` set, plays the credits (a Credits object, sent
+///   "open"), which tell this "credits_closed" as they end.
 /// - QUIT ends the game (world.quit; in the editor's Play it stops Play).
 ///
 /// While it shows, the mouse works the menu and the game reads no keys (input mode
@@ -39,6 +42,8 @@ public:
     nos::Entity view;
     /// The ScreenOptions object OPTIONS opens.
     nos::Entity options;
+    /// The Credits object CREDITS plays; none for no CREDITS.
+    nos::Entity credits;
     /// The mapping contexts turned off while it shows.
     std::vector<std::string> contexts_off = {"Player", "Hands", "Flashlight", "Inventory", "ScreenOptions"};
 
@@ -48,11 +53,13 @@ public:
         f.add("save_slot", &MainMenu::save_slot);
         f.add("view", &MainMenu::view);
         f.add("options", &MainMenu::options);
+        f.add("credits", &MainMenu::credits);
         f.add("contexts_off", &MainMenu::contexts_off);
     }
 
     static void answers(nos::EventList& e) {
         e.add("options_closed", "The screen options it opened closed: the menu shows again");
+        e.add("credits_closed", "The credits it played ended: the menu shows again");
     }
 
     void on_begin() override;
@@ -66,4 +73,5 @@ private:
     void start();
     void go_on();
     void open_options();
+    void play_credits();
 };
