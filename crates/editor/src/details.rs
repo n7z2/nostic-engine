@@ -924,6 +924,98 @@ fn effect_settings(ui: &mut egui::Ui, id: egui::Id, effect: &mut ScreenEffect, f
     }
 }
 
+/// Starting points for an emitter's settings: Properties' buttons and the Particle System
+/// tab's + Emitter.
+pub(crate) const PARTICLE_PRESETS: [(&str, fn() -> Particles); 7] = [
+    ("Smoke", Particles::smoke),
+    ("Dust", Particles::dust),
+    ("Mist", Particles::mist),
+    ("Fire", Particles::fire),
+    ("Sparks", Particles::sparks),
+    ("Rain", Particles::rain),
+    ("Snow", Particles::snow),
+];
+
+/// An emitter's from and to, each a number box.
+fn particle_range(ui: &mut egui::Ui, v: &mut [f32; 2], least: f32, unit: &'static str) {
+    ui.add(number(ui, &mut v[0], 0.01, least..=600.0, unit));
+    ui.label("to");
+    ui.add(number(ui, &mut v[1], 0.01, least..=600.0, unit));
+}
+
+/// When an emitter gives off: its wait, how long, again (rows of a [`grid`]).
+pub(crate) fn particle_timing_rows(ui: &mut egui::Ui, p: &mut Particles) {
+    let normal = Particles::default();
+    field(ui, "Waits", "Before it starts", &mut p.delay, &normal.delay, |ui, v| {
+        ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
+    });
+    field(ui, "Gives off for", "Then it stops, those out living on; 0 for as long as it's on", &mut p.duration, &normal.duration, |ui, v| {
+        ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
+    });
+    field(ui, "Repeats", "After that time it starts again, with its burst", &mut p.repeat, &normal.repeat, |ui, v| {
+        ui.checkbox(v, "");
+    });
+}
+
+/// How many it gives off, for how long each lives, and where (rows of a [`grid`]).
+pub(crate) fn particle_spawn_rows(ui: &mut egui::Ui, p: &mut Particles) {
+    let normal = Particles::default();
+    field(ui, "New ones", "Per second", &mut p.rate, &normal.rate, |ui, v| {
+        ui.add(number(ui, v, 0.5, 0.0..=3000.0, " /s"));
+    });
+    field(ui, "Burst", "Given off at once as it starts, and each time it starts again", &mut p.burst, &normal.burst, |ui, v| {
+        ui.add(number_field::number(ui, v, 0.5, 0..=3000, ""));
+    });
+    field(ui, "Live for", "Random between these", &mut p.life, &normal.life, |ui, v| particle_range(ui, v, 0.02, " s"));
+    field(ui, "Area", "The box they appear in", &mut p.area, &normal.area, |ui, v| xyz(ui, v, 0.02, 0.0..=500.0, " m"));
+}
+
+/// How they move (rows of a [`grid`]).
+pub(crate) fn particle_movement_rows(ui: &mut egui::Ui, p: &mut Particles) {
+    let normal = Particles::default();
+    field(ui, "Speed", "Metres per second", &mut p.speed, &normal.speed, |ui, v| xyz(ui, v, 0.02, -100.0..=100.0, " m/s"));
+    field(ui, "Spread", "Random extra speed", &mut p.spread, &normal.spread, |ui, v| {
+        ui.add(number(ui, v, 0.01, 0.0..=100.0, " m/s"));
+    });
+    field(ui, "Gravity", "1 falls like a stone, below 0 rises", &mut p.gravity, &normal.gravity, |ui, v| {
+        ui.add(number(ui, v, 0.01, -5.0..=5.0, ""));
+    });
+    field(ui, "Drag", "Slows down by itself", &mut p.drag, &normal.drag, |ui, v| {
+        ui.add(number(ui, v, 0.01, 0.0..=20.0, ""));
+    });
+    field(ui, "Wander", "Drifts around", &mut p.wander, &normal.wander, |ui, v| {
+        ui.add(number(ui, v, 0.01, 0.0..=20.0, ""));
+    });
+}
+
+/// How they look (rows of a [`grid`]); `colours` tells its two colour rows' pickers apart
+/// from others'. Size and the colours are greyed out where keys over their life set them.
+pub(crate) fn particle_look_rows(ui: &mut egui::Ui, p: &mut Particles, files: &Files, commands: &mut Commands, colours: [&str; 2]) {
+    let normal = Particles::default();
+    let (sized, coloured) = (p.size_over_life.is_empty(), p.color_over_life.is_empty());
+    field(ui, "Size", "From the start to the end of its life", &mut p.size, &normal.size, |ui, v| {
+        ui.add_enabled_ui(sized, |ui| particle_range(ui, v, 0.0, " m")).response.on_disabled_hover_text("Its keys over life set it");
+    });
+    field(ui, "First colour", "", &mut p.color, &normal.color, |ui, c| {
+        ui.add_enabled_ui(coloured, |ui| rgba(ui, colours[0], c)).response.on_disabled_hover_text("Its keys over life set it");
+    });
+    field(ui, "Last colour", "", &mut p.end_color, &normal.end_color, |ui, c| {
+        ui.add_enabled_ui(coloured, |ui| rgba(ui, colours[1], c)).response.on_disabled_hover_text("Its keys over life set it");
+    });
+    field(ui, "Picture", "", &mut p.texture, &None, |ui, t| {
+        files.picker(ui, "particle_picture", t, ContentKind::Image, "Soft dot", commands);
+    });
+    field(ui, "Streaks", "Stretched along their way, for rain", &mut p.streak, &normal.streak, |ui, v| {
+        ui.add(number(ui, v, 0.002, 0.0..=1.0, " s"));
+    });
+    field(ui, "Glows", "Off: the level's light falls on them", &mut p.glow, &normal.glow, |ui, v| {
+        ui.checkbox(v, "");
+    });
+    field(ui, "Adds light", "Brightens what's behind it: fire, sparks", &mut p.add, &normal.add, |ui, v| {
+        ui.checkbox(v, "");
+    });
+}
+
 /// Buttons that fill in everything at once.
 fn presets<T>(ui: &mut egui::Ui, value: &mut T, presets: &[(&str, fn() -> T)]) {
     // Not among the favourites (`details_view`): they're not a row.
@@ -2400,63 +2492,12 @@ impl Panel<'_, '_> {
                 note(ui, "Plays the particle system's emitters, each with its own settings. Its own below come back with None.");
                 return;
             }
-            presets(ui, p, &[
-                ("Smoke", Particles::smoke), ("Dust", Particles::dust), ("Mist", Particles::mist),
-                ("Fire", Particles::fire), ("Sparks", Particles::sparks), ("Rain", Particles::rain),
-                ("Snow", Particles::snow),
-            ]);
-            let normal = Particles::default();
-            let range = |ui: &mut egui::Ui, v: &mut [f32; 2], least: f32, unit: &'static str| {
-                ui.add(number(ui, &mut v[0], 0.01, least..=600.0, unit));
-                ui.label("to");
-                ui.add(number(ui, &mut v[1], 0.01, least..=600.0, unit));
-            };
+            presets(ui, p, &PARTICLE_PRESETS);
             grid(ui, "particles", |ui| {
-                field(ui, "New ones", "Per second", &mut p.rate, &normal.rate, |ui, v| {
-                    ui.add(number(ui, v, 0.5, 0.0..=3000.0, " /s"));
-                });
-                field(ui, "Burst", "Given off at once as it starts, and each time it starts again", &mut p.burst, &normal.burst, |ui, v| {
-                    ui.add(number_field::number(ui, v, 0.5, 0..=3000, ""));
-                });
-                field(ui, "Gives off for", "Then it stops, those out living on; 0 for as long as it's on", &mut p.duration, &normal.duration, |ui, v| {
-                    ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
-                });
-                field(ui, "Repeats", "After that time it starts again, with its burst", &mut p.repeat, &normal.repeat, |ui, v| {
-                    ui.checkbox(v, "");
-                });
-                field(ui, "Waits", "Before it starts", &mut p.delay, &normal.delay, |ui, v| {
-                    ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
-                });
-                field(ui, "Live for", "Random between these", &mut p.life, &normal.life, |ui, v| range(ui, v, 0.02, " s"));
-                field(ui, "Area", "The box they appear in", &mut p.area, &normal.area, |ui, v| xyz(ui, v, 0.02, 0.0..=500.0, " m"));
-                field(ui, "Speed", "Metres per second", &mut p.speed, &normal.speed, |ui, v| xyz(ui, v, 0.02, -100.0..=100.0, " m/s"));
-                field(ui, "Spread", "Random extra speed", &mut p.spread, &normal.spread, |ui, v| {
-                    ui.add(number(ui, v, 0.01, 0.0..=100.0, " m/s"));
-                });
-                field(ui, "Gravity", "1 falls like a stone, below 0 rises", &mut p.gravity, &normal.gravity, |ui, v| {
-                    ui.add(number(ui, v, 0.01, -5.0..=5.0, ""));
-                });
-                field(ui, "Drag", "Slows down by itself", &mut p.drag, &normal.drag, |ui, v| {
-                    ui.add(number(ui, v, 0.01, 0.0..=20.0, ""));
-                });
-                field(ui, "Wander", "Drifts around", &mut p.wander, &normal.wander, |ui, v| {
-                    ui.add(number(ui, v, 0.01, 0.0..=20.0, ""));
-                });
-                field(ui, "Size", "From the start to the end of its life", &mut p.size, &normal.size, |ui, v| range(ui, v, 0.0, " m"));
-                field(ui, "First colour", "", &mut p.color, &normal.color, |ui, c| rgba(ui, "particles_first", c));
-                field(ui, "Last colour", "", &mut p.end_color, &normal.end_color, |ui, c| rgba(ui, "particles_last", c));
-                field(ui, "Picture", "", &mut p.texture, &None, |ui, t| {
-                    files.picker(ui, "particle_picture", t, ContentKind::Image, "Soft dot", commands);
-                });
-                field(ui, "Streaks", "Stretched along their way, for rain", &mut p.streak, &normal.streak, |ui, v| {
-                    ui.add(number(ui, v, 0.002, 0.0..=1.0, " s"));
-                });
-                field(ui, "Glows", "Off: the level's light falls on them", &mut p.glow, &normal.glow, |ui, v| {
-                    ui.checkbox(v, "");
-                });
-                field(ui, "Adds light", "Brightens what's behind it: fire, sparks", &mut p.add, &normal.add, |ui, v| {
-                    ui.checkbox(v, "");
-                });
+                particle_timing_rows(ui, p);
+                particle_spawn_rows(ui, p);
+                particle_movement_rows(ui, p);
+                particle_look_rows(ui, p, files, commands, ["particles_first", "particles_last"]);
             });
         });
     }

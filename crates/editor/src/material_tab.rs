@@ -829,26 +829,30 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
     let id = one.path.clone();
     let mut open = false;
     let parent_before = one.now.parent.clone();
-    ui.push_id(id, |ui| {
-        details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
-            match one.now.is_instance() {
-                true => open |= details::material_instance_rows(panel, &mut one.now, parent.as_ref(), &mut commands),
-                false => {
-                    if let Some(graph) = one.now.graph.as_mut() {
-                        details::material_block_rows(panel, graph, one.blocks.selected, &compiled, &mut commands);
-                    }
-                    details::material_file_rows(panel, &mut one.now, &mut commands);
-                    // (A group's blocks are never parameters: its Group Inputs are what changes.)
-                    if one.now.kind != MaterialKind::BlockGroup {
-                        details::material_parameter_rows(panel, &mut one.now);
+    // Its colour pickers its own, for this file: closed, keeping their colour, on another.
+    let owner = crate::colour_picker::Owner::Asset(egui::Id::new((PANEL, one.path.as_str())));
+    crate::colour_picker::owned_by(ui, owner, |ui| {
+        ui.push_id(id, |ui| {
+            details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
+                match one.now.is_instance() {
+                    true => open |= details::material_instance_rows(panel, &mut one.now, parent.as_ref(), &mut commands),
+                    false => {
+                        if let Some(graph) = one.now.graph.as_mut() {
+                            details::material_block_rows(panel, graph, one.blocks.selected, &compiled, &mut commands);
+                        }
+                        details::material_file_rows(panel, &mut one.now, &mut commands);
+                        // (A group's blocks are never parameters: its Group Inputs are what changes.)
+                        if one.now.kind != MaterialKind::BlockGroup {
+                            details::material_parameter_rows(panel, &mut one.now);
+                        }
                     }
                 }
-            }
-            about(panel, &textures, &drawn);
-            cost_rows(panel, &cost, blocks);
-            used_by(panel, one);
-            false
-        })
+                about(panel, &textures, &drawn);
+                cost_rows(panel, &cost, blocks);
+                used_by(panel, one);
+                false
+            })
+        });
     });
     drop(files);
     if let Some(thumbs) = thumbs {

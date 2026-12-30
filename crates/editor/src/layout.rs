@@ -72,6 +72,9 @@ pub enum EditorTab {
     AnimationStates,
     /// The open materials, with their preview (Unreal: the Material Editor).
     Material,
+    /// The open particle systems: their emitters, settings and a preview playing them
+    /// (Unreal: the Niagara editor).
+    ParticleSystem,
     /// The errors and warnings of the last build of the game's C++, and what
     /// it said (Unreal's Message Log).
     Messages,
@@ -85,7 +88,7 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -98,6 +101,7 @@ impl EditorTab {
         Self::Sound,
         Self::AnimationStates,
         Self::Material,
+        Self::ParticleSystem,
         Self::Timeline,
         Self::Messages,
         Self::Console,
@@ -105,7 +109,7 @@ impl EditorTab {
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 18] = [
+    pub const EVERY: [Self; 19] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -118,6 +122,7 @@ impl EditorTab {
         Self::Sound,
         Self::AnimationStates,
         Self::Material,
+        Self::ParticleSystem,
         Self::Timeline,
         Self::Messages,
         Self::Console,
@@ -144,6 +149,7 @@ impl EditorTab {
             Self::Sound => "Sound",
             Self::AnimationStates => "Animation States",
             Self::Material => "Material",
+            Self::ParticleSystem => "Particle System",
             Self::Messages => "Messages",
             Self::Console => "Console",
             Self::Profiler => "Profiler",
@@ -167,6 +173,7 @@ impl EditorTab {
             Self::Sound => icons::WAVEFORM,
             Self::AnimationStates => icons::PERSON_SIMPLE_WALK,
             Self::Material => icons::PALETTE,
+            Self::ParticleSystem => icons::SPARKLE,
             Self::Messages => icons::LIST_BULLETS,
             Self::Console => icons::TERMINAL_WINDOW,
             Self::Profiler => icons::CHART_BAR,
@@ -179,7 +186,7 @@ impl EditorTab {
         match self {
             Self::ProjectSettings => egui::vec2(760.0, 540.0),
             Self::Preferences => egui::vec2(720.0, 480.0),
-            Self::Model | Self::Texture | Self::Sound | Self::AnimationStates | Self::Material => egui::vec2(900.0, 560.0),
+            Self::Model | Self::Texture | Self::Sound | Self::AnimationStates | Self::Material | Self::ParticleSystem => egui::vec2(900.0, 560.0),
             // The bars and the rows of a frame want the room.
             Self::Profiler => egui::vec2(900.0, 640.0),
             _ => FLOAT_SIZE,
@@ -327,7 +334,7 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // A picture with its settings beside it needs the room.
-        EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates | EditorTab::Material => vec![Home::With(vec![EditorTab::Viewport])],
+        EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates | EditorTab::Material | EditorTab::ParticleSystem => vec![Home::With(vec![EditorTab::Viewport])],
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Under the viewport too, as Unreal docks its Output Log.
@@ -819,6 +826,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::Material) && opened != Some(EditorTab::Material) {
         crate::material_tab::not_drawn(world);
     }
+    if !shown.contains(&EditorTab::ParticleSystem) && opened != Some(EditorTab::ParticleSystem) {
+        crate::particle_tab::not_drawn(world);
+    }
     if !shown.contains(&EditorTab::Timeline) && opened != Some(EditorTab::Timeline) {
         crate::timeline::not_drawn(world);
     }
@@ -877,6 +887,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Sound => crate::sound_tab::sound_tab(ui, self.world),
             EditorTab::AnimationStates => crate::states_tab::states_tab(ui, self.world),
             EditorTab::Material => crate::material_tab::material_tab(ui, self.world),
+            EditorTab::ParticleSystem => crate::particle_tab::particle_tab(ui, self.world),
             EditorTab::Assets => run_panel!(self.world, ui, crate::ui::ui_content_browser),
             EditorTab::Timeline => crate::timeline::timeline_tab(ui, self.world),
             EditorTab::ProjectSettings => run_panel!(self.world, ui, crate::project_settings::ui_project_settings),
@@ -1830,10 +1841,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Timeline", "Messages", "Console", "Profiler"]);
-        assert_eq!(EditorTab::EVERY[..16], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[16].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[17].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Particle System", "Timeline", "Messages", "Console", "Profiler"]);
+        assert_eq!(EditorTab::EVERY[..17], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[17].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[18].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.

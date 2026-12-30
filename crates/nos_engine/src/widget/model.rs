@@ -66,7 +66,17 @@ use crate::{
 pub(super) fn build(app: &mut App) {
     app.init_resource::<PipelinesWaiting>().add_systems(PostUpdate, look::pose_looks.before(bevy::app::Animation)).add_systems(
         PostUpdate,
-        (move_on, build_stages, change_clips, dress_stages, dress_slots.run_if(resource_exists::<Assets<MaterialAsset>>), look::look_at_models.run_if(look::looks_to_do), look_effects, draw_stages)
+        (
+            move_on,
+            build_stages,
+            change_clips,
+            dress_stages,
+            dress_slots.run_if(resource_exists::<Assets<MaterialAsset>>),
+            look::play_particles.run_if(look::particles_to_play),
+            look::look_at_models.run_if(look::looks_to_do),
+            look_effects,
+            draw_stages,
+        )
             .chain()
             .run_if(any_with_component::<ModelView>)
             .after(UiSystem::Layout)
@@ -304,6 +314,9 @@ pub(crate) struct Stage {
     holder: Entity,
     file: UntypedHandle,
     camera: Entity,
+    /// What plays a tool's particle system on it ([`look::ModelLook::particles`]), under
+    /// the model's root.
+    particles: Option<Entity>,
     /// Another model a tool shows with it, and its root ([`look`]): not in its ball.
     tried: Option<(String, Entity)>,
     /// The moment of a clip a tool has it stand at.
@@ -407,7 +420,9 @@ fn build_stages(
         // A tool's shape, where it shows no model's file.
         let shape = looked.and_then(|look| look.shape.as_ref()).filter(|_| view.model.is_empty());
         let shape_key = shape.map(look::shape_key);
-        let wanted = Some(view.model.as_str()).filter(|model| !model.is_empty()).or(shape_key.as_deref());
+        // A tool's particle system, where it shows neither.
+        let only_particles = view.model.is_empty() && shape.is_none() && looked.is_some_and(|look| look.particles.is_some());
+        let wanted = Some(view.model.as_str()).filter(|model| !model.is_empty()).or(shape_key.as_deref()).or(only_particles.then_some(look::PARTICLES_KEY));
         if made_for == wanted {
             continue;
         }
@@ -421,7 +436,10 @@ fn build_stages(
         // As the level loads it, so a file that's in both is read once.
         let file;
         let holder = commands.spawn((Name::new("Model"), Effect, ChildOf(stage), Transform::default(), Visibility::default())).id();
-        if let Some(shape) = shape {
+        if only_particles {
+            // Nothing but what plays them, put under the root (`look::play_particles`).
+            file = UntypedHandle::from(Handle::<Scene>::default());
+        } else if let Some(shape) = shape {
             // Plain white, as a shape placed in a level.
             file = UntypedHandle::from(Handle::<Scene>::default());
             if let Some(standards) = standards.as_mut() {
@@ -470,6 +488,7 @@ fn build_stages(
             holder,
             file,
             camera,
+            particles: None,
             tried: None,
             posing: default(),
             materials: HashMap::new(),

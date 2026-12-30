@@ -33,6 +33,7 @@ use crate::{
     models::text_of_model,
     level::Shape,
     physics::{own_parts, simple_triangles, triangles_of, CollisionPart},
+    particles::{particles_out, LookParticles, ParticleSource, ParticlesLook},
     render::lighting::LightingMethod,
 };
 
@@ -89,7 +90,14 @@ pub struct ModelLook {
     /// screen effect material ([`crate::render::screen_effect`]); a screen effect
     /// material's preview.
     pub effects: Vec<String>,
+    /// A particle system played at the model's root (or alone, with no model or shape),
+    /// by real time while it's seen, from its start each time it's seen again: the
+    /// Particle System tab's preview ([`ParticlesLook`]).
+    pub particles: Option<ParticlesLook>,
 }
+
+/// What a stage showing only a [`ModelLook::particles`] is made for.
+pub(super) const PARTICLES_KEY: &str = "particles only";
 
 /// What a stage showing `shape` is made for: a shape of another size is made anew.
 pub(super) fn shape_key(shape: &Shape) -> String {
@@ -136,6 +144,7 @@ impl Default for ModelLook {
             materials: default(),
             effects: Vec::new(),
             lighting: None,
+            particles: None,
         }
     }
 }
@@ -206,7 +215,7 @@ impl ModelLook {
 
     /// What's drawn with the model, wherever it's seen from.
     fn helpers(&self) -> Self {
-        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, clip: None, states: None, ..self.clone() }
+        Self { size: UVec2::ZERO, around: 0.0, above: 0.0, target: Vec3::ZERO, distance: 0.0, tried: None, clip: None, states: None, particles: None, ..self.clone() }
     }
 }
 
@@ -276,10 +285,11 @@ pub struct FileFacts {
 }
 
 impl ModelFacts {
-    /// Metres between two lines of the floor: 1, or less for something small.
+    /// Metres between two lines of the floor: 1, or less for something small; half a
+    /// metre where there's nothing (a particle system's picture).
     pub fn grid_step(&self) -> f32 {
         let widest = (self.high - self.low).max_element();
-        if widest > 2.0 { 1.0 } else if widest > 0.2 { 0.1 } else { 0.01 }
+        if widest > 2.0 { 1.0 } else if widest > 0.2 { 0.1 } else if widest > 0.0 { 0.01 } else { 0.5 }
     }
 }
 
@@ -643,6 +653,96 @@ pub(super) fn pose_looks(
         (posing.now, posing.putting) = (wanted, true);
         // Its picture is another one.
         stage.drawn = None;
+    }
+}
+
+/// Where a look's particle system plays, with what it was last told.
+#[derive(Component)]
+pub(super) struct PlayedInLook {
+    restarts: u32,
+    /// Real seconds since it started.
+    time: f32,
+}
+
+/// Whether [`play_particles`] has anything to do: a look plays particles, or did.
+pub(super) fn particles_to_play(looks: Query<&ModelLook>, played: Query<(), With<PlayedInLook>>) -> bool {
+    !played.is_empty() || looks.iter().any(|look| look.particles.is_some())
+}
+
+/// Plays each seen look's particle system at its model's root, on its stage's layer, so
+/// only its camera draws them, facing it: from the start as it's first seen, again when
+/// [`ParticlesLook::restarts`] goes up and, looping, once it's done; and says how long
+/// it's played and how many are out. One no longer seen, or asked for, goes.
+pub(super) fn play_particles(world: &mut World, looks: &mut QueryState<(Entity, &ModelLook, &StagesOf)>) {
+    let all: Vec<(Entity, Option<ParticlesLook>, Entity)> = looks
+        .iter(world)
+        .filter_map(|(entity, look, of)| Some((entity, look.particles.clone().filter(|_| look.size.min_element() > 0), *of.0.first()?)))
+        .collect();
+    let seconds = world.get_resource::<Time<Real>>().map_or(0.0, Time::delta_secs);
+    for (look, wanted, stage) in all {
+        let Some((now, holder, layer)) = world.get::<Stage>(stage).map(|stage| (stage.particles, stage.holder, stage.layer)) else { continue };
+        let now = now.filter(|played| world.get_entity(*played).is_ok());
+        let Some(wanted) = wanted else {
+            if let Some(played) = now {
+                world.entity_mut(played).despawn();
+            }
+            if let Some(mut stage) = world.get_mut::<Stage>(stage) {
+                stage.particles = None;
+            }
+            continue;
+        };
+        let played = match now {
+            Some(played) => played,
+            None => {
+                let made = (
+                    Name::new("Particles"),
+                    Effect,
+                    ChildOf(holder),
+                    Transform::default(),
+                    Visibility::default(),
+                    RenderLayers::layer(layer),
+                    LookParticles { system: wanted.system.clone() },
+                    ParticleSource::default(),
+                    PlayedInLook { restarts: wanted.restarts, time: 0.0 },
+                );
+                let made = world.spawn(made).id();
+                if let Some(mut stage) = world.get_mut::<Stage>(stage) {
+                    stage.particles = Some(made);
+                }
+                made
+            }
+        };
+        let mut entity = world.entity_mut(played);
+        if entity.get::<LookParticles>().is_some_and(|looked| looked.system != wanted.system) {
+            entity.insert(LookParticles { system: wanted.system.clone() });
+        }
+        let restarted = entity.get::<PlayedInLook>().is_some_and(|at| at.restarts != wanted.restarts);
+        let done = entity.get::<ParticleSource>().is_some_and(|source| source.inactive);
+        if let Some(mut source) = entity.get_mut::<ParticleSource>() {
+            match () {
+                _ if restarted => source.activate(true),
+                _ if done && wanted.looping => source.activate(false),
+                _ => {}
+            }
+        }
+        let time = match entity.get_mut::<PlayedInLook>() {
+            Some(mut at) => {
+                if restarted || done && wanted.looping {
+                    (at.restarts, at.time) = (wanted.restarts, 0.0);
+                } else if !done {
+                    at.time += seconds;
+                }
+                at.time
+            }
+            None => 0.0,
+        };
+        let out = particles_out(world, played);
+        if let Some(mut look) = world.get_mut::<ModelLook>(look) {
+            if let Some(said) = look.particles.as_ref().filter(|said| said.time != time || said.out != out) {
+                let said = ParticlesLook { time, out, ..said.clone() };
+                look.particles = Some(said);
+            }
+        }
     }
 }
 

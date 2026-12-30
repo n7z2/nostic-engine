@@ -57,6 +57,7 @@ mod project_rendering;
 mod project_navigation;
 mod project_settings;
 mod project_sound;
+mod particle_tab;
 mod property_menu;
 mod references;
 mod screenshot;

@@ -72,10 +72,10 @@ impl ParticleSystem {
         ron::from_str(text).map_err(|e| e.to_string())
     }
 
-    /// As its file has it, each emitter and its settings on lines of their own.
-    /// [`from_text`](Self::from_text) reads it back the same.
+    /// As its file has it, each emitter, its settings and their keys over life on lines of
+    /// their own. [`from_text`](Self::from_text) reads it back the same.
     pub fn to_text(&self) -> String {
-        let config = ron::ser::PrettyConfig::new().struct_names(false).depth_limit(4).indentor("    ".to_owned()).new_line("\n".to_owned());
+        let config = ron::ser::PrettyConfig::new().struct_names(false).depth_limit(5).indentor("    ".to_owned()).new_line("\n".to_owned());
         let mut text = ron::ser::to_string_pretty(self, config).unwrap_or_default();
         text.push('\n');
         text
@@ -87,6 +87,11 @@ impl ParticleSystem {
         for emitter in &self.emitters {
             if emitter.particles.system.is_some() {
                 problems.push(format!("the emitter {:?} names a particle system of its own, which isn't played", emitter.name));
+            }
+            let p = &emitter.particles;
+            if emitter.on && p.burst > 0 && p.rate <= 0.0 && p.duration <= 0.0 {
+                // It's on for ever with nothing more to give off: never done.
+                problems.push(format!("the emitter {:?} gives off only its burst and has no Gives off for, so a spawned one never goes away: give it one", emitter.name));
             }
         }
         problems
@@ -158,6 +163,13 @@ impl ParticleSystems {
             return read.as_ref().map_or(0, |system| system.emitters.len());
         }
         self.read(file).map_or(0, |system| system.emitters.len())
+    }
+
+    /// `file` plays as `system` from now, until its file changes again ([`super::play_edited`]).
+    pub(crate) fn set(&mut self, file: &str, system: ParticleSystem) {
+        // As it's on the disk now: written later, it's read again (the same).
+        let stamp = self.read.get(file).map_or_else(|| changed_at(file), |(_, stamp)| *stamp);
+        self.read.insert(file.to_owned(), (Ok(Arc::new(system)), stamp));
     }
 
     /// `file` as read already; none if it wasn't, or couldn't be.
@@ -249,11 +261,26 @@ mod tests {
         };
         let text = system.to_text();
         assert_eq!(ParticleSystem::from_text(&text).unwrap(), system, "{text}");
+        assert!(text.contains("\n                    (at: 0.0, value: 0.1),\n") && text.contains("life: (") && text.contains("color: (0.2, 0.2, 0.2, 0.5)"), "a key a line, pairs on one: {text}");
         let short = ParticleSystem::from_text("(emitters: [(name: \"Puff\", particles: (rate: 3.0))])").unwrap();
         assert_eq!(short.emitters[0].particles, Particles { rate: 3.0, ..Particles::default() });
         assert!(short.emitters[0].on, "on unless it says");
         assert!(ParticleSystem::from_text("(emitters: [").is_err());
         let naming = ParticleSystem { emitters: vec![Emitter { particles: Particles { system: Some("Other.particles.ron".into()), ..default() }, ..default() }] };
         assert_eq!(naming.problems().len(), 1);
+        assert!(system.problems().is_empty(), "a burst that gives off for a time is done once that's over");
+    }
+
+    #[test]
+    fn a_burst_with_no_time_to_give_off_for_is_said_to_never_end() {
+        let burst = |rate: f32, duration: f32, on: bool| ParticleSystem {
+            emitters: vec![Emitter { name: "Pop".into(), on, particles: Particles { rate, burst: 20, duration, ..Particles::sparks() } }],
+        };
+        let problems = burst(0.0, 0.0, true).problems();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("\"Pop\" gives off only its burst") && problems[0].contains("never goes away"), "{problems:?}");
+        assert!(burst(0.0, 0.5, true).problems().is_empty(), "with a time");
+        assert!(burst(10.0, 0.0, true).problems().is_empty(), "a steady one is meant to go on");
+        assert!(burst(0.0, 0.0, false).problems().is_empty(), "off, it plays nothing");
     }
 }

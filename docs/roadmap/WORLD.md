@@ -81,15 +81,18 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
    it dies (`Particles/Tube Sparks.particles.ron`, two emitters with keys over their
    life, played by the EventZone's new `particle_system` / `particle_system_at`).
    Written by hand until part 2.
-2. [ ] The Particle System tab: New > Particle System in Assets and a double click open
-   it; the emitters in a list (+ Emitter, On, rename, duplicate, delete, order), the
-   chosen one's settings in sections as Properties' (Timing, Spawn, Movement, Look),
-   each over-life value drawn as a curve with keys added, dragged and deleted; a live
-   preview with its own camera (orbit, the floor, Restart, Loop, the time and the
-   particles out), undo, Save (Ctrl+S) and unsaved changes kept as other tabs do; what
-   plays it in the level shown changed as it's saved. Then the Apartment: its tube
-   sparks tuned in the tab (the roadmap's "one of its effects made in the tab"), checked
-   by eye in the tab and the level.
+2. [x] The Particle System tab (done 2026-12-30): opened by a double click in Assets, made
+   with New > Particle System (one Smoke emitter); its Emitters listed (+ Emitter from a
+   starting point, On, F2 / double click rename, Ctrl+D, Delete, Move Up / Down), the chosen
+   one's settings in Emitter, Timing, Spawn, Movement, Look (Properties' rows) and Over
+   Life (Size, Colour, Speed keys as lists: curves under EDITOR.md's Later); a preview
+   playing it alone over a floor (`ModelLook::particles`: orbit, pan, zoom, Restart, Loop,
+   the time and particles out), started again as a change is written; written once let go
+   of with its own Undo / Redo, as the Animation States tab (nothing left unsaved, so no
+   Save of its own); what plays it in the level plays an edit at once
+   (`particles::play_edited`). The Apartment's Tube Sparks: its Sparks' burst raised to 60
+   in the tab (checked in the tab and the game). Also part 1's review: a burst-only
+   emitter with no Gives off for is warned of, a hidden one-shot finishes, `--start-at=`.
 3. [ ] Systems that start others: an emitter's events on a particle's birth, death or
    hitting the level (a spark's smoke where it lands; Unreal: Event Handlers, Location /
    Death / Collision events) giving off another emitter's particles there, or playing

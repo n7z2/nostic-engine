@@ -79,6 +79,11 @@ pub enum End {
 pub enum Owner {
     /// Details, showing this object.
     Object(Entity),
+    /// An asset tab's rows, told apart by this id (its tab, its file and the part of it
+    /// shown: [`owned_by`]). Its colour is the tab's to write; it ends when the row isn't
+    /// drawn (another file or part shown), keeping the colour, and Cancel puts the old
+    /// one back in the row.
+    Asset(egui::Id),
 }
 
 /// What Cancel puts back: the colour of the objects edited (the one Details
@@ -380,6 +385,26 @@ pub fn open_of(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|d| d.insert_temp(open_request(), id.to_owned()));
 }
 
+/// The colour a cancelled asset tab's picker had when it opened, for its row to take
+/// back the next time it's drawn ([`Owner::Asset`]).
+fn put_back() -> egui::Id {
+    egui::Id::new("colour picker put back")
+}
+
+fn owner_key() -> egui::Id {
+    egui::Id::new("colour picker rows' owner")
+}
+
+/// Draws an asset tab's rows: a picker their swatches open is `owner`'s
+/// (`Owner::Asset`) from when it opens, and their ids are its own, so the same row of
+/// another file or part is another. (Properties' are claimed after drawing: [`claim`].)
+pub fn owned_by<R>(ui: &mut egui::Ui, owner: Owner, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.ctx().data_mut(|d| d.insert_temp(owner_key(), owner));
+    let added = add(ui);
+    ui.ctx().data_mut(|d| d.remove::<Owner>(owner_key()));
+    added
+}
+
 /// Called by Details or World Settings right after drawing: if a row of theirs
 /// opened the picker, it's theirs, and `restore` is what Cancel puts back.
 pub fn claim(ctx: &egui::Context, owner: Owner, restore: impl FnOnce() -> Restore) {
@@ -402,7 +427,21 @@ pub fn claim(ctx: &egui::Context, owner: Owner, restore: impl FnOnce() -> Restor
 pub fn swatch(ui: &mut egui::Ui, id: &str, value: &mut [f32], alpha: bool) -> egui::Response {
     // The same row in Details' Favorites section has its own (`details_view`).
     let row = crate::details_view::scoped(ui.ctx(), egui::Id::new(("colour swatch", id)));
+    // An asset tab's: the same row of another file or part is another.
+    let owner = ui.ctx().data(|d| d.get_temp::<Owner>(owner_key()));
+    let row = match owner {
+        Some(Owner::Asset(scope)) => row.with(scope),
+        _ => row,
+    };
     let count = if alpha { 4 } else { 3 }.min(value.len());
+    let back = ui.ctx().data_mut(|d| {
+        let back = d.get_temp::<(egui::Id, [f32; 4])>(put_back()).filter(|(of, _)| *of == row)?;
+        d.remove::<(egui::Id, [f32; 4])>(put_back());
+        Some(back.1)
+    });
+    if let Some(old) = back {
+        value[..count].copy_from_slice(&old[..count]);
+    }
     let live = with(ui.ctx(), |pick| {
         pick.as_mut().filter(|p| p.row == row).map(|p| {
             p.shown = true;
@@ -446,7 +485,7 @@ pub fn swatch(ui: &mut egui::Ui, id: &str, value: &mut [f32], alpha: bool) -> eg
                 true
             }
             None => {
-                *pick = Some(ColourPick::new(row, value, alpha, at));
+                *pick = Some(ColourPick { owner, ..ColourPick::new(row, value, alpha, at) });
                 false
             }
         });
@@ -1068,6 +1107,9 @@ pub fn end_now(
     playing: [bool; 2],
     level: u32,
 ) -> (Status, Option<Ended>) {
+    // A colour to put back that its row didn't take (not drawn since): left, so it
+    // never lands on a row drawn later.
+    ctx.data_mut(|d| d.remove::<(egui::Id, [f32; 4])>(put_back()));
     let mut pick = current(ctx);
     if let Some(on) = pick.as_mut().filter(|p| leaving && p.end.is_none()) {
         on.end = Some(End::Ok);
@@ -1078,7 +1120,12 @@ pub fn end_now(
         }
         command
     });
+    // An asset tab's, cancelled: its row takes the old colour back.
+    let asset = pick.as_ref().filter(|p| matches!(p.owner, Some(Owner::Asset(_))) && p.end == Some(End::Cancel)).map(|p| (p.row, p.old));
     let restore = if pick.is_some() { end_if_done(&mut pick, main, playing, level) } else { None };
+    if let Some((row, old)) = asset {
+        ctx.data_mut(|d| d.insert_temp(put_back(), (row, old)));
+    }
     if let Some(on) = pick.as_mut() {
         on.wrote = false;
     }
@@ -1111,6 +1158,7 @@ pub fn end_if_done(pick: &mut Option<ColourPick>, main: Option<Entity>, playing:
     let same_mode = playing.iter().all(|now| *now == opened_playing);
     let owned = match on.owner {
         Some(Owner::Object(entity)) => main == Some(entity),
+        Some(Owner::Asset(_)) => true,
         None => false,
     };
     if !same_mode || !owned || !on.shown || on.end == Some(End::Cancel) {

@@ -13,6 +13,7 @@ use nos_engine::{
     bake::BakeCountdown,
     look::LookPlugin,
     material::MaterialAsset,
+    particles::{ParticlesLook, ParticlesPlugin},
     import::{ModelCollision, ModelImport, ModelPoint},
     prelude::*,
     render::lighting::LightingMethodOverride,
@@ -492,3 +493,75 @@ fn material_files_are_shown_in_its_slots() {
     assert!(table.colour_of(&image, post).z > 0.3, "its own again: {}", table.colour_of(&image, post));
 }
 
+
+/// A particle system played alone in a picture (the Particle System tab's preview): drawn
+/// there, facing its camera, with how long it's played and how many are out said; done,
+/// and started again by Restart and, looping, by itself; gone while it isn't seen.
+#[test]
+fn a_particle_system_plays_alone_in_its_picture() {
+    let folder = std::env::temp_dir().join(format!("nos_look_particles_{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("Puff.particles.ron");
+    let puff = "(emitters: [(name: \"Puff\", particles: (rate: 0.0, burst: 40, duration: 0.2, life: (0.5, 0.5), area: (0.4, 0.4, 0.4), \
+        speed: (0.0, 0.0, 0.0), spread: 0.0, wander: 0.0, drag: 0.0, size: (0.2, 0.2), color: (1.0, 1.0, 1.0, 1.0), end_color: (1.0, 1.0, 1.0, 1.0)))])";
+    std::fs::write(&file, puff).unwrap();
+    let mut view = Drawing::with(NosEnvironment { color_levels: 0.0, dither: false, ..default() }, |app| {
+        app.add_plugins((WidgetPlugin, ParticlesPlugin));
+    });
+    let played = ParticlesLook { system: file.to_string_lossy().into_owned(), ..default() };
+    let look = ModelLook { size: SIZE, around: 0.0, above: 0.0, distance: 3.0, background: Color::BLACK, grid: false, particles: Some(played), ..default() };
+    let look = view.app.world_mut().spawn((ModelView::default(), look)).id();
+    let mut table = Table { view, look };
+    let said = |table: &Table| table.look().particles.unwrap();
+    let mut most = 0;
+    table.until(|at| at.picture.is_some());
+    // White squares in the middle of its picture, while they're out.
+    let mut white = 0;
+    for _ in 0..200 {
+        table.view.app.update();
+        most = most.max(said(&table).out);
+        if said(&table).out == 40 && white == 0 {
+            let picture = table.at().picture.unwrap();
+            let image = table.view.next_frame_of(picture);
+            white = Table::count(&image, |c| c.min_element() > 0.8);
+        }
+        if most == 40 && white > 0 && said(&table).out == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(most, 40, "its burst");
+    assert!(white > 200, "drawn in its picture, facing its camera: {white} white pixels");
+    assert_eq!(said(&table).out, 0, "then done: {:?}", said(&table));
+    let time = said(&table).time;
+    assert!(time > 0.4, "{time} s");
+    table.settle();
+    assert_eq!((said(&table).out, said(&table).time), (0, time), "done, not looping: it stays so");
+    // Restart.
+    table.change(|look| look.particles.as_mut().unwrap().restarts += 1);
+    for _ in 0..5 {
+        table.view.app.update();
+    }
+    assert_eq!(said(&table).out, 40, "from its start again");
+    // Looping, it starts again by itself once done.
+    table.change(|look| look.particles.as_mut().unwrap().looping = true);
+    let mut again = false;
+    let mut was_done = false;
+    for _ in 0..400 {
+        table.view.app.update();
+        was_done |= said(&table).out == 0;
+        if was_done && said(&table).out == 40 {
+            again = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(again, "looped: {:?}", said(&table));
+    // Not seen: what plays it goes.
+    table.change(|look| look.size = UVec2::ZERO);
+    table.settle();
+    let mut names = table.view.app.world_mut().query::<&Name>();
+    let named: Vec<String> = names.iter(table.view.app.world()).map(|name| name.to_string()).collect();
+    assert!(!named.iter().any(|name| name == "Particles"), "{named:?}");
+    std::fs::remove_dir_all(&folder).ok();
+}

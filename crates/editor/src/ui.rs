@@ -83,6 +83,8 @@ pub struct EditorState {
     pub anim_states: crate::states_tab::OpenStates,
     /// The materials open in the Material tab.
     pub materials: crate::material_tab::OpenMaterials,
+    /// The particle systems open in the Particle System tab.
+    pub particle_systems: crate::particle_tab::OpenSystems,
     /// The Timeline tab: the sequence open in it (`ActiveSequence`), its keys chosen.
     pub timeline: crate::timeline::Timeline,
     /// Files being imported into `assets/`.
@@ -158,6 +160,7 @@ impl EditorState {
         self.sounds.lose_keys();
         self.anim_states.lose_keys();
         self.materials.lose_keys();
+        self.particle_systems.lose_keys();
         self.timeline.lose_keys();
     }
 
@@ -169,6 +172,7 @@ impl EditorState {
             || self.sounds.with_keys().is_some()
             || self.anim_states.with_keys().is_some()
             || self.materials.with_keys().is_some()
+            || self.particle_systems.with_keys().is_some()
             || self.timeline.has_keys()
     }
 
@@ -187,7 +191,11 @@ impl EditorState {
     /// Sound, Animation States, Timeline; not the Data File tab's, which has its own Save
     /// too): Undo and Redo are its.
     pub fn tab_steps_have_keys(&self) -> bool {
-        self.settings_with_keys().is_some() || self.anim_states.with_keys().is_some() || self.materials.with_keys().is_some() || self.timeline.has_keys()
+        self.settings_with_keys().is_some()
+            || self.anim_states.with_keys().is_some()
+            || self.materials.with_keys().is_some()
+            || self.particle_systems.with_keys().is_some()
+            || self.timeline.has_keys()
     }
 
     /// What Undo and Redo would do in that tab.
@@ -195,6 +203,7 @@ impl EditorState {
         match () {
             _ if self.anim_states.with_keys().is_some() => self.anim_states.steps(),
             _ if self.materials.with_keys().is_some() => self.materials.steps(),
+            _ if self.particle_systems.with_keys().is_some() => self.particle_systems.steps(),
             _ if self.timeline.has_keys() => self.timeline.steps(),
             _ => self.settings_steps(),
         }
@@ -261,6 +270,7 @@ pub fn leave_level(
         commands.queue(crate::sound_tab::keep_typed);
         commands.queue(crate::states_tab::keep_typed);
         commands.queue(crate::material_tab::keep_typed);
+        commands.queue(crate::particle_tab::keep_typed);
         commands.queue(crate::timeline::keep_typed);
     }
     if !(leaving.saving && naming) {

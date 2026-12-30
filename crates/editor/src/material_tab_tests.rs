@@ -512,3 +512,30 @@ fn an_instance_of_a_screen_effect_is_a_screen_effect() {
     let look = desk.state().materials.open.iter().find(|one| one.path == instance).unwrap().look;
     assert_eq!(desk.app.world().get::<ModelLook>(look).unwrap().effects, [instance], "previewed over the shape");
 }
+
+/// Its colour's picker stays open on it (the tab's), and what's picked is written.
+#[test]
+fn its_colour_picker_stays_open_and_what_is_picked_is_written() {
+    let mut desk = desk("material_colour");
+    desk.screen = egui::vec2(700.0, 1000.0);
+    // The tab, then the picker's end of the frame, as the editor runs them; `change`
+    // first. Gives the picker after it.
+    let frame = |desk: &mut Desk, change: &dyn Fn(&egui::Context, &mut Option<crate::colour_picker::ColourPick>)| {
+        let mut after = None;
+        desk.draw(vec![], |ctx, world, root| {
+            let mut pick = crate::colour_picker::current(ctx);
+            change(ctx, &mut pick);
+            crate::colour_picker::store(ctx, pick);
+            draw(ctx, world, root);
+            crate::colour_picker::end_now(ctx, None, false, None, [false; 2], 0);
+            after = crate::colour_picker::current(ctx);
+        });
+        after
+    };
+    frame(&mut desk, &|ctx, _| crate::colour_picker::open_of(ctx, "material file colour"));
+    let pick = frame(&mut desk, &|_, _| {}).expect("still open a frame later");
+    assert_eq!(pick.owner, Some(crate::colour_picker::Owner::Asset(egui::Id::new((PANEL, FILE)))));
+    frame(&mut desk, &|_, pick| pick.as_mut().unwrap().set_colour([0.0, 1.0, 0.0, 1.0]));
+    frame(&mut desk, &|_, _| {});
+    assert_eq!(file(&desk).colour[..3], [0.0, 1.0, 0.0]);
+}

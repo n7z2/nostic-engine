@@ -2452,3 +2452,11 @@ a game needs them:
       speed over its life edited there (read from its settings; the Particle System tab of
       part 2 edits a system's), and a system's emitters' settings shown read-only under its
       picker (Unreal's Niagara component shows its User Parameters only)
+- [ ] Particle System tab (item 50 part 2): each over-life value drawn as a curve, its keys
+      added, dragged and deleted on it (Unreal's curve editor in the Niagara stack); a list of
+      keys with their numbers is enough for now
+- [ ] Particle System tab (item 50 part 2): a timeline under the preview to pause and scrub
+      it (Niagara's Timeline), the camera framed on what's out (F goes back to the first view
+      now), the preview's own background and lighting, emitters dragged to reorder (Move Up /
+      Down now) and a right-click menu on them, the emitters side by side as Niagara's System
+      Overview

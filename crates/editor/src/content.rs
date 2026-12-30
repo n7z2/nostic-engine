@@ -276,6 +276,8 @@ enum Action {
     NewMaterial(String),
     /// Makes a new block group in this folder.
     NewBlockGroup(String),
+    /// Make a particle system in this folder, its name typed next.
+    NewParticleSystem(String),
     /// Make an instance of this material beside it, its name typed next.
     NewInstance(String),
     /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
@@ -897,6 +899,7 @@ pub fn open_asset(world: &mut World, path: &str) {
         ContentKind::AnimationStates => crate::states_tab::open(world, path),
         ContentKind::Sequence => crate::timeline::open(world, path),
         ContentKind::Material | ContentKind::BlockGroup => crate::material_tab::open(world, path),
+        ContentKind::ParticleSystem => crate::particle_tab::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -916,6 +919,7 @@ pub(crate) fn move_in_editor(world: &mut World, root: &Path, from: &str, to: &st
         crate::states_tab::follow_move(world, from, to);
         crate::timeline::follow_move(world, from, to);
         crate::material_tab::follow_move(world, from, to);
+        crate::particle_tab::follow_move(world, from, to);
     }
     let mut state = world.resource_mut::<EditorState>();
     state.content.scanned = false;
@@ -1043,6 +1047,7 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
         crate::states_tab::close_deleted(world, path);
         crate::timeline::close_deleted(world, path);
         crate::material_tab::close_deleted(world, path);
+        crate::particle_tab::close_deleted(world, path);
         let files = world.resource::<EditorState>().content.files_in(path);
         crate::import::follow_delete(world, path, &files);
     }
@@ -1211,7 +1216,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
-            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem => Some((kind.icon(), "Open", Action::Open(own()))),
             ContentKind::Model | ContentKind::Image | ContentKind::Sound if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
@@ -1264,6 +1269,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
             }
             if entry(ui, ContentKind::BlockGroup.icon(), "New Block Group", "", true) {
                 action = Some(Action::NewBlockGroup(own()));
+            }
+            if entry(ui, ContentKind::ParticleSystem.icon(), "New Particle System", "", true) {
+                action = Some(Action::NewParticleSystem(own()));
             }
         }
         if entry(ui, icons::DOWNLOAD_SIMPLE, "Import Here...", "", !fixed) {
@@ -1459,7 +1467,7 @@ fn tile(
             ui.label(egui::RichText::new(&name).strong());
             ui.weak(about.map_or_else(|| format!("{} · {path}", kind.label()), str::to_owned));
             match kind {
-                ContentKind::Level | ContentKind::Sequence | ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup => ui.weak("Double-click to open"),
+                ContentKind::Level | ContentKind::Sequence | ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem => ui.weak("Double-click to open"),
                 ContentKind::Model => ui.weak("Drag into the level; double-click to open"),
                 ContentKind::CppClass => ui.weak("Drag into the level; double-click to open its code"),
                 _ if kind.can_place() => ui.weak("Drag into the level, or double-click"),
@@ -1754,6 +1762,10 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                 if theme::menu_row(ui, group.icon(), group.label(), "", true).on_hover_text("Blocks many materials use, with Group blocks: made in the Material tab").clicked() {
                     action = Some(Action::NewBlockGroup(folder.clone()));
                 }
+                let particles = ContentKind::ParticleSystem;
+                if theme::menu_row(ui, particles.icon(), particles.label(), "", true).on_hover_text("Emitters played together, from a Particles object or by game code: edited in the Particle System tab").clicked() {
+                    action = Some(Action::NewParticleSystem(folder.clone()));
+                }
             });
             new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
             let import = ui.button(format!("{}  Import", icons::DOWNLOAD_SIMPLE));
@@ -1869,7 +1881,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             None => Some(Action::Show(path.clone())),
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
-                            Some(ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup) => Some(Action::Open(path.clone())),
+                            Some(ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem) => Some(Action::Open(path.clone())),
                             Some(ContentKind::Model | ContentKind::Image | ContentKind::Sound) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
@@ -1958,6 +1970,7 @@ pub fn content_browser(
         | Action::NewSequence(_)
         | Action::NewMaterial(_)
         | Action::NewBlockGroup(_)
+        | Action::NewParticleSystem(_)
         | Action::NewInstance(_)
         | Action::Import(_)
             if !editing =>
@@ -2006,6 +2019,11 @@ pub fn content_browser(
             format!("Created {path}")
         }),
         Action::NewBlockGroup(folder) => new_block_group_asset(&root, &folder).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}")
+        }),
+        Action::NewParticleSystem(folder) => crate::particle_tab::new_asset(&root, &folder).map(|path| {
             state.content.reveal(&path);
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")

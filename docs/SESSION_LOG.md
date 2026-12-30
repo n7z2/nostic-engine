@@ -5,6 +5,79 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 230, the Particle System tab (item 50 part 2)
+
+**Done**
+- Editor **Particle System** tab (`crates/editor/src/particle_tab.rs`, as the Animation States tab is built): opened by
+  a double click on a `.particles.ron` in Assets (or Open in its menu); New > Particle System (and a folder's New
+  Particle System) makes one with a Smoke emitter. **Emitters** on the left: + Emitter from Smoke, Dust, Mist, Fire,
+  Sparks, Rain or Snow, an On box on each row (off rows greyed), F2 or a double click renames in place, Ctrl+D
+  duplicates, Delete deletes (the menu's commands go to the tab while it has the keys), Move Up / Down buttons. The
+  chosen emitter's settings on the right in Emitter, Timing, Spawn, Movement, Look (Properties' Particles rows, now
+  shared functions in `details.rs`; Size and the colours greyed where keys set them) and **Over Life** (Size, Colour
+  and Speed keys as lists: a point of life 0 to 1 and its value, + Key where its value was, a bin each). A preview
+  in the middle playing it alone over a floor: orbit, pan, zoom, F back to the first view, Restart, Loop (on), the
+  seconds and particles out; it starts again each time a change is written. A change plays at once in the preview
+  and wherever the level plays the file, and is written once let go of with its own Undo / Redo (as the Material and
+  Animation States tabs: nothing is left unsaved, so no Save of its own; Ctrl+S stays the level's). What won't work is
+  said at the top. `--particles-choose` and `--particles-search` for screenshots.
+- After the review: an asset tab's colour pickers are its own (`colour_picker::owned_by`, `Owner::Asset`: the tab,
+  file and emitter in the rows' ids): they stay open, end keeping their colour when another file or emitter is shown
+  (copying it nowhere), and Cancel puts the old colour back in the row. They used to end the frame they opened, in
+  this tab and in the **Material tab** too (its colour, block and parameter colours): fixed there the same way. A
+  picker in the Particle System tab is also for the emitter list as it was: any change of places (add, delete,
+  duplicate, move, rename, undo, redo, Read Again, or another number of emitters by any way) ends it keeping its
+  colour, so it never lands on the emitter now in that place, and a Cancel's put-back is never applied after an undo
+  (no extra undo step, Redo kept). In the
+  emitter list the name comes first: the note is left out (said on hover) where both don't fit.
+- Engine (for tools; no game-code function, no C API change): `ModelLook::particles` (`particles::ParticlesLook`:
+  `system`, `looping`, `restarts`, and the engine's `time` and `out`) plays a system in a tool's picture at the
+  model's root, or alone (a stage of its own with no model or shape), its clouds on the picture's render layer and
+  facing its camera; gone while not seen. `particles::play_edited(world, file, system)` plays an edit wherever the
+  file plays until the file changes again. A particle system's file is written with a key a line.
+- Part 1's review: `ParticleSystem::problems()` warns of an emitter that's on with only a burst and no Gives off for
+  ("a spawned one never goes away"), shown in the tab; a hidden Particles object or component goes on unseen (only not
+  drawn), so a hidden one-shot finishes and `is_active` says false; Session 229's smoke wording corrected (it drifts
+  slowly down under the ceiling, not "rising"); `--start-at=x,y,z,yaw` with `=` is taken too.
+- The Apartment: `Particles/Tube Sparks.particles.ron`'s Sparks burst raised from 45 to 60 in the tab (a drag on its
+  Burst row, on a copy of the project; the same one-line change written into `test_level`).
+- Docs: five DOCS_TODO lines; WORLD.md part 2 ticked; EDITOR.md "Later": curves for the over-life keys, and the
+  preview's timeline, framing, background, drag to reorder, a right-click menu on emitters, emitters side by side.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`): `cargo.exe build` finished (exit 0); the Apartment's C++
+(`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`: 37
+test results, 1834 passed, 0 failed (after the review's fixes; editor_speed passed in that run). New: the tab's five tests
+(`particle_tab_tests.rs`), `a_particle_system_plays_alone_in_its_picture` (model_look), `a_hidden_one_shot_is_done_too`,
+`an_edit_plays_before_its_file_is_written`, `a_burst_with_no_time_to_give_off_for_is_said_to_never_end`, and
+`--start-at=` in the start-at test. After the review: `a_colour_picker_stays_open_on_its_emitter_and_ends_on_another`,
+`its_file_changed_outside_is_read_again_unless_it_cant_be_or_a_change_is_held`, `a_name_has_the_room_before_its_note`
+and the Material tab's `its_colour_picker_stays_open_and_what_is_picked_is_written`.
+
+**Checked by eye** (`target/s128/i50p2`, a copy of the Apartment)
+- `tab.png` (after the review): the tab beside the Viewport, Tube Sparks open, Sparks chosen, "life" in the search,
+  `--properties-colour emitter_key_1`: Emitters with the names whole (Sparks "burst 60", Smoke "5.0 /s + burst 10"),
+  their On boxes, the five buttons; Spawn and Over Life; the Colour Picker open on the second colour key (Old and New
+  the key's orange, OK / Cancel) and staying open; the preview with the smoke, "1.93 s · 17 particles", Loop lit.
+  (The first `tab.png`, before the review, had the list narrower and "Smoke" cut to "Smo..." by its note.)
+- `tab_tuned.png`: after `--drag "Burst,30,0@200"`: Burst 60 (the list says "burst 60"), the preview started again
+  0.22 s before with 71 particles: orange streaks falling over the floor, square and sharp.
+- `tab_smoke_keys.png`: Smoke chosen, "life" in the search: Spawn and Over Life only, its Size (3), Colour (4, as
+  swatches) and Speed (2) keys with + Key under each.
+- `game_sparks.png`: the game on the copy (`--start-at=-2,0,-0.9,0` now moves the player: facing the kitchen), its
+  emitters set to repeat in the copy and played by a Particles object under the tube: sparks falling from the tube
+  white-orange to red, faint smoke under it.
+
+**Unverified**
+- Hands on the mouse: + Emitter's menu, the On boxes, renaming in the list, the key lists' boxes and swatches,
+  orbiting the preview (the tests click and type; the pictures show a drag on a row's name). The level's Particles
+  objects changing while a value is dragged (the engine test checks `play_edited`; not seen on screen).
+
+**Next**
+- Item 50 part 3: systems that start others (an emitter's events on birth, death, hitting the level) and user
+  parameters from game code.
+
+---
+
 ## 2026-12-30: Session 229, particle systems as files (item 50 part 1)
 
 **Done**
@@ -27,7 +100,7 @@ lines: what was done, what's broken or unverified, and the next step.
   says so) and Burst, Gives off for, Repeats, Waits rows; Assets knows the kind (sparkle icon, "Particle System",
   shown without its ending, Where It's Used, moves correct what names it). New > Particle System waits for part 2's tab.
 - The Apartment: `Particles/Tube Sparks.particles.ron` (Sparks: a burst of 45 streaks white to orange to red, falling;
-  Smoke: grey puffs rising and spreading), played by the EventZone's new `particle_system` / `particle_system_at`
+  Smoke: grey puffs spreading and drifting slowly down under the ceiling; corrected in Session 230, it said "rising"), played by the EventZone's new `particle_system` / `particle_system_at`
   fields; "Zone: kitchen lights out" plays it at the Ceiling Tube as the tube dies. `Apartment.navmesh` built again
   (the level changed; the game's `--build-navigation` on a copy, the same 30 polygons). `test_level/project.ron`
   not touched: nothing needed there.
@@ -40,7 +113,7 @@ lines: what was done, what's broken or unverified, and the next step.
   deactivated and activated), `particles_through_the_c_table_play_nothing_for_what_isnt_there`; editor
   `a_particle_system_is_its_own_kind_and_follows_what_it_names`; Apartment
   `cpp_plays_particle_systems_and_turns_particles_off_and_on` (`tests/cpp/ParticleProbe.cpp`) and the kitchen test
-  (the sparks and smoke at the tube, the smoke rising, gone after).
+  (the sparks and smoke at the tube, the smoke drifting under the ceiling, gone after).
 
 **Tests** (Windows `cargo.exe`, a full run on the final code; logs in `target/s128/i50p1/full_*.log`): `cargo.exe
 build` exit 0 (no warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0 (no warnings); `cargo.exe

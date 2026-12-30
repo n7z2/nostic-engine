@@ -17,7 +17,7 @@ use bevy::{
     render::{
         mesh::{Indices, PrimitiveTopology},
         render_resource::{Extent3d, TextureDimension, TextureFormat},
-        view::NoFrustumCulling,
+        view::{NoFrustumCulling, RenderLayers},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -312,6 +312,31 @@ pub struct SpawnedParticles {
     pub system: String,
 }
 
+/// A particle system played in a tool's picture, at its middle, as the editor's Particle
+/// System tab shows one ([`crate::widget::look::ModelLook::particles`]). Unreal: the
+/// Niagara editor's preview viewport.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticlesLook {
+    /// Its file in `assets/`: what plays it in the level plays the same, edits too
+    /// ([`play_edited`]).
+    pub system: String,
+    /// Started again from its beginning once it's done (Unreal: the preview's Looping).
+    pub looping: bool,
+    /// Counted up to start it again from its beginning now, what's out cleared away.
+    pub restarts: u32,
+    /// Seconds since it last started, and how many particles are out: the engine's to
+    /// say, as the picture is drawn.
+    pub time: f32,
+    pub out: usize,
+}
+
+/// Plays a [`ParticlesLook`]'s system in a tool's picture: as what game code spawns, but
+/// it stays once done, to be started again.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub(crate) struct LookParticles {
+    pub(crate) system: String,
+}
+
 /// Particles playing: a Particles object or component of the level, or what game code
 /// spawned, with the clouds that show its emitters. On until game code deactivates it
 /// or every emitter is done; Unreal: a Niagara component's active state.
@@ -351,10 +376,14 @@ enum Source<'a> {
     System(&'a str),
 }
 
-/// What plays at an object, component or what game code spawned; none if it isn't particles.
-fn source_of<'a>(object: Option<&'a LevelObject>, component: Option<&'a ObjectComponent>, spawned: Option<&'a SpawnedParticles>) -> Option<Source<'a>> {
+/// What plays at an object, component, what game code spawned or a tool's picture; none
+/// if it isn't particles.
+fn source_of<'a>(object: Option<&'a LevelObject>, component: Option<&'a ObjectComponent>, spawned: Option<&'a SpawnedParticles>, looked: Option<&'a LookParticles>) -> Option<Source<'a>> {
     if let Some(spawned) = spawned {
         return Some(Source::System(&spawned.system));
+    }
+    if let Some(looked) = looked {
+        return Some(Source::System(&looked.system));
     }
     match kind_of(object, component) {
         Some(ObjectKind::Particles(particles)) => match particles.system.as_deref() {
@@ -534,7 +563,7 @@ fn begin(
     >,
 ) {
     for (source, object, component, spawned) in &new {
-        if source_of(object, component, spawned).is_some() {
+        if source_of(object, component, spawned, None).is_some() {
             commands.entity(source).insert(ParticleSource::default());
         }
     }
@@ -542,15 +571,17 @@ fn begin(
 
 /// Gives each source a cloud per emitter (one for its own settings), made again when
 /// its system's file or how many emitters it has changes; takes them away from what
-/// isn't particles any more. A spawned one with nothing to play goes.
+/// isn't particles any more. A spawned one with nothing to play goes. The clouds are
+/// seen by the cameras that see their source's render layers (a tool's picture).
+#[allow(clippy::type_complexity)]
 fn match_clouds(
     mut commands: Commands,
-    mut sources: Query<(Entity, &mut ParticleSource, Option<&LevelObject>, Option<&ObjectComponent>, Option<&SpawnedParticles>)>,
+    mut sources: Query<(Entity, &mut ParticleSource, Option<&LevelObject>, Option<&ObjectComponent>, Option<&SpawnedParticles>, Option<&LookParticles>, Option<&RenderLayers>)>,
     mut systems: ResMut<ParticleSystems>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    for (entity, mut source, object, component, spawned) in &mut sources {
-        let wanted = match source_of(object, component, spawned) {
+    for (entity, mut source, object, component, spawned, looked, layers) in &mut sources {
+        let wanted = match source_of(object, component, spawned, looked) {
             None => None,
             Some(Source::Own(_)) => Some(("", 1)),
             Some(Source::System(file)) => Some((file, systems.emitters_in(file))),
@@ -576,7 +607,10 @@ fn match_clouds(
             let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
             let cloud = Cloud { start: source.starts, clear: source.clears, ..Cloud::new(entity, emitter) };
-            let made = commands.spawn((cloud, Effect, Mesh3d(meshes.add(mesh)), Transform::IDENTITY, Visibility::default(), NoFrustumCulling));
+            let mut made = commands.spawn((cloud, Effect, Mesh3d(meshes.add(mesh)), Transform::IDENTITY, Visibility::default(), NoFrustumCulling));
+            if let Some(layers) = layers {
+                made.insert(layers.clone());
+            }
             source.clouds.push(made.id());
         }
         source.made_for = Some((file, count));
@@ -592,15 +626,15 @@ fn simulate(
     mut commands: Commands,
     time: Res<Time>,
     mut sources: Query<(
-        Option<&LevelObject>,
-        Option<&ObjectComponent>,
-        Option<&SpawnedParticles>,
+        (Option<&LevelObject>, Option<&ObjectComponent>, Option<&SpawnedParticles>, Option<&LookParticles>),
         &GlobalTransform,
         &InheritedVisibility,
         &mut ParticleSource,
     )>,
-    mut clouds: Query<(Entity, &mut Cloud, &Mesh3d, &mut Visibility)>,
+    mut clouds: Query<(Entity, &mut Cloud, &Mesh3d, &mut Visibility, Option<&RenderLayers>)>,
     cameras: Query<(&GlobalTransform, &Camera), With<NosCamera>>,
+    // A tool's picture's cameras, which see only their own layers.
+    tool_cameras: Query<(&GlobalTransform, &RenderLayers), (With<Camera>, Without<NosCamera>)>,
     systems: Res<ParticleSystems>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<NosMaterial>>,
@@ -613,12 +647,12 @@ fn simulate(
     let shown = show.is_none_or(|s| s.particles);
     let camera = cameras.iter().find(|(_, c)| c.is_active).map(|(at, _)| *at).unwrap_or_default();
     done.0.clear();
-    for (entity, mut cloud, mesh, mut visibility) in &mut clouds {
-        let Ok((object, component, spawned, at, visible, mut source)) = sources.get_mut(cloud.source) else {
+    for (entity, mut cloud, mesh, mut visibility, layers) in &mut clouds {
+        let Ok(((object, component, spawned, looked), at, visible, mut source)) = sources.get_mut(cloud.source) else {
             commands.entity(entity).despawn();
             continue;
         };
-        let (settings, on) = match source_of(object, component, spawned) {
+        let (settings, on) = match source_of(object, component, spawned, looked) {
             Some(Source::Own(settings)) => (settings, true),
             Some(Source::System(file)) => match systems.get(file).and_then(|system| system.emitters.get(cloud.emitter)) {
                 Some(emitter) => (&emitter.particles, emitter.on),
@@ -627,12 +661,10 @@ fn simulate(
             },
             None => continue,
         };
-        let visible = visible.get() && shown;
+        // (A tool's picture shows its own whatever the viewport's show flags say.)
+        let visible = visible.get() && (shown || looked.is_some());
         visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
-        // What game code made goes on out of sight too, to be done.
-        if !visible && spawned.is_none() {
-            continue;
-        }
+        // Out of sight it goes on too, only not drawn, so a one-shot is done there.
         let (start, clear) = (cloud.start != source.starts, cloud.clear != source.clears);
         if start || clear {
             cloud.start_again(clear);
@@ -666,7 +698,7 @@ fn simulate(
             cloud.made_for = Some(settings.clone());
         }
         let on = on && !source.inactive;
-        if fresh && on && spawned.is_none() && settings.is_steady() {
+        if fresh && on && spawned.is_none() && looked.is_none() && settings.is_steady() {
             // As if it had been there for a while.
             let life = settings.life[1].min(20.0);
             (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true));
@@ -675,14 +707,15 @@ fn simulate(
         let finished = cloud.is_done(settings, on);
         *done.0.entry(cloud.source).or_insert(true) &= finished;
         if visible {
+            // Facing the camera that sees it: a tool's picture's, for one on its layers.
+            let seen_from = layers.and_then(|layers| tool_cameras.iter().find(|(_, seeing)| seeing.intersects(layers))).map_or(camera, |(at, _)| *at);
             if let Some(mesh) = meshes.get_mut(&mesh.0) {
-                *mesh = cloud.draw(settings, &camera);
+                *mesh = cloud.draw(settings, &seen_from);
             }
         }
     }
-    // Sources none of whose clouds ran (out of sight) aren't done.
     for (entity, finished) in done.0.drain() {
-        let Ok((_, _, spawned, _, _, mut source)) = sources.get_mut(entity) else { continue };
+        let Ok(((_, _, spawned, _), _, _, mut source)) = sources.get_mut(entity) else { continue };
         if !finished {
             continue;
         }
@@ -759,12 +792,20 @@ pub(crate) fn spawn_system(world: &mut World, file: &str, at: Transform) -> Resu
     Ok(world.spawn(made).id())
 }
 
+/// Plays `system` wherever the particle system `file` (in `assets/`) plays, from the next
+/// frame, until its file changes again: what a tool edits, seen in the level and the
+/// tool's picture before it's written. Unreal: the Niagara editor's changes, shown in the
+/// level as they're made.
+pub fn play_edited(world: &mut World, file: &str, system: &ParticleSystem) {
+    world.get_resource_or_init::<ParticleSystems>().set(file, system.clone());
+}
+
 /// The particles playing at `entity`: a Particles object or component, or a spawned
 /// particle system; none for what isn't particles. Its state is made here if it hasn't
 /// been yet (in the frame it was made).
 pub(crate) fn source_mut(world: &mut World, entity: Entity) -> Option<Mut<'_, ParticleSource>> {
     let there = world.get_entity(entity).ok()?;
-    source_of(there.get::<LevelObject>(), there.get::<ObjectComponent>(), there.get::<SpawnedParticles>())?;
+    source_of(there.get::<LevelObject>(), there.get::<ObjectComponent>(), there.get::<SpawnedParticles>(), there.get::<LookParticles>())?;
     if there.get::<ParticleSource>().is_none() {
         world.entity_mut(entity).insert(ParticleSource::default());
     }
@@ -1039,5 +1080,43 @@ mod tests {
         app.update();
         assert!(!source_mut(app.world_mut(), rain).unwrap().inactive);
         assert!(particles_out(app.world(), rain) > 100);
+    }
+
+    /// A hidden one goes on unseen: a one-shot is done there too (and isn't drawn).
+    #[test]
+    fn a_hidden_one_shot_is_done_too() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let burst = Particles { rate: 0.0, burst: 15, duration: 0.3, life: [0.4, 0.4], ..Particles::sparks() };
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Pop", Transform::IDENTITY, ObjectKind::Particles(burst)));
+        app.world_mut().entity_mut(object).insert(Visibility::Hidden);
+        run(&mut app, 0.15);
+        assert_eq!(particles_out(app.world(), object), 15, "given off unseen");
+        let mut clouds = app.world_mut().query::<(&Cloud, &Visibility)>();
+        assert!(clouds.iter(app.world()).all(|(_, seen)| *seen == Visibility::Hidden), "not drawn");
+        run(&mut app, 0.6);
+        assert!(source_mut(app.world_mut(), object).unwrap().inactive, "done, so is_active says no");
+    }
+
+    /// What a tool edits plays at once, its emitters too, until its file changes again.
+    #[test]
+    fn an_edit_plays_before_its_file_is_written() {
+        let mut app = crate::testing::test_app_watched(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let path = file("Edited.particles.ron", SYSTEM);
+        let particles = Particles { system: Some(path.clone()), ..Particles::dust() };
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Puffs", Transform::IDENTITY, ObjectKind::Particles(particles)));
+        run(&mut app, 0.2);
+        assert_eq!(clouds_of(&mut app, object).len(), 2);
+        let mut edited = ParticleSystem::from_text(SYSTEM).unwrap();
+        edited.emitters.push(Emitter { name: "More".into(), ..default() });
+        play_edited(app.world_mut(), &path, &edited);
+        run(&mut app, 0.2);
+        assert_eq!(clouds_of(&mut app, object).len(), 3, "as edited, not as written");
+        // Written as edited: read again, the same.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, SYSTEM).unwrap();
+        run(&mut app, 1.2);
+        assert_eq!(clouds_of(&mut app, object).len(), 2, "its file changed again: as it says");
     }
 }

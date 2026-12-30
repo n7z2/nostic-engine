@@ -431,9 +431,13 @@ fn place_text(at: &Transform) -> String {
 }
 
 impl StartAt {
-    /// The place after [`START_AT_FLAG`] on the command line, if it's one.
+    /// The place after [`START_AT_FLAG`] on the command line (`--start-at 1,0,2,90`, or
+    /// `--start-at=1,0,2,90`), if it's one.
     pub(crate) fn in_args(args: &[String]) -> Option<Self> {
-        let text = args.get(args.iter().position(|a| a == START_AT_FLAG)? + 1).map_or("", String::as_str);
+        let text = match args.iter().position(|a| a == START_AT_FLAG) {
+            Some(at) => args.get(at + 1).map_or("", String::as_str),
+            None => args.iter().find_map(|a| a.strip_prefix(START_AT_FLAG)?.strip_prefix('='))?,
+        };
         let numbers: Option<Vec<f32>> = text.split(',').map(|n| n.trim().parse().ok().filter(|n: &f32| n.is_finite())).collect();
         let Some(&[x, y, z, turn]) = numbers.as_deref() else {
             warn!("{START_AT_FLAG} {text}: expected x,y,z,turn in metres and degrees");
@@ -532,7 +536,9 @@ mod tests {
         let StartAt(start) = StartAt::in_args(&read).unwrap();
         assert_eq!(start.translation, at.translation);
         assert!(start.rotation.angle_between(at.rotation) < 1e-3);
-        for wrong in [&["--start-at"][..], &["--start-at", "1,2,3"], &["--start-at", "1,2,x,4"], &["--start-at", "1,NaN,3,4"], &[]] {
+        let joined = StartAt::in_args(&["--start-at=1,0.5,-2,90".to_owned()]).unwrap();
+        assert_eq!(joined.0.translation, Vec3::new(1.0, 0.5, -2.0), "with an = too");
+        for wrong in [&["--start-at"][..], &["--start-at=1,2"], &["--start-at", "1,2,3"], &["--start-at", "1,2,x,4"], &["--start-at", "1,NaN,3,4"], &[]] {
             assert_eq!(StartAt::in_args(&wrong.iter().map(|a| a.to_string()).collect::<Vec<_>>()), None, "{wrong:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
