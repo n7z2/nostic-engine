@@ -104,11 +104,14 @@ pub enum AssetKind {
     /// A level (`.level.ron`), for `world.load_level`. Unreal: a
     /// `TSoftObjectPtr<UWorld>` property.
     Level,
+    /// A particle system (`.particles.ron`), for `particles.spawn_at`. Unreal: a
+    /// `TObjectPtr<UNiagaraSystem>` property.
+    ParticleSystem,
 }
 
 impl AssetKind {
     /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
-    pub const ALL: [AssetKind; 10] = [
+    pub const ALL: [AssetKind; 11] = [
         AssetKind::Sound,
         AssetKind::Texture,
         AssetKind::Video,
@@ -119,6 +122,7 @@ impl AssetKind {
         AssetKind::Sequence,
         AssetKind::Material,
         AssetKind::Level,
+        AssetKind::ParticleSystem,
     ];
 
     pub(crate) fn from_c(number: u32) -> Option<AssetKind> {

@@ -32,6 +32,7 @@ use nos_engine::{
     level::{apply_object, object_data, write_safely},
     material::{graph::MaterialGraph, Found, MaterialAsset, MaterialKind, BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION},
     nav::{level_of_navigation_file, navigation_file},
+    particles::PARTICLE_SYSTEM_EXTENSION,
     prelude::*,
     sound::is_sound_file,
 };
@@ -77,6 +78,9 @@ pub enum ContentKind {
     Material,
     /// Blocks that materials' Group blocks use (`.blocks.ron`). Unreal: a Material Function.
     BlockGroup,
+    /// Emitters played together (`.particles.ron`), by a Particles object or game code.
+    /// Unreal: a Niagara System.
+    ParticleSystem,
     /// One of the game's C++ classes, in C++ Classes (not a file of `assets/`).
     CppClass,
     Other,
@@ -97,6 +101,7 @@ impl ContentKind {
             Self::AnimationStates => icons::PERSON_SIMPLE_WALK,
             Self::Material => icons::PALETTE,
             Self::BlockGroup => icons::GRAPH,
+            Self::ParticleSystem => icons::SPARKLE,
             Self::CppClass => icons::CODE,
             Self::Other => icons::FILE,
         }
@@ -109,6 +114,7 @@ impl ContentKind {
             Self::Model | Self::Video | Self::AnimationStates => theme::kind::MODEL,
             Self::Sound => theme::kind::SOUND,
             Self::Image | Self::Material | Self::BlockGroup => theme::kind::IMAGE,
+            Self::ParticleSystem => theme::kind::EFFECT,
             Self::Shader => theme::kind::SHADER,
             Self::Data => theme::kind::DATA,
             Self::CppClass => theme::kind::EVENT,
@@ -130,6 +136,7 @@ impl ContentKind {
             Self::AnimationStates => "Animation States",
             Self::Material => "Material",
             Self::BlockGroup => "Block Group",
+            Self::ParticleSystem => "Particle System",
             Self::CppClass => "C++ Class",
             Self::Other => "File",
         }
@@ -347,6 +354,9 @@ pub fn kind_of(name: &str) -> ContentKind {
     }
     if name.ends_with(&format!(".{BLOCK_GROUP_EXTENSION}")) {
         return ContentKind::BlockGroup;
+    }
+    if name.ends_with(&format!(".{PARTICLE_SYSTEM_EXTENSION}")) {
+        return ContentKind::ParticleSystem;
     }
     if asset_of_settings(&name).is_some() {
         return ContentKind::Other; // import settings whose asset is gone
@@ -711,7 +721,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
 pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION] {
+    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION] {
         let ending = format!(".{ending}");
         if lower.ends_with(&ending) && lower.len() > ending.len() {
             return name.split_at(name.len() - ending.len());
@@ -1080,6 +1090,7 @@ pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
         Some(ContentKind::Sequence) => name.strip_suffix(&format!(".{SEQUENCE_EXTENSION}")).or_else(|| name.strip_suffix(".ron")).unwrap_or(name),
         Some(ContentKind::Material) => name.strip_suffix(&format!(".{MATERIAL_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::BlockGroup) => name.strip_suffix(&format!(".{BLOCK_GROUP_EXTENSION}")).unwrap_or(name),
+        Some(ContentKind::ParticleSystem) => name.strip_suffix(&format!(".{PARTICLE_SYSTEM_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Level) => name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name),
         Some(_) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         None => name,
@@ -2607,6 +2618,27 @@ mod tests {
         assert_eq!(ContentKind::Shader.label(), "Shader");
         assert_eq!(kind_of("Shaders/notes.txt"), ContentKind::Other);
         assert_eq!(kind_of("Meshes/Lost.glb.import.ron"), ContentKind::Other, "not a sequence");
+    }
+
+    /// A particle system is a kind of its own, shown without its ending, and the
+    /// pictures it names are corrected when they move.
+    #[test]
+    fn a_particle_system_is_its_own_kind_and_follows_what_it_names() {
+        assert_eq!(kind_of("Particles/Tube Sparks.particles.ron"), ContentKind::ParticleSystem);
+        assert_eq!(kind_of("Particles/TUBE.PARTICLES.RON"), ContentKind::ParticleSystem);
+        assert_eq!(shown_name("Particles/Tube Sparks.particles.ron", Some(ContentKind::ParticleSystem)), "Tube Sparks");
+        assert_eq!(split_ending("Tube Sparks.particles.ron"), ("Tube Sparks", ".particles.ron"));
+        assert_eq!(ContentKind::ParticleSystem.label(), "Particle System");
+        assert!(crate::references::can_refer("Particles/Tube Sparks.particles.ron"));
+        let root = assets("particles");
+        let system = nos_engine::particles::ParticleSystem {
+            emitters: vec![nos_engine::particles::Emitter { particles: Particles { texture: Some("models/sofa2.glb".into()), ..default() }, ..default() }],
+        };
+        std::fs::write(root.join("Kitchen/Sparks.particles.ron"), system.to_text()).unwrap();
+        assert_eq!(move_asset(&root, "models/sofa2.glb", "Kitchen/spark.png", &default()), corrected(2));
+        let moved = nos_engine::particles::ParticleSystem::from_text(&std::fs::read_to_string(root.join("Kitchen/Sparks.particles.ron")).unwrap()).unwrap();
+        assert_eq!(moved.emitters[0].particles.texture.as_deref(), Some("Kitchen/spark.png"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

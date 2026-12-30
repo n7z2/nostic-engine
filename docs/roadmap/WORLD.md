@@ -41,14 +41,71 @@ Unreal 5 lights a level with placed actors, not World Settings; we move to the s
 - [ ] Thunder after lightning; weather that changes while playing
 
 ## 5. Particles
-Kept simple on purpose: no Niagara-style graph (see [EDITOR.md](EDITOR.md), "Left to
-Blender"). Effects can be pictures in frames or animated meshes made in Blender,
-played by an emitter.
+No Niagara-style graph of modules (see [EDITOR.md](EDITOR.md), "Left to Blender"):
+emitters with settings, kept together in particle systems (roadmap item 50). Effects
+can also be pictures in frames or animated meshes made in Blender, played by an emitter.
 - [x] Emitter with smoke, dust, fire, sparks; everything adjustable
 - [ ] Flipbook pictures (frames in one texture) and meshes from Blender as particles
-- [ ] Bursts, switched on and off by events and code
+- [x] Bursts, switched on and off by events and code (item 50 part 1: Burst, Gives off
+      for, Repeats, Waits; `particles.activate` / `deactivate`)
 - [ ] Bounce off the floor, trails
-- [ ] Attach to a moving object (with `attach`)
+- [x] Attach to a moving object (item 50 part 1: `particles.spawn_attached`; a Particles
+      component or attached object moves with its object already)
+
+### Roadmap item 50 in parts (planned 2026-12-30)
+The effects editor (Unreal: Niagara). What Unreal 5.8 has, as far as we know it: a
+Niagara System asset holds emitters, each a stack of modules (spawn rate and bursts,
+lifetime, velocity, colour, size and velocity scaled by curves over a particle's
+Normalized Age, gravity, drag, curl noise, a sprite renderer); a Niagara Component plays
+a system (Auto Activate, `Activate(bReset)`, `Deactivate`, `IsActive`); C++ spawns one
+with `UNiagaraFunctionLibrary::SpawnSystemAtLocation` / `SpawnSystemAttached` (Auto
+Destroy once it completes); emitters' Loop Behavior (Once / Infinite), Loop Duration and
+Loop Delay; Event Handlers spawn particles in another emitter on a particle's death,
+birth or collision; User Parameters are set from code (`SetVariableFloat`); the Niagara
+editor shows the system in a preview viewport with a timeline, the emitters side by side
+and their modules' settings in a details panel. Ours keeps the engine's emitter (its
+settings, not a graph of modules), the PS2 look (squares facing the camera, worked out
+on the processor, nearest-filtered pictures) and our own names: the asset is a
+**Particle System** (`.particles.ron`), the group `particles`.
+1. [x] Particle systems as files, played (done 2026-12-30): `ParticleSystem` (emitters,
+   each a name, On and a Particles object's settings) read once and again when saved
+   in the editor; the emitter's Burst, Gives off for (duration), Repeats and Waits
+   (delay), and size, colour and speed over a particle's life as keys (`size_over_life`,
+   `color_over_life`, `speed_over_life`); Properties > Particles > Particle System on a
+   Particles object or component (its own settings hidden while one is chosen) and
+   Burst, Gives off for, Repeats, Waits there; `particles.spawn_at`, `spawn_attached`,
+   `activate`, `deactivate`, `is_active` in Rust and C++ (C API 86), spawned ones gone
+   once done, with the level and at Stop, everything started again as play starts and
+   stops; `AssetKind::ParticleSystem` for class fields; Assets knows the kind (its icon,
+   name, Where It's Used, moves). The Apartment: its kitchen tube sparks and smokes as
+   it dies (`Particles/Tube Sparks.particles.ron`, two emitters with keys over their
+   life, played by the EventZone's new `particle_system` / `particle_system_at`).
+   Written by hand until part 2.
+2. [ ] The Particle System tab: New > Particle System in Assets and a double click open
+   it; the emitters in a list (+ Emitter, On, rename, duplicate, delete, order), the
+   chosen one's settings in sections as Properties' (Timing, Spawn, Movement, Look),
+   each over-life value drawn as a curve with keys added, dragged and deleted; a live
+   preview with its own camera (orbit, the floor, Restart, Loop, the time and the
+   particles out), undo, Save (Ctrl+S) and unsaved changes kept as other tabs do; what
+   plays it in the level shown changed as it's saved. Then the Apartment: its tube
+   sparks tuned in the tab (the roadmap's "one of its effects made in the tab"), checked
+   by eye in the tab and the level.
+3. [ ] Systems that start others: an emitter's events on a particle's birth, death or
+   hitting the level (a spark's smoke where it lands; Unreal: Event Handlers, Location /
+   Death / Collision events) giving off another emitter's particles there, or playing
+   another particle system; user parameters game code sets on what plays (a colour, a
+   rate: `particles.set_number` / `set_colour`, Unreal `SetVariableFloat` /
+   `SetVariableLinearColor`), named in the file. Then the Apartment uses one.
+4. [ ] Many particles drawn by the graphics card: an emitter's Simulate On (Processor /
+   Graphics Card), the graphics card's worked out in a compute shader and drawn without
+   a mesh made each frame, for tens of thousands (rain, snow, dust), the PS2 look kept;
+   measured against the processor's (Unreal: GPU Compute Sim). Then the Apartment's
+   rain on it, frame times before and after.
+
+Later (part 1; Properties' extras are under EDITOR.md's "Later"):
+- [ ] Curves other than straight lines between keys (Unreal's cubic keys)
+- [ ] Warm-up time per system (Unreal's Warmup Time): steady emitters of the level are
+      shown as if there a while, others start empty
 
 ## 6. Outside
 - [ ] Landscape mode: terrain raised, lowered, smoothed and painted with layers

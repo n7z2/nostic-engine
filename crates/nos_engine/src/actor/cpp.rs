@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 85;
+pub const NOS_API_VERSION: u32 = 86;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1422,6 +1422,13 @@ pub struct NosApi {
     pub files_load_text: extern "C" fn(Ctx, Text, *mut c_char, u32) -> u32,
     /// Folder, name, subfolders: the paths found, one a line, into `out`; the whole length.
     pub files_find: extern "C" fn(Ctx, Text, Text, bool, *mut c_char, u32) -> u32,
+    /// System, at: what plays it; 0 if it can't be played.
+    pub particles_spawn_at: extern "C" fn(Ctx, Text, NosTransform) -> u64,
+    /// System, to, point, offset: what plays it; 0 if it can't be played.
+    pub particles_spawn_attached: extern "C" fn(Ctx, Text, u64, Text, NosTransform) -> u64,
+    pub particles_activate: extern "C" fn(Ctx, u64, bool),
+    pub particles_deactivate: extern "C" fn(Ctx, u64),
+    pub particles_is_active: extern "C" fn(Ctx, u64) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1866,6 +1873,29 @@ extern "C" fn api_files_find(ctx: Ctx, folder: Text, name: Text, subfolders: boo
         _ => Vec::new(),
     };
     put_text(&found.join("\n"), out, size)
+}
+
+// particles
+extern "C" fn api_particles_spawn_at(ctx: Ctx, system: Text, at: NosTransform) -> u64 {
+    let Some(system) = text_or_none(system) else { return 0 };
+    with(ctx, |ctx| bits(ctx.particles().spawn_at(system, at.into())))
+}
+extern "C" fn api_particles_spawn_attached(ctx: Ctx, system: Text, to: u64, point: Text, offset: NosTransform) -> u64 {
+    let (Some(system), Some(point), Some(to)) = (text_or_none(system), text_or_none(point), entity(to)) else { return 0 };
+    with(ctx, |ctx| bits(ctx.particles().spawn_attached(system, to, point, offset.into())))
+}
+extern "C" fn api_particles_activate(ctx: Ctx, particles: u64, reset: bool) {
+    if let Some(particles) = entity(particles) {
+        with(ctx, |ctx| ctx.particles().activate(particles, reset))
+    }
+}
+extern "C" fn api_particles_deactivate(ctx: Ctx, particles: u64) {
+    if let Some(particles) = entity(particles) {
+        with(ctx, |ctx| ctx.particles().deactivate(particles))
+    }
+}
+extern "C" fn api_particles_is_active(ctx: Ctx, particles: u64) -> bool {
+    entity(particles).is_some_and(|particles| with(ctx, |ctx| ctx.particles().is_active(particles)))
 }
 
 // widgets
@@ -3416,6 +3446,11 @@ static API: NosApi = NosApi {
     console_run: api_console_run,
     files_load_text: api_files_load_text,
     files_find: api_files_find,
+    particles_spawn_at: api_particles_spawn_at,
+    particles_spawn_attached: api_particles_spawn_attached,
+    particles_activate: api_particles_activate,
+    particles_deactivate: api_particles_deactivate,
+    particles_is_active: api_particles_is_active,
 };
 
 // --- C++ objects in the world ---
@@ -5033,6 +5068,33 @@ mod tests {
         assert_eq!(out[0], 0, "an empty text written");
         assert_eq!((API.files_find)(ctx, not_utf8.as_ptr(), c"*".as_ptr(), true, std::ptr::null_mut(), 0), 0);
         assert_eq!((API.files_find)(ctx, c"".as_ptr(), not_utf8.as_ptr(), true, std::ptr::null_mut(), 0), 0);
+    }
+
+    /// The particles group through the C table: no system, one that isn't UTF-8 or
+    /// isn't there plays nothing (0); nothing attached to no object or with a point
+    /// that isn't UTF-8; on and off of no entity or what isn't particles do nothing.
+    /// (The Apartment's tests play one from C++: ParticleProbe.cpp, EventZone.)
+    #[test]
+    fn particles_through_the_c_table_play_nothing_for_what_isnt_there() {
+        let mut app = crate::testing::test_app_with(60.0, crate::particles::ParticlesPlugin);
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+        let at: NosTransform = Transform::IDENTITY.into();
+        for system in [std::ptr::null(), not_utf8.as_ptr(), c"".as_ptr(), c"No Such.particles.ron".as_ptr()] {
+            assert_eq!((API.particles_spawn_at)(ctx, system, at), 0);
+            assert_eq!((API.particles_spawn_attached)(ctx, system, someone.to_bits(), c"".as_ptr(), at), 0);
+        }
+        assert_eq!((API.particles_spawn_attached)(ctx, c"No Such.particles.ron".as_ptr(), 0, c"".as_ptr(), at), 0);
+        assert_eq!((API.particles_spawn_attached)(ctx, c"No Such.particles.ron".as_ptr(), someone.to_bits(), not_utf8.as_ptr(), at), 0);
+        for particles in [0, someone.to_bits(), u64::MAX] {
+            (API.particles_activate)(ctx, particles, true);
+            (API.particles_deactivate)(ctx, particles);
+            assert!(!(API.particles_is_active)(ctx, particles));
+        }
     }
 
     /// The player's volumes and the game's values kept for them, through the C

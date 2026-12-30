@@ -41,7 +41,9 @@ keyframing), or an effects graph like Niagara. Models, animations, shape keys an
 effects such as flipbook pictures or animated meshes come from Blender (guide:
 [blender_guide.md](../blender_guide.md)). The editor arranges them, sets them up,
 and game code (C++) gives them their logic. Blocking-out shapes, the Sequencer and
-simple particle emitters stay, because levels and scenes are put together here.
+particle emitters, kept together in particle systems (emitters with settings, not a
+graph: [World building](WORLD.md) 5, roadmap item 50), stay, because levels and scenes
+are put together here.
 
 ## 1. Layout and look
 
@@ -2446,3 +2448,7 @@ a game needs them:
       Homepage, Support Contact, Licensing Terms, Privacy Policy, the company's distinguished
       name), an `.ico` file chosen as it is, a splash
       picture while the game starts (Platforms > Windows > Splash); once a game needs them
+- [ ] Properties > Particles (item 50 part 1): a Particles object's own size, colour and
+      speed over its life edited there (read from its settings; the Particle System tab of
+      part 2 edits a system's), and a system's emitters' settings shown read-only under its
+      picker (Unreal's Niagara component shows its User Parameters only)

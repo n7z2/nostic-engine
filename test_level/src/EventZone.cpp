@@ -121,6 +121,13 @@ void EventZone::fire() {
             world.spawn_prefab(prefab, *at);
         }
     }
+    if (!particle_system.empty()) {
+        // Where its object is, turned as it is; the zone's place without one.
+        if (std::optional<nos::Transform> at = transform.get_of(particle_system_at ? particle_system_at : self)) {
+            at->scale = nos::Vec3::one();
+            particles.spawn_at(particle_system, *at);
+        }
+    }
     if (push) {
         throw_at_player();
     }

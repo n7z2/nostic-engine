@@ -870,10 +870,12 @@ impl ObjectKind {
 
     /// Every file in `assets/` it names: the one it's made from, a Camera's or
     /// Post Process Volume's Post Process Materials' shaders, a Sequence Player's
-    /// sequence. What moving or renaming one of those files changes.
+    /// sequence, a Particles object's particle system. What moving or renaming one of
+    /// those files changes.
     pub fn asset_paths_mut(&mut self) -> Vec<&mut String> {
         match self {
             Self::SequencePlayer(placed) => vec![&mut placed.sequence],
+            Self::Particles(Particles { system, texture, .. }) => system.iter_mut().chain(texture.iter_mut()).collect(),
             Self::Camera(SecurityCamera { effects, .. }) | Self::PostProcessVolume(PostProcessVolume { effects, .. }) => {
                 effects.iter_mut().map(|e| &mut e.shader).collect()
             }

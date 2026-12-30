@@ -6,7 +6,8 @@
 /// Does what it's set to when the player walks into its collision volume: tells
 /// objects an event each (slam a door, wake a monster, turn a lamp off, play a
 /// sound, hide a thing), shows a line on the screen, moves a thing to a place,
-/// adds a prefab (a thing that falls, a figure at the end of the hall) or throws
+/// adds a prefab (a thing that falls, a figure at the end of the hall), plays a
+/// particle system (sparks from a lamp that dies) or throws
 /// a thing that simulates physics at the player (a crate falling off its stack),
 /// and sets a flag of the game or adds to a count (engine: `game`).
 /// Attach it to an Empty and give that a volume in Properties (Collision Volume:
@@ -45,6 +46,12 @@ public:
     /// Where the prefab goes, turned as it is (an Empty placed for it); none
     /// puts it on the floor under the zone, turned as the zone is.
     nos::Entity prefab_at;
+    /// A particle system played then: sparks from a lamp that dies, a puff of dust.
+    /// It goes by itself once it's done.
+    std::string particle_system;
+    /// Where it plays, turned as it is (the lamp, an Empty placed for it); none plays
+    /// it in the middle of the zone.
+    nos::Entity particle_system_at;
     /// A thing that simulates physics, thrown toward the player then (level
     /// with the ground, a little up).
     nos::Entity push;
@@ -87,6 +94,8 @@ public:
         f.add("move_seconds", &EventZone::move_seconds).units(nos::Unit::Seconds).clamp_min(0);
         f.add("prefab", &EventZone::prefab).asset(nos::AssetKind::Prefab);
         f.add("prefab_at", &EventZone::prefab_at);
+        f.add("particle_system", &EventZone::particle_system).asset(nos::AssetKind::ParticleSystem);
+        f.add("particle_system_at", &EventZone::particle_system_at);
         f.add("push", &EventZone::push);
         f.add("push_speed", &EventZone::push_speed).units(nos::Unit::MetresPerSecond).clamp_min(0);
         f.add("delay", &EventZone::delay).units(nos::Unit::Seconds).clamp_min(0);

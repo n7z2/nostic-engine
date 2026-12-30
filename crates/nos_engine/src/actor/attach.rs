@@ -432,6 +432,14 @@ fn attach(world: &mut World, child: Entity, parent: Entity, point: &str, offset:
     Ok(())
 }
 
+/// Attaches what game code made that isn't an object (a particle system it spawned) to
+/// `point` of `parent` ("" for the object itself), `offset` from there, as
+/// `transform.attach_to` with [`AttachRules::SNAP`]: why not, if there's something to
+/// say.
+pub(crate) fn attach_made(world: &mut World, child: Entity, parent: Entity, point: &str, offset: Transform) -> Result<(), Option<String>> {
+    attach(world, child, parent, point, offset, AttachRules::SNAP, true)
+}
+
 /// How `child` would be attached to `point` of `parent` ("" for none), `offset` from it
 /// as `rules` say: its `Transform` then, and its [`Attached`]. A point the model hasn't
 /// got is waited for, but refused to game code (`by_game`), with why.

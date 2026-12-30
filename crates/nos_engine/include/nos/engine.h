@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 85
+#define NOS_API_VERSION 86
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -340,7 +340,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10, NOS_ASSET_PARTICLE_SYSTEM = 11 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */
@@ -1445,6 +1445,23 @@ struct NosApi {
        assets/, one a line ("\n" between them), into `out` (cut to `size`, ended with
        a 0), giving the whole length. Unreal: IFileManager::FindFilesRecursive. */
     uint32_t (*files_find)(void*, const char* folder, const char* name, bool subfolders, char* out, uint32_t size);
+
+    /* Plays the particle system `system` (a .particles.ron of assets/) at `at`, gone
+       once it's done: 0 (said in the log) if the file can't be read or has no
+       emitters. Unreal: UNiagaraFunctionLibrary::SpawnSystemAtLocation. */
+    NosEntity (*particles_spawn_at)(void*, const char* system, NosTransform at);
+    /* The same, attached to `to` at `point` ("" for the object), `offset` from
+       there: 0 also if `to` isn't there or has no such point. Unreal:
+       UNiagaraFunctionLibrary::SpawnSystemAttached. */
+    NosEntity (*particles_spawn_attached)(void*, const char* system, NosEntity to, const char* point, NosTransform offset);
+    /* Starts particles (a Particles object or component, or a system spawned) again
+       from its beginning if it was off or done, or with `reset` in any case, its
+       particles out then gone. Unreal: UNiagaraComponent::Activate. */
+    void (*particles_activate)(void*, NosEntity particles, bool reset);
+    /* No new particles; those out live on. Unreal: UNiagaraComponent::Deactivate. */
+    void (*particles_deactivate)(void*, NosEntity particles);
+    /* On: giving off particles or waiting for its delay. Unreal: IsActive. */
+    bool (*particles_is_active)(void*, NosEntity particles);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

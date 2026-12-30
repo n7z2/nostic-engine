@@ -149,6 +149,10 @@ groups! {
     /// like Unreal's `FFileHelper::LoadFileToString` and
     /// `IFileManager::FindFilesRecursive`.
     files -> FilesGroup;
+    /// Particle systems played at a place or on an object, and particles started and
+    /// stopped, like Unreal's `UNiagaraFunctionLibrary::SpawnSystemAtLocation` and
+    /// `UNiagaraComponent::Activate` / `Deactivate`.
+    particles -> ParticlesGroup;
 }
 
 impl InputGroup<'_, '_> {

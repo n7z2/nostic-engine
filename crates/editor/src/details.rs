@@ -90,6 +90,8 @@ pub(crate) struct Files<'w> {
     block_groups: Vec<String>,
     /// Levels (`.level.ron`), for class fields that name one.
     levels: Vec<String>,
+    /// Particle systems (`.particles.ron`), for Particles and class fields.
+    particle_systems: Vec<String>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -147,6 +149,7 @@ fn content_kind_of(kind: AssetKind) -> Option<ContentKind> {
         AssetKind::Sequence => ContentKind::Sequence,
         AssetKind::Material => ContentKind::Material,
         AssetKind::Level => ContentKind::Level,
+        AssetKind::ParticleSystem => ContentKind::ParticleSystem,
     })
 }
 
@@ -165,6 +168,7 @@ impl Files<'_> {
             materials: content.materials_of(&[MaterialKind::Surface, MaterialKind::Widget]),
             block_groups: content.files_of(ContentKind::BlockGroup),
             levels: content.files_of(ContentKind::Level),
+            particle_systems: content.files_of(ContentKind::ParticleSystem),
             data: content.data_assets(),
             ..default()
         }
@@ -183,6 +187,7 @@ impl Files<'_> {
             ContentKind::Material => &self.materials,
             ContentKind::BlockGroup => &self.block_groups,
             ContentKind::Level => &self.levels,
+            ContentKind::ParticleSystem => &self.particle_systems,
             _ => &self.sounds,
         }
     }
@@ -2383,8 +2388,18 @@ impl Panel<'_, '_> {
 
     fn particles(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
         let ObjectKind::Particles(p) = &mut object.kind else { return };
-        let words = "rate life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist";
+        let words = "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist";
         self.section("Particles", words, |ui, files| {
+            grid(ui, "particle_system", |ui| {
+                let hint = "Emitters kept in a file, played here instead of the settings below";
+                field(ui, "Particle System", hint, &mut p.system, &None, |ui, t| {
+                    files.picker(ui, "particle_system", t, ContentKind::ParticleSystem, "None", commands);
+                });
+            });
+            if p.system.is_some() {
+                note(ui, "Plays the particle system's emitters, each with its own settings. Its own below come back with None.");
+                return;
+            }
             presets(ui, p, &[
                 ("Smoke", Particles::smoke), ("Dust", Particles::dust), ("Mist", Particles::mist),
                 ("Fire", Particles::fire), ("Sparks", Particles::sparks), ("Rain", Particles::rain),
@@ -2399,6 +2414,18 @@ impl Panel<'_, '_> {
             grid(ui, "particles", |ui| {
                 field(ui, "New ones", "Per second", &mut p.rate, &normal.rate, |ui, v| {
                     ui.add(number(ui, v, 0.5, 0.0..=3000.0, " /s"));
+                });
+                field(ui, "Burst", "Given off at once as it starts, and each time it starts again", &mut p.burst, &normal.burst, |ui, v| {
+                    ui.add(number_field::number(ui, v, 0.5, 0..=3000, ""));
+                });
+                field(ui, "Gives off for", "Then it stops, those out living on; 0 for as long as it's on", &mut p.duration, &normal.duration, |ui, v| {
+                    ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
+                });
+                field(ui, "Repeats", "After that time it starts again, with its burst", &mut p.repeat, &normal.repeat, |ui, v| {
+                    ui.checkbox(v, "");
+                });
+                field(ui, "Waits", "Before it starts", &mut p.delay, &normal.delay, |ui, v| {
+                    ui.add(number(ui, v, 0.01, 0.0..=600.0, " s"));
                 });
                 field(ui, "Live for", "Random between these", &mut p.life, &normal.life, |ui, v| range(ui, v, 0.02, " s"));
                 field(ui, "Area", "The box they appear in", &mut p.area, &normal.area, |ui, v| xyz(ui, v, 0.02, 0.0..=500.0, " m"));
@@ -3574,7 +3601,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
         ),
         (Particles(to), Particles(before), Particles(after)) => copy_changes!(
             to, before, after,
-            rate life area speed spread gravity drag wander size color end_color texture glow add streak
+            system rate burst duration repeat delay life area speed spread gravity drag wander size color end_color size_over_life color_over_life speed_over_life texture glow add streak
         ),
         (Tv { video: v, camera: c }, Tv { video: v0, camera: c0 }, Tv { video: v1, camera: c1 }) => {
             copy!(v v0 v1, c c0 c1)
@@ -4865,11 +4892,12 @@ mod tests {
             sequences: one("sequence"),
             materials: one("material"),
             levels: one("level"),
+            particle_systems: one("particle system"),
             ..default()
         };
         let mut offered: Vec<&str> = AssetKind::ALL.iter().filter_map(|&kind| content_kind_of(kind)).map(|kind| files.of_kind(kind)[0].as_str()).collect();
         offered.sort_unstable();
-        assert_eq!(offered, ["level", "material", "model", "prefab", "sequence", "shader", "states", "texture", "video"]);
+        assert_eq!(offered, ["level", "material", "model", "particle system", "prefab", "sequence", "shader", "states", "texture", "video"]);
         assert_eq!(content_kind_of(AssetKind::Sound), None, "a sound has a picker of its own");
     }
 

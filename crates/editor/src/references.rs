@@ -24,6 +24,7 @@ use nos_engine::{
     anim::{sequence::SEQUENCE_EXTENSION, states::STATES_EXTENSION},
     level::{apply_object, collect_level, object_data, CurrentLevel},
     material::{BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION},
+    particles::PARTICLE_SYSTEM_EXTENSION,
     prelude::*,
 };
 
@@ -60,7 +61,7 @@ fn is_gltf(file: &str) -> bool {
 /// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
-    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION]
+    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION]
         .iter()
         .any(|ending| name.ends_with(&format!(".{ending}")))
         || is_gltf(&name)

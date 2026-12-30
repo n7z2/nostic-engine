@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 229, particle systems as files (item 50 part 1)
+
+**Done**
+- Item 50 split in 4 parts (`docs/roadmap/WORLD.md`, "Roadmap item 50 in parts"): 1 particle systems as files,
+  played; 2 the Particle System tab with a live preview; 3 systems that start others, user parameters; 4 many
+  particles drawn by the graphics card. Part 1 done.
+- Engine `particles` (`crates/nos_engine/src/particles.rs`, new `particles/system.rs`): a **Particle System** is a
+  `.particles.ron` of `assets/` with several emitters (`ParticleSystem { emitters }`, each `Emitter { name, on,
+  particles }`: a Particles object's settings), read once and again when it changes while the editor watches. The
+  emitter settings gain `burst` (Unreal: Spawn Burst Instantaneous), `duration` / `repeat` / `delay` (Loop Duration,
+  Loop Behavior, Loop Delay) and `size_over_life`, `color_over_life`, `speed_over_life` as keys over a particle's life
+  (straight lines between them; Unreal: curves over Normalized Age). A Particles object or component with `system`
+  set plays that file's emitters instead of its own settings. Everything that plays starts again as play starts
+  and stops.
+- Game code (C API 86, Rust and `actor.hpp`): `particles.spawn_at(system, at)` / `spawn_attached(system, to, point,
+  offset)` (Unreal `UNiagaraFunctionLibrary::SpawnSystemAtLocation` / `SpawnSystemAttached`, Auto Destroy: gone once
+  done, with the level, at Stop), `particles.activate(particles, reset)` / `deactivate` / `is_active`
+  (`UNiagaraComponent`). `AssetKind::ParticleSystem` (`NOS_ASSET_PARTICLE_SYSTEM` = 11) for class fields.
+- Editor: Properties > Particles > **Particle System** picker (its own settings hidden while one is chosen, a note
+  says so) and Burst, Gives off for, Repeats, Waits rows; Assets knows the kind (sparkle icon, "Particle System",
+  shown without its ending, Where It's Used, moves correct what names it). New > Particle System waits for part 2's tab.
+- The Apartment: `Particles/Tube Sparks.particles.ron` (Sparks: a burst of 45 streaks white to orange to red, falling;
+  Smoke: grey puffs rising and spreading), played by the EventZone's new `particle_system` / `particle_system_at`
+  fields; "Zone: kitchen lights out" plays it at the Ceiling Tube as the tube dies. `Apartment.navmesh` built again
+  (the level changed; the game's `--build-navigation` on a copy, the same 30 polygons). `test_level/project.ron`
+  not touched: nothing needed there.
+- Docs: five DOCS_TODO lines; WORLD.md 5 (bursts by code and attaching ticked; "Later (part 1)": curves between
+  keys, warm-up time per system); EDITOR.md "Left to Blender" (systems of emitters, not a graph) and a "Later" line
+  (a Particles object's over-life keys in Properties).
+- Tests: engine `particles::` (bursts, durations, delays, repeats; size, colour and speed over a life; a file's
+  emitters played and its change read; activated, deactivated, done), `particles::system::` (keys, a file read back),
+  `actor::particles::` (spawned at a place and gone once done; attached, moving with its object; the level's
+  deactivated and activated), `particles_through_the_c_table_play_nothing_for_what_isnt_there`; editor
+  `a_particle_system_is_its_own_kind_and_follows_what_it_names`; Apartment
+  `cpp_plays_particle_systems_and_turns_particles_off_and_on` (`tests/cpp/ParticleProbe.cpp`) and the kitchen test
+  (the sparks and smoke at the tube, the smoke rising, gone after).
+
+**Tests** (Windows `cargo.exe`, a full run on the final code; logs in `target/s128/i50p1/full_*.log`): `cargo.exe
+build` exit 0 (no warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0 (no warnings); `cargo.exe
+test -j 4 --workspace --lib --bins --tests --no-fail-fast` exit 0: 37 results, 1821 passed, 0 failed, 2 ignored.
+Engine lib 929 passed (2 ignored), editor lib 569, Apartment `classes` 171, `editor_speed` 4 (122.2 s, the Apartment's
+frames with the new zone's effect included), `export` 2 (125.2 s), `cpp_parity` 3 (API 86 pinned). Before it, the
+Apartment tests alone failed twice, fixed: its navigation mesh, stale after the level changed (built again, above),
+and the kitchen test asking for 45 particles within 1.5 m of the tube (some sparks are gone or have fallen further
+by then: now 20 or more, under the tube across and none above it); and the editor's class-field picker test needed
+the new kind.
+
+**Checked by eye** (`target/s128/i50p1`, a copy of the Apartment with its intro taken out and a "Tube Sparks
+Preview" Particles object under the kitchen tube playing the system, its emitters set to repeat in the copy)
+- `editor_props.png`: Properties > Particles shows Particle System with Tube Sparks chosen and the note; the other
+  rows hidden. `editor_picker.png`: its dropdown (Chosen: Copy, Paste, Clear; In Assets: "Search particle systems",
+  Tube Sparks with the sparkle icon) and the Asset Tray's Particles folder showing the Tube Sparks tile.
+- `game_sparks.png`, `game_sparks_close.png` and the enlarged `game_sparks_crop.png`: in the game, white-orange
+  streaks falling from the kitchen tube and going red, faint grey smoke at the tube; square, nearest-filtered, PS2.
+
+**Unverified**
+- Not seen by eye: the zone itself firing in play (the test checks it: tape taken, the tube dark, the sparks at it),
+  `spawn_attached` on a moving object on screen, a system file saved while the editor is open (the engine test
+  checks the reread). Hands on the mouse: choosing a system in the picker and editing Burst / Gives off for / Waits.
+- The game's `--start-at=-2,0,-0.9,0` didn't move the player in the screenshot run (same view twice); not looked into.
+
+**Next**
+- Item 50 part 2: the Particle System tab (emitters listed, settings and over-life curves edited, a live preview,
+  New > Particle System), and the tube sparks tuned in it.
+
+---
+
 ## 2026-12-30: Session 228, an ending and credits (item 48 part 3e; item 48 done)
 
 **Done**

@@ -3586,6 +3586,53 @@ public:
     }
 };
 
+/// `particles`: particle systems (.particles.ron files of emitters, kept in
+/// assets/) played at a place or on an object, and any particles started and stopped:
+/// a Particles object or component of the level, or a system spawned. Unreal:
+/// UNiagaraFunctionLibrary and UNiagaraComponent.
+class ParticlesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// Plays the particle system `system` (a .particles.ron of assets/, best a field
+    /// of AssetKind::ParticleSystem) at `at`: its emitters give off particles from
+    /// there, turned and scaled with it. It goes by itself once it's done (every
+    /// emitter's duration over and its last particles gone; one that gives them off
+    /// for as long as it's on: once deactivated and its last gone), with the old level
+    /// when another opens, and when play stops. Gives it, for activate and the others;
+    /// none (said in the log) if the file can't be read or has no emitters. Unreal:
+    /// UNiagaraFunctionLibrary::SpawnSystemAtLocation with Auto Destroy; Unity:
+    /// Instantiate of a particle system.
+    Entity spawn_at(const std::string& system, const nos::Transform& at) {
+        return Entity(api().particles_spawn_at(ctx(), system.c_str(), detail::c(at)));
+    }
+    /// Plays `system` as spawn_at does, attached to `to` at `point` (a bone or point of
+    /// its model by name, as transform.attach_to; "" for the object itself) and
+    /// `offset` from there: it moves and turns with it, its particles out staying
+    /// where they were given off. If `to` is destroyed it's let go of where it is, and
+    /// goes once done. None (said in the log) if the file can't be read or has no
+    /// emitters, or `to` isn't there or has no such point. Unreal:
+    /// UNiagaraFunctionLibrary::SpawnSystemAttached (KeepRelativeOffset).
+    Entity spawn_attached(const std::string& system, Entity to, const std::string& point = "", const nos::Transform& offset = {}) {
+        return Entity(api().particles_spawn_attached(ctx(), system.c_str(), to.bits(), point.c_str(), detail::c(offset)));
+    }
+    /// Starts `particles` giving off particles again: a Particles object or component
+    /// of the level, or a system spawn_at gave. If it was off (or done) it starts from
+    /// its beginning, its delay and burst again; with `reset` it does so when it's on
+    /// too, and the particles it has out go at once. Nothing for what isn't particles.
+    /// Unreal: UNiagaraComponent::Activate(bReset).
+    void activate(Entity particles, bool reset = false) { api().particles_activate(ctx(), particles.bits(), reset); }
+    /// Stops `particles` giving off new ones; those out live on and die as they would.
+    /// activate starts it again; one spawn_at gave goes once its last are gone. Play
+    /// starting and stopping turns every Particles object back on. Unreal:
+    /// UNiagaraComponent::Deactivate.
+    void deactivate(Entity particles) { api().particles_deactivate(ctx(), particles.bits()); }
+    /// Whether `particles` is on: giving off particles or waiting for its delay, until
+    /// it's deactivated or every emitter is done (its duration over, without repeating,
+    /// and its last particles gone). False for what isn't particles. Unreal:
+    /// UNiagaraComponent::IsActive.
+    bool is_active(Entity particles) const { return api().particles_is_active(ctx(), particles.bits()); }
+};
+
 // --- Classes to build on -------------------------------------------------------
 
 /// A class of game object, like Unreal's AActor: override the events it needs
@@ -3716,6 +3763,7 @@ protected:
     PerceptionGroup perception{link_};
     SequencesGroup sequences{link_};
     FilesGroup files{link_};
+    ParticlesGroup particles{link_};
 };
 
 /// A class that goes on a component of an object (Properties' Components list,
@@ -3809,6 +3857,9 @@ enum class AssetKind : uint32_t {
     Material = NOS_ASSET_MATERIAL,
     /// A level (.level.ron), for world.load_level. Unreal: a TSoftObjectPtr<UWorld>.
     Level = NOS_ASSET_LEVEL,
+    /// A particle system (.particles.ron), for particles.spawn_at. Unreal: a
+    /// TObjectPtr<UNiagaraSystem>.
+    ParticleSystem = NOS_ASSET_PARTICLE_SYSTEM,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

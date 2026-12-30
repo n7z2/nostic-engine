@@ -1,0 +1,259 @@
+//! Particle systems: several emitters kept together in a file of `assets/`
+//! (`.particles.ron`), played where a Particles object or component names it
+//! (Properties > Particles > Particle System) or where game code spawns it
+//! (`particles.spawn_at`). Like Unreal's Niagara System asset (`UNiagaraSystem`) with
+//! its emitters, and Unity's particle system with its sub-systems.
+//!
+//! Each emitter has the settings a Particles object has ([`Particles`]), with what
+//! they do over a particle's life ([`LifeKey`], [`ColorKey`]) and when it gives them
+//! off (a burst, a duration, a delay, repeating). Files are read once and, in the
+//! editor, again when they change ([`read_changed_files`]).
+
+use std::{collections::HashMap, sync::Arc, time::SystemTime};
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use super::Particles;
+
+/// The ending of a particle system's file.
+pub const PARTICLE_SYSTEM_EXTENSION: &str = "particles.ron";
+
+/// How often, in real seconds, the editor looks whether a file read has changed.
+const LOOK_EVERY: f32 = 0.5;
+
+/// Emitters played together, kept as a file (`.particles.ron`). Unreal: a Niagara
+/// System (`UNiagaraSystem`); Unity: a Particle System with sub-emitters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticleSystem {
+    /// In the order they're drawn over each other, the last on top.
+    pub emitters: Vec<Emitter>,
+}
+
+/// One emitter of a [`ParticleSystem`]. Unreal: an emitter of a Niagara System.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Emitter {
+    /// What it's called in the system ("Sparks", "Smoke").
+    pub name: String,
+    /// Plays; off, it's kept but gives off nothing. Unreal: an emitter's enabled box.
+    pub on: bool,
+    /// Its settings, as a Particles object's (its `system` isn't used).
+    pub particles: Particles,
+}
+
+impl Default for Emitter {
+    fn default() -> Self {
+        Self { name: "Emitter".into(), on: true, particles: Particles::default() }
+    }
+}
+
+/// A number at a point of a particle's life: `at` 0 as it's given off, 1 as it dies.
+/// Between two keys it goes in a straight line; before the first and after the last
+/// it's theirs. Unreal: a key of a Niagara float curve over a particle's Normalized Age.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LifeKey {
+    pub at: f32,
+    pub value: f32,
+}
+
+/// A colour (sRGB with alpha) at a point of a particle's life, as [`LifeKey`].
+/// Unreal: a key of a Niagara colour curve over Normalized Age.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorKey {
+    pub at: f32,
+    pub color: [f32; 4],
+}
+
+impl ParticleSystem {
+    /// As its file says it; an emitter's settings left out are a Particles object's own.
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// As its file has it, each emitter and its settings on lines of their own.
+    /// [`from_text`](Self::from_text) reads it back the same.
+    pub fn to_text(&self) -> String {
+        let config = ron::ser::PrettyConfig::new().struct_names(false).depth_limit(4).indentor("    ".to_owned()).new_line("\n".to_owned());
+        let mut text = ron::ser::to_string_pretty(self, config).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    /// What in it won't work as it seems, in words.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for emitter in &self.emitters {
+            if emitter.particles.system.is_some() {
+                problems.push(format!("the emitter {:?} names a particle system of its own, which isn't played", emitter.name));
+            }
+        }
+        problems
+    }
+}
+
+/// The value of `keys` at `t` of a life (0 to 1), as [`LifeKey`] says; none without
+/// keys. They needn't be in order.
+pub fn number_at(keys: &[LifeKey], t: f32) -> Option<f32> {
+    curve_at(keys.iter().map(|key| (key.at, key.value)), t, |a, b, s| a + (b - a) * s)
+}
+
+/// The colour of `keys` at `t`, as [`number_at`]; each of R, G, B and A in a straight
+/// line between two keys. (The engine draws them in linear colours: see `particles`.)
+pub fn color_at(keys: &[ColorKey], t: f32) -> Option<[f32; 4]> {
+    curve_at(keys.iter().map(|key| (key.at, key.color)), t, |a, b, s| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * s))
+}
+
+/// The last key at or before `t` and the first after it, and the value between them.
+pub(crate) fn curve_at<T: Copy>(keys: impl Iterator<Item = (f32, T)>, t: f32, between: impl Fn(T, T, f32) -> T) -> Option<T> {
+    let (mut before, mut after): (Option<(f32, T)>, Option<(f32, T)>) = (None, None);
+    for (at, value) in keys {
+        if !at.is_finite() {
+            continue;
+        }
+        if at <= t {
+            if before.is_none_or(|(was, _)| at >= was) {
+                before = Some((at, value));
+            }
+        } else if after.is_none_or(|(was, _)| at < was) {
+            after = Some((at, value));
+        }
+    }
+    match (before, after) {
+        (Some((from, a)), Some((to, b))) => Some(between(a, b, ((t - from) / (to - from)).clamp(0.0, 1.0))),
+        (Some((_, a)), None) | (None, Some((_, a))) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// The particle system files read, by the path they were asked for by, with when each
+/// was last changed: read once, and in the editor again when changed. One that can't
+/// be read is kept as why, said in the log once.
+#[derive(Resource, Default)]
+pub(crate) struct ParticleSystems {
+    read: HashMap<String, (Result<Arc<ParticleSystem>, String>, Option<SystemTime>)>,
+    /// When it last looked for changes, in real seconds.
+    looked: f32,
+}
+
+impl ParticleSystems {
+    /// `file` (in `assets/`) as read; read now if it hasn't been.
+    pub(crate) fn read(&mut self, file: &str) -> Result<Arc<ParticleSystem>, String> {
+        if let Some((read, _)) = self.read.get(file) {
+            return read.clone();
+        }
+        let stamp = changed_at(file);
+        let read = read_file(file).map(Arc::new);
+        if let Err(why) = &read {
+            warn!("Particle system: {why}");
+        }
+        self.read.insert(file.to_owned(), (read.clone(), stamp));
+        read
+    }
+
+    /// How many emitters `file` has (none if it can't be read); read now if it hasn't been.
+    pub(crate) fn emitters_in(&mut self, file: &str) -> usize {
+        if let Some((read, _)) = self.read.get(file) {
+            return read.as_ref().map_or(0, |system| system.emitters.len());
+        }
+        self.read(file).map_or(0, |system| system.emitters.len())
+    }
+
+    /// `file` as read already; none if it wasn't, or couldn't be.
+    pub(crate) fn get(&self, file: &str) -> Option<&ParticleSystem> {
+        self.read.get(file).and_then(|(read, _)| read.as_ref().ok()).map(|read| &**read)
+    }
+}
+
+fn changed_at(file: &str) -> Option<SystemTime> {
+    std::fs::metadata(crate::asset_root().join(file)).and_then(|facts| facts.modified()).ok()
+}
+
+/// `file` (in `assets/`) read, its problems said in the log.
+fn read_file(file: &str) -> Result<ParticleSystem, String> {
+    let path = crate::asset_root().join(file);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let system = ParticleSystem::from_text(&text).map_err(|e| format!("{file}: {e}"))?;
+    for problem in system.problems() {
+        warn!("Particle system {file}: {problem}");
+    }
+    Ok(system)
+}
+
+/// In the editor (whose files are watched), a file read that's changed (saved, or made
+/// since it was missing) is read again: what plays it goes on with it from the next
+/// frame. One that can't be read now is said once, and plays as it was.
+pub(crate) fn read_changed_files(time: Res<Time<Real>>, server: Option<Res<AssetServer>>, mut files: ResMut<ParticleSystems>) {
+    if !server.is_some_and(|server| server.watching_for_changes()) {
+        return;
+    }
+    let now = time.elapsed_secs();
+    if now - files.looked < LOOK_EVERY {
+        return;
+    }
+    files.looked = now;
+    let changed: Vec<(String, Option<SystemTime>)> = files
+        .read
+        .iter()
+        .map(|(file, (_, stamp))| (file.clone(), *stamp, changed_at(file)))
+        .filter(|(_, was, is)| was != is)
+        .map(|(file, _, is)| (file, is))
+        .collect();
+    for (file, stamp) in changed {
+        let Some((read, was)) = files.read.get_mut(&file) else { continue };
+        *was = stamp;
+        match read_file(&file) {
+            Ok(system) => *read = Ok(Arc::new(system)),
+            Err(why) if read.is_ok() => warn!("Particle system, read again: {why}; it plays on as it was"),
+            Err(why) => *read = Err(why),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_give_straight_lines_between_them_in_any_order() {
+        let keys = [LifeKey { at: 1.0, value: 0.0 }, LifeKey { at: 0.0, value: 1.0 }, LifeKey { at: 0.25, value: 3.0 }];
+        assert_eq!(number_at(&keys, 0.0), Some(1.0));
+        assert_eq!(number_at(&keys, 0.125), Some(2.0));
+        assert_eq!(number_at(&keys, 0.25), Some(3.0));
+        assert_eq!(number_at(&keys, 0.625), Some(1.5));
+        assert_eq!(number_at(&keys, 2.0), Some(0.0), "the last's after it");
+        assert_eq!(number_at(&keys[2..], -1.0), Some(3.0), "the first's before it");
+        assert_eq!(number_at(&[], 0.5), None);
+        assert_eq!(number_at(&[LifeKey { at: f32::NAN, value: 9.0 }], 0.5), None, "a key at no point counts for nothing");
+        let colours = [ColorKey { at: 0.0, color: [1.0, 1.0, 1.0, 1.0] }, ColorKey { at: 1.0, color: [1.0, 0.0, 0.0, 0.0] }];
+        assert_eq!(color_at(&colours, 0.5), Some([1.0, 0.5, 0.5, 0.5]));
+    }
+
+    #[test]
+    fn a_file_reads_back_as_written_and_settings_left_out_are_a_particles_objects() {
+        let system = ParticleSystem {
+            emitters: vec![
+                Emitter { name: "Sparks".into(), particles: Particles { burst: 30, duration: 0.5, ..Particles::sparks() }, ..default() },
+                Emitter {
+                    name: "Smoke".into(),
+                    on: false,
+                    particles: Particles {
+                        size_over_life: vec![LifeKey { at: 0.0, value: 0.1 }, LifeKey { at: 1.0, value: 0.8 }],
+                        color_over_life: vec![ColorKey { at: 0.5, color: [0.2, 0.2, 0.2, 0.5] }],
+                        speed_over_life: vec![LifeKey { at: 1.0, value: 0.0 }],
+                        ..Particles::smoke()
+                    },
+                },
+            ],
+        };
+        let text = system.to_text();
+        assert_eq!(ParticleSystem::from_text(&text).unwrap(), system, "{text}");
+        let short = ParticleSystem::from_text("(emitters: [(name: \"Puff\", particles: (rate: 3.0))])").unwrap();
+        assert_eq!(short.emitters[0].particles, Particles { rate: 3.0, ..Particles::default() });
+        assert!(short.emitters[0].on, "on unless it says");
+        assert!(ParticleSystem::from_text("(emitters: [").is_err());
+        let naming = ParticleSystem { emitters: vec![Emitter { particles: Particles { system: Some("Other.particles.ron".into()), ..default() }, ..default() }] };
+        assert_eq!(naming.problems().len(), 1);
+    }
+}

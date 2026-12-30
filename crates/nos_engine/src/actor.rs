@@ -33,6 +33,7 @@ mod field_info;
 mod field_list;
 mod filters;
 mod files;
+mod particles;
 mod game_values;
 mod forces;
 pub mod game_classes;
@@ -1831,7 +1832,8 @@ mod tests {
         assert_eq!(kinds, (Some(AssetKind::Sound), Some(AssetKind::Model), Some(AssetKind::Shader), Some(AssetKind::Prefab), Some(AssetKind::AnimationStates), Some(AssetKind::Sequence)));
         assert_eq!(AssetKind::from_c(9), Some(AssetKind::Material));
         assert_eq!(AssetKind::from_c(10), Some(AssetKind::Level));
-        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(11)), (None, None));
+        assert_eq!(AssetKind::from_c(11), Some(AssetKind::ParticleSystem));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(12)), (None, None));
     }
 
     #[test]

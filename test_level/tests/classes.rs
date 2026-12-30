@@ -625,13 +625,15 @@ fn drawn_material(app: &mut App, object: Entity) -> (AssetId<nos_engine::render:
 
 /// The Apartment's kitchen as saved: walking in once the tape has been picked up
 /// turns its ceiling light off (its baked neon stays), the buzz stops, the tube goes
-/// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch), a
-/// stool slides behind the player, a line says so; at Stop the tube glows again.
+/// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch) with
+/// sparks and smoke from it (its particle system), a stool slides behind the player, a
+/// line says so; at Stop the tube glows again.
 #[test]
 fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
+    use nos_engine::particles::{particle_places, particles_out, ParticlesPlugin, SpawnedParticles};
     let mut level = Level::load(&level_path("Apartment")).unwrap();
     // With materials drawn from their files.
-    let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin));
+    let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin, ParticlesPlugin));
     app.world_mut().spawn(player_camera());
     app.init_asset::<bevy::gltf::Gltf>();
     for object in &mut level.objects {
@@ -668,12 +670,27 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(!dark.unlit && own != shared, "the tube dark, its own copy of its material");
     assert!((dark.base_color.to_srgba().red - 0.9 * 0.6).abs() < 0.01, "dimmed: {:?}", dark.base_color);
     assert!(!hidden(&mut app, "Ceiling Tube"), "still there, dark: no copy of it to swap to");
+    let played: Vec<(Entity, String)> =
+        app.world_mut().query::<(Entity, &SpawnedParticles)>().iter(app.world()).map(|(e, p)| (e, p.system.clone())).collect();
+    assert_eq!(played.iter().map(|(_, file)| file.as_str()).collect::<Vec<_>>(), ["Particles/Tube Sparks.particles.ron"]);
+    let sparks = played[0].0;
+    let at_tube = transform_of(&mut app, "Ceiling Tube").translation;
+    let places = particle_places(app.world(), sparks);
+    // It fired within the last second: the smoke's 10 out, sparks among them (some gone),
+    // under the tube across and falling from it.
+    let from_tube = |at: &Vec3| at.xz().distance(at_tube.xz()) < 1.5 && at.y < at_tube.y + 0.3;
+    assert!(places.len() >= 20 && places.iter().all(from_tube), "from the tube: {} {places:?}", places.len());
     assert_eq!(text_of(&mut app, "Zone Text"), "Something moved behind you.");
     let moved = transform_of(&mut app, "Stool 2");
     let place = transform_of(&mut app, "Stool 2 Moved Here");
     assert!(moved.translation.distance(stool.translation) > 0.5 && moved.translation.abs_diff_eq(place.translation, 0.01), "{moved:?}");
     run(&mut app, 3.0);
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
+    assert!(particles_out(app.world(), sparks) > 0, "its smoke still hangs there");
+    let below = particle_places(app.world(), sparks).iter().map(|at| at.y).fold(f32::INFINITY, f32::min);
+    assert!(below > 1.0, "drifting under the ceiling, not fallen: {below}");
+    run(&mut app, 5.0);
+    assert!(app.world().get_entity(sparks).is_err(), "gone once done");
     stop(&mut app);
     run(&mut app, 0.1);
     let (again, glows) = drawn_material(&mut app, tube);
@@ -1945,6 +1962,8 @@ extern "C" {
     fn event_sender_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/SoundProbe.cpp.
     fn sound_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/ParticleProbe.cpp.
+    fn particle_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
 }
 
 /// A C++ `nos::Character` that walks to a place and back, with what it tagged
@@ -3552,6 +3571,33 @@ fn cpp_lights_are_added_set_and_read_back() {
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().length, 1.25, "the bar's tube, from C++");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().bulb_size, 0.5, "and how thick it is");
     assert_eq!(app.world().get::<NosPointLight>(bar).unwrap().groups, nos_engine::render::LightGroups::new(false, false, true), "and what it lights");
+}
+
+/// The particles group from C++ (tests/cpp/ParticleProbe.cpp): the Apartment's tube
+/// sparks played at a place and attached, nothing for a file that isn't there or no
+/// object, a Particles object of the level turned off and on.
+#[test]
+fn cpp_plays_particle_systems_and_turns_particles_off_and_on() {
+    use nos_engine::particles::{particle_places, particles_out, Particles, ParticlesPlugin, SpawnedParticles};
+    let mut app = test_app_with(60.0, (GamePlugin, ParticlesPlugin));
+    app.add_cpp_game(particle_probe_test_classes);
+    let dust = spawn_object(app.world_mut(), &LevelObjectData::new("Dust", Transform::IDENTITY, ObjectKind::Particles(Particles::dust())));
+    let fields = [("system", "\"Particles/Tube Sparks.particles.ron\""), ("target", "\"Dust\"")];
+    let probe = LevelObjectData::new("Probe", Transform::from_xyz(-4.0, 0.0, 0.0), ObjectKind::Empty).with_actor(actor("ParticleProbe", &fields));
+    let probe = spawn_object(app.world_mut(), &probe);
+    app.update();
+    let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    assert_eq!(tags, ["Spawned", "Attached", "Refused", "Off", "On", "NotParticles"]);
+    run(&mut app, 0.1);
+    let mut played: Vec<(Entity, Option<Entity>)> =
+        app.world_mut().query::<(Entity, &SpawnedParticles, Option<&ChildOf>)>().iter(app.world()).map(|(e, _, on)| (e, on.map(ChildOf::parent))).collect();
+    played.sort_by_key(|(_, on)| on.is_some());
+    assert_eq!(played.len(), 2, "{played:?}");
+    assert_eq!(played[1].1, Some(probe), "attached to the probe");
+    let near = |e: Entity, to: Vec3| particle_places(app.world(), e).iter().any(|at| at.distance(to) < 0.8);
+    assert!(particles_out(app.world(), played[0].0) >= 45, "its sparks' burst and smoke");
+    assert!(near(played[0].0, Vec3::new(1.0, 2.0, 3.0)) && near(played[1].0, Vec3::new(-4.0, 0.5, 0.0)));
+    assert!(particles_out(app.world(), dust) > 0, "the dust on again");
 }
 
 #[test]
