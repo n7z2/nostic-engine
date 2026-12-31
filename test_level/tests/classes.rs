@@ -626,8 +626,9 @@ fn drawn_material(app: &mut App, object: Entity) -> (AssetId<nos_engine::render:
 /// The Apartment's kitchen as saved: walking in once the tape has been picked up
 /// turns its ceiling light off (its baked neon stays), the buzz stops, the tube goes
 /// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch) with
-/// sparks and smoke from it (its particle system, each spark leaving a wisp of smoke
-/// where it burns out), a stool slides behind the player, a
+/// sparks and smoke from it (its particle system: the sparks die on the kitchen floor
+/// and counters, a splash of sparklets bouncing off where they hit and a wisp of smoke
+/// where each burns out or lands), a stool slides behind the player, a
 /// line says so; at Stop the tube glows again.
 #[test]
 fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
@@ -673,8 +674,10 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert!(!hidden(&mut app, "Ceiling Tube"), "still there, dark: no copy of it to swap to");
     let played: Vec<(Entity, String)> =
         app.world_mut().query::<(Entity, &SpawnedParticles)>().iter(app.world()).map(|(e, p)| (e, p.system.clone())).collect();
-    assert_eq!(played.iter().map(|(_, file)| file.as_str()).collect::<Vec<_>>(), ["Particles/Tube Sparks.particles.ron"]);
-    let sparks = played[0].0;
+    let tube_sparks: Vec<Entity> = played.iter().filter(|(_, file)| file == "Particles/Tube Sparks.particles.ron").map(|(e, _)| *e).collect();
+    assert_eq!(tube_sparks.len(), 1, "{played:?}");
+    assert!(played.iter().all(|(_, file)| file == "Particles/Tube Sparks.particles.ron" || file == "Particles/Spark Splash.particles.ron"), "{played:?}");
+    let sparks = tube_sparks[0];
     let at_tube = transform_of(&mut app, "Ceiling Tube").translation;
     let places = particle_places(app.world(), sparks);
     // It fired within the last second: the smoke's 10 out, sparks among them (some gone),
@@ -685,13 +688,26 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     let moved = transform_of(&mut app, "Stool 2");
     let place = transform_of(&mut app, "Stool 2 Moved Here");
     assert!(moved.translation.distance(stool.translation) > 0.5 && moved.translation.abs_diff_eq(place.translation, 0.01), "{moved:?}");
-    // Each spark leaves a wisp of smoke, more than half of them, where it burns out.
-    let mut wisps = 0;
+    // Each spark leaves a wisp of smoke, more than half of them, where it burns out or
+    // lands: never under the floor (its top at 0), some on it; where they hit, splashes.
+    let (mut wisps, mut lowest, mut on_floor, mut splashes) = (0, f32::INFINITY, 0, Vec::new());
     for _ in 0..60 {
         run(&mut app, 1.0 / 60.0);
         wisps = wisps.max(particles_out_of(app.world(), sparks, 2));
+        let places = particle_places(app.world(), sparks);
+        lowest = places.iter().map(|at| at.y).fold(lowest, f32::min);
+        on_floor = on_floor.max(places.iter().filter(|at| at.y < 0.25).count());
+        let mut spawned = app.world_mut().query::<(Entity, &SpawnedParticles)>();
+        for (splash, file) in spawned.iter(app.world()) {
+            if file.system == "Particles/Spark Splash.particles.ron" && !splashes.contains(&splash) {
+                splashes.push(splash);
+            }
+        }
     }
     assert!(wisps >= 15, "the sparks' wisps: {wisps}");
+    assert!(lowest > -0.01, "nothing through the floor: {lowest}");
+    assert!(on_floor >= 3, "wisps of the sparks that landed, on the floor: {on_floor} lowest {lowest} splashes {}", splashes.len());
+    assert!(splashes.len() >= 5, "sparklets where sparks hit: {}", splashes.len());
     run(&mut app, 2.0);
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
     assert!(particles_out(app.world(), sparks) > 0, "its smoke still hangs there");

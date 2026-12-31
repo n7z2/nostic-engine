@@ -5,6 +5,72 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-31: Session 232, particles hitting the level (item 50 part 3b)
+
+**Done**
+- Engine (`particles.rs`, `particles/system.rs`; no game-code function, no C API change): an emitter's (and a Particles
+  object's) **Collision** (`collision: ParticleCollision { on, response: Bounce | Die, bounciness, friction }`, off
+  by default and left out of the file then): while playing, each particle casts a Sight ray along its way each frame
+  against the play-time physics' colliders (as `physics.cast_ray`; objects game code destroyed left out), at most
+  `MOST_RAYS_A_FRAME` (4000) a frame; Die dies where it hits (its Death there too), Bounce comes off with Bounciness
+  of its speed into the surface and loses Friction of its speed along it, lying on it below 0.3 m/s (no more hits
+  then); one given off inside something solid (sparks in a lamp: a mesh's faces seen from inside) goes on out of it;
+  nothing is hit while editing or in a tool's picture. Unreal: Niagara's Collision module (CPU traces, Bounce / Kill,
+  Restitution, Friction); Unity: the Collision module (World, Bounce, Dampen, Lifetime Loss).
+- Starts: a **Hit** event (`ParticleEvent::Hit`, each bounce too), and a start that plays another particle system
+  (`EmitterStart::system`) there, once each time, its up along the surface hit (turned as the system for Birth and
+  Death), seen where its source is, gone once done and at Stop; at most 16 a frame and 64 at once (Unreal: a
+  Collision event / a system spawned at a hit; Unity: sub-emitter systems). `problems_playing` says a played system
+  that can't be read and one that plays this one again through its starts (A plays B plays A), in the log and the
+  tab; 3a's loop warning now leaves out emitters that are off; a start playing a system is no emitter start for
+  renames or "started by".
+- Editor, the Particle System tab: a **Collision** section (Collides, On Hit Bounce / Die as a dropdown with radio
+  buttons, Bounciness and Friction greyed out unless they count; the same rows in Properties > Particles); Starts'
+  On has Hit, its Emitter dropdown the system's emitters and, after a line, Particle System, chosen with the asset
+  picker under the row (Count greyed out); the rows laid out in fixed columns so they line up. 3a's review: closing a
+  deleted file drops a name being typed; a move in Assets moves what starts play.
+- The Apartment: `Tube Sparks.particles.ron`'s sparks live 0.5 to 1.1 s again and die where they hit the kitchen's
+  floor and counters (their wisps there), half the hits playing the new `Particles/Spark Splash.particles.ron` (three
+  sparklets that bounce off). Its kitchen test checks nothing goes under the floor, wisps on it and the splashes.
+- Docs: four DOCS_TODO lines; WORLD.md 3b and "Bounce off the floor" ticked (Trails left); EDITOR.md "Later": a ray
+  kind for what they hit, planes, the depth buffer, a radius, a cheaper quality, life lost per hit, kill speeds, the
+  preview's floor hit, a start's system in its dropdown's list, Count for systems.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i50p3b/full_*.log`): `cargo.exe build`
+finished (exit 0, no warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4
+--workspace --lib --bins --tests --no-fail-fast` exit 101: 37 test results, 1838 passed, 4 failed, 2 ignored, the 4
+failures all `editor_speed` (single frames of 436 to 507 ms). Windows was in standby through the run (Kernel-Power
+506 at 01:06, no 507 after it as of 02:16), no Unreal Editor running; alone 3 times, still in standby: round 1 0
+passed 4 failed (frames of 450 to 508 ms), round 2 0 / 4 (441 to 473 ms), round 3 0 / 4 (442 to 479 ms), so not
+checked awake. Everything else passed. New: engine `particles_that_hit_the_level_die_there_or_bounce_and_come_to_rest`,
+`sparks_die_on_the_levels_floor_and_play_a_system_where_they_hit` (with the real physics: out of a lamp, onto a
+floor, the cap a frame and at once, gone at Stop, nothing hit while editing),
+`starts_that_play_particle_systems_and_their_loops_are_said`; editor
+`collision_and_a_start_playing_another_particle_system`; the Apartment's kitchen test checks the floor.
+
+**Checked by eye** (`target/s128/i50p3b`, a copy of the Apartment with Tube Sparks repeating and 3a's preview object
+in the kitchen; display scale 1.5)
+- `tab_collision.png`: the tab on Tube Sparks, Sparks chosen, "collision" searched: COLLISION with Collides ticked,
+  On Hit Die, Bounciness 0.4 and Friction 0.2 greyed; STARTS under it.
+- `tab_starts.png` (after widening the columns): Starts' rows Death / Wisps / 1 / 60 % and Hit / Particle System /
+  1 greyed / 50 %, the asset picker under it on Spark Splash.particles.ron, + Start; columns lined up. (The first
+  take had "Particle System" pushing its row's Count and Chance right; the next cut "Death" to "De...": both fixed.)
+  `tab_starts_menu.png`: the Emitter dropdown open: Sparks, Smoke, Wisps, a line, Particle System chosen.
+- `game_floor.png`, enlarged `game_floor_crop.png`: the game facing the kitchen: sparks falling from the tube,
+  streaks ending on the tiled floor, faint grey wisps and tiny sparklets on it; none seen under it.
+
+**Unverified**
+- Hands on the mouse and keys: choosing a file in a start's picker, dragging Bounciness / Friction, the dropdowns
+  (the tests click On > Hit and Emitter > Smoke with egui's events).
+- A bounce by eye in the game (the sparklets are tiny; the tests check bouncing and resting). The tab's preview
+  doesn't collide (its floor isn't the level's: under Later).
+- The cost with many colliding particles on a slow machine (4000 rays a frame at most, not measured).
+
+**Next**
+- Item 50 part 3c: user parameters set from game code and the level, with `spawn_at`'s Auto Destroy / Auto Activate.
+
+---
+
 ## 2026-12-30: Session 231, emitters that start others (item 50 part 3a)
 
 **Done**

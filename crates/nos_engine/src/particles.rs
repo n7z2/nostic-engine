@@ -11,8 +11,10 @@ pub mod system;
 
 use std::{collections::HashMap, sync::Arc};
 
+use avian3d::prelude::{SpatialQueryFilter, SpatialQueryPipeline};
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::{entity_disabling::Disabled, system::SystemParam},
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology},
@@ -24,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     level::{components::kind_of, opening::MadeBy, LevelObject, ObjectComponent, ObjectKind},
+    physics::ColliderOwner,
     render::{linear_rgb, NosCamera, NosMaterial},
     shadows::Effect,
     EngineMode,
@@ -33,6 +36,22 @@ use system::{number_at, ParticleSystems};
 
 /// Most one emitter can have at a time.
 const MOST: usize = 3000;
+
+/// Most rays all particles that hit the level ([`ParticleCollision`]) cast in a frame:
+/// those past it go on without hitting anything in that frame.
+pub const MOST_RAYS_A_FRAME: usize = 4000;
+
+/// Most particle systems starts ([`EmitterStart::system`]) play in a frame, and have
+/// playing at once: those past it aren't played.
+pub const MOST_PLAYED_A_FRAME: usize = 16;
+pub const MOST_PLAYED: usize = 64;
+
+/// How fast, in metres per second, a bouncing particle must come at a surface for it to
+/// be a hit (bounce, and start others): slower, it lies or slides on it.
+const RESTS_BELOW: f32 = 0.3;
+
+/// How far from a surface a particle that bounced off it is put, in metres.
+const OFF_SURFACE: f32 = 0.002;
 
 pub struct ParticlesPlugin;
 
@@ -111,6 +130,53 @@ pub struct Particles {
     pub add: bool,
     /// Stretched along their way: seconds of movement. Rain.
     pub streak: f32,
+    /// What they do as they hit the level while playing; off unless it says.
+    #[serde(skip_serializing_if = "ParticleCollision::is_default")]
+    pub collision: ParticleCollision,
+}
+
+/// Whether an emitter's particles hit the level while playing, and what they do then:
+/// die there, or bounce. Each one casts a ray along its way each frame against what's
+/// solid to Sight rays (as `physics.cast_ray`: the play-time physics, nothing while
+/// editing), at most [`MOST_RAYS_A_FRAME`] in all, so it's off unless asked for. A hit
+/// can start others ([`ParticleEvent::Hit`]). Unreal: Niagara's Collision module (CPU
+/// scene traces, Collision Response Bounce / Kill, Restitution, Friction); Unity: the
+/// Collision module (World; Bounce, Dampen, a Lifetime Loss of 1 to die).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParticleCollision {
+    /// They hit the level.
+    pub on: bool,
+    pub response: HitResponse,
+    /// Bounce: how fast it comes off, of how fast it hit: 0 stays on the surface, 1
+    /// comes off as fast. Unreal: Restitution; Unity: Bounce.
+    pub bounciness: f32,
+    /// Bounce: how much of its speed along the surface it loses on each hit, 0 to 1.
+    /// Unreal: Friction; Unity: Dampen.
+    pub friction: f32,
+}
+
+impl Default for ParticleCollision {
+    fn default() -> Self {
+        Self { on: false, response: HitResponse::Bounce, bounciness: 0.4, friction: 0.2 }
+    }
+}
+
+impl ParticleCollision {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What a particle does as it hits the level ([`ParticleCollision`]). Unreal: Niagara's
+/// Collision Response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HitResponse {
+    /// Comes off it, with its bounciness and friction.
+    #[default]
+    Bounce,
+    /// Dies there (its Death too). Unreal: Kill; Unity: a Lifetime Loss of 1.
+    Die,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -157,6 +223,7 @@ impl Particles {
             glow: true,
             add: false,
             streak: 0.0,
+            collision: ParticleCollision::default(),
         }
     }
 
@@ -419,11 +486,13 @@ struct Cloud {
     /// Its source's [`ParticleSource::starts`] and [`ParticleSource::clears`] it's of.
     start: u32,
     clear: u32,
-    /// Its emitter starts others on a particle's birth, on its death ([`EmitterStart`]):
-    /// where they were born and died this frame are kept for them then.
-    wants: [bool; 2],
+    /// Its emitter starts others on a particle's birth, its death, its hitting the level
+    /// ([`EmitterStart`]): where they were born, died and hit this frame are kept for them
+    /// then (a hit with the surface's normal).
+    wants: [bool; 3],
     born: Vec<Vec3>,
     died: Vec<Vec3>,
+    hits: Vec<(Vec3, Vec3)>,
 }
 
 impl Cloud {
@@ -440,9 +509,10 @@ impl Cloud {
             rounds: 0,
             start: 0,
             clear: 0,
-            wants: [false; 2],
+            wants: [false; 3],
             born: Vec::new(),
             died: Vec::new(),
+            hits: Vec::new(),
         }
     }
 
@@ -495,8 +565,15 @@ impl Cloud {
         self.particles.push(particle);
     }
 
-    /// `dt` seconds on; new ones given off only while `on`.
+    /// `dt` seconds on; new ones given off only while `on`. Nothing is hit.
     fn step(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32, on: bool) {
+        self.step_hitting(settings, emitter, dt, on, &mut |_, _| None);
+    }
+
+    /// [`step`](Self::step), particles that hit the level ([`ParticleCollision`]) asking
+    /// `hit` whether the line from where one was to where it is now hits something: where,
+    /// and the surface's normal there.
+    fn step_hitting(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32, on: bool, hit: &mut dyn FnMut(Vec3, Vec3) -> Option<(Vec3, Vec3)>) {
         if on {
             self.clock += dt;
             let (rounds, giving) = settings.rounds_at(self.clock);
@@ -519,6 +596,8 @@ impl Cloud {
                 self.give_off(settings, emitter, dt);
             }
         }
+        let collision = &settings.collision;
+        let hits = &mut self.hits;
         for p in &mut self.particles {
             p.age += dt;
             p.speed.y -= 9.81 * settings.gravity * dt;
@@ -526,7 +605,30 @@ impl Cloud {
             let t = p.age * 1.3 + p.seed;
             let wander = Vec3::new((t * 1.7).sin(), (t * 1.1 + 2.0).sin() * 0.5, (t * 1.4 + 4.0).sin());
             let pace = number_at(&settings.speed_over_life, p.age / p.life).unwrap_or(1.0);
+            let was = p.at;
             p.at += (p.speed * pace + wander * settings.wander) * dt;
+            if !collision.on || p.age >= p.life {
+                continue;
+            }
+            let Some((point, normal)) = hit(was, p.at) else { continue };
+            // How fast it comes at the surface.
+            let into = (-p.speed.dot(normal)).max(0.0);
+            let counts = match collision.response {
+                HitResponse::Die => {
+                    (p.at, p.age) = (point, p.life);
+                    true
+                }
+                HitResponse::Bounce => {
+                    let along = p.speed + normal * into;
+                    let off = if into >= RESTS_BELOW { into * collision.bounciness.max(0.0) } else { 0.0 };
+                    p.speed = along * (1.0 - collision.friction).clamp(0.0, 1.0) + normal * off;
+                    p.at = point + normal * OFF_SURFACE;
+                    into >= RESTS_BELOW
+                }
+            };
+            if counts && self.wants[2] && hits.len() < MOST {
+                hits.push((point, normal));
+            }
         }
         if self.wants[1] {
             let room = MOST.saturating_sub(self.died.len());
@@ -653,14 +755,41 @@ fn match_clouds(
 #[derive(Default)]
 struct Done(HashMap<Entity, bool>);
 
-/// Particles an emitter gives off because another's were born or died ([`EmitterStart`]):
-/// `count` of the cloud's emitter's, at `at` (turned and scaled as their source).
+/// Particles an emitter gives off because another's were born, died or hit the level
+/// ([`EmitterStart`]): `count` of the cloud's emitter's, at `at` (turned and scaled as
+/// their source).
 struct Started<'a> {
     cloud: Entity,
     source: Entity,
     settings: &'a Particles,
     at: GlobalTransform,
     count: u32,
+}
+
+/// A particle system a start plays ([`EmitterStart::system`]), seen by the cameras that
+/// see `layers` (a tool's picture's), as what started it.
+struct Played {
+    file: String,
+    at: Transform,
+    layers: Option<RenderLayers>,
+}
+
+/// A particle system played by a start ([`EmitterStart::system`]): counted, to keep to
+/// [`MOST_PLAYED`].
+#[derive(Component)]
+struct PlayedByStart;
+
+/// What particles hitting the level ([`ParticleCollision`]) and the particle systems
+/// starts play need.
+#[derive(SystemParam)]
+struct Hitting<'w, 's> {
+    mode: Res<'w, State<EngineMode>>,
+    /// The play-time physics' colliders, as `physics.cast_ray` casts against.
+    pipeline: Option<Res<'w, SpatialQueryPipeline>>,
+    owners: Query<'w, 's, &'static ColliderOwner>,
+    /// Objects game code destroyed until play stops: not hit.
+    disabled: Query<'w, 's, (), With<Disabled>>,
+    played: Query<'w, 's, (), With<PlayedByStart>>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -685,11 +814,34 @@ fn simulate(
     show: Option<Res<crate::render::draw_mode::ShowFlags>>,
     mut dot: Local<Option<Handle<Image>>>,
     mut done: Local<Done>,
+    hitting: Hitting,
 ) {
     let shown = show.is_none_or(|s| s.particles);
     let camera = cameras.iter().find(|(_, c)| c.is_active).map(|(at, _)| *at).unwrap_or_default();
     done.0.clear();
-    let mut started = Vec::new();
+    let (mut started, mut played) = (Vec::new(), Vec::new());
+    // Particles hit what Sight rays do, while playing (the physics' colliders are there
+    // only then), as many rays a frame as MOST_RAYS_A_FRAME.
+    let playing = *hitting.mode.get() == EngineMode::Playing;
+    let pipeline = hitting.pipeline.as_deref().filter(|_| playing);
+    let filter = SpatialQueryFilter::from_mask(crate::collision::SIGHT_LAYER);
+    let mut rays = MOST_RAYS_A_FRAME;
+    let mut hit = |from: Vec3, to: Vec3| -> Option<(Vec3, Vec3)> {
+        let pipeline = pipeline?;
+        let (direction, length) = Dir3::new_and_length(to - from).ok()?;
+        rays = rays.checked_sub(1)?;
+        let wanted = |collider: Entity| hitting.owners.get(collider).is_ok_and(|owner| !hitting.disabled.contains(owner.0));
+        let mut found = pipeline.cast_ray_predicate(from, direction, length, true, &filter, &wanted)?;
+        // One inside something solid (sparks from in a lamp) goes on out of it: a shape is
+        // hit at once with no normal, a mesh's faces from inside.
+        let inside = pipeline.point_intersections(from, &filter);
+        if inside.contains(&found.entity) {
+            let wanted = |collider: Entity| wanted(collider) && !inside.contains(&collider);
+            found = pipeline.cast_ray_predicate(from, direction, length, true, &filter, &wanted)?;
+        }
+        let normal = found.normal.normalize_or_zero();
+        (found.distance > 0.0 && normal != Vec3::ZERO).then(|| (from + direction * found.distance, normal))
+    };
     for (entity, mut cloud, mesh, mut visibility, layers) in &mut clouds {
         let Ok(((object, component, spawned, looked), at, visible, mut source)) = sources.get_mut(cloud.source) else {
             commands.entity(entity).despawn();
@@ -705,7 +857,9 @@ fn simulate(
             None => continue,
         };
         let starts = system.map_or(&[][..], |(_, emitter)| &emitter.starts[..]);
-        cloud.wants = [ParticleEvent::Birth, ParticleEvent::Death].map(|event| starts.iter().any(|start| start.on == event));
+        cloud.wants = [ParticleEvent::Birth, ParticleEvent::Death, ParticleEvent::Hit].map(|event| starts.iter().any(|start| start.on == event));
+        // (What a tool's picture plays hits nothing of the level.)
+        let collides = looked.is_none() && settings.collision.on;
         // (A tool's picture shows its own whatever the viewport's show flags say.)
         let visible = visible.get() && (shown || looked.is_some());
         visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
@@ -746,27 +900,50 @@ fn simulate(
         if fresh && on && spawned.is_none() && looked.is_none() && settings.is_steady() {
             // As if it had been there for a while.
             let life = settings.life[1].min(20.0);
-            (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true));
+            match collides {
+                true => (0..60).for_each(|_| cloud.step_hitting(settings, at, life / 60.0, true, &mut hit)),
+                false => (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true)),
+            }
             // (What those would have started isn't: the others start empty.)
             cloud.born.clear();
             cloud.died.clear();
+            cloud.hits.clear();
         }
-        cloud.step(settings, at, time.delta_secs().min(0.1), on);
+        match collides {
+            true => cloud.step_hitting(settings, at, time.delta_secs().min(0.1), on, &mut hit),
+            false => cloud.step(settings, at, time.delta_secs().min(0.1), on),
+        }
         let finished = cloud.is_done(settings, on);
         *done.0.entry(cloud.source).or_insert(true) &= finished;
         if let Some((system, _)) = system {
-            let (born, died) = (std::mem::take(&mut cloud.born), std::mem::take(&mut cloud.died));
+            let (born, died, hits) = (std::mem::take(&mut cloud.born), std::mem::take(&mut cloud.died), std::mem::take(&mut cloud.hits));
+            let (scale, rotation, _) = at.to_scale_rotation_translation();
             for start in starts {
+                // Where, and the normal of what was hit.
+                let places: Box<dyn Iterator<Item = (Vec3, Option<Vec3>)>> = match start.on {
+                    ParticleEvent::Birth => Box::new(born.iter().map(|place| (*place, None))),
+                    ParticleEvent::Death => Box::new(died.iter().map(|place| (*place, None))),
+                    ParticleEvent::Hit => Box::new(hits.iter().map(|(place, normal)| (*place, Some(*normal)))),
+                };
+                if start.system.is_some() {
+                    let Some(file) = start.system_file() else { continue };
+                    for (place, normal) in places {
+                        if played.len() >= MOST_PLAYED_A_FRAME {
+                            break;
+                        }
+                        if start.chance >= 1.0 || cloud.random() < start.chance {
+                            // Up along what it hit; else turned as what started it.
+                            let rotation = normal.map_or(rotation, |normal| Quat::from_rotation_arc(Vec3::Y, normal));
+                            played.push(Played { file: file.to_owned(), at: Transform { translation: place, rotation, scale }, layers: layers.cloned() });
+                        }
+                    }
+                    continue;
+                }
                 let Some(nth) = system.emitters.iter().position(|other| other.name == start.emitter) else { continue };
                 let (Some(&into), Some(other)) = (source.clouds.get(nth), system.emitters.get(nth).filter(|other| other.on)) else { continue };
-                let places = match start.on {
-                    ParticleEvent::Birth => &born,
-                    ParticleEvent::Death => &died,
-                };
-                let (scale, rotation, _) = at.to_scale_rotation_translation();
-                for place in places {
+                for (place, _) in places {
                     if start.count > 0 && (start.chance >= 1.0 || cloud.random() < start.chance) {
-                        let at = GlobalTransform::from(Transform { translation: *place, rotation, scale });
+                        let at = GlobalTransform::from(Transform { translation: place, rotation, scale });
                         started.push(Started { cloud: into, source: cloud.source, settings: &other.particles, at, count: start.count });
                     }
                 }
@@ -790,6 +967,17 @@ fn simulate(
             cloud.give_off(settings, &at, time.delta_secs().min(0.1));
         }
         done.0.insert(source, false);
+    }
+    // The particle systems starts play, each on its own (gone once done), while there's room.
+    let room = MOST_PLAYED.saturating_sub(hitting.played.iter().count());
+    for Played { file, at, layers } in played.into_iter().take(room) {
+        let mut made = commands.spawn((spawned(&file, at), PlayedByStart));
+        if let Some(layers) = layers {
+            made.insert(layers);
+        }
+        if playing {
+            made.insert(crate::actor::SpawnedInPlay);
+        }
     }
     for (entity, finished) in done.0.drain() {
         let Ok(((_, _, spawned, _), _, _, mut source)) = sources.get_mut(entity) else { continue };
@@ -857,7 +1045,12 @@ pub(crate) fn spawn_system(world: &mut World, file: &str, at: Transform) -> Resu
     if system.emitters.is_empty() {
         return Err(format!("{file} has no emitters"));
     }
-    let made = (
+    Ok(world.spawn(spawned(file, at)).id())
+}
+
+/// What plays the particle system `file` at `at` once, then goes.
+fn spawned(file: &str, at: Transform) -> impl Bundle {
+    (
         Name::new("Particle System"),
         SpawnedParticles { system: file.to_owned() },
         ParticleSource::default(),
@@ -865,8 +1058,7 @@ pub(crate) fn spawn_system(world: &mut World, file: &str, at: Transform) -> Resu
         // Where it is from its first frame.
         GlobalTransform::from(at),
         Visibility::default(),
-    );
-    Ok(world.spawn(made).id())
+    )
 }
 
 /// Plays `system` wherever the particle system `file` (in `assets/`) plays, from the next
@@ -1220,6 +1412,121 @@ mod tests {
         let made = spawn_system(app.world_mut(), &path, Transform::IDENTITY).unwrap();
         run(&mut app, 0.5);
         assert_eq!(particle_places(app.world(), made).len(), 0);
+    }
+
+    /// A floor at height 0, as the level's physics would say it's hit.
+    fn floor_hit(from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+        (from.y > 0.0 && to.y <= 0.0).then(|| (from.lerp(to, from.y / (from.y - to.y)), Vec3::Y))
+    }
+
+    /// Particles that collide: those that die do so where they hit (their Death and Hit
+    /// there), those that bounce come off as their bounciness and friction say and come
+    /// to rest on it, hits counted only while they come at it; with Collision off they go
+    /// through.
+    #[test]
+    fn particles_that_hit_the_level_die_there_or_bounce_and_come_to_rest() {
+        let falling = Particles {
+            rate: 0.0,
+            burst: 10,
+            duration: 0.1,
+            life: [5.0, 5.0],
+            area: [0.0; 3],
+            speed: [1.0, -2.0, 0.0],
+            spread: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            wander: 0.0,
+            collision: ParticleCollision { on: true, response: HitResponse::Die, ..default() },
+            ..Particles::sparks()
+        };
+        let above = GlobalTransform::from_xyz(0.0, 1.0, 0.0);
+        let mut cloud = cloud();
+        cloud.wants = [false, true, true];
+        (0..60).for_each(|_| cloud.step_hitting(&falling, &above, STEP, true, &mut floor_hit));
+        assert!(cloud.particles.is_empty(), "all died on the floor");
+        assert_eq!((cloud.hits.len(), cloud.died.len()), (10, 10));
+        assert!(cloud.died.iter().all(|at| at.y.abs() < 1e-4 && (at.x - 0.5).abs() < 0.02), "where they hit: {:?}", cloud.died);
+        assert!(cloud.hits.iter().all(|(at, normal)| at.y.abs() < 1e-4 && *normal == Vec3::Y));
+
+        let bouncing = Particles { collision: ParticleCollision { on: true, response: HitResponse::Bounce, bounciness: 0.5, friction: 0.0 }, ..falling.clone() };
+        let mut cloud = super::tests::cloud();
+        cloud.wants = [false, false, true];
+        (0..36).for_each(|_| cloud.step_hitting(&bouncing, &above, STEP, true, &mut floor_hit));
+        let p = cloud.particles[0];
+        assert!(p.at.y > 0.0 && (p.speed.y - 1.0).abs() < 1e-4 && (p.speed.x - 1.0).abs() < 1e-4, "off at half the speed it hit with, on along it: {p:?}");
+        assert_eq!(cloud.hits.len(), 10, "a hit each");
+        // With gravity it bounces lower and lower and lies on the floor, no more hits then.
+        let heavy = Particles { gravity: 1.0, collision: ParticleCollision { friction: 0.5, ..bouncing.collision.clone() }, ..bouncing.clone() };
+        let mut cloud = super::tests::cloud();
+        cloud.wants = [false, false, true];
+        (0..240).for_each(|_| cloud.step_hitting(&heavy, &above, STEP, true, &mut floor_hit));
+        let hits = cloud.hits.len();
+        (0..60).for_each(|_| cloud.step_hitting(&heavy, &above, STEP, true, &mut floor_hit));
+        assert_eq!(cloud.hits.len(), hits, "lying still: no more hits");
+        assert!(cloud.particles.iter().all(|p| p.at.y >= 0.0 && p.at.y < 0.01 && p.speed.x.abs() < 0.01), "on the floor, stopped by its friction: {:?}", cloud.particles[0]);
+
+        let through = Particles { collision: ParticleCollision::default(), ..falling };
+        let mut cloud = super::tests::cloud();
+        (0..60).for_each(|_| cloud.step_hitting(&through, &above, STEP, true, &mut floor_hit));
+        assert!(cloud.particles.iter().all(|p| p.at.y < -0.5), "off: through it");
+    }
+
+    /// With the level's physics: sparks given off inside a lamp falling out of it and dying
+    /// on a floor while playing, each hit playing
+    /// another particle system there (no more than MOST_PLAYED_A_FRAME a frame and
+    /// MOST_PLAYED at once, gone at Stop); nothing is hit while editing.
+    #[test]
+    fn sparks_die_on_the_levels_floor_and_play_a_system_where_they_hit() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::level::spawn_object(app.world_mut(), &crate::testing::floor());
+        // A lamp they're given off in, which they fall out of.
+        let lamp = crate::testing::solid(crate::level::Shape::Cuboid { size: [1.0, 0.2, 1.0] }, Transform::from_xyz(0.0, 2.0, 0.0));
+        crate::level::spawn_object(app.world_mut(), &lamp);
+        run(&mut app, 0.2);
+        let splash = file("Splash.particles.ron", r#"(emitters: [(name: "Bits", particles: (rate: 0.0, burst: 2, duration: 0.1, life: (0.3, 0.3)))])"#);
+        let still = "area: (0.0, 0.0, 0.0), spread: 0.0, wander: 0.0, gravity: 0.0, drag: 0.0";
+        let text = format!(
+            r#"(emitters: [(name: "Sparks", particles: (rate: 0.0, burst: BURST, duration: 0.1, life: (3.0, 3.0), speed: (0.0, -4.0, 0.0), {still},
+                collision: (on: true, response: Die)),
+                starts: [(on: Hit, system: Some({splash:?}), chance: 1.0)])])"#
+        );
+        let path = file("Hitting.particles.ron", &text.replace("BURST", "10"));
+        let made = spawn_system(app.world_mut(), &path, Transform::from_xyz(0.0, 2.0, 0.0)).unwrap();
+        let mut lowest = f32::INFINITY;
+        for _ in 0..40 {
+            app.update();
+            lowest = particle_places(app.world(), made).iter().map(|at| at.y).fold(lowest, f32::min);
+        }
+        assert!(lowest > -0.01, "none through the floor: {lowest}");
+        assert_eq!(particles_out(app.world(), made), 0, "all died on it");
+        let mut splashes = app.world_mut().query::<(&SpawnedParticles, &Transform)>();
+        let splashes: Vec<Transform> = splashes.iter(app.world()).filter(|(p, _)| p.system == splash).map(|(_, at)| *at).collect();
+        assert_eq!(splashes.len(), 10, "one where each hit");
+        assert!(splashes.iter().all(|at| at.translation.y.abs() < 0.01 && (at.rotation * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4)), "on the floor, up along it: {splashes:?}");
+        run(&mut app, 0.6);
+        let mut spawned = app.world_mut().query::<&SpawnedParticles>();
+        assert_eq!(spawned.iter(app.world()).count(), 0, "each gone once done");
+
+        // Many at once: a few a frame, and no more than so many at once.
+        let many = text.replace("rate: 0.0, burst: BURST, duration: 0.1", "rate: 3000.0, duration: 0.5");
+        spawn_system(app.world_mut(), &file("Many Hitting.particles.ron", &many), Transform::from_xyz(0.0, 2.0, 0.0)).unwrap();
+        let mut most = 0;
+        for _ in 0..80 {
+            let before = app.world_mut().query::<&PlayedByStart>().iter(app.world()).count();
+            app.update();
+            let now = app.world_mut().query::<&PlayedByStart>().iter(app.world()).count();
+            assert!(now <= before + MOST_PLAYED_A_FRAME && now <= MOST_PLAYED, "{before} then {now}");
+            most = most.max(now);
+        }
+        assert!(most > MOST_PLAYED_A_FRAME, "{most}");
+        crate::testing::stop(&mut app);
+        app.update();
+        assert_eq!(app.world_mut().query::<&PlayedByStart>().iter(app.world()).count(), 0, "gone at Stop");
+
+        // While editing there are no colliders to hit: through the floor.
+        let made = spawn_system(app.world_mut(), &file("Editing.particles.ron", &text.replace("BURST", "5")), Transform::from_xyz(0.0, 2.0, 0.0)).unwrap();
+        run(&mut app, 0.8);
+        assert!(particle_places(app.world(), made).iter().all(|at| at.y < -0.5));
     }
 
     /// What a tool edits plays at once, its emitters too, until its file changes again.

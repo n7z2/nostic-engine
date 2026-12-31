@@ -1,0 +1,33 @@
+(
+    emitters: [
+        (
+            name: "Sparklets",
+            on: true,
+            particles: (
+                rate: 0.0,
+                burst: 3,
+                duration: 0.1,
+                life: (0.3, 0.5),
+                area: (0.01, 0.01, 0.01),
+                speed: (0.0, 0.9, 0.0),
+                spread: 0.8,
+                gravity: 1.0,
+                drag: 0.2,
+                wander: 0.0,
+                size: (0.018, 0.006),
+                color: (1.0, 0.9, 0.6, 1.0),
+                end_color: (1.0, 0.3, 0.05, 0.0),
+                texture: None,
+                glow: true,
+                add: true,
+                streak: 0.02,
+                collision: (
+                    on: true,
+                    response: Bounce,
+                    bounciness: 0.35,
+                    friction: 0.3,
+                ),
+            ),
+        ),
+    ],
+)

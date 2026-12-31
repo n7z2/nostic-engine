@@ -193,7 +193,7 @@ impl Files<'_> {
     }
 
     /// An asset picker (`asset_picker`) choosing out of `files`.
-    fn picker(&self, ui: &mut egui::Ui, id: &str, chosen: &mut Option<String>, kind: ContentKind, none: &str, commands: &mut Commands) {
+    pub(crate) fn picker(&self, ui: &mut egui::Ui, id: &str, chosen: &mut Option<String>, kind: ContentKind, none: &str, commands: &mut Commands) {
         let files = self.of_kind(kind);
         // A model always has a file.
         let required = kind == ContentKind::Model;
@@ -985,6 +985,42 @@ pub(crate) fn particle_movement_rows(ui: &mut egui::Ui, p: &mut Particles) {
     });
     field(ui, "Wander", "Drifts around", &mut p.wander, &normal.wander, |ui, v| {
         ui.add(number(ui, v, 0.01, 0.0..=20.0, ""));
+    });
+}
+
+/// Whether they hit the level while playing and what they do then (rows of a [`grid`]):
+/// Collides, On Hit (Bounce / Die), and a bounce's Bounciness and Friction, greyed out
+/// unless they count. Unreal: Niagara's Collision module; Unity's Collision module.
+pub(crate) fn particle_collision_rows(ui: &mut egui::Ui, p: &mut Particles) {
+    use nos_engine::particles::{HitResponse, ParticleCollision};
+    let normal = ParticleCollision::default();
+    let c = &mut p.collision;
+    let hint = "While playing, each one hits what's solid in the level (what blocks Sight rays, as physics.cast_ray): a ray a frame for each, so only where it's wanted";
+    field(ui, "Collides", hint, &mut c.on, &normal.on, |ui, v| drop(ui.checkbox(v, "")));
+    let (on, bounces) = (c.on, c.on && c.response == HitResponse::Bounce);
+    field(ui, "On Hit", "What one does as it hits", &mut c.response, &normal.response, |ui, v| {
+        ui.add_enabled_ui(on, |ui| {
+            let name = |response: HitResponse| match response {
+                HitResponse::Bounce => ("Bounce", "Comes off it, as its Bounciness and Friction say"),
+                HitResponse::Die => ("Die", "Dies there: its Death starts what it starts then, as its Hit does"),
+            };
+            egui::ComboBox::from_id_salt("particle_on_hit").selected_text(name(*v).0).show_ui(ui, |ui| {
+                for response in [HitResponse::Bounce, HitResponse::Die] {
+                    let (shown, hint) = name(response);
+                    if ui.radio(*v == response, shown).on_hover_text(hint).clicked() {
+                        *v = response;
+                    }
+                }
+            });
+        });
+    });
+    let hint = "How fast it comes off, of how fast it hit: 0 stays on the surface, 1 comes off as fast";
+    field(ui, "Bounciness", hint, &mut c.bounciness, &normal.bounciness, |ui, v| {
+        ui.add_enabled_ui(bounces, |ui| ui.add(number(ui, v, 0.01, 0.0..=1.0, ""))).response.on_disabled_hover_text("For On Hit Bounce");
+    });
+    let hint = "How much of its speed along the surface it loses each time it hits: 0 slides on, 1 stops";
+    field(ui, "Friction", hint, &mut c.friction, &normal.friction, |ui, v| {
+        ui.add_enabled_ui(bounces, |ui| ui.add(number(ui, v, 0.01, 0.0..=1.0, ""))).response.on_disabled_hover_text("For On Hit Bounce");
     });
 }
 
@@ -2480,7 +2516,7 @@ impl Panel<'_, '_> {
 
     fn particles(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
         let ObjectKind::Particles(p) = &mut object.kind else { return };
-        let words = "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist";
+        let words = "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist collides collision hit bounce bounciness friction";
         self.section("Particles", words, |ui, files| {
             grid(ui, "particle_system", |ui| {
                 let hint = "Emitters kept in a file, played here instead of the settings below";
@@ -2497,6 +2533,7 @@ impl Panel<'_, '_> {
                 particle_timing_rows(ui, p);
                 particle_spawn_rows(ui, p);
                 particle_movement_rows(ui, p);
+                particle_collision_rows(ui, p);
                 particle_look_rows(ui, p, files, commands, ["particles_first", "particles_last"]);
             });
         });

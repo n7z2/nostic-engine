@@ -42,9 +42,10 @@ pub struct Emitter {
     /// Its settings, as a Particles object's (its `system` isn't used).
     pub particles: Particles,
     /// Other emitters of the system that give off particles where each of its own is
-    /// born or dies (a spark's smoke where it burns out). Unreal: an emitter's Generate
-    /// Death / Location Event and the Event Handler of the emitter it spawns in; Unity:
-    /// the Sub Emitters module.
+    /// born, dies or hits the level (a spark's smoke where it burns out), or other
+    /// particle systems played there. Unreal: an emitter's Generate Death / Location /
+    /// Collision Event and the Event Handler of the emitter it spawns in; Unity: the Sub
+    /// Emitters module.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts: Vec<EmitterStart>,
 }
@@ -56,29 +57,41 @@ impl Default for Emitter {
 }
 
 /// What happens to a particle that can start another emitter ([`EmitterStart`]).
-/// Unreal: Niagara's Location (at its spawn) and Death events; Unity: a sub-emitter's
-/// Birth and Death.
+/// Unreal: Niagara's Location (at its spawn), Death and Collision events; Unity: a
+/// sub-emitter's Birth, Death and Collision.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParticleEvent {
     /// As it's given off.
     Birth,
-    /// As its life is over (not when it's cleared away by a reset).
+    /// As its life is over (not when it's cleared away by a reset), or it dies hitting
+    /// the level.
     #[default]
     Death,
+    /// As it hits the level, while its emitter's Collision is on
+    /// ([`super::ParticleCollision`]); a bouncing one each time it bounces.
+    Hit,
 }
 
-/// Each time one of an emitter's particles is born or dies (`on`), the emitter named
-/// `emitter` of the same system gives off `count` particles there, with its own
-/// settings (its area around that place, speed, life, look), `chance` of the times.
-/// What it gives off can start others in turn. Unreal: an Event Handler (Spawn Number,
-/// Spawned Particles) receiving a Death or Location event; Unity: a sub-emitter with
-/// its Emit Probability.
+/// Each time one of an emitter's particles is born, dies or hits the level (`on`), the
+/// emitter named `emitter` of the same system gives off `count` particles there, with
+/// its own settings (its area around that place, speed, life, look), `chance` of the
+/// times; or, with a `system`, that particle system is played there instead, once each
+/// time (turned with the surface it hit, its up along the surface's normal), as game
+/// code's `particles.spawn_at` plays one (at most [`super::MOST_PLAYED_A_FRAME`] a
+/// frame and [`super::MOST_PLAYED`] at once). What it gives off can start others in
+/// turn. Unreal: an Event Handler (Spawn Number, Spawned Particles) receiving a Death,
+/// Location or Collision event, and a system spawned at a collision; Unity: a
+/// sub-emitter (another particle system) with its Emit Probability.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EmitterStart {
     pub on: ParticleEvent,
     /// The name of the emitter that gives off particles there.
     pub emitter: String,
+    /// The particle system (a `.particles.ron` file of `assets/`) played there in place of
+    /// an emitter; none ("" too) plays nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     /// How many it gives off each time.
     pub count: u32,
     /// 0 to 1: how many times of each that it does, at random (1 every time).
@@ -87,7 +100,14 @@ pub struct EmitterStart {
 
 impl Default for EmitterStart {
     fn default() -> Self {
-        Self { on: ParticleEvent::Death, emitter: String::new(), count: 1, chance: 1.0 }
+        Self { on: ParticleEvent::Death, emitter: String::new(), system: None, count: 1, chance: 1.0 }
+    }
+}
+
+impl EmitterStart {
+    /// The particle system it plays, if it plays one.
+    pub fn system_file(&self) -> Option<&str> {
+        self.system.as_deref().filter(|file| !file.trim().is_empty())
     }
 }
 
@@ -127,16 +147,18 @@ impl ParticleSystem {
     /// what starts it should follow.
     pub fn rename_starts(&mut self, from: &str, to: &str) {
         let starts = self.emitters.iter_mut().flat_map(|emitter| &mut emitter.starts);
-        for start in starts.filter(|start| start.emitter == from) {
+        for start in starts.filter(|start| start.system.is_none() && start.emitter == from) {
             start.emitter = to.to_owned();
         }
     }
 
     /// Whether the `nth` emitter's particles start, through its starts and theirs, more of
-    /// its own (itself, or A starting B starting A): then it may never end.
+    /// its own (itself, or A starting B starting A): then it may never end. Emitters that
+    /// are off start nothing and are started by nothing.
     fn starts_itself(&self, nth: usize) -> bool {
         // The emitters a start reaches, as the engine finds them: the first of the name.
-        let reached = |from: usize| self.emitters[from].starts.iter().filter_map(|start| self.emitters.iter().position(|other| other.name == start.emitter));
+        let emitters = |start: &EmitterStart| start.system.is_none().then(|| self.emitters.iter().position(|other| other.name == start.emitter)).flatten();
+        let reached = |from: usize| self.emitters[from].starts.iter().filter_map(emitters).filter(|at| self.emitters[*at].on);
         let (mut seen, mut to_visit) = (vec![false; self.emitters.len()], reached(nth).collect::<Vec<_>>());
         while let Some(at) = to_visit.pop() {
             if at == nth {
@@ -157,11 +179,15 @@ impl ParticleSystem {
                 problems.push(format!("two emitters are called {:?}: what starts one of them starts the first", emitter.name));
             }
             for start in &emitter.starts {
-                if !self.emitters.iter().any(|other| other.name == start.emitter) {
+                if start.system.is_some() {
+                    if start.system_file().is_none() {
+                        problems.push(format!("a start of the emitter {:?} plays no particle system: choose one", emitter.name));
+                    }
+                } else if !self.emitters.iter().any(|other| other.name == start.emitter) {
                     problems.push(format!("the emitter {:?} starts {:?}, which isn't an emitter of this system", emitter.name, start.emitter));
                 }
             }
-            if self.starts_itself(nth) {
+            if emitter.on && self.starts_itself(nth) {
                 problems.push(format!("the emitter {:?} starts itself, through its starts, so it gives off more and more and may never end", emitter.name));
             }
             if emitter.particles.system.is_some() {
@@ -172,6 +198,49 @@ impl ParticleSystem {
                 // It's on for ever with nothing more to give off: never done.
                 problems.push(format!("the emitter {:?} gives off only its burst and has no Gives off for, so a spawned one never goes away: give it one", emitter.name));
             }
+        }
+        problems
+    }
+
+    /// The particle systems its emitters that are on play through their starts.
+    pub fn systems_played(&self) -> Vec<&str> {
+        let starts = self.emitters.iter().filter(|emitter| emitter.on).flat_map(|emitter| &emitter.starts);
+        let mut files: Vec<&str> = Vec::new();
+        for file in starts.filter_map(EmitterStart::system_file) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        files
+    }
+
+    /// What won't work in the particle systems its starts play ([`EmitterStart::system`]),
+    /// in words: one that can't be read, and one that plays this one again through its own
+    /// starts (or plays one that does), which would give off more and more. `file` is its
+    /// own (in `assets/`); `read` gives another as its file has it, none if it can't be
+    /// read.
+    pub fn problems_playing(&self, file: &str, read: &mut dyn FnMut(&str) -> Option<ParticleSystem>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let (mut seen, mut to_visit): (Vec<String>, Vec<String>) = (Vec::new(), self.systems_played().into_iter().map(str::to_owned).collect());
+        let mut again = false;
+        while let Some(other) = to_visit.pop() {
+            if other == file {
+                again = true;
+                continue;
+            }
+            if seen.contains(&other) {
+                continue;
+            }
+            seen.push(other.clone());
+            match read(&other) {
+                Some(system) => to_visit.extend(system.systems_played().into_iter().map(str::to_owned)),
+                // Only said of what it plays itself.
+                None if self.systems_played().contains(&other.as_str()) => problems.push(format!("it plays {other:?}, which can't be read")),
+                None => {}
+            }
+        }
+        if again {
+            problems.push("it plays itself again through the particle systems its starts play, so it may give off more and more".to_owned());
         }
         problems
     }
@@ -266,7 +335,8 @@ fn read_file(file: &str) -> Result<ParticleSystem, String> {
     let path = crate::asset_root().join(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let system = ParticleSystem::from_text(&text).map_err(|e| format!("{file}: {e}"))?;
-    for problem in system.problems() {
+    let mut read_other = |other: &str| std::fs::read_to_string(crate::asset_root().join(other)).ok().and_then(|text| ParticleSystem::from_text(&text).ok());
+    for problem in system.problems().into_iter().chain(system.problems_playing(file, &mut read_other)) {
         warn!("Particle system {file}: {problem}");
     }
     Ok(system)
@@ -373,7 +443,7 @@ mod tests {
             (name: "Puffs", particles: (rate: 0.0)),
         ])"#;
         let mut system = ParticleSystem::from_text(text).unwrap();
-        assert_eq!(system.emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Puffs".into(), count: 1, chance: 0.5 }], "count 1 unless it says");
+        assert_eq!(system.emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Puffs".into(), count: 1, chance: 0.5, system: None }], "count 1 unless it says");
         assert_eq!(ParticleSystem::from_text(&system.to_text()).unwrap(), system);
         assert!(!system.to_text().contains("starts: []"), "none, left out");
         assert!(system.problems().is_empty(), "{:?}", system.problems());
@@ -397,5 +467,35 @@ mod tests {
         let problems = system.problems();
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("two emitters are called \"Wisps\""), "{problems:?}");
+    }
+
+    /// A Hit start and one playing another particle system read back; an emitter that's
+    /// off is no loop; a system played that can't be read, or that plays this one again,
+    /// is said.
+    #[test]
+    fn starts_that_play_particle_systems_and_their_loops_are_said() {
+        let text = r#"(emitters: [
+            (name: "Sparks", particles: (rate: 0.0, burst: 5, duration: 0.2), starts: [(on: Hit, system: Some("Splash.particles.ron"))]),
+            (name: "Off", on: false, particles: (rate: 0.0), starts: [(emitter: "Off")]),
+        ])"#;
+        let system = ParticleSystem::from_text(text).unwrap();
+        let start = &system.emitters[0].starts[0];
+        assert_eq!((start.on, start.system_file()), (ParticleEvent::Hit, Some("Splash.particles.ron")));
+        assert_eq!(ParticleSystem::from_text(&system.to_text()).unwrap(), system);
+        assert!(system.problems().is_empty(), "an emitter that's off starts nothing, so no loop: {:?}", system.problems());
+        assert_eq!(system.systems_played(), ["Splash.particles.ron"]);
+        // Splash plays Sparks' file again: a loop through two files; one that isn't there is said.
+        let splash = ParticleSystem::from_text(r#"(emitters: [(name: "Bits", starts: [(on: Death, system: Some("Sparks.particles.ron"))])])"#).unwrap();
+        let mut read = |file: &str| (file == "Splash.particles.ron").then(|| splash.clone());
+        let problems = system.problems_playing("Sparks.particles.ron", &mut read);
+        assert!(problems.len() == 1 && problems[0].contains("plays itself again"), "{problems:?}");
+        assert!(system.problems_playing("Other.particles.ron", &mut read).is_empty(), "not a loop of its own");
+        let problems = system.problems_playing("Sparks.particles.ron", &mut |_| None);
+        assert!(problems.len() == 1 && problems[0].contains("\"Splash.particles.ron\", which can't be read"), "{problems:?}");
+        // One chosen to play a system with none yet is said.
+        let mut none = system.clone();
+        none.emitters[0].starts[0].system = Some(String::new());
+        assert!(none.problems()[0].contains("plays no particle system"), "{:?}", none.problems());
+        assert!(none.systems_played().is_empty());
     }
 }

@@ -2464,3 +2464,13 @@ a game needs them:
       one that died or was born (its speed, colour, size: Unity's sub-emitter Inherit, Niagara's
       Inherit Velocity), a most per frame (Niagara's Max Events Per Frame), and lines in the
       emitter list showing which starts which
+- [ ] Particles hitting the level (item 50 part 3b): what they hit chosen by a ray kind
+      (Niagara's trace channel, Unity's Collides With; Sight now), collision planes (Unity's
+      Planes), against the depth buffer for many (Niagara's GPU Depth Buffer collision), a
+      radius of their own (Niagara's Radius Calculation, Unity's Radius Scale), a cheaper
+      quality for many (Unity's Collision Quality; a most of rays a frame now), life lost on
+      each hit (Unity's Lifetime Loss), slower and faster than a speed dying (Unity's Min / Max
+      Kill Speed), and the preview's floor hit in the Particle System tab
+- [ ] Particle System tab (item 50 part 3b): a start's Particle System chosen in its Emitter
+      dropdown's list too (it's the asset picker under the row now), and a start playing a
+      system Count times

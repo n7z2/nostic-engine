@@ -10,9 +10,10 @@
 //!   [`ParticlesLook`]) over a floor, turned, moved and zoomed with the mouse as in the
 //!   Model tab: Restart, Loop, the seconds it's played and the particles out.
 //! - On the right the chosen emitter's settings in sections, as Properties' (Emitter,
-//!   Timing, Spawn, Movement, Look), its size, colour and speed over a particle's life
-//!   as lists of keys (**Over Life**), and the other emitters it starts where its
-//!   particles are born or die (**Starts**; renaming an emitter renames it there too).
+//!   Timing, Spawn, Movement, Collision, Look), its size, colour and speed over a
+//!   particle's life as lists of keys (**Over Life**), and the other emitters or particle
+//!   systems it starts where its particles are born, die or hit the level (**Starts**;
+//!   renaming an emitter renames it there too).
 //! - A change shows at once, in the preview and wherever the level plays it
 //!   (`particles::play_edited`), and is written to its file once it's let go of, as the
 //!   Animation States tab's, the preview then starting again; Undo and Redo are its own
@@ -125,6 +126,10 @@ struct OpenSystem {
     /// an emitter's row is for that list only (`colour_owner`), so it ends, keeping its
     /// colour, before it could land on another emitter now in that place.
     listing: (u32, usize),
+    /// What won't work in the particle systems its starts play
+    /// (`ParticleSystem::problems_playing`), for the files they name and when it was last
+    /// worked out: again when they change, and now and then as those files may.
+    playing_problems: (Vec<String>, f64, Vec<String>),
 }
 
 /// The particle systems open in the editor.
@@ -261,6 +266,7 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             drag: None,
             renaming: None,
             naming: None,
+            playing_problems: (Vec::new(), f64::NEG_INFINITY, Vec::new()),
             looping: true,
             restarts: 0,
             listing: (0, 0),
@@ -291,7 +297,8 @@ fn close(world: &mut World, root: &Path, path: &str) {
 }
 
 /// After a file or folder was moved or renamed in Assets: their own paths, and the
-/// pictures their emitters show (their files were corrected on the disk).
+/// pictures their emitters show and the particle systems their starts play (their files
+/// were corrected on the disk).
 pub fn follow_move(world: &mut World, from: &str, to: &str) {
     let root = assets_root();
     for one in &mut world.resource_mut::<EditorState>().particle_systems.open {
@@ -300,12 +307,15 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
             one.stamp = stamp_of(&root, &one.path);
         }
         for system in [&mut one.now, &mut one.saved, &mut one.played] {
-            for picture in system.emitters.iter_mut().filter_map(|emitter| emitter.particles.texture.as_mut()) {
-                if let Some(moved) = after_move(picture, from, to) {
-                    *picture = moved;
+            let files = system.emitters.iter_mut().flat_map(|emitter| emitter.particles.texture.as_mut().into_iter().chain(emitter.starts.iter_mut().filter_map(|start| start.system.as_mut())));
+            for file in files {
+                if let Some(moved) = after_move(file, from, to) {
+                    *file = moved;
                 }
             }
         }
+        // Worked out again.
+        one.playing_problems.1 = f64::NEG_INFINITY;
     }
 }
 
@@ -317,7 +327,7 @@ pub fn close_deleted(world: &mut World, path: &str) {
     for one in gone {
         // Nothing is written for it any more.
         if let Some(open) = world.resource_mut::<EditorState>().particle_systems.open.iter_mut().find(|open| open.path == one) {
-            open.held = None;
+            (open.held, open.naming) = (None, None);
         }
         close(world, &root, &one);
     }
@@ -589,7 +599,7 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         one.follow_look(world);
         let before = one.now.clone();
         act = bar(ui, one, world).or(act);
-        notices(ui, one);
+        notices(ui, one, root);
         let list = egui::SidePanel::left("particle_emitters").default_width(LIST).width_range(160.0..=400.0);
         list.frame(egui::Frame::NONE.inner_margin(egui::Margin { right: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| emitters(ui, one));
         let side = egui::SidePanel::right("particle_side").default_width(SIDE).width_range(260.0..=640.0);
@@ -691,13 +701,21 @@ fn bar(ui: &mut egui::Ui, one: &mut OpenSystem, world: &World) -> Option<Act> {
     act
 }
 
-/// What's to be known of it first: its file can't be read now, and what won't work.
-fn notices(ui: &mut egui::Ui, one: &OpenSystem) {
+/// What's to be known of it first: its file can't be read now, and what won't work, in
+/// it and in the particle systems it plays (their files read from `root`).
+fn notices(ui: &mut egui::Ui, one: &mut OpenSystem, root: &Path) {
     let warn = |ui: &mut egui::Ui, text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
     if let Some(why) = &one.unreadable {
         warn(ui, format!("Its file can't be read now: {why}. Shown as it was; a change here writes over it"));
     }
-    for mut problem in one.now.problems() {
+    let (played, time): (Vec<String>, f64) = (one.now.systems_played().into_iter().map(str::to_owned).collect(), ui.input(|i| i.time));
+    let (was, when, _) = &one.playing_problems;
+    if played != *was || time - when >= LOOK_EVERY {
+        let mut read = |file: &str| std::fs::read_to_string(root.join(file)).ok().and_then(|text| ParticleSystem::from_text(&text).ok());
+        let problems = one.now.problems_playing(&one.path, &mut read);
+        one.playing_problems = (played, time, problems);
+    }
+    for mut problem in one.now.problems().into_iter().chain(one.playing_problems.2.iter().cloned()) {
         if let Some(first) = problem.get_mut(0..1) {
             first.make_ascii_uppercase();
         }
@@ -711,7 +729,7 @@ fn emitter_note(emitter: &Emitter, system: &ParticleSystem) -> String {
     let rate = (p.rate > 0.0).then(|| format!("{} /s", crate::number_field::shown(f64::from(p.rate), 0..=1)));
     let burst = (p.burst > 0).then(|| format!("burst {}", p.burst));
     let gives: Vec<String> = rate.into_iter().chain(burst).collect();
-    let starting = |other: &&Emitter| other.starts.iter().any(|start| start.emitter == emitter.name);
+    let starting = |other: &&Emitter| other.starts.iter().any(|start| start.system.is_none() && start.emitter == emitter.name);
     let started_by: Vec<&str> = system.emitters.iter().filter(starting).map(|other| other.name.as_str()).collect();
     match (emitter.on, gives.is_empty()) {
         (false, _) => "off".into(),
@@ -904,11 +922,14 @@ fn settings(panel: &mut Panel, emitter: &mut Emitter, names: &[String], naming: 
     panel.section("Timing", "timing wait delay duration gives off for repeat loop", |ui, _| details::grid(ui, "emitter timing", |ui| details::particle_timing_rows(ui, p)));
     panel.section("Spawn", "spawn rate new ones burst life live for area box", |ui, _| details::grid(ui, "emitter spawn", |ui| details::particle_spawn_rows(ui, p)));
     panel.section("Movement", "movement speed velocity spread gravity drag wander", |ui, _| details::grid(ui, "emitter movement", |ui| details::particle_movement_rows(ui, p)));
+    let words = "collision collides hit hits bounce bounciness restitution friction dampen die kill floor level";
+    panel.section("Collision", words, |ui, _| details::grid(ui, "emitter collision", |ui| details::particle_collision_rows(ui, p)));
     panel.section("Look", "look size colour color picture texture streak glow add", |ui, files| {
         details::grid(ui, "emitter look", |ui| details::particle_look_rows(ui, p, files, commands, COLOURS));
     });
     panel.section("Over Life", "over life keys curves size colour color speed age", |ui, _| over_life(ui, p));
-    panel.section("Starts", "starts start events birth born death dies other emitter sub chance", |ui, _| starts(ui, emitter, names));
+    let words = "starts start events birth born death dies hit hits collision other emitter particle system sub chance";
+    panel.section("Starts", words, |ui, files| starts(ui, emitter, names, files, commands));
 }
 
 /// The Name row of the emitter called `name`: what's typed is kept in `naming` with that
@@ -931,36 +952,63 @@ fn name_row(ui: &mut egui::Ui, name: &str, naming: &mut Option<(String, String)>
 fn event_name(event: ParticleEvent) -> (&'static str, &'static str) {
     match event {
         ParticleEvent::Birth => ("Birth", "As each of its particles is given off"),
-        ParticleEvent::Death => ("Death", "As each of its particles dies (its life over)"),
+        ParticleEvent::Death => ("Death", "As each of its particles dies (its life over, or dying as it hits)"),
+        ParticleEvent::Hit => ("Hit", "As each of its particles hits the level, while playing (its Collision on)"),
     }
 }
 
-/// The other emitters it starts where its particles are born or die, a row each: when,
-/// which, how many each time and how often; + Start. (Unreal: the receiving emitters'
-/// Event Handlers; Unity: the Sub Emitters list.)
-fn starts(ui: &mut egui::Ui, emitter: &mut Emitter, names: &[String]) {
+/// How wide the Starts rows' On, Emitter, Count and Chance are.
+const START_WIDTHS: [f32; 4] = [84.0, 140.0, 46.0, 56.0];
+
+/// Draws `add` in a cell `width` wide of a Starts row.
+fn cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.set_width(width);
+        add(ui)
+    })
+    .inner
+}
+
+/// The other emitters it starts, or particle systems it plays, where its particles are
+/// born, die or hit the level, a row each: when, which, how many each time and how
+/// often, a particle system's picker under its row; + Start. (Unreal: the receiving
+/// emitters' Event Handlers; Unity: the Sub Emitters list.)
+fn starts(ui: &mut egui::Ui, emitter: &mut Emitter, names: &[String], files: &Files, commands: &mut Commands) {
     let mut gone = None;
     if !emitter.starts.is_empty() {
-        egui::Grid::new("emitter starts").num_columns(5).spacing([6.0, 5.0]).show(ui, |ui| {
-            for head in ["On", "Emitter", "Count", "Chance"] {
-                ui.label(egui::RichText::new(head).size(11.0).color(theme::TEXT_DIM));
-            }
-            ui.end_row();
-            for (nth, start) in emitter.starts.iter_mut().enumerate() {
-                start_row(ui, nth, start, names);
-                let bin = egui::Button::new(egui::RichText::new(icons::TRASH).size(13.0).color(theme::TEXT_DIM)).frame(false);
-                if ui.add(bin).on_hover_text("Delete this start").clicked() {
-                    gone = Some(nth);
-                }
-                ui.end_row();
+        ui.horizontal(|ui| {
+            for (head, width) in ["On", "Emitter", "Count", "Chance"].into_iter().zip(START_WIDTHS) {
+                cell(ui, width, |ui| ui.label(egui::RichText::new(head).size(11.0).color(theme::TEXT_DIM)));
             }
         });
+        for (nth, start) in emitter.starts.iter_mut().enumerate() {
+            ui.push_id(("start", nth), |ui| {
+                ui.horizontal(|ui| {
+                    start_row(ui, start, names);
+                    let bin = egui::Button::new(egui::RichText::new(icons::TRASH).size(13.0).color(theme::TEXT_DIM)).frame(false);
+                    if ui.add(bin).on_hover_text("Delete this start").clicked() {
+                        gone = Some(nth);
+                    }
+                });
+                if start.system.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(START_WIDTHS[0] + ui.spacing().item_spacing.x);
+                        let was = start.system_file().map(str::to_owned);
+                        let mut chosen = was.clone();
+                        files.picker(ui, "start system", &mut chosen, ContentKind::ParticleSystem, "None", commands);
+                        if chosen != was {
+                            start.system = Some(chosen.unwrap_or_default());
+                        }
+                    });
+                }
+            });
+        }
     }
     if let Some(nth) = gone {
         emitter.starts.remove(nth);
     }
     if emitter.starts.is_empty() {
-        ui.weak("None: no other emitter gives off particles where this one's are born or die.");
+        ui.weak("None: nothing else gives off particles where this one's are born, die or hit.");
     }
     if ui.button(format!("{}  Start", icons::PLUS)).on_hover_text("Another emitter gives off a particle where each of this one's dies").clicked() {
         // Another emitter than this one, if there's one.
@@ -969,33 +1017,55 @@ fn starts(ui: &mut egui::Ui, emitter: &mut Emitter, names: &[String]) {
     }
 }
 
-/// A start's On, Emitter, Count and Chance; an emitter it names that isn't there is
-/// shown in the warning colour.
-fn start_row(ui: &mut egui::Ui, nth: usize, start: &mut EmitterStart, names: &[String]) {
-    let on = egui::ComboBox::from_id_salt(("start on", nth)).width(70.0).selected_text(event_name(start.on).0).show_ui(ui, |ui| {
-        for event in [ParticleEvent::Birth, ParticleEvent::Death] {
-            let (name, hint) = event_name(event);
-            if ui.radio(start.on == event, name).on_hover_text(hint).clicked() {
-                start.on = event;
+/// A start's On, Emitter (one of the system's, or Particle System: another file, chosen
+/// under the row), Count and Chance; an emitter it names that isn't there is shown in the
+/// warning colour.
+fn start_row(ui: &mut egui::Ui, start: &mut EmitterStart, names: &[String]) {
+    let on = cell(ui, START_WIDTHS[0], |ui| {
+        egui::ComboBox::from_id_salt("start on").width(START_WIDTHS[0]).truncate().selected_text(event_name(start.on).0).show_ui(ui, |ui| {
+            for event in [ParticleEvent::Birth, ParticleEvent::Death, ParticleEvent::Hit] {
+                let (name, hint) = event_name(event);
+                if ui.radio(start.on == event, name).on_hover_text(hint).clicked() {
+                    start.on = event;
+                }
             }
-        }
+        })
     });
     on.response.on_hover_text(event_name(start.on).1);
-    let missing = !names.contains(&start.emitter);
-    let shown = if missing { egui::RichText::new(&start.emitter).color(theme::WARNING) } else { egui::RichText::new(&start.emitter) };
-    let list = egui::ComboBox::from_id_salt(("start emitter", nth)).width(110.0).selected_text(shown).show_ui(ui, |ui| {
-        for name in names {
-            if ui.radio(start.emitter == *name, name).clicked() {
-                start.emitter.clone_from(name);
+    let plays_system = start.system.is_some();
+    let missing = !plays_system && !names.contains(&start.emitter);
+    let shown = match (plays_system, missing) {
+        (true, _) => egui::RichText::new("Particle System"),
+        (false, true) => egui::RichText::new(&start.emitter).color(theme::WARNING),
+        (false, false) => egui::RichText::new(&start.emitter),
+    };
+    let list = cell(ui, START_WIDTHS[1], |ui| {
+        egui::ComboBox::from_id_salt("start emitter").width(START_WIDTHS[1]).truncate().selected_text(shown).show_ui(ui, |ui| {
+            for name in names {
+                if ui.radio(!plays_system && start.emitter == *name, name).clicked() {
+                    (start.emitter, start.system) = (name.clone(), None);
+                }
             }
-        }
+            ui.separator();
+            let hint = "Plays another particle system there, chosen under this row, its up along what was hit";
+            if ui.radio(plays_system, "Particle System").on_hover_text(hint).clicked() && !plays_system {
+                start.system = Some(String::new());
+            }
+        })
     });
-    let hint = if missing { "There's no emitter of this name in the system: choose one" } else { "The emitter that gives off particles there, with its own settings" };
+    let hint = match (plays_system, missing) {
+        (true, _) => "Plays the particle system chosen under this row there, once each time",
+        (false, true) => "There's no emitter of this name in the system: choose one",
+        (false, false) => "The emitter that gives off particles there, with its own settings",
+    };
     list.response.on_hover_text(hint);
-    ui.add(crate::number_field::number(ui, &mut start.count, 0.5, 0..=3000, "").max_decimals(0)).on_hover_text("How many it gives off there each time");
+    cell(ui, START_WIDTHS[2], |ui| {
+        let count = ui.add_enabled(!plays_system, crate::number_field::number(ui, &mut start.count, 0.5, 0..=3000, "").max_decimals(0));
+        count.on_hover_text("How many it gives off there each time").on_disabled_hover_text("A particle system is played once each time");
+    });
     let mut percent = start.chance * 100.0;
     let was = percent;
-    ui.add(crate::number_field::number(ui, &mut percent, 0.5, 0.0..=100.0, " %").max_decimals(0)).on_hover_text("How many of the times it does, at random");
+    cell(ui, START_WIDTHS[3], |ui| ui.add(crate::number_field::number(ui, &mut percent, 0.5, 0.0..=100.0, " %").max_decimals(0)).on_hover_text("How many of the times it does, at random"));
     if percent != was {
         start.chance = percent / 100.0;
     }

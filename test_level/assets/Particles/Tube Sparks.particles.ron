@@ -7,7 +7,7 @@
                 rate: 0.0,
                 burst: 60,
                 duration: 0.3,
-                life: (0.45, 0.8),
+                life: (0.5, 1.1),
                 area: (1.1, 0.02, 0.06),
                 speed: (0.0, -0.6, 0.0),
                 spread: 1.8,
@@ -32,6 +32,12 @@
                 glow: true,
                 add: true,
                 streak: 0.035,
+                collision: (
+                    on: true,
+                    response: Die,
+                    bounciness: 0.4,
+                    friction: 0.2,
+                ),
             ),
             starts: [
                 (
@@ -39,6 +45,13 @@
                     emitter: "Wisps",
                     count: 1,
                     chance: 0.6,
+                ),
+                (
+                    on: Hit,
+                    emitter: "",
+                    system: Some("Particles/Spark Splash.particles.ron"),
+                    count: 1,
+                    chance: 0.5,
                 ),
             ],
         ),

@@ -48,7 +48,8 @@ can also be pictures in frames or animated meshes made in Blender, played by an 
 - [ ] Flipbook pictures (frames in one texture) and meshes from Blender as particles
 - [x] Bursts, switched on and off by events and code (item 50 part 1: Burst, Gives off
       for, Repeats, Waits; `particles.activate` / `deactivate`)
-- [ ] Bounce off the floor, trails
+- [x] Bounce off the floor (item 50 part 3b: an emitter's Collision, Bounce or Die, while playing)
+- [ ] Trails
 - [x] Attach to a moving object (item 50 part 1: `particles.spawn_attached`; a Particles
       component or attached object moves with its object already)
 
@@ -106,12 +107,17 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
      what starts it. The Apartment's Tube
      Sparks: a wisp of smoke where most sparks burn out (their life shortened to 0.45 to
      0.8 s so most do so above the floor).
-   - 3b. [ ] Hitting the level: particles that collide with the level while playing (an
-     emitter's Collides: die, or bounce with a bounciness; Unreal's Collision module, Unity's
-     Collision module; ticks "Bounce off the floor" in 5), a Hit event for Starts (a
-     spark's smoke where it lands), and a start playing another particle system there
-     (Unity's sub-emitter systems), with a limit on how many a frame. Then Tube Sparks'
-     sparks live 0.5 to 1.1 s again, dying as they hit the floor.
+   - 3b. [x] Hitting the level (done 2026-12-31): an emitter's **Collision** (`collision`:
+     Collides, On Hit Bounce with Bounciness and Friction or Die; a Sight ray each a frame
+     against the play-time physics, at most 4000 a frame; Unreal's Collision module, Unity's
+     Collision module), a **Hit** event for Starts, and a start playing another particle
+     system there (`system`, its up along what was hit; at most 16 a frame and 64 at once;
+     Unity's sub-emitter systems), a system that plays itself through them said, the loop
+     warning leaving out emitters that are off. The tab's Collision section, Hit in On, and
+     Particle System in a start's Emitter dropdown with its picker under the row. The
+     Apartment's Tube Sparks: sparks live 0.5 to 1.1 s again and die on the kitchen floor
+     and counters, their wisps there, half the hits playing Spark Splash (sparklets that
+     bounce).
    - 3c. [ ] User parameters: named numbers and colours in the file that emitters' settings
      use, set on what plays by game code (`particles.set_number` / `set_colour`, Unreal
      `UNiagaraComponent::SetVariableFloat` / `SetVariableLinearColor`) and by the level

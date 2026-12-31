@@ -174,9 +174,9 @@ fn starts_are_added_shown_follow_a_rename_and_are_deleted() {
     let mut desk = desk("particles_starts");
     set_up(desk.app.world_mut(), None, Some("starts"));
     desk.draw(vec![], draw);
-    assert!(says(&mut desk, "STARTS") && says(&mut desk, "None: no other emitter"), "found by its search");
+    assert!(says(&mut desk, "STARTS") && says(&mut desk, "None: nothing else gives off"), "found by its search");
     click_button(&mut desk, &format!("{}  Start", icons::PLUS));
-    assert_eq!(file(&desk).emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Smoke".into(), count: 1, chance: 1.0 }], "the other emitter, on death");
+    assert_eq!(file(&desk).emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Smoke".into(), count: 1, chance: 1.0, system: None }], "the other emitter, on death");
     assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Emitter Settings"));
     for what in ["On", "Emitter", "Count", "Chance", "Death", "100 %"] {
         assert!(says(&mut desk, what), "{what}");
@@ -484,4 +484,42 @@ fn a_name_has_the_room_before_its_note() {
         });
     });
     assert_eq!(shown, ["", note], "the note left out where the name needs the room");
+}
+
+/// Collision has a section of its own, Collides switched on there; a start goes off on a
+/// Hit, and plays another particle system (chosen under its row, its Count not used),
+/// one that plays this one again through its starts said, as one that plays none.
+#[test]
+fn collision_and_a_start_playing_another_particle_system() {
+    let mut desk = desk("particles_collision");
+    set_up(desk.app.world_mut(), None, Some("collision"));
+    desk.draw(vec![], draw);
+    for what in ["COLLISION", "Collides", "On Hit", "Bounce", "Bounciness", "Friction"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    click_beside(&mut desk, "Collides");
+    assert!(file(&desk).emitters[0].particles.collision.on, "on, written");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Emitter Settings"));
+    assert!(file(&desk).to_text().contains("collision: ("), "kept in its file once it's not as by default");
+    assert!(!file(&desk).emitters[1].particles.collision.on, "the other's own");
+
+    set_up(desk.app.world_mut(), None, Some("starts"));
+    desk.draw(vec![], draw);
+    click_button(&mut desk, &format!("{}  Start", icons::PLUS));
+    desk.click("Death", draw);
+    desk.click("Hit", draw);
+    assert_eq!(file(&desk).emitters[0].starts[0].on, ParticleEvent::Hit, "chosen in its dropdown");
+    desk.state().particle_systems.open[0].now.emitters[0].starts[0].system = Some(String::new());
+    assert!(says(&mut desk, "Particle System") && says(&mut desk, "A start of the emitter \"Sparks\" plays no particle system"));
+    // Another that plays this one again: a loop through two files.
+    std::fs::write(desk.root.join("Splash.particles.ron"), format!(r#"(emitters: [(name: "Bits", starts: [(on: Death, system: Some({FILE:?}))])])"#)).unwrap();
+    desk.state().particle_systems.open[0].now.emitters[0].starts[0].system = Some("Splash.particles.ron".into());
+    assert!(says(&mut desk, "It plays itself again through the particle systems its starts play"));
+    desk.state().particle_systems.open[0].now.emitters[0].starts[0].system = Some("Gone.particles.ron".into());
+    assert!(says(&mut desk, "It plays \"Gone.particles.ron\", which can't be read"));
+    assert!(!says(&mut desk, "plays itself again"));
+    // Its Emitter dropdown: the system's emitters, and Particle System.
+    desk.click("Particle System", draw);
+    desk.click("Smoke", draw);
+    assert_eq!(desk.state().particle_systems.open[0].now.emitters[0].starts[0], EmitterStart { on: ParticleEvent::Hit, emitter: "Smoke".into(), ..default() }, "an emitter chosen in its place");
 }
