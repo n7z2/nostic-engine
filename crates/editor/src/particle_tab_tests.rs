@@ -157,6 +157,146 @@ fn keys_over_life_are_added_where_its_value_was_and_take_over_from_its_settings(
     assert_eq!(colour_at(&p, 0.5), [1.0, 0.5, 0.5, 0.5]);
 }
 
+/// Clicks the button that says `text`.
+fn click_button(desk: &mut Desk, text: &str) {
+    let drawn = desk.draw(vec![], draw);
+    let at = drawn.iter().find(|(said, _)| said == text).unwrap_or_else(|| panic!("no {text}: {drawn:?}")).1.center();
+    desk.press(at, true, draw);
+    desk.press(at, false, draw);
+    desk.draw(vec![], draw);
+}
+
+/// Starts: + Start has another emitter give off a particle where each of this one's dies,
+/// shown in its row and in the list's note of what it starts; renamed (in the list or
+/// its Name row), what starts it follows; one naming no emitter is said; deleted.
+#[test]
+fn starts_are_added_shown_follow_a_rename_and_are_deleted() {
+    let mut desk = desk("particles_starts");
+    set_up(desk.app.world_mut(), None, Some("starts"));
+    desk.draw(vec![], draw);
+    assert!(says(&mut desk, "STARTS") && says(&mut desk, "None: no other emitter"), "found by its search");
+    click_button(&mut desk, &format!("{}  Start", icons::PLUS));
+    assert_eq!(file(&desk).emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Smoke".into(), count: 1, chance: 1.0 }], "the other emitter, on death");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Emitter Settings"));
+    for what in ["On", "Emitter", "Count", "Chance", "Death", "100 %"] {
+        assert!(says(&mut desk, what), "{what}");
+    }
+    // Smoke gives off by itself too; with nothing of its own, it says what starts it.
+    desk.state().particle_systems.open[0].now.emitters[1].particles.rate = 0.0;
+    desk.draw(vec![], draw);
+    let now = desk.state().particle_systems.open[0].now.clone();
+    assert_eq!(emitter_note(&now.emitters[1], &now), "off");
+    desk.state().particle_systems.open[0].now.emitters[1].on = true;
+    assert!(says(&mut desk, "started by Sparks"));
+
+    // Renamed in the list: the start follows.
+    desk.state().particle_systems.open[0].renaming = Some((1, "Smoke".into()));
+    desk.draw(vec![], draw);
+    desk.state().particle_systems.open[0].renaming = Some((1, "Wisps".into()));
+    desk.draw(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], draw);
+    desk.draw(vec![], draw);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Wisps"]);
+    assert_eq!(file(&desk).emitters[0].starts[0].emitter, "Wisps");
+    // Moved, nothing is renamed; one naming another that's gone is said.
+    desk.state().particle_systems.open[0].emitter = Some(1);
+    desk.click(icons::ARROW_UP, draw);
+    assert_eq!(names(&file(&desk)), ["Wisps", "Sparks"]);
+    assert_eq!(file(&desk).emitters[1].starts[0].emitter, "Wisps", "a move isn't a rename");
+    desk.state().particle_systems.open[0].emitter = Some(1);
+    desk.state().particle_systems.open[0].now.emitters[1].starts[0].emitter = "Gone".into();
+    assert!(says(&mut desk, "The emitter \"Sparks\" starts \"Gone\", which isn't an emitter of this system"));
+    let bin = icons::TRASH.to_owned();
+    let drawn = desk.draw(vec![], draw);
+    let bins: Vec<egui::Rect> = drawn.iter().filter(|(text, _)| *text == bin).map(|(_, rect)| *rect).collect();
+    // The start's bin is the lowest (the list's own is beside the others under it, on the left).
+    let lowest = bins.iter().filter(|rect| rect.left() > 400.0).max_by(|a, b| a.top().total_cmp(&b.top())).copied().unwrap_or_else(|| panic!("{bins:?}"));
+    desk.press(lowest.center(), true, draw);
+    desk.press(lowest.center(), false, draw);
+    desk.draw(vec![], draw);
+    assert!(file(&desk).emitters[1].starts.is_empty(), "deleted");
+}
+
+/// The Name row: typing passes through a name another emitter has without a change; the
+/// name is the emitter's own once typing ends (a number after it if it's taken), and
+/// what starts it follows from the name it had as typing began; Esc gives it up.
+#[test]
+fn a_name_typed_in_its_row_is_its_own_and_starts_follow_it() {
+    let mut desk = desk("particles_name_row");
+    // Sparks, Smoke, Smoke 2; Sparks starts Smoke 2.
+    let mut system = file(&desk);
+    system.emitters.push(Emitter { name: "Smoke 2".into(), ..default() });
+    system.emitters[0].starts.push(EmitterStart { emitter: "Smoke 2".into(), ..default() });
+    std::fs::write(desk.root.join(FILE), system.to_text()).unwrap();
+    desk.state().particle_systems.open[0].looked = f64::NEG_INFINITY;
+    desk.state().particle_systems.open[0].stamp = None;
+    desk.draw(vec![], draw);
+    assert_eq!(names(&desk.state().particle_systems.open[0].now), ["Sparks", "Smoke", "Smoke 2"], "read again");
+    set_up(desk.app.world_mut(), Some("Smoke 2"), Some("name"));
+    let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    let type_in = |desk: &mut Desk, events: Vec<egui::Event>| {
+        let drawn = desk.draw(vec![], draw);
+        let label = drawn.iter().find(|(text, rect)| text == "Name" && rect.left() > 600.0).expect("the Name row").1;
+        let beside = |rect: &egui::Rect| rect.left() > label.right() && (rect.center().y - label.center().y).abs() < 6.0;
+        let at = drawn.iter().find(|(_, rect)| beside(rect)).unwrap_or_else(|| panic!("no Name box: {drawn:?}")).1.center();
+        desk.press(at, true, draw);
+        desk.press(at, false, draw);
+        desk.draw(vec![], draw);
+        desk.draw(vec![key(egui::Key::A, egui::Modifiers::COMMAND)], draw);
+        for event in events {
+            desk.draw(vec![event], draw);
+        }
+        desk.draw(vec![], draw);
+        desk.draw(vec![], draw);
+    };
+    let enter = key(egui::Key::Enter, egui::Modifiers::NONE);
+    // Through "Smoke" (taken) to "Smokey": only the end counts.
+    type_in(&mut desk, vec![egui::Event::Text("Smoke".into())]);
+    let one = &desk.state().particle_systems.open[0];
+    assert_eq!(names(&one.now), ["Sparks", "Smoke", "Smoke 2"], "nothing while typing");
+    assert_eq!(one.now.emitters[0].starts[0].emitter, "Smoke 2");
+    desk.draw(vec![egui::Event::Text("y".into())], draw);
+    desk.draw(vec![enter.clone()], draw);
+    desk.draw(vec![], draw);
+    desk.draw(vec![], draw);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Smoke", "Smokey"]);
+    assert_eq!(file(&desk).emitters[0].starts[0].emitter, "Smokey", "the start follows from the name it had");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Rename Emitter"));
+    // A name that's taken, ended there: given a number.
+    type_in(&mut desk, vec![egui::Event::Text("Sparks".into()), enter]);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Smoke", "Sparks 2"]);
+    assert_eq!(file(&desk).emitters[0].starts[0].emitter, "Sparks 2");
+    // Typed, then another emitter clicked in the list: kept, the start following it.
+    type_in(&mut desk, vec![egui::Event::Text("Embers".into())]);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Smoke", "Sparks 2"], "nothing while typing");
+    let drawn = desk.draw(vec![], draw);
+    let row = drawn.iter().find(|(text, rect)| text == "Smoke" && rect.left() < 300.0).expect("Smoke in the list").1.center();
+    desk.press(row, true, draw);
+    desk.press(row, false, draw);
+    desk.draw(vec![], draw);
+    desk.draw(vec![], draw);
+    assert_eq!(desk.state().particle_systems.emitter_with_keys(), Some(1), "Smoke chosen");
+    assert_eq!(names(&file(&desk)), ["Sparks", "Smoke", "Embers"]);
+    assert_eq!(file(&desk).emitters[0].starts[0].emitter, "Embers");
+    // Typed, then the box not drawn as another is chosen (its keys never said lost): kept.
+    type_in(&mut desk, vec![egui::Event::Text("Steam".into())]);
+    desk.state().particle_systems.open[0].emitter = Some(0);
+    desk.draw(vec![], draw);
+    desk.draw(vec![], draw);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Steam", "Embers"]);
+    assert!(desk.state().particle_systems.open[0].naming.is_none(), "nothing left typed");
+    // Typed, then the list changed under it (the typed one deleted): it lands on no other.
+    desk.state().particle_systems.open[0].emitter = Some(1);
+    desk.state().particle_systems.open[0].naming = Some(("Steam".into(), "Lost".into()));
+    command(&mut desk, MenuCommand::Delete);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Embers"], "deleted; Embers not renamed");
+    assert!(desk.state().particle_systems.open[0].naming.is_none());
+    // Esc gives it up.
+    type_in(&mut desk, vec![egui::Event::Text("Gone".into()), key(egui::Key::Escape, egui::Modifiers::NONE)]);
+    assert_eq!(names(&file(&desk)), ["Sparks", "Embers"]);
+    let problems = desk.state().particle_systems.open[0].now.problems();
+    assert!(!problems.iter().any(|problem| problem.contains("two emitters") || problem.contains("isn't an emitter")), "names unique, starts found: {problems:?}");
+}
+
 #[test]
 fn a_new_one_has_an_emitter_and_a_name_of_its_own() {
     let desk = Desk::new("particles_new");

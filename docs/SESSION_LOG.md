@@ -5,6 +5,67 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-30: Session 231, emitters that start others (item 50 part 3a)
+
+**Done**
+- Part 3 split in three (`docs/roadmap/WORLD.md`, ROADMAP item 50): 3a emitters that start others (done), 3b
+  particles hitting the level (a Hit event, playing another system on an event), 3c user parameters from game code
+  and the level with `spawn_at`'s Auto Destroy / Auto Activate options (the C API part).
+- Engine (`particles/system.rs`, `particles.rs`; no game-code function, no C API change): an emitter's `starts`
+  (`EmitterStart { on: Birth | Death, emitter, count, chance }`): where each of its particles is given off or dies,
+  the named emitter of the same system gives off Count particles with its own settings, Chance of the times; what's
+  started can start others. Unreal: Niagara's Death / Location events and the receiving emitter's Event Handler;
+  Unity: Sub Emitters. An emitter giving off nothing by itself is done whenever it has nothing out; a system (a
+  spawned one gone) only once what it started is gone. `problems()` says a start naming no emitter, an emitter
+  starting itself through its starts (A starts B starts A), and two emitters of one name; `rename_starts`;
+  `particles_out_of(world, entity, emitter)` for tools and tests. A change in behaviour: a placed Particles object
+  (or emitter) with no New ones and no Burst is now done at once, and `particles.is_active` says false for it (it
+  was on for ever, giving off nothing); changed in Properties, it plays again.
+- Editor, the Particle System tab: a **Starts** section for the chosen emitter (On: Birth / Death as a dropdown with
+  radio buttons, Emitter: the system's emitters, in the warning colour if gone, Count, Chance in %, a bin; + Start),
+  the emitter list's note "started by Sparks" for one that gives off nothing by itself, and renaming an emitter (in
+  the list, or its Name row, taken once typing ends or another emitter is chosen or the tab is left, Esc giving
+  it up; kept by the emitter's name meanwhile, so it never lands on another) keeps names unique (a number after a taken
+  one, as the list did) and renames what starts it from the name it had (a move doesn't). EDITOR.md "Later": inheriting the dying
+  particle's speed / colour, a most per frame, lines showing which starts which.
+- The Apartment: `Particles/Tube Sparks.particles.ron` has a third emitter, Wisps (small grey smoke rising a
+  little), started where 60 % of the Sparks die; the sparks live 0.45 to 0.8 s (was 0.5 to 1.1) so most burn out
+  above the floor instead of under it. Its kitchen test checks the wisps.
+- Docs: three DOCS_TODO lines; WORLD.md 3a ticked.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i50p3/full_*.log`): after the review's
+fixes (logs `r1_*.log`): `cargo.exe build` finished (exit 0, no warnings); the Apartment's C++ (`nos_build_tool --
+test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` exit 0: 37 test results,
+1838 passed, 0 failed, 2 ignored (editor_speed's 4 passed in that run). (Before the review: 1837 passed, 0 failed.)
+New: engine `an_emitter_starts_others_where_its_particles_are_born_and_die`,
+`starts_read_back_follow_a_rename_and_what_cant_work_is_said` (with a loop through another emitter and two of one
+name, after the review); editor `starts_are_added_shown_follow_a_rename_and_are_deleted` and, after the review,
+`a_name_typed_in_its_row_is_its_own_and_starts_follow_it` (typing through a taken name, a taken name ended with a
+number, another emitter clicked or chosen while typing keeping the name, the typed one deleted meanwhile, Esc); the Apartment's kitchen test counts the sparks' wisps.
+
+**Checked by eye** (`target/s128/i50p3`, part 2's copy of the Apartment with this Tube Sparks, its emitters
+repeating in the copy)
+- `tab.png`: the tab with Tube Sparks, Sparks chosen, "starts" in the search: Emitters Sparks "burst 60", Smoke,
+  Wisps "started by Sparks"; STARTS with On / Emitter / Count / Chance over the row Death, Wisps, 1, 60 % and its
+  bin, + Start; the preview with sparks and faint grey wisps lower down. (Its Count said "1.0" at first: fixed,
+  `tab_on_menu.png` shows "1".) `tab_on_menu.png` (cropped `tab_on_menu_crop.png`): the On dropdown open, Birth and
+  Death as radio buttons, Death chosen.
+- `game_wisps.png`, enlarged `game_wisps_crop.png`: the game facing the kitchen: streaks falling from the tube
+  going red, and small soft grey wisps over the counters and above the floor where they burn out; nearest-filtered,
+  dithered.
+
+**Unverified**
+- Hands on the mouse and keys: choosing in the Emitter dropdown, dragging Count and Chance, + Start and the bin, and
+  renaming in the Name row (the tests click + Start and the bin, and type in the Name row with egui's events: Enter,
+  Esc, another emitter clicked or chosen while typing).
+- The kitchen zone itself firing on screen (the test checks it, with the wisps).
+
+**Next**
+- Item 50 part 3b: particles hitting the level while playing (Collides: die or bounce), a Hit event for Starts, and
+  a start playing another particle system.
+
+---
+
 ## 2026-12-30: Session 230, the Particle System tab (item 50 part 2)
 
 **Done**

@@ -10,8 +10,9 @@
 //!   [`ParticlesLook`]) over a floor, turned, moved and zoomed with the mouse as in the
 //!   Model tab: Restart, Loop, the seconds it's played and the particles out.
 //! - On the right the chosen emitter's settings in sections, as Properties' (Emitter,
-//!   Timing, Spawn, Movement, Look), and its size, colour and speed over a particle's life
-//!   as lists of keys (**Over Life**).
+//!   Timing, Spawn, Movement, Look), its size, colour and speed over a particle's life
+//!   as lists of keys (**Over Life**), and the other emitters it starts where its
+//!   particles are born or die (**Starts**; renaming an emitter renames it there too).
 //! - A change shows at once, in the preview and wherever the level plays it
 //!   (`particles::play_edited`), and is written to its file once it's let go of, as the
 //!   Animation States tab's, the preview then starting again; Undo and Redo are its own
@@ -27,7 +28,7 @@ use nos_engine::{
     level::write_safely,
     particles::{
         system::{color_at, number_at},
-        ColorKey, Emitter, LifeKey, ParticleSystem, Particles, ParticlesLook, PARTICLE_SYSTEM_EXTENSION,
+        ColorKey, Emitter, EmitterStart, LifeKey, ParticleEvent, ParticleSystem, Particles, ParticlesLook, PARTICLE_SYSTEM_EXTENSION,
     },
     widget::{
         look::{LookedAt, ModelLook},
@@ -112,6 +113,11 @@ struct OpenSystem {
     /// The emitter chosen in the list, and the one being renamed there with its name so far.
     emitter: Option<usize>,
     renaming: Option<(usize, String)>,
+    /// A name being typed in the chosen emitter's Name row: the name that emitter had as
+    /// typing began, and what's typed so far. It becomes the emitter's once typing ends,
+    /// another emitter is chosen or the tab is left ([`OpenSystem::commit_naming`]); found
+    /// by that name, so it never lands on another emitter if the list changes meanwhile.
+    naming: Option<(String, String)>,
     looping: bool,
     restarts: u32,
     /// Counted up each time its emitters may have changed places (added, deleted, moved,
@@ -191,6 +197,7 @@ pub fn keep_typed(world: &mut World) {
 fn let_go(world: &mut World, root: &Path) {
     let state = &mut *world.resource_mut::<EditorState>();
     for one in &mut state.particle_systems.open {
+        one.commit_naming();
         if let Err(why) = one.finish(root) {
             state.toasts.fail(why);
         }
@@ -253,6 +260,7 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             framed: true,
             drag: None,
             renaming: None,
+            naming: None,
             looping: true,
             restarts: 0,
             listing: (0, 0),
@@ -330,6 +338,8 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
     let Some(one) = open.open.get_mut(shown).filter(|one| one.held.is_none()) else { return };
     let (from, to) = if redo { (&mut one.redo, &mut one.undo) } else { (&mut one.undo, &mut one.redo) };
     let Some(step) = from.pop() else { return };
+    // A name being typed is given up: it was typed for what's undone.
+    one.naming = None;
     to.push(Step { label: step.label, system: std::mem::replace(&mut one.now, step.system) });
     one.keep_chosen();
     one.relisted();
@@ -469,6 +479,40 @@ impl OpenSystem {
         }
     }
 
+    /// Renames the `nth` emitter `wanted` (trimmed), or with a number after it if another
+    /// has that name: names stay unique, as starts find their emitter by name. What
+    /// started it by its old name starts it by the new one (unless another still has the
+    /// old, in a file written by hand). Nothing for an empty name or its own.
+    fn rename(&mut self, nth: usize, wanted: &str) {
+        let wanted = wanted.trim();
+        let Some(old) = self.now.emitters.get(nth).map(|emitter| emitter.name.clone()) else { return };
+        if wanted.is_empty() || wanted == old {
+            return;
+        }
+        let name = free_name(&self.now, wanted);
+        if name == old {
+            return;
+        }
+        self.now.emitters[nth].name.clone_from(&name);
+        if !self.now.emitters.iter().any(|emitter| emitter.name == old) {
+            self.now.rename_starts(&old, &name);
+        }
+        self.relisted();
+    }
+
+    /// The name being typed in the Name row ([`naming`](Self::naming)) becomes its
+    /// emitter's ([`rename`](Self::rename)), a change to be written as others are; nothing
+    /// if that emitter has gone or been renamed meanwhile.
+    fn commit_naming(&mut self) {
+        let Some((was, typed)) = self.naming.take() else { return };
+        let Some(nth) = self.now.emitters.iter().position(|emitter| emitter.name == was) else { return };
+        let before = self.now.clone();
+        self.rename(nth, &typed);
+        if self.now != before {
+            self.held.get_or_insert(before);
+        }
+    }
+
     /// A copy of it after it, chosen, called as it is with a number.
     fn duplicate(&mut self, nth: usize) {
         let mut copy = self.now.emitters[nth].clone();
@@ -550,8 +594,12 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         list.frame(egui::Frame::NONE.inner_margin(egui::Margin { right: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| emitters(ui, one));
         let side = egui::SidePanel::right("particle_side").default_width(SIDE).width_range(260.0..=640.0);
         one.keep_listed();
-        side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, &mut open.search, world, &mut queue));
+        let typing = side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, &mut open.search, world, &mut queue)).inner;
         egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| one.draw(ui, world, focused));
+        // Typing in the Name row has ended (Enter, a click elsewhere, another emitter chosen).
+        if !typing {
+            one.commit_naming();
+        }
         if one.now != before {
             one.held.get_or_insert(before);
         }
@@ -657,14 +705,17 @@ fn notices(ui: &mut egui::Ui, one: &OpenSystem) {
     }
 }
 
-/// An emitter said short: what it gives off.
-fn emitter_note(emitter: &Emitter) -> String {
+/// An emitter of `system` said short: what it gives off, or what starts it.
+fn emitter_note(emitter: &Emitter, system: &ParticleSystem) -> String {
     let p = &emitter.particles;
     let rate = (p.rate > 0.0).then(|| format!("{} /s", crate::number_field::shown(f64::from(p.rate), 0..=1)));
     let burst = (p.burst > 0).then(|| format!("burst {}", p.burst));
     let gives: Vec<String> = rate.into_iter().chain(burst).collect();
+    let starting = |other: &&Emitter| other.starts.iter().any(|start| start.emitter == emitter.name);
+    let started_by: Vec<&str> = system.emitters.iter().filter(starting).map(|other| other.name.as_str()).collect();
     match (emitter.on, gives.is_empty()) {
         (false, _) => "off".into(),
+        (true, true) if !started_by.is_empty() => format!("started by {}", started_by.join(", ")),
         (true, true) => "nothing".into(),
         (true, false) => gives.join(" + "),
     }
@@ -702,7 +753,7 @@ fn emitters(ui: &mut egui::Ui, one: &mut OpenSystem) {
                 ui.set_min_width(150.0);
                 for (name, preset) in details::PARTICLE_PRESETS {
                     if theme::menu_row(ui, icons::SPARKLE, name, "", true).clicked() {
-                        let emitter = Emitter { name: free_name(&one.now, name), on: true, particles: preset() };
+                        let emitter = Emitter { name: free_name(&one.now, name), particles: preset(), ..default() };
                         one.now.emitters.push(emitter);
                         one.emitter = Some(one.now.emitters.len() - 1);
                         one.relisted();
@@ -726,18 +777,14 @@ fn emitters(ui: &mut egui::Ui, one: &mut OpenSystem) {
                 if escape {
                     one.renaming = None;
                 } else if enter || edit.lost_focus() {
-                    let (at, name) = (*at, name.trim().to_owned());
-                    if !name.is_empty() && name != one.now.emitters[at].name {
-                        let wanted = free_name(&one.now, &name);
-                        one.now.emitters[at].name = wanted;
-                        one.relisted();
-                    }
+                    let (at, name) = (*at, name.clone());
+                    one.rename(at, &name);
                     one.renaming = None;
                 }
                 continue;
             }
             let emitter = &one.now.emitters[nth];
-            let (chosen, note) = (one.emitter == Some(nth), emitter_note(emitter));
+            let (chosen, note) = (one.emitter == Some(nth), emitter_note(emitter, &one.now));
             let shown = note_beside(ui, &emitter.name, &note);
             let row = theme::Row { depth: 0, open: None, icon: icons::SPARKLE, color: theme::kind::EFFECT, text: &emitter.name, note: shown, selected: chosen, faded: !emitter.on, room: theme::SWITCH_WIDTH };
             let (response, _) = row.show(ui, ui.id().with(("emitter", nth)));
@@ -795,12 +842,13 @@ fn emitters(ui: &mut egui::Ui, one: &mut OpenSystem) {
     });
 }
 
-/// The chosen emitter's settings, in sections.
-fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mut World, queue: &mut CommandQueue) {
+/// The chosen emitter's settings, in sections. Gives whether a name is being typed in its
+/// Name row.
+fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mut World, queue: &mut CommandQueue) -> bool {
     let Some(nth) = one.emitter.filter(|nth| *nth < one.now.emitters.len()) else {
         ui.add_space(24.0);
         ui.vertical_centered(|ui| ui.weak("Choose an emitter on the left to see its settings."));
-        return;
+        return false;
     };
     let mut options = world.get_resource_or_init::<DetailsViewOptions>().clone();
     let content = &mut world.resource_mut::<EditorState>().into_inner().content;
@@ -811,13 +859,15 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mu
     let pictures = thumbs.as_mut().zip(world.get_resource::<Assets<Image>>());
     files.library = Library::new(in_browser, pictures);
     let mut commands = Commands::new(queue, world);
+    let names: Vec<String> = one.now.emitters.iter().map(|emitter| emitter.name.clone()).collect();
     let emitter = &mut one.now.emitters[nth];
+    let (naming, mut typing) = (&mut one.naming, false);
     // Each emitter's rows their own, as are their sections' folds and colour pickers.
     let owner = Owner::Asset(colour_owner(&one.path, one.listing.0, nth));
     colour_picker::owned_by(ui, owner, |ui| {
         ui.push_id((one.path.as_str(), nth), |ui| {
             details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
-                settings(panel, emitter, &mut commands);
+                settings(panel, emitter, &names, naming, &mut typing, &mut commands);
                 false
             })
         })
@@ -827,6 +877,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mu
         world.insert_resource(thumbs);
     }
     world.get_resource_or_init::<DetailsViewOptions>().set_if_neq(options);
+    typing
 }
 
 /// Whose colour picker one opened on `nth` emitter of `path` is, while its list is as
@@ -836,12 +887,15 @@ fn colour_owner(path: &str, listing: u32, nth: usize) -> egui::Id {
     egui::Id::new((PANEL, path, listing, nth))
 }
 
-/// An emitter's sections: as Properties' Particles rows, in groups, and its keys over life.
-fn settings(panel: &mut Panel, emitter: &mut Emitter, commands: &mut Commands) {
+/// An emitter's sections: as Properties' Particles rows, in groups, its keys over life,
+/// and what it starts in the others (`names`: the system's emitters). A name typed in
+/// its Name row is kept in `naming` ([`OpenSystem::naming`]), `typing` saying whether
+/// its box still has the keys.
+fn settings(panel: &mut Panel, emitter: &mut Emitter, names: &[String], naming: &mut Option<(String, String)>, typing: &mut bool, commands: &mut Commands) {
     panel.section("Emitter", "emitter name on enabled", |ui, _| {
         details::grid(ui, "emitter rows", |ui| {
-            ui.label("Name").on_hover_text("What it's called in the system; F2 or a double click on the list renames it too");
-            ui.add(egui::TextEdit::singleline(&mut emitter.name).desired_width(f32::INFINITY));
+            ui.label("Name").on_hover_text("What it's called in the system, given a number if another has it; F2 or a double click on the list renames it too");
+            *typing = name_row(ui, &emitter.name, naming);
             ui.end_row();
             details::field(ui, "On", "Off, it's kept but gives off nothing", &mut emitter.on, &true, |ui, on| drop(ui.checkbox(on, "")));
         });
@@ -854,6 +908,97 @@ fn settings(panel: &mut Panel, emitter: &mut Emitter, commands: &mut Commands) {
         details::grid(ui, "emitter look", |ui| details::particle_look_rows(ui, p, files, commands, COLOURS));
     });
     panel.section("Over Life", "over life keys curves size colour color speed age", |ui, _| over_life(ui, p));
+    panel.section("Starts", "starts start events birth born death dies other emitter sub chance", |ui, _| starts(ui, emitter, names));
+}
+
+/// The Name row of the emitter called `name`: what's typed is kept in `naming` with that
+/// name (passing through a name another has changes nothing), to become its name once
+/// typing ends (`OpenSystem::commit_naming`); Esc gives it up. Gives whether its box has
+/// the keys.
+fn name_row(ui: &mut egui::Ui, name: &str, naming: &mut Option<(String, String)>) -> bool {
+    let mut typed = naming.as_ref().filter(|(was, _)| was == name).map_or_else(|| name.to_owned(), |(_, typed)| typed.clone());
+    let edit = ui.add(egui::TextEdit::singleline(&mut typed).id(ui.id().with("emitter name")).desired_width(f32::INFINITY));
+    if edit.has_focus() || edit.lost_focus() {
+        *naming = Some((name.to_owned(), typed));
+    }
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *naming = None;
+    }
+    edit.has_focus()
+}
+
+/// What an event is called in the Starts rows, and said on hover.
+fn event_name(event: ParticleEvent) -> (&'static str, &'static str) {
+    match event {
+        ParticleEvent::Birth => ("Birth", "As each of its particles is given off"),
+        ParticleEvent::Death => ("Death", "As each of its particles dies (its life over)"),
+    }
+}
+
+/// The other emitters it starts where its particles are born or die, a row each: when,
+/// which, how many each time and how often; + Start. (Unreal: the receiving emitters'
+/// Event Handlers; Unity: the Sub Emitters list.)
+fn starts(ui: &mut egui::Ui, emitter: &mut Emitter, names: &[String]) {
+    let mut gone = None;
+    if !emitter.starts.is_empty() {
+        egui::Grid::new("emitter starts").num_columns(5).spacing([6.0, 5.0]).show(ui, |ui| {
+            for head in ["On", "Emitter", "Count", "Chance"] {
+                ui.label(egui::RichText::new(head).size(11.0).color(theme::TEXT_DIM));
+            }
+            ui.end_row();
+            for (nth, start) in emitter.starts.iter_mut().enumerate() {
+                start_row(ui, nth, start, names);
+                let bin = egui::Button::new(egui::RichText::new(icons::TRASH).size(13.0).color(theme::TEXT_DIM)).frame(false);
+                if ui.add(bin).on_hover_text("Delete this start").clicked() {
+                    gone = Some(nth);
+                }
+                ui.end_row();
+            }
+        });
+    }
+    if let Some(nth) = gone {
+        emitter.starts.remove(nth);
+    }
+    if emitter.starts.is_empty() {
+        ui.weak("None: no other emitter gives off particles where this one's are born or die.");
+    }
+    if ui.button(format!("{}  Start", icons::PLUS)).on_hover_text("Another emitter gives off a particle where each of this one's dies").clicked() {
+        // Another emitter than this one, if there's one.
+        let other = names.iter().find(|name| **name != emitter.name).or(names.first()).cloned().unwrap_or_default();
+        emitter.starts.push(EmitterStart { emitter: other, ..default() });
+    }
+}
+
+/// A start's On, Emitter, Count and Chance; an emitter it names that isn't there is
+/// shown in the warning colour.
+fn start_row(ui: &mut egui::Ui, nth: usize, start: &mut EmitterStart, names: &[String]) {
+    let on = egui::ComboBox::from_id_salt(("start on", nth)).width(70.0).selected_text(event_name(start.on).0).show_ui(ui, |ui| {
+        for event in [ParticleEvent::Birth, ParticleEvent::Death] {
+            let (name, hint) = event_name(event);
+            if ui.radio(start.on == event, name).on_hover_text(hint).clicked() {
+                start.on = event;
+            }
+        }
+    });
+    on.response.on_hover_text(event_name(start.on).1);
+    let missing = !names.contains(&start.emitter);
+    let shown = if missing { egui::RichText::new(&start.emitter).color(theme::WARNING) } else { egui::RichText::new(&start.emitter) };
+    let list = egui::ComboBox::from_id_salt(("start emitter", nth)).width(110.0).selected_text(shown).show_ui(ui, |ui| {
+        for name in names {
+            if ui.radio(start.emitter == *name, name).clicked() {
+                start.emitter.clone_from(name);
+            }
+        }
+    });
+    let hint = if missing { "There's no emitter of this name in the system: choose one" } else { "The emitter that gives off particles there, with its own settings" };
+    list.response.on_hover_text(hint);
+    ui.add(crate::number_field::number(ui, &mut start.count, 0.5, 0..=3000, "").max_decimals(0)).on_hover_text("How many it gives off there each time");
+    let mut percent = start.chance * 100.0;
+    let was = percent;
+    ui.add(crate::number_field::number(ui, &mut percent, 0.5, 0.0..=100.0, " %").max_decimals(0)).on_hover_text("How many of the times it does, at random");
+    if percent != was {
+        start.chance = percent / 100.0;
+    }
 }
 
 /// Its size, colour and speed at points of a particle's life, each a list of keys (Unreal:

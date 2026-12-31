@@ -2460,3 +2460,7 @@ a game needs them:
       now), the preview's own background and lighting, emitters dragged to reorder (Move Up /
       Down now) and a right-click menu on them, the emitters side by side as Niagara's System
       Overview
+- [ ] Particle System tab (item 50 part 3a): a start's particles taking over some of the
+      one that died or was born (its speed, colour, size: Unity's sub-emitter Inherit, Niagara's
+      Inherit Velocity), a most per frame (Niagara's Max Events Per Frame), and lines in the
+      emitter list showing which starts which

@@ -626,11 +626,12 @@ fn drawn_material(app: &mut App, object: Entity) -> (AssetId<nos_engine::render:
 /// The Apartment's kitchen as saved: walking in once the tape has been picked up
 /// turns its ceiling light off (its baked neon stays), the buzz stops, the tube goes
 /// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch) with
-/// sparks and smoke from it (its particle system), a stool slides behind the player, a
+/// sparks and smoke from it (its particle system, each spark leaving a wisp of smoke
+/// where it burns out), a stool slides behind the player, a
 /// line says so; at Stop the tube glows again.
 #[test]
 fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
-    use nos_engine::particles::{particle_places, particles_out, ParticlesPlugin, SpawnedParticles};
+    use nos_engine::particles::{particle_places, particles_out, particles_out_of, ParticlesPlugin, SpawnedParticles};
     let mut level = Level::load(&level_path("Apartment")).unwrap();
     // With materials drawn from their files.
     let mut app = game_app((GamePlugin, nos_engine::look::LookPlugin, ParticlesPlugin));
@@ -684,7 +685,14 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     let moved = transform_of(&mut app, "Stool 2");
     let place = transform_of(&mut app, "Stool 2 Moved Here");
     assert!(moved.translation.distance(stool.translation) > 0.5 && moved.translation.abs_diff_eq(place.translation, 0.01), "{moved:?}");
-    run(&mut app, 3.0);
+    // Each spark leaves a wisp of smoke, more than half of them, where it burns out.
+    let mut wisps = 0;
+    for _ in 0..60 {
+        run(&mut app, 1.0 / 60.0);
+        wisps = wisps.max(particles_out_of(app.world(), sparks, 2));
+    }
+    assert!(wisps >= 15, "the sparks' wisps: {wisps}");
+    run(&mut app, 2.0);
     assert!(element(&mut app, "Zone Text").is_none(), "the line goes");
     assert!(particles_out(app.world(), sparks) > 0, "its smoke still hangs there");
     let below = particle_places(app.world(), sparks).iter().map(|at| at.y).fold(f32::INFINITY, f32::min);

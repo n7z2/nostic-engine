@@ -93,12 +93,32 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
    (`particles::play_edited`). The Apartment's Tube Sparks: its Sparks' burst raised to 60
    in the tab (checked in the tab and the game). Also part 1's review: a burst-only
    emitter with no Gives off for is warned of, a hidden one-shot finishes, `--start-at=`.
-3. [ ] Systems that start others: an emitter's events on a particle's birth, death or
-   hitting the level (a spark's smoke where it lands; Unreal: Event Handlers, Location /
-   Death / Collision events) giving off another emitter's particles there, or playing
-   another particle system; user parameters game code sets on what plays (a colour, a
-   rate: `particles.set_number` / `set_colour`, Unreal `SetVariableFloat` /
-   `SetVariableLinearColor`), named in the file. Then the Apartment uses one.
+3. [ ] Systems that start others, and user parameters (split in three, 2026-12-30):
+   - 3a. [x] Emitters that start others (done 2026-12-30): an emitter's **Starts** (`starts`:
+     on a particle's Birth or Death, another emitter of the system by name gives off
+     Count particles there, with its own settings, Chance of the times; Unreal: Death /
+     Location events and the receiving emitter's Event Handler, Unity: Sub Emitters); an
+     emitter giving off nothing by itself is done whenever it has nothing out, the system
+     only once what was started is gone; a start naming no emitter, a loop of starts (A
+     starts B starts A) and two emitters of one name said. The tab's Starts section (On,
+     Emitter, Count, Chance, + Start, a bin), the list's note "started by ..."; renaming an
+     emitter (the list, or its Name row once typing ends) keeps names unique and renames
+     what starts it. The Apartment's Tube
+     Sparks: a wisp of smoke where most sparks burn out (their life shortened to 0.45 to
+     0.8 s so most do so above the floor).
+   - 3b. [ ] Hitting the level: particles that collide with the level while playing (an
+     emitter's Collides: die, or bounce with a bounciness; Unreal's Collision module, Unity's
+     Collision module; ticks "Bounce off the floor" in 5), a Hit event for Starts (a
+     spark's smoke where it lands), and a start playing another particle system there
+     (Unity's sub-emitter systems), with a limit on how many a frame. Then Tube Sparks'
+     sparks live 0.5 to 1.1 s again, dying as they hit the floor.
+   - 3c. [ ] User parameters: named numbers and colours in the file that emitters' settings
+     use, set on what plays by game code (`particles.set_number` / `set_colour`, Unreal
+     `UNiagaraComponent::SetVariableFloat` / `SetVariableLinearColor`) and by the level
+     (Properties > Particles, Unreal's User Parameters on the component), with
+     `spawn_at` / `spawn_attached`'s Auto Destroy and Auto Activate as options (from part
+     1's review; new C API functions appended). The tab's parameters list. Then the
+     Apartment sets one from C++.
 4. [ ] Many particles drawn by the graphics card: an emitter's Simulate On (Processor /
    Graphics Card), the graphics card's worked out in a compute shader and drawn without
    a mesh made each frame, for tens of thousands (rain, snow, dust), the PS2 look kept;

@@ -28,7 +28,7 @@ use crate::{
     shadows::Effect,
     EngineMode,
 };
-pub use system::{ColorKey, Emitter, LifeKey, ParticleSystem, PARTICLE_SYSTEM_EXTENSION};
+pub use system::{ColorKey, Emitter, EmitterStart, LifeKey, ParticleEvent, ParticleSystem, PARTICLE_SYSTEM_EXTENSION};
 use system::{number_at, ParticleSystems};
 
 /// Most one emitter can have at a time.
@@ -290,7 +290,13 @@ impl Particles {
     /// It gives off particles all the time from its start, so it's shown as if it had
     /// been there a while: dust, rain, a chimney's smoke.
     fn is_steady(&self) -> bool {
-        self.duration <= 0.0 && self.delay <= 0.0 && self.burst == 0
+        self.rate > 0.0 && self.duration <= 0.0 && self.delay <= 0.0 && self.burst == 0
+    }
+
+    /// It gives off nothing by itself (no rate, no burst): only what other emitters
+    /// start in it ([`EmitterStart`]), so it's done whenever it has nothing out.
+    fn gives_off_nothing(&self) -> bool {
+        self.rate <= 0.0 && self.burst == 0
     }
 }
 
@@ -413,12 +419,31 @@ struct Cloud {
     /// Its source's [`ParticleSource::starts`] and [`ParticleSource::clears`] it's of.
     start: u32,
     clear: u32,
+    /// Its emitter starts others on a particle's birth, on its death ([`EmitterStart`]):
+    /// where they were born and died this frame are kept for them then.
+    wants: [bool; 2],
+    born: Vec<Vec3>,
+    died: Vec<Vec3>,
 }
 
 impl Cloud {
     fn new(source: Entity, emitter: usize) -> Self {
         let seed = source.index().wrapping_mul(2_654_435_769) ^ (emitter as u32).wrapping_mul(40_503);
-        Cloud { source, emitter, particles: Vec::new(), due: 0.0, random: seed | 1, made_for: None, clock: 0.0, rounds: 0, start: 0, clear: 0 }
+        Cloud {
+            source,
+            emitter,
+            particles: Vec::new(),
+            due: 0.0,
+            random: seed | 1,
+            made_for: None,
+            clock: 0.0,
+            rounds: 0,
+            start: 0,
+            clear: 0,
+            wants: [false; 2],
+            born: Vec::new(),
+            died: Vec::new(),
+        }
     }
 
     /// 0 to 1.
@@ -444,7 +469,7 @@ impl Cloud {
 
     /// It has nothing out and gives off nothing more: off, or its duration over.
     fn is_done(&self, settings: &Particles, on: bool) -> bool {
-        self.particles.is_empty() && (!on || settings.done_at(self.clock))
+        self.particles.is_empty() && (!on || settings.done_at(self.clock) || settings.gives_off_nothing())
     }
 
     fn give_off(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32) {
@@ -464,6 +489,9 @@ impl Cloud {
             life: life.max(0.02),
             seed: self.random() * 100.0,
         };
+        if self.wants[0] && self.born.len() < MOST {
+            self.born.push(particle.at);
+        }
         self.particles.push(particle);
     }
 
@@ -499,6 +527,10 @@ impl Cloud {
             let wander = Vec3::new((t * 1.7).sin(), (t * 1.1 + 2.0).sin() * 0.5, (t * 1.4 + 4.0).sin());
             let pace = number_at(&settings.speed_over_life, p.age / p.life).unwrap_or(1.0);
             p.at += (p.speed * pace + wander * settings.wander) * dt;
+        }
+        if self.wants[1] {
+            let room = MOST.saturating_sub(self.died.len());
+            self.died.extend(self.particles.iter().filter(|p| p.age >= p.life).map(|p| p.at).take(room));
         }
         self.particles.retain(|p| p.age < p.life);
     }
@@ -621,6 +653,16 @@ fn match_clouds(
 #[derive(Default)]
 struct Done(HashMap<Entity, bool>);
 
+/// Particles an emitter gives off because another's were born or died ([`EmitterStart`]):
+/// `count` of the cloud's emitter's, at `at` (turned and scaled as their source).
+struct Started<'a> {
+    cloud: Entity,
+    source: Entity,
+    settings: &'a Particles,
+    at: GlobalTransform,
+    count: u32,
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn simulate(
     mut commands: Commands,
@@ -647,20 +689,23 @@ fn simulate(
     let shown = show.is_none_or(|s| s.particles);
     let camera = cameras.iter().find(|(_, c)| c.is_active).map(|(at, _)| *at).unwrap_or_default();
     done.0.clear();
+    let mut started = Vec::new();
     for (entity, mut cloud, mesh, mut visibility, layers) in &mut clouds {
         let Ok(((object, component, spawned, looked), at, visible, mut source)) = sources.get_mut(cloud.source) else {
             commands.entity(entity).despawn();
             continue;
         };
-        let (settings, on) = match source_of(object, component, spawned, looked) {
-            Some(Source::Own(settings)) => (settings, true),
-            Some(Source::System(file)) => match systems.get(file).and_then(|system| system.emitters.get(cloud.emitter)) {
-                Some(emitter) => (&emitter.particles, emitter.on),
+        let (settings, on, system) = match source_of(object, component, spawned, looked) {
+            Some(Source::Own(settings)) => (settings, true, None),
+            Some(Source::System(file)) => match systems.get(file).and_then(|system| Some((system, system.emitters.get(cloud.emitter)?))) {
+                Some((system, emitter)) => (&emitter.particles, emitter.on, Some((system, emitter))),
                 // Made again by `match_clouds`.
                 None => continue,
             },
             None => continue,
         };
+        let starts = system.map_or(&[][..], |(_, emitter)| &emitter.starts[..]);
+        cloud.wants = [ParticleEvent::Birth, ParticleEvent::Death].map(|event| starts.iter().any(|start| start.on == event));
         // (A tool's picture shows its own whatever the viewport's show flags say.)
         let visible = visible.get() && (shown || looked.is_some());
         visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
@@ -702,10 +747,31 @@ fn simulate(
             // As if it had been there for a while.
             let life = settings.life[1].min(20.0);
             (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true));
+            // (What those would have started isn't: the others start empty.)
+            cloud.born.clear();
+            cloud.died.clear();
         }
         cloud.step(settings, at, time.delta_secs().min(0.1), on);
         let finished = cloud.is_done(settings, on);
         *done.0.entry(cloud.source).or_insert(true) &= finished;
+        if let Some((system, _)) = system {
+            let (born, died) = (std::mem::take(&mut cloud.born), std::mem::take(&mut cloud.died));
+            for start in starts {
+                let Some(nth) = system.emitters.iter().position(|other| other.name == start.emitter) else { continue };
+                let (Some(&into), Some(other)) = (source.clouds.get(nth), system.emitters.get(nth).filter(|other| other.on)) else { continue };
+                let places = match start.on {
+                    ParticleEvent::Birth => &born,
+                    ParticleEvent::Death => &died,
+                };
+                let (scale, rotation, _) = at.to_scale_rotation_translation();
+                for place in places {
+                    if start.count > 0 && (start.chance >= 1.0 || cloud.random() < start.chance) {
+                        let at = GlobalTransform::from(Transform { translation: *place, rotation, scale });
+                        started.push(Started { cloud: into, source: cloud.source, settings: &other.particles, at, count: start.count });
+                    }
+                }
+            }
+        }
         if visible {
             // Facing the camera that sees it: a tool's picture's, for one on its layers.
             let seen_from = layers.and_then(|layers| tool_cameras.iter().find(|(_, seeing)| seeing.intersects(layers))).map_or(camera, |(at, _)| *at);
@@ -713,6 +779,17 @@ fn simulate(
                 *mesh = cloud.draw(settings, &seen_from);
             }
         }
+    }
+    // What was started gives off now, shown from the next frame; its source isn't done.
+    for Started { cloud, source, settings, at, count } in started {
+        let Ok((_, mut cloud, ..)) = clouds.get_mut(cloud) else { continue };
+        for _ in 0..count {
+            if cloud.particles.len() >= MOST {
+                break;
+            }
+            cloud.give_off(settings, &at, time.delta_secs().min(0.1));
+        }
+        done.0.insert(source, false);
     }
     for (entity, finished) in done.0.drain() {
         let Ok(((_, _, spawned, _), _, _, mut source)) = sources.get_mut(entity) else { continue };
@@ -817,6 +894,13 @@ pub(crate) fn source_mut(world: &mut World, entity: Entity) -> Option<Mut<'_, Pa
 pub fn particles_out(world: &World, entity: Entity) -> usize {
     let Some(source) = world.get::<ParticleSource>(entity) else { return 0 };
     source.clouds.iter().filter_map(|cloud| world.get::<Cloud>(*cloud)).map(|cloud| cloud.particles.len()).sum()
+}
+
+/// How many particles one emitter of what plays at `entity` has out: the `emitter`th of
+/// its particle system's (0 for a Particles object's own settings). For tools and tests.
+pub fn particles_out_of(world: &World, entity: Entity, emitter: usize) -> usize {
+    let Some(source) = world.get::<ParticleSource>(entity) else { return 0 };
+    source.clouds.get(emitter).and_then(|cloud| world.get::<Cloud>(*cloud)).map_or(0, |cloud| cloud.particles.len())
 }
 
 /// Where the particles out at `entity` are, all its emitters'. For tools and tests.
@@ -1096,6 +1180,46 @@ mod tests {
         assert!(clouds.iter(app.world()).all(|(_, seen)| *seen == Visibility::Hidden), "not drawn");
         run(&mut app, 0.6);
         assert!(source_mut(app.world_mut(), object).unwrap().inactive, "done, so is_active says no");
+    }
+
+    /// Sparks that start a puff where each dies and a flash where each is born: given off
+    /// there, by the others' own settings, as often as their chance says; the system done
+    /// (a spawned one gone) only once what they started is gone too.
+    #[test]
+    fn an_emitter_starts_others_where_its_particles_are_born_and_die() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let still = "area: (0.0, 0.0, 0.0), spread: 0.0, wander: 0.0, gravity: 0.0, drag: 0.0";
+        let text = format!(
+            r#"(emitters: [
+            (name: "Sparks", particles: (rate: 0.0, burst: 20, duration: 0.1, life: (0.3, 0.3), speed: (1.0, 0.0, 0.0), {still}),
+                starts: [(on: Death, emitter: "Puffs", count: 2), (on: Birth, emitter: "Flash", chance: 0.5)]),
+            (name: "Puffs", particles: (rate: 0.0, life: (0.5, 0.5), speed: (0.0, 0.0, 0.0), {still})),
+            (name: "Flash", particles: (rate: 0.0, life: (0.1, 0.1), speed: (0.0, 0.0, 0.0), {still})),
+            (name: "Off", on: false, particles: (rate: 0.0)),
+        ])"#
+        );
+        let path = file("Starts.particles.ron", &text);
+        let made = spawn_system(app.world_mut(), &path, Transform::from_xyz(0.0, 1.0, 0.0)).unwrap();
+        run(&mut app, 0.05);
+        let flashes = particles_out_of(app.world(), made, 2);
+        assert!((4..=16).contains(&flashes), "about half the births: {flashes}");
+        assert_eq!(particles_out_of(app.world(), made, 1), 0, "none dead yet");
+        run(&mut app, 0.3);
+        assert_eq!(particles_out_of(app.world(), made, 0), 0, "the sparks dead");
+        assert_eq!(particles_out_of(app.world(), made, 1), 40, "two puffs where each died");
+        let places = particle_places(app.world(), made);
+        assert!(places.iter().all(|at| (at.x - 0.3).abs() < 0.03 && (at.y - 1.0).abs() < 1e-3), "where they died, 0.3 m on: {places:?}");
+        assert!(source_mut(app.world_mut(), made).is_some_and(|source| !source.inactive), "on while the puffs are out");
+        run(&mut app, 0.6);
+        assert!(app.world().get_entity(made).is_err(), "done once they're gone too, and gone");
+
+        // Starting an emitter that's off, or one that isn't there, gives off nothing.
+        let off = text.replace(r#"emitter: "Puffs""#, r#"emitter: "Off""#).replace(r#"emitter: "Flash""#, r#"emitter: "No Such""#);
+        let path = file("Starts Off.particles.ron", &off);
+        let made = spawn_system(app.world_mut(), &path, Transform::IDENTITY).unwrap();
+        run(&mut app, 0.5);
+        assert_eq!(particle_places(app.world(), made).len(), 0);
     }
 
     /// What a tool edits plays at once, its emitters too, until its file changes again.

@@ -41,11 +41,53 @@ pub struct Emitter {
     pub on: bool,
     /// Its settings, as a Particles object's (its `system` isn't used).
     pub particles: Particles,
+    /// Other emitters of the system that give off particles where each of its own is
+    /// born or dies (a spark's smoke where it burns out). Unreal: an emitter's Generate
+    /// Death / Location Event and the Event Handler of the emitter it spawns in; Unity:
+    /// the Sub Emitters module.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<EmitterStart>,
 }
 
 impl Default for Emitter {
     fn default() -> Self {
-        Self { name: "Emitter".into(), on: true, particles: Particles::default() }
+        Self { name: "Emitter".into(), on: true, particles: Particles::default(), starts: Vec::new() }
+    }
+}
+
+/// What happens to a particle that can start another emitter ([`EmitterStart`]).
+/// Unreal: Niagara's Location (at its spawn) and Death events; Unity: a sub-emitter's
+/// Birth and Death.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParticleEvent {
+    /// As it's given off.
+    Birth,
+    /// As its life is over (not when it's cleared away by a reset).
+    #[default]
+    Death,
+}
+
+/// Each time one of an emitter's particles is born or dies (`on`), the emitter named
+/// `emitter` of the same system gives off `count` particles there, with its own
+/// settings (its area around that place, speed, life, look), `chance` of the times.
+/// What it gives off can start others in turn. Unreal: an Event Handler (Spawn Number,
+/// Spawned Particles) receiving a Death or Location event; Unity: a sub-emitter with
+/// its Emit Probability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmitterStart {
+    pub on: ParticleEvent,
+    /// The name of the emitter that gives off particles there.
+    pub emitter: String,
+    /// How many it gives off each time.
+    pub count: u32,
+    /// 0 to 1: how many times of each that it does, at random (1 every time).
+    pub chance: f32,
+}
+
+impl Default for EmitterStart {
+    fn default() -> Self {
+        Self { on: ParticleEvent::Death, emitter: String::new(), count: 1, chance: 1.0 }
     }
 }
 
@@ -81,10 +123,47 @@ impl ParticleSystem {
         text
     }
 
+    /// Gives the emitters' starts that name `from` the name `to`: an emitter renamed, as
+    /// what starts it should follow.
+    pub fn rename_starts(&mut self, from: &str, to: &str) {
+        let starts = self.emitters.iter_mut().flat_map(|emitter| &mut emitter.starts);
+        for start in starts.filter(|start| start.emitter == from) {
+            start.emitter = to.to_owned();
+        }
+    }
+
+    /// Whether the `nth` emitter's particles start, through its starts and theirs, more of
+    /// its own (itself, or A starting B starting A): then it may never end.
+    fn starts_itself(&self, nth: usize) -> bool {
+        // The emitters a start reaches, as the engine finds them: the first of the name.
+        let reached = |from: usize| self.emitters[from].starts.iter().filter_map(|start| self.emitters.iter().position(|other| other.name == start.emitter));
+        let (mut seen, mut to_visit) = (vec![false; self.emitters.len()], reached(nth).collect::<Vec<_>>());
+        while let Some(at) = to_visit.pop() {
+            if at == nth {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[at], true) {
+                to_visit.extend(reached(at));
+            }
+        }
+        false
+    }
+
     /// What in it won't work as it seems, in words.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        for emitter in &self.emitters {
+        for (nth, emitter) in self.emitters.iter().enumerate() {
+            if self.emitters[..nth].iter().any(|other| other.name == emitter.name) {
+                problems.push(format!("two emitters are called {:?}: what starts one of them starts the first", emitter.name));
+            }
+            for start in &emitter.starts {
+                if !self.emitters.iter().any(|other| other.name == start.emitter) {
+                    problems.push(format!("the emitter {:?} starts {:?}, which isn't an emitter of this system", emitter.name, start.emitter));
+                }
+            }
+            if self.starts_itself(nth) {
+                problems.push(format!("the emitter {:?} starts itself, through its starts, so it gives off more and more and may never end", emitter.name));
+            }
             if emitter.particles.system.is_some() {
                 problems.push(format!("the emitter {:?} names a particle system of its own, which isn't played", emitter.name));
             }
@@ -256,6 +335,7 @@ mod tests {
                         speed_over_life: vec![LifeKey { at: 1.0, value: 0.0 }],
                         ..Particles::smoke()
                     },
+                    starts: Vec::new(),
                 },
             ],
         };
@@ -274,7 +354,7 @@ mod tests {
     #[test]
     fn a_burst_with_no_time_to_give_off_for_is_said_to_never_end() {
         let burst = |rate: f32, duration: f32, on: bool| ParticleSystem {
-            emitters: vec![Emitter { name: "Pop".into(), on, particles: Particles { rate, burst: 20, duration, ..Particles::sparks() } }],
+            emitters: vec![Emitter { name: "Pop".into(), on, particles: Particles { rate, burst: 20, duration, ..Particles::sparks() }, ..default() }],
         };
         let problems = burst(0.0, 0.0, true).problems();
         assert_eq!(problems.len(), 1);
@@ -282,5 +362,40 @@ mod tests {
         assert!(burst(0.0, 0.5, true).problems().is_empty(), "with a time");
         assert!(burst(10.0, 0.0, true).problems().is_empty(), "a steady one is meant to go on");
         assert!(burst(0.0, 0.0, false).problems().is_empty(), "off, it plays nothing");
+    }
+
+    /// Starts: read back as written (left out where there are none), following a rename,
+    /// and those that name no emitter or their own said.
+    #[test]
+    fn starts_read_back_follow_a_rename_and_what_cant_work_is_said() {
+        let text = r#"(emitters: [
+            (name: "Sparks", particles: (rate: 0.0, burst: 5, duration: 0.2), starts: [(on: Death, emitter: "Puffs", chance: 0.5)]),
+            (name: "Puffs", particles: (rate: 0.0)),
+        ])"#;
+        let mut system = ParticleSystem::from_text(text).unwrap();
+        assert_eq!(system.emitters[0].starts, [EmitterStart { on: ParticleEvent::Death, emitter: "Puffs".into(), count: 1, chance: 0.5 }], "count 1 unless it says");
+        assert_eq!(ParticleSystem::from_text(&system.to_text()).unwrap(), system);
+        assert!(!system.to_text().contains("starts: []"), "none, left out");
+        assert!(system.problems().is_empty(), "{:?}", system.problems());
+        system.emitters[1].name = "Wisps".into();
+        system.rename_starts("Puffs", "Wisps");
+        assert_eq!(system.emitters[0].starts[0].emitter, "Wisps");
+        system.emitters[0].starts.push(EmitterStart { on: ParticleEvent::Birth, emitter: "Gone".into(), ..default() });
+        system.emitters[1].starts.push(EmitterStart { emitter: "Wisps".into(), ..default() });
+        let problems = system.problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("\"Gone\", which isn't an emitter") && problems[1].contains("\"Wisps\" starts itself"), "{problems:?}");
+        // A loop through another: Sparks starts Wisps, which starts Sparks; both said.
+        system.emitters[1].starts[0].emitter = "Sparks".into();
+        system.emitters[0].starts.remove(1);
+        let problems = system.problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("\"Sparks\" starts itself, through its starts") && problems[1].contains("\"Wisps\" starts itself"), "{problems:?}");
+        // A chain that ends isn't a loop; two emitters of one name are said.
+        system.emitters[1].starts.clear();
+        system.emitters.push(Emitter { name: "Wisps".into(), ..default() });
+        let problems = system.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("two emitters are called \"Wisps\""), "{problems:?}");
     }
 }
