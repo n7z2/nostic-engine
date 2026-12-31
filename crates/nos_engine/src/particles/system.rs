@@ -262,9 +262,28 @@ impl ParticleSystem {
     /// the level) if it's set to one of its kind, else its default; none if it has no
     /// such parameter.
     pub fn value_of(&self, name: &str, set: &[UserParameter]) -> Option<ParameterValue> {
+        self.value_of_in(name, &[set])
+    }
+
+    /// As [`value_of`](Self::value_of), with values set in several places, each over the
+    /// ones before it: the level's (Properties > Particles), then game code's. Unreal: a
+    /// Niagara component's override parameters, set in its Details and by
+    /// `SetVariableFloat`, over the system's defaults.
+    pub fn value_of_in(&self, name: &str, sets: &[&[UserParameter]]) -> Option<ParameterValue> {
         let declared = &self.parameters.iter().find(|parameter| parameter.name == name)?.value;
-        let set = set.iter().rev().find(|parameter| parameter.name == name && parameter.value.same_kind(declared));
+        let of_its_kind = |parameter: &&UserParameter| parameter.name == name && parameter.value.same_kind(declared);
+        let set = sets.iter().rev().find_map(|set| set.iter().rev().find(of_its_kind));
         Some(set.map_or(*declared, |parameter| parameter.value))
+    }
+
+    /// Gives the emitters' bindings that name the parameter `from` the name `to`: a
+    /// parameter renamed, as what's bound to it should follow (as
+    /// [`rename_starts`](Self::rename_starts) for emitters).
+    pub fn rename_parameter(&mut self, from: &str, to: &str) {
+        let bindings = self.emitters.iter_mut().flat_map(|emitter| &mut emitter.bindings);
+        for binding in bindings.filter(|binding| binding.parameter == from) {
+            binding.parameter = to.to_owned();
+        }
     }
 
     /// Gives the emitters' starts that name `from` the name `to`: an emitter renamed, as
@@ -331,6 +350,9 @@ impl ParticleSystem {
             }
             if emitter.particles.system.is_some() {
                 problems.push(format!("the emitter {:?} names a particle system of its own, which isn't played", emitter.name));
+            }
+            if !emitter.particles.parameter_values.is_empty() {
+                problems.push(format!("the emitter {:?} has parameter values of its own, which aren't used: what plays the system sets them", emitter.name));
             }
             let p = &emitter.particles;
             if emitter.on && p.burst > 0 && p.rate <= 0.0 && p.duration <= 0.0 {
@@ -573,6 +595,9 @@ mod tests {
         assert!(ParticleSystem::from_text("(emitters: [").is_err());
         let naming = ParticleSystem { emitters: vec![Emitter { particles: Particles { system: Some("Other.particles.ron".into()), ..default() }, ..default() }], ..default() };
         assert_eq!(naming.problems().len(), 1);
+        let values = vec![UserParameter { name: "Amount".into(), value: ParameterValue::Number(2.0) }];
+        let valued = ParticleSystem { emitters: vec![Emitter { particles: Particles { parameter_values: values, ..default() }, ..default() }], ..default() };
+        assert!(valued.problems()[0].contains("parameter values of its own"), "{:?}", valued.problems());
         assert!(system.problems().is_empty(), "a burst that gives off for a time is done once that's over");
     }
 
@@ -725,5 +750,17 @@ mod tests {
         assert!(problems[3].contains("Colour uses the parameter \"Amount\", which isn't a colour"), "{problems:?}");
         assert_eq!(wrong.emitters[0].bound_settings(&|name| wrong.value_of(name, none)).rate, 10.0, "they count for nothing");
         assert!(!ParticleSystem::default().to_text().contains("parameters"), "none, left out");
+        // The level's value under game code's; another kind in either counts for nothing.
+        let level = [UserParameter { name: "Amount".into(), value: ParameterValue::Number(3.0) }];
+        let game = [UserParameter { name: "Amount".into(), value: ParameterValue::Number(0.5) }];
+        assert_eq!(system.value_of_in("Amount", &[&level, none]), Some(ParameterValue::Number(3.0)));
+        assert_eq!(system.value_of_in("Amount", &[&level, &game]), Some(ParameterValue::Number(0.5)), "game code's over the level's");
+        assert_eq!(system.value_of_in("Amount", &[none, &set[..1]]), Some(ParameterValue::Number(2.0)), "not its kind: the default");
+        assert_eq!(system.value_of_in("Amount", &[&level, &set[..1]]), Some(ParameterValue::Number(3.0)), "not its kind: the level's");
+        // Renamed, its bindings follow; others stay.
+        let mut renamed = system.clone();
+        renamed.rename_parameter("Amount", "Count");
+        let bound: Vec<&str> = renamed.emitters[0].bindings.iter().map(|binding| binding.parameter.as_str()).collect();
+        assert_eq!(bound, ["Count", "Count", "Count", "Count", "Count", "Tint"]);
     }
 }

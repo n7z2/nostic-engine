@@ -5,15 +5,22 @@
 //! - On the left its **Emitters**, in the order they're drawn (the last on top), each with
 //!   its On box: **+ Emitter** adds one from a starting point (Smoke, Sparks...); the
 //!   chosen one is renamed (F2, or a double click), duplicated (Ctrl+D), deleted (Delete)
-//!   or moved up and down with the buttons under the list.
+//!   or moved up and down with the buttons under the list. Under them its **Parameters**,
+//!   the numbers and colours the level and game code set on what plays it (Unreal: the
+//!   Niagara editor's Parameters panel, User Exposed): **+ Parameter** adds a Number or a
+//!   Colour, each row its name (renamed as typed, its bindings following), its default and
+//!   a bin.
 //! - In the middle a preview playing it as it's edited (`nos_engine::widget::look` with a
 //!   [`ParticlesLook`]) over a floor, turned, moved and zoomed with the mouse as in the
 //!   Model tab: Restart, Loop, the seconds it's played and the particles out.
 //! - On the right the chosen emitter's settings in sections, as Properties' (Emitter,
 //!   Timing, Spawn, Movement, Collision, Look), its size, colour and speed over a
-//!   particle's life as lists of keys (**Over Life**), and the other emitters or particle
+//!   particle's life as lists of keys (**Over Life**), the other emitters or particle
 //!   systems it starts where its particles are born, die or hit the level (**Starts**;
-//!   renaming an emitter renames it there too).
+//!   renaming an emitter renames it there too), and which parameter, if any, each of its
+//!   Rate, Burst, Life, Size, Speed and Colour is multiplied by (**Bindings**, a dropdown
+//!   each; Unreal: a module input linked to a User parameter). The preview plays the
+//!   parameters' defaults.
 //! - A change shows at once, in the preview and wherever the level plays it
 //!   (`particles::play_edited`), and is written to its file once it's let go of, as the
 //!   Animation States tab's, the preview then starting again; Undo and Redo are its own
@@ -29,7 +36,8 @@ use nos_engine::{
     level::write_safely,
     particles::{
         system::{color_at, number_at},
-        ColorKey, Emitter, EmitterStart, LifeKey, ParticleEvent, ParticleSystem, Particles, ParticlesLook, PARTICLE_SYSTEM_EXTENSION,
+        ColorKey, Emitter, EmitterSetting, EmitterStart, LifeKey, ParameterBinding, ParameterValue, ParticleEvent, ParticleSystem, Particles, ParticlesLook, UserParameter,
+        PARTICLE_SYSTEM_EXTENSION,
     },
     widget::{
         look::{LookedAt, ModelLook},
@@ -65,6 +73,13 @@ const PANEL: &str = "particle system";
 /// How wide the emitters' list and the settings are at first.
 const LIST: f32 = 250.0;
 const SIDE: f32 = 380.0;
+
+/// How tall the Parameters under the emitters are at first.
+const PARAMETERS: f32 = 170.0;
+
+/// How wide a parameter's default is in its row, at most, and its bin.
+const PARAMETER_VALUE: f32 = 64.0;
+const PARAMETER_BIN: f32 = 18.0;
 
 /// How far the mouse may move in a click, in points.
 const CLICK: f32 = 5.0;
@@ -119,6 +134,9 @@ struct OpenSystem {
     /// another emitter is chosen or the tab is left ([`OpenSystem::commit_naming`]); found
     /// by that name, so it never lands on another emitter if the list changes meanwhile.
     naming: Option<(String, String)>,
+    /// A parameter's name being typed in its row, as `naming` (the name it had, what's
+    /// typed): it becomes its name once typing ends ([`OpenSystem::commit_parameter_naming`]).
+    parameter_naming: Option<(String, String)>,
     looping: bool,
     restarts: u32,
     /// Counted up each time its emitters may have changed places (added, deleted, moved,
@@ -203,6 +221,7 @@ fn let_go(world: &mut World, root: &Path) {
     let state = &mut *world.resource_mut::<EditorState>();
     for one in &mut state.particle_systems.open {
         one.commit_naming();
+        one.commit_parameter_naming();
         if let Err(why) = one.finish(root) {
             state.toasts.fail(why);
         }
@@ -266,6 +285,7 @@ pub(crate) fn open_in(world: &mut World, root: &Path, path: &str) {
             drag: None,
             renaming: None,
             naming: None,
+            parameter_naming: None,
             playing_problems: (Vec::new(), f64::NEG_INFINITY, Vec::new()),
             looping: true,
             restarts: 0,
@@ -327,7 +347,7 @@ pub fn close_deleted(world: &mut World, path: &str) {
     for one in gone {
         // Nothing is written for it any more.
         if let Some(open) = world.resource_mut::<EditorState>().particle_systems.open.iter_mut().find(|open| open.path == one) {
-            (open.held, open.naming) = (None, None);
+            (open.held, open.naming, open.parameter_naming) = (None, None, None);
         }
         close(world, &root, &one);
     }
@@ -349,7 +369,7 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
     let (from, to) = if redo { (&mut one.redo, &mut one.undo) } else { (&mut one.undo, &mut one.redo) };
     let Some(step) = from.pop() else { return };
     // A name being typed is given up: it was typed for what's undone.
-    one.naming = None;
+    (one.naming, one.parameter_naming) = (None, None);
     to.push(Step { label: step.label, system: std::mem::replace(&mut one.now, step.system) });
     one.keep_chosen();
     one.relisted();
@@ -401,6 +421,12 @@ fn stamp_of(root: &Path, path: &str) -> Option<SystemTime> {
 /// A name no other emitter of `system` has: `wanted`, else with a number after it.
 fn free_name(system: &ParticleSystem, wanted: &str) -> String {
     let taken = |name: &str| system.emitters.iter().any(|emitter| emitter.name == name);
+    (1..).map(|nth| if nth == 1 { wanted.to_owned() } else { format!("{wanted} {nth}") }).find(|name| !taken(name)).unwrap_or_default()
+}
+
+/// A name no other parameter of `system` has, as [`free_name`].
+fn free_parameter_name(system: &ParticleSystem, wanted: &str) -> String {
+    let taken = |name: &str| system.parameters.iter().any(|parameter| parameter.name == name);
     (1..).map(|nth| if nth == 1 { wanted.to_owned() } else { format!("{wanted} {nth}") }).find(|name| !taken(name)).unwrap_or_default()
 }
 
@@ -523,6 +549,48 @@ impl OpenSystem {
         }
     }
 
+    /// Renames the `nth` parameter `wanted` (trimmed), or with a number after it if another
+    /// has that name, as [`rename`](Self::rename) does an emitter: what's bound to it by
+    /// its old name is bound to it by the new one (unless another still has the old).
+    fn rename_parameter(&mut self, nth: usize, wanted: &str) {
+        let wanted = wanted.trim();
+        let Some(old) = self.now.parameters.get(nth).map(|parameter| parameter.name.clone()) else { return };
+        if wanted.is_empty() || wanted == old {
+            return;
+        }
+        let name = free_parameter_name(&self.now, wanted);
+        if name == old {
+            return;
+        }
+        self.now.parameters[nth].name.clone_from(&name);
+        if !self.now.parameters.iter().any(|parameter| parameter.name == old) {
+            self.now.rename_parameter(&old, &name);
+        }
+        self.relisted();
+    }
+
+    /// The name being typed in a parameter's row ([`parameter_naming`](Self::parameter_naming))
+    /// becomes its name, as [`commit_naming`](Self::commit_naming) does an emitter's.
+    fn commit_parameter_naming(&mut self) {
+        let Some((was, typed)) = self.parameter_naming.take() else { return };
+        let Some(nth) = self.now.parameters.iter().position(|parameter| parameter.name == was) else { return };
+        let before = self.now.clone();
+        self.rename_parameter(nth, &typed);
+        if self.now != before {
+            self.held.get_or_insert(before);
+        }
+    }
+
+    /// Deletes the `nth` parameter, and what's bound to it (unless another still has its
+    /// name): one undo step brings both back.
+    fn delete_parameter(&mut self, nth: usize) {
+        let gone = self.now.parameters.remove(nth);
+        if !self.now.parameters.iter().any(|parameter| parameter.name == gone.name) {
+            self.now.emitters.iter_mut().for_each(|emitter| emitter.bindings.retain(|binding| binding.parameter != gone.name));
+        }
+        self.relisted();
+    }
+
     /// A copy of it after it, chosen, called as it is with a number.
     fn duplicate(&mut self, nth: usize) {
         let mut copy = self.now.emitters[nth].clone();
@@ -547,6 +615,16 @@ impl OpenSystem {
 
 /// What Undo of a change from `before` to `after` says it takes back.
 fn what_changed(before: &ParticleSystem, after: &ParticleSystem) -> &'static str {
+    let (had, has) = (&before.parameters, &after.parameters);
+    if had != has {
+        let names = |list: &[UserParameter]| list.iter().map(|parameter| parameter.name.clone()).collect::<Vec<_>>();
+        return match () {
+            _ if has.len() > had.len() => "Add Parameter",
+            _ if has.len() < had.len() => "Delete Parameter",
+            _ if names(had) != names(has) => "Rename Parameter",
+            _ => "Change Parameter Default",
+        };
+    }
     let (was, is) = (&before.emitters, &after.emitters);
     let names = |list: &[Emitter]| list.iter().map(|emitter| emitter.name.clone()).collect::<Vec<_>>();
     let sorted = |list: &[Emitter]| {
@@ -560,6 +638,7 @@ fn what_changed(before: &ParticleSystem, after: &ParticleSystem) -> &'static str
         _ if names(was) != names(is) && sorted(was) == sorted(is) => "Move Emitter",
         _ if names(was) != names(is) => "Rename Emitter",
         _ if was.iter().zip(is).any(|(a, b)| a.on != b.on) => "Turn Emitter On or Off",
+        _ if was.iter().zip(is).any(|(a, b)| a.bindings != b.bindings) => "Change Binding",
         _ => "Change Emitter Settings",
     }
 }
@@ -601,7 +680,16 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         act = bar(ui, one, world).or(act);
         notices(ui, one, root);
         let list = egui::SidePanel::left("particle_emitters").default_width(LIST).width_range(160.0..=400.0);
-        list.frame(egui::Frame::NONE.inner_margin(egui::Margin { right: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| emitters(ui, one));
+        let naming_parameter = list
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { right: 8, ..egui::Margin::ZERO }))
+            .show_inside(ui, |ui| {
+                // Its parameters under its emitters, the line between them dragged.
+                let under = egui::TopBottomPanel::bottom("particle_parameters").resizable(true).default_height(PARAMETERS).height_range(70.0..=600.0);
+                let typing = under.frame(egui::Frame::NONE.inner_margin(egui::Margin { top: 6, ..egui::Margin::ZERO })).show_inside(ui, |ui| parameters(ui, one)).inner;
+                emitters(ui, one);
+                typing
+            })
+            .inner;
         let side = egui::SidePanel::right("particle_side").default_width(SIDE).width_range(260.0..=640.0);
         one.keep_listed();
         let typing = side.frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 8, ..egui::Margin::ZERO })).show_inside(ui, |ui| rows(ui, one, &mut open.search, world, &mut queue)).inner;
@@ -609,6 +697,9 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
         // Typing in the Name row has ended (Enter, a click elsewhere, another emitter chosen).
         if !typing {
             one.commit_naming();
+        }
+        if !naming_parameter {
+            one.commit_parameter_naming();
         }
         if one.now != before {
             one.held.get_or_insert(before);
@@ -878,6 +969,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mu
     files.library = Library::new(in_browser, pictures);
     let mut commands = Commands::new(queue, world);
     let names: Vec<String> = one.now.emitters.iter().map(|emitter| emitter.name.clone()).collect();
+    let declared = one.now.parameters.clone();
     let emitter = &mut one.now.emitters[nth];
     let (naming, mut typing) = (&mut one.naming, false);
     // Each emitter's rows their own, as are their sections' folds and colour pickers.
@@ -885,7 +977,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenSystem, search: &mut String, world: &mu
     colour_picker::owned_by(ui, owner, |ui| {
         ui.push_id((one.path.as_str(), nth), |ui| {
             details::settings(ui, PANEL, search, &mut options, &files, &mut |panel: &mut Panel| {
-                settings(panel, emitter, &names, naming, &mut typing, &mut commands);
+                settings(panel, emitter, (&names, &declared), naming, &mut typing, &mut commands);
                 false
             })
         })
@@ -906,10 +998,11 @@ fn colour_owner(path: &str, listing: u32, nth: usize) -> egui::Id {
 }
 
 /// An emitter's sections: as Properties' Particles rows, in groups, its keys over life,
-/// and what it starts in the others (`names`: the system's emitters). A name typed in
-/// its Name row is kept in `naming` ([`OpenSystem::naming`]), `typing` saying whether
-/// its box still has the keys.
-fn settings(panel: &mut Panel, emitter: &mut Emitter, names: &[String], naming: &mut Option<(String, String)>, typing: &mut bool, commands: &mut Commands) {
+/// what it starts in the others (`names`: the system's emitters) and the parameters its
+/// settings are bound to (`declared`: the system's). A name typed in its Name row is kept
+/// in `naming` ([`OpenSystem::naming`]), `typing` saying whether its box still has the
+/// keys.
+fn settings(panel: &mut Panel, emitter: &mut Emitter, (names, declared): (&[String], &[UserParameter]), naming: &mut Option<(String, String)>, typing: &mut bool, commands: &mut Commands) {
     panel.section("Emitter", "emitter name on enabled", |ui, _| {
         details::grid(ui, "emitter rows", |ui| {
             ui.label("Name").on_hover_text("What it's called in the system, given a number if another has it; F2 or a double click on the list renames it too");
@@ -930,6 +1023,158 @@ fn settings(panel: &mut Panel, emitter: &mut Emitter, names: &[String], naming: 
     panel.section("Over Life", "over life keys curves size colour color speed age", |ui, _| over_life(ui, p));
     let words = "starts start events birth born death dies hit hits collision other emitter particle system sub chance";
     panel.section("Starts", words, |ui, files| starts(ui, emitter, names, files, commands));
+    let words = "bindings bound parameters parameter user times multiply scale rate burst life size speed colour color";
+    panel.section("Bindings", words, |ui, _| bindings(ui, emitter, declared));
+}
+
+/// The settings a parameter can be bound to, with their names and what's said on hover.
+const BOUND: [(EmitterSetting, &str, &str); 6] = [
+    (EmitterSetting::Rate, "Rate", "New ones per second, times the number parameter chosen"),
+    (EmitterSetting::Burst, "Burst", "How many its burst gives off, times the number parameter chosen (rounded)"),
+    (EmitterSetting::Life, "Life", "How long each lives, times the number parameter chosen"),
+    (EmitterSetting::Size, "Size", "How big they are, over their life too, times the number parameter chosen"),
+    (EmitterSetting::Speed, "Speed", "How fast they're given off, their spread too, times the number parameter chosen"),
+    (EmitterSetting::Colour, "Colour", "Their colour, over their life too, times the colour parameter chosen (R, G, B and A each; white leaves it)"),
+];
+
+/// Which of the system's parameters (`declared`) each of its Rate, Burst, Life, Size, Speed
+/// and Colour is multiplied by: a dropdown each, None or a parameter of its kind; one
+/// bound to a parameter that isn't there, or of the other kind, in the warning colour.
+/// (Unreal: a module input's dropdown, Link Inputs > User.)
+fn bindings(ui: &mut egui::Ui, emitter: &mut Emitter, declared: &[UserParameter]) {
+    if declared.is_empty() {
+        ui.weak("The system has no parameters: + Parameter under its emitters adds one, to choose here.");
+    }
+    details::grid(ui, "emitter bindings", |ui| {
+        for (setting, name, hint) in BOUND {
+            let bound = emitter.bindings.iter().find(|binding| binding.setting == setting).map(|binding| binding.parameter.clone());
+            let mut chosen = bound.clone();
+            let fits = |parameter: &UserParameter| matches!(parameter.value, ParameterValue::Colour(_)) == setting.takes_colour();
+            details::field(ui, name, hint, &mut chosen, &None, |ui, chosen| {
+                let wrong = chosen.as_ref().is_some_and(|wanted| !declared.iter().any(|parameter| parameter.name == *wanted && fits(parameter)));
+                let shown = match chosen.as_deref() {
+                    None => egui::RichText::new("None"),
+                    Some(name) if wrong => egui::RichText::new(name).color(theme::WARNING),
+                    Some(name) => egui::RichText::new(name),
+                };
+                let list = egui::ComboBox::from_id_salt(("binding", name)).width(150.0).truncate().selected_text(shown).show_ui(ui, |ui| {
+                    if ui.radio(chosen.is_none(), "None").on_hover_text("Not multiplied: as its settings say").clicked() {
+                        *chosen = None;
+                    }
+                    for parameter in declared.iter().filter(|parameter| fits(parameter)) {
+                        if ui.radio(chosen.as_deref() == Some(parameter.name.as_str()), &parameter.name).clicked() {
+                            *chosen = Some(parameter.name.clone());
+                        }
+                    }
+                    if !declared.iter().any(fits) {
+                        let kind = if setting.takes_colour() { "colour" } else { "number" };
+                        ui.weak(format!("No {kind} parameters yet"));
+                    }
+                });
+                if wrong {
+                    let kind = if setting.takes_colour() { "colour" } else { "number" };
+                    list.response.on_hover_text(format!("The system has no {kind} parameter of this name: choose another, or None"));
+                }
+            });
+            if chosen != bound {
+                emitter.bindings.retain(|binding| binding.setting != setting);
+                if let Some(parameter) = chosen {
+                    emitter.bindings.push(ParameterBinding { setting, parameter });
+                }
+            }
+        }
+    });
+}
+
+/// Its parameters under the emitters: + Parameter (a Number or a Colour), then a row each:
+/// its kind, its name (renamed once typing ends, as an emitter's Name row), its default and
+/// a bin. Gives whether a name is being typed. (Unreal: the Niagara editor's Parameters
+/// panel, its User Exposed section.)
+fn parameters(ui: &mut egui::Ui, one: &mut OpenSystem) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("PARAMETERS").font(theme::bold(11.0)).color(theme::TEXT_DIM))
+            .on_hover_text("Numbers and colours the level (Properties > Particles) and game code (particles.set_number) set on what plays it, its emitters' settings bound to them");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Its icon alone in a narrow list, so the heading stays readable.
+            let label = if ui.available_width() < 112.0 { icons::PLUS.to_owned() } else { format!("{}  Parameter", icons::PLUS) };
+            let added = ui.menu_button(label, |ui| {
+                theme::menu_style(ui.style_mut());
+                ui.set_min_width(150.0);
+                let kinds = [(icons::HASH, "Number", ParameterValue::Number(1.0)), (icons::PALETTE, "Colour", ParameterValue::Colour([1.0; 4]))];
+                for (icon, kind, value) in kinds {
+                    if theme::menu_row(ui, icon, kind, "", true).clicked() {
+                        let name = free_parameter_name(&one.now, &format!("New {kind}"));
+                        one.now.parameters.push(UserParameter { name, value });
+                        one.relisted();
+                        ui.close_menu();
+                    }
+                }
+            });
+            added.response.on_hover_text("Another parameter: a number (1 leaves what's bound to it as it is) or a colour (white)");
+        });
+    });
+    let (mut typing, mut gone) = (false, None);
+    let owner = Owner::Asset(egui::Id::new((PANEL, one.path.as_str(), "parameters", one.listing.0)));
+    egui::ScrollArea::vertical().id_salt("parameters").auto_shrink([false, true]).show(ui, |ui| {
+        if one.now.parameters.is_empty() {
+            ui.weak("None yet: + Parameter adds a number or colour the level and game code set, for its emitters' Bindings.");
+            return;
+        }
+        colour_picker::owned_by(ui, owner, |ui| {
+            for nth in 0..one.now.parameters.len() {
+                let parameter = &mut one.now.parameters[nth];
+                ui.horizontal(|ui| {
+                    let (icon, kind) = match parameter.value {
+                        ParameterValue::Number(_) => (icons::HASH, "A number"),
+                        ParameterValue::Colour(_) => (icons::PALETTE, "A colour"),
+                    };
+                    ui.add_sized([16.0, ui.spacing().interact_size.y], egui::Label::new(egui::RichText::new(icon).color(theme::TEXT_DIM))).on_hover_text(kind);
+                    // The name takes what the default and the bin leave; in a narrow list the
+                    // default gives way too, so the bin stays on it.
+                    let (spacing, room) = (ui.spacing().item_spacing.x, ui.available_width());
+                    // (A swatch is never narrower than 48.)
+                    let value_width = PARAMETER_VALUE.min(room * 0.35).max(48.0);
+                    let name_width = (room - value_width - PARAMETER_BIN - 3.0 * spacing).max(20.0);
+                    typing |= parameter_name_row(ui, nth, &parameter.name, name_width, &mut one.parameter_naming);
+                    ui.scope(|ui| {
+                        ui.set_width(value_width);
+                        match &mut parameter.value {
+                            ParameterValue::Number(value) => {
+                                let hint = "Its default: what's bound to it is multiplied by this unless the level or game code set another";
+                                ui.add(crate::number_field::number(ui, value, 0.01, 0.0..=10000.0, "").max_decimals(3)).on_hover_text(hint);
+                            }
+                            ParameterValue::Colour(colour) => drop(colour_picker::swatch(ui, &format!("parameter_{nth}"), colour, true).on_hover_text("Its default colour")),
+                        }
+                    });
+                    let bin = egui::Button::new(egui::RichText::new(icons::TRASH).size(13.0).color(theme::TEXT_DIM)).frame(false);
+                    if ui.add(bin).on_hover_text("Delete this parameter, and what's bound to it").clicked() {
+                        gone = Some(nth);
+                    }
+                });
+            }
+        });
+    });
+    if let Some(nth) = gone {
+        one.parameter_naming = None;
+        one.delete_parameter(nth);
+    }
+    typing
+}
+
+/// The name box of the `nth` parameter, called `name`: what's typed is kept in `naming`
+/// with that name, to become its name once typing ends
+/// ([`OpenSystem::commit_parameter_naming`]); Esc gives it up. Gives whether it has the keys.
+fn parameter_name_row(ui: &mut egui::Ui, nth: usize, name: &str, width: f32, naming: &mut Option<(String, String)>) -> bool {
+    let mut typed = naming.as_ref().filter(|(was, _)| was == name).map_or_else(|| name.to_owned(), |(_, typed)| typed.clone());
+    let hint = "Its name, as the level and game code (particles.set_number) set it by; what's bound to it follows a rename";
+    let edit = ui.add(egui::TextEdit::singleline(&mut typed).id(ui.id().with(("parameter name", nth))).desired_width(width)).on_hover_text(hint);
+    if edit.has_focus() || edit.lost_focus() {
+        *naming = Some((name.to_owned(), typed));
+    }
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        *naming = None;
+    }
+    edit.has_focus()
 }
 
 /// The Name row of the emitter called `name`: what's typed is kept in `naming` with that

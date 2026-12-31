@@ -2248,11 +2248,11 @@ a game needs them:
 - [ ] A sound's subtitle lines (item 44 part 2c, typed in Subtitles > Lines and drawn along
       the wave): one added at the marker, dragged along the wave or chosen there, a line's
       speaker, lines in other languages
-- [ ] Known bug, Properties' search doesn't find a class's field by its name (found in item 44
+- [x] Known bug, Properties' search doesn't find a class's field by its name (found in item 44
       part 2c, seen again in item 50 part 3c1: "particle" on the kitchen zone finds nothing):
       it finds Game Class by its section's words, so a field like Cutscene shows only by
-      pinning it or scrolling; Unreal's Details search matches each property's name. To be
-      fixed in item 50 part 3c2
+      pinning it or scrolling; Unreal's Details search matches each property's name. Fixed in
+      item 50 part 3c2: found by its fields' names, only those shown
 - [ ] A long sound's wave keeps all of it unpacked while its Sound tab is open (about 230 MB
       for 10 minutes of stereo at 48 kHz; for a moment while it's made more than twice that,
       its file's bytes and kira's unpacking beside it): only the part zoomed in to read from
@@ -2476,3 +2476,19 @@ a game needs them:
 - [ ] Particle System tab (item 50 part 3b): a start's Particle System chosen in its Emitter
       dropdown's list too (it's the asset picker under the row now), and a start playing a
       system Count times
+- [ ] Particle System tab (item 50 part 3c2): a parameter's kind changed after it's made (chosen
+      as it's added now), parameters dragged to reorder, a right-click menu on them, a
+      parameter's uses shown (which emitters' settings are bound to it), and a binding made
+      from the setting's own row in its section (Niagara's dropdown on each module input; the
+      Bindings section now)
+- [ ] Properties > Particles (item 50 part 3c2): the level's parameter values following a
+      parameter renamed or deleted in the tab (they're kept by name now, one no longer the
+      system's counting for nothing), Check Level saying such a value, and values kept for
+      the parameters both systems have when another is chosen (cleared now)
+- [ ] Properties > Particles (item 50 part 3c2): a level value left behind by a parameter
+      renamed or deleted in the tab stays in the level file, unseen in Properties, and counts
+      again if a parameter of that name and kind comes back; it should be dropped (or shown
+      as such) instead
+- [ ] Properties > Particles (item 50 part 3c2): a value stored on an object that later
+      equals the system's default (the default changed to it in the tab) stays stored,
+      so it no longer follows the default; only an edit in Properties drops it now

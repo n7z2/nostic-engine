@@ -165,7 +165,7 @@ mod tests {
     use crate::{
         actor::ActorContext,
         level::{spawn_object, LevelObjectData, ObjectKind},
-        particles::{particle_places, particles_out, Particles, ParticlesPlugin, SpawnedParticles},
+        particles::{particle_places, particles_out, Particles, ParticlesPlugin, SpawnedParticles, UserParameter},
         testing::{run, stop, test_app_with},
     };
 
@@ -362,6 +362,73 @@ mod tests {
         assert_eq!(particles::parameter_value(app.world(), placed, "Amount"), Some(ParameterValue::Number(1.0)));
         run(&mut app, 0.1);
         assert_eq!(particles_out(app.world(), placed), 10, "its own burst again");
+    }
+
+    /// The level's values (Properties > Particles) count from the first frame, game code's
+    /// over them; Stop forgets only game code's.
+    #[test]
+    fn the_levels_parameter_values_count_under_game_codes_and_stay_through_stop() {
+        let (mut app, someone) = app();
+        let amount = file("LevelAmount.particles.ron", AMOUNT);
+        let values = vec![UserParameter { name: "Amount".into(), value: ParameterValue::Number(2.0) }];
+        let placed = Particles { system: Some(amount.clone()), parameter_values: values, ..Particles::dust() };
+        let placed = spawn_object(app.world_mut(), &LevelObjectData::new("Placed", Transform::IDENTITY, ObjectKind::Particles(placed)));
+        run(&mut app, 0.1);
+        assert_eq!(particles_out(app.world(), placed), 20, "its burst times the level's 2");
+        assert_eq!(particles::parameter_value(app.world(), placed, "Amount"), Some(ParameterValue::Number(2.0)));
+        assert_eq!(particles::parameter_value(app.world(), placed, "Tint"), Some(ParameterValue::Colour([1.0; 4])), "not set there: the default");
+        app.world_mut().resource_mut::<NextState<crate::EngineMode>>().set(crate::EngineMode::Playing);
+        run(&mut app, 0.05);
+        with(&mut app, someone, |ctx| ctx.particles().set_number(placed, "Amount", 0.5));
+        assert_eq!(particles::parameter_value(app.world(), placed, "Amount"), Some(ParameterValue::Number(0.5)), "game code's over the level's");
+        with(&mut app, someone, |ctx| ctx.particles().activate(placed, true));
+        run(&mut app, 0.05);
+        assert_eq!(particles_out(app.world(), placed), 5);
+        stop(&mut app);
+        assert_eq!(particles::parameter_value(app.world(), placed, "Amount"), Some(ParameterValue::Number(2.0)), "the level's again after Stop");
+        run(&mut app, 0.1);
+        assert_eq!(particles_out(app.world(), placed), 20);
+        // A component of an object, too.
+        let mut holder = LevelObjectData::new("Holder", Transform::IDENTITY, ObjectKind::Empty);
+        let mut component = crate::level::ObjectComponentData::new("Particles", "Sparks").unwrap();
+        let values = vec![UserParameter { name: "Amount".into(), value: ParameterValue::Number(0.3) }];
+        component.kind = ObjectKind::Particles(Particles { system: Some(amount), parameter_values: values, ..Particles::dust() });
+        holder.components.push(component);
+        spawn_object(app.world_mut(), &holder);
+        run(&mut app, 0.1);
+        let world = app.world_mut();
+        let parts: Vec<Entity> = world.query_filtered::<Entity, With<crate::level::ObjectComponent>>().iter(world).collect();
+        let out: usize = parts.iter().map(|part| particles_out(app.world(), *part)).sum();
+        assert_eq!(out, 3, "its burst times the component's 0.3");
+    }
+
+    /// A level saved with a Particles object's own parameter values reads back the same;
+    /// with none, the field is left out of the file.
+    #[test]
+    fn the_levels_parameter_values_are_saved_and_read_back() {
+        use crate::level::Level;
+        let values = vec![
+            UserParameter { name: "Amount".into(), value: ParameterValue::Number(0.5) },
+            UserParameter { name: "Tint".into(), value: ParameterValue::Colour([0.8, 0.86, 1.0, 1.0]) },
+        ];
+        let mut level = Level::empty("Values");
+        let set = Particles { system: Some("Dust.particles.ron".into()), parameter_values: values.clone(), ..Particles::dust() };
+        level.objects.push(LevelObjectData::new("Set", Transform::IDENTITY, ObjectKind::Particles(set)));
+        level.objects.push(LevelObjectData::new("Plain", Transform::IDENTITY, ObjectKind::Particles(Particles::dust())));
+        let path = std::env::temp_dir().join(format!("nos_level_values_{}.level.ron", std::process::id()));
+        level.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("parameter_values").count(), 1, "only where there are some: {text}");
+        let read = Level::load(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let kinds: Vec<&ObjectKind> = read.objects.iter().filter(|object| object.name == "Set" || object.name == "Plain").map(|object| &object.kind).collect();
+        match kinds[..] {
+            [ObjectKind::Particles(set), ObjectKind::Particles(plain)] => {
+                assert_eq!(set.parameter_values, values);
+                assert!(plain.parameter_values.is_empty());
+            }
+            _ => panic!("{kinds:?}"),
+        }
     }
 
     /// On and off from code: a Particles object of the level, and what isn't particles.

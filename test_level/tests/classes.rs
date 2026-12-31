@@ -623,6 +623,29 @@ fn drawn_material(app: &mut App, object: Entity) -> (AssetId<nos_engine::render:
     (handle.id(), app.world().resource::<Assets<nos_engine::render::NosMaterial>>().get(&handle).expect("made").clone())
 }
 
+/// The Apartment's living room as saved: faint dust motes by the window, a Particles
+/// object playing Dust Motes with its own values for the system's parameters (half its
+/// Amount, a moonlit Tint), set in Properties and kept in the level; Stop keeps them.
+#[test]
+fn apartment_dust_motes_play_with_the_levels_own_parameter_values() {
+    use nos_engine::particles::{parameter_value, particles_out, ParameterValue, ParticlesPlugin};
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let mut app = game_app((GamePlugin, ParticlesPlugin));
+    app.init_asset::<bevy::gltf::Gltf>();
+    app.init_resource::<nos_engine::bake::BakeCountdown>().init_resource::<CurrentLevel>();
+    replace_level(app.world_mut(), &level);
+    until_loaded(&mut app);
+    run(&mut app, 0.5);
+    let motes = object_named(&mut app, "Dust Motes");
+    assert_eq!(parameter_value(app.world(), motes, "Amount"), Some(ParameterValue::Number(0.5)), "the level's, not the default 1");
+    assert_eq!(parameter_value(app.world(), motes, "Tint"), Some(ParameterValue::Colour([0.8, 0.86, 1.0, 1.0])));
+    let out = particles_out(app.world(), motes);
+    // A steady emitter starts as if there a while: about its rate (12 x 0.5) times its life (6 to 10 s).
+    assert!((20..=90).contains(&out), "a few dozen, half as many as its own rate gives: {out}");
+    stop(&mut app);
+    assert_eq!(parameter_value(app.world(), motes, "Amount"), Some(ParameterValue::Number(0.5)), "kept through Stop");
+}
+
 /// The Apartment's kitchen as saved: walking in once the tape has been picked up
 /// turns its ceiling light off (its baked neon stays), the buzz stops, the tube goes
 /// dark (its own copy of its material, the glow off: the Apartment's GlowSwitch) with

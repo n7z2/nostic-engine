@@ -523,3 +523,125 @@ fn collision_and_a_start_playing_another_particle_system() {
     desk.click("Smoke", draw);
     assert_eq!(desk.state().particle_systems.open[0].now.emitters[0].starts[0], EmitterStart { on: ParticleEvent::Hit, emitter: "Smoke".into(), ..default() }, "an emitter chosen in its place");
 }
+
+/// Parameters under the emitters: + Parameter adds a Number or a Colour with a name of its
+/// own, each an undo step; a name typed in its row becomes its name once typing ends, what's
+/// bound to it following; deleted, what's bound to it goes too, Undo bringing both back.
+#[test]
+fn parameters_are_added_renamed_with_their_bindings_and_deleted() {
+    let mut desk = desk("particles_parameters");
+    assert!(says(&mut desk, "PARAMETERS") && says(&mut desk, "None yet: + Parameter adds"), "an empty list says how to add one");
+    for kind in ["Number", "Number", "Colour"] {
+        click_button(&mut desk, &format!("{}  Parameter", icons::PLUS));
+        // The menu's, over the left (the Bindings section has a Colour row too).
+        let drawn = desk.draw(vec![], draw);
+        let at = drawn.iter().find(|(text, rect)| text == kind && rect.left() < 400.0).unwrap_or_else(|| panic!("no {kind}: {drawn:?}")).1.center();
+        desk.press(at, true, draw);
+        desk.press(at, false, draw);
+        desk.draw(vec![], draw);
+    }
+    let parameters = file(&desk).parameters;
+    let named: Vec<(&str, ParameterValue)> = parameters.iter().map(|parameter| (parameter.name.as_str(), parameter.value)).collect();
+    assert_eq!(named, [("New Number", ParameterValue::Number(1.0)), ("New Number 2", ParameterValue::Number(1.0)), ("New Colour", ParameterValue::Colour([1.0; 4]))]);
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Add Parameter"));
+    // Sparks' Burst bound to the first, as the Bindings row would.
+    let one = &mut desk.state().particle_systems.open[0];
+    one.now.emitters[0].bindings.push(ParameterBinding { setting: EmitterSetting::Burst, parameter: "New Number".into() });
+    desk.draw(vec![], draw);
+    // Its name typed in its row: nothing while typing, then its own and its binding's.
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let drawn = desk.draw(vec![], draw);
+    let at = drawn.iter().find(|(text, rect)| text == "New Number" && rect.left() < 300.0).expect("its name box").1.center();
+    desk.press(at, true, draw);
+    desk.press(at, false, draw);
+    desk.draw(vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }], draw);
+    desk.draw(vec![egui::Event::Text("Amount".into())], draw);
+    assert_eq!(file(&desk).parameters[0].name, "New Number", "nothing while typing");
+    desk.draw(vec![key(egui::Key::Enter)], draw);
+    desk.draw(vec![], draw);
+    desk.draw(vec![], draw);
+    let now = file(&desk);
+    assert_eq!(now.parameters[0].name, "Amount");
+    assert_eq!(now.emitters[0].bindings, [ParameterBinding { setting: EmitterSetting::Burst, parameter: "Amount".into() }], "its binding follows");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Rename Parameter"));
+    // A name taken: given a number; an empty one: nothing.
+    let one = &mut desk.state().particle_systems.open[0];
+    let before = one.now.clone();
+    one.rename_parameter(1, "Amount");
+    assert_eq!(one.now.parameters[1].name, "Amount 2");
+    one.rename_parameter(1, "  ");
+    assert_eq!(one.now.parameters[1].name, "Amount 2");
+    // Deleted with its binding; Undo brings both back.
+    let one = &mut desk.state().particle_systems.open[0];
+    one.delete_parameter(0);
+    assert!(one.now.emitters[0].bindings.is_empty(), "what's bound to it goes with it");
+    // A change made here, as the tab's buttons make one.
+    one.held = Some(before);
+    desk.draw(vec![], draw);
+    assert_eq!(file(&desk).parameters.len(), 2);
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Delete Parameter"));
+    undo(&mut desk, false);
+    let back = file(&desk);
+    assert_eq!((back.parameters.len(), back.emitters[0].bindings.len()), (3, 1));
+    assert!(!back.problems().iter().any(|problem| problem.contains("parameter")), "names unique, bindings found: {:?}", back.problems());
+}
+
+/// Bindings: a row for each setting that can be bound, a dropdown each of None and the
+/// parameters of its kind; chosen, it's written; one naming a parameter that's gone is
+/// said. The preview plays the defaults (nothing set on it).
+#[test]
+fn an_emitters_settings_are_bound_to_parameters_in_its_bindings() {
+    let mut desk = desk("particles_bindings");
+    set_up(desk.app.world_mut(), None, Some("bindings"));
+    desk.draw(vec![], draw);
+    assert!(says(&mut desk, "BINDINGS") && says(&mut desk, "The system has no parameters"), "found by its search, saying how to add one");
+    let one = &mut desk.state().particle_systems.open[0];
+    one.now.parameters = vec![
+        UserParameter { name: "Amount".into(), value: ParameterValue::Number(2.0) },
+        UserParameter { name: "Tint".into(), value: ParameterValue::Colour([1.0, 0.5, 0.0, 1.0]) },
+    ];
+    desk.draw(vec![], draw);
+    for row in ["Rate", "Burst", "Life", "Size", "Speed", "Colour"] {
+        assert!(says(&mut desk, row), "{row}");
+    }
+    // Burst's dropdown: None and the number parameter, not the colour.
+    let drawn = desk.draw(vec![], draw);
+    let label = drawn.iter().find(|(text, rect)| text == "Burst" && rect.left() > 600.0).expect("the Burst row").1;
+    let beside = |rect: &egui::Rect| rect.left() > label.right() + 20.0 && (rect.center().y - label.center().y).abs() < 6.0;
+    let at = drawn.iter().find(|(text, rect)| text == "None" && beside(rect)).unwrap_or_else(|| panic!("no dropdown: {drawn:?}")).1.center();
+    desk.press(at, true, draw);
+    desk.press(at, false, draw);
+    let open = desk.draw(vec![], draw);
+    let in_list = |rect: &egui::Rect| rect.left() > label.right() + 20.0;
+    assert!(open.iter().any(|(text, rect)| text == "Amount" && in_list(rect)) && !open.iter().any(|(text, rect)| text == "Tint" && in_list(rect)), "{open:?}");
+    let at = open.iter().find(|(text, rect)| text == "Amount" && in_list(rect)).unwrap().1.center();
+    desk.press(at, true, draw);
+    desk.press(at, false, draw);
+    desk.draw(vec![], draw);
+    assert_eq!(file(&desk).emitters[0].bindings, [ParameterBinding { setting: EmitterSetting::Burst, parameter: "Amount".into() }]);
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Binding"));
+    // The preview plays it with its default: twice the burst.
+    let look = desk.state().particle_systems.open[0].look;
+    assert!(desk.app.world().get::<ModelLook>(look).unwrap().particles.is_some());
+    let played = &desk.state().particle_systems.open[0].played;
+    let emitter = &played.emitters[0];
+    assert_eq!(emitter.bound_settings(&|name| played.value_of(name, &[])).burst, 90);
+    // A binding to what isn't there: in the warning colour, and said at the top.
+    desk.state().particle_systems.open[0].now.emitters[0].bindings[0].parameter = "Gone".into();
+    assert!(says(&mut desk, "Gone") && says(&mut desk, "which this system doesn't have"));
+}
+
+#[test]
+fn undo_says_which_parameter_change_it_takes_back() {
+    let one = ParticleSystem::from_text(SPARKS).unwrap();
+    let mut other = one.clone();
+    other.parameters.push(UserParameter { name: "Amount".into(), value: ParameterValue::Number(1.0) });
+    assert_eq!(what_changed(&one, &other), "Add Parameter");
+    assert_eq!(what_changed(&other, &one), "Delete Parameter");
+    let mut renamed = other.clone();
+    renamed.parameters[0].name = "Count".into();
+    assert_eq!(what_changed(&other, &renamed), "Rename Parameter");
+    let mut changed = other.clone();
+    changed.parameters[0].value = ParameterValue::Number(2.0);
+    assert_eq!(what_changed(&other, &changed), "Change Parameter Default");
+}

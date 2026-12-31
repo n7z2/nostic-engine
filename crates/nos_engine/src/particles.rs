@@ -85,6 +85,12 @@ pub struct Particles {
     /// component's System asset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// Values of its particle system's user parameters ([`ParticleSystem::parameters`])
+    /// set here, a Particles object or component of the level: over the system's defaults,
+    /// under what game code sets (`particles.set_number`), kept through Stop. Unreal: a
+    /// Niagara component's User Parameters overridden in its Details.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameter_values: Vec<UserParameter>,
     /// New ones per second.
     pub rate: f32,
     /// Given off at once as it starts, and as it starts again (`repeat`). Unreal:
@@ -211,6 +217,7 @@ impl Particles {
     pub fn smoke() -> Self {
         Self {
             system: None,
+            parameter_values: Vec::new(),
             rate: 12.0,
             burst: 0,
             duration: 0.0,
@@ -487,22 +494,23 @@ impl ParticleSource {
 /// Where an emitter's settings come from.
 enum Source<'a> {
     Own(&'a Particles),
-    /// A particle system's file.
-    System(&'a str),
+    /// A particle system's file, with the values the level gives its user parameters there
+    /// ([`Particles::parameter_values`]; none for what game code spawned).
+    System(&'a str, &'a [UserParameter]),
 }
 
 /// What plays at an object, component, what game code spawned or a tool's picture; none
 /// if it isn't particles.
 fn source_of<'a>(object: Option<&'a LevelObject>, component: Option<&'a ObjectComponent>, spawned: Option<&'a SpawnedParticles>, looked: Option<&'a LookParticles>) -> Option<Source<'a>> {
     if let Some(spawned) = spawned {
-        return Some(Source::System(&spawned.system));
+        return Some(Source::System(&spawned.system, &[]));
     }
     if let Some(looked) = looked {
-        return Some(Source::System(&looked.system));
+        return Some(Source::System(&looked.system, &[]));
     }
     match kind_of(object, component) {
         Some(ObjectKind::Particles(particles)) => match particles.system.as_deref() {
-            Some(system) if !system.is_empty() => Some(Source::System(system)),
+            Some(system) if !system.is_empty() => Some(Source::System(system, &particles.parameter_values)),
             _ => Some(Source::Own(particles)),
         },
         _ => None,
@@ -660,7 +668,8 @@ impl Cloud {
             let pace = number_at(&settings.speed_over_life, p.age / p.life).unwrap_or(1.0);
             let was = p.at;
             p.at += (p.speed * pace + wander * settings.wander) * dt;
-            if !collision.on || p.age >= p.life || (nth + count - from) % count >= rays {
+            // Its last frame too (its life over within it): it dies where it hits, not past.
+            if !collision.on || (nth + count - from) % count >= rays {
                 continue;
             }
             let Some((point, normal)) = hit(was, p.at) else { continue };
@@ -776,7 +785,7 @@ fn match_clouds(
         let wanted = match source_of(object, component, spawned, looked) {
             None => None,
             Some(Source::Own(_)) => Some(("", 1)),
-            Some(Source::System(file)) => Some((file, systems.emitters_in(file))),
+            Some(Source::System(file, _)) => Some((file, systems.emitters_in(file))),
         };
         let lost = source.clouds.iter().any(|cloud| !clouds.contains(*cloud));
         if source.made_for.as_ref().map(|(file, count)| (file.as_str(), *count)) == wanted && !lost {
@@ -927,18 +936,18 @@ fn simulate(
             continue;
         };
         // Its settings as its file or Properties has them, and as what plays it has them:
-        // with its user parameters' values in.
-        let (raw, on, system) = match source_of(object, component, spawned, looked) {
-            Some(Source::Own(settings)) => (settings, true, None),
-            Some(Source::System(file)) => match systems.get(file).and_then(|system| Some((system, system.emitters.get(cloud.emitter)?))) {
-                Some((system, emitter)) => (&emitter.particles, emitter.on, Some((system, emitter))),
+        // with its user parameters' values in (the level's, under game code's).
+        let (raw, on, system, level_values) = match source_of(object, component, spawned, looked) {
+            Some(Source::Own(settings)) => (settings, true, None, &[][..]),
+            Some(Source::System(file, level_values)) => match systems.get(file).and_then(|system| Some((system, system.emitters.get(cloud.emitter)?))) {
+                Some((system, emitter)) => (&emitter.particles, emitter.on, Some((system, emitter)), level_values),
                 // Made again by `match_clouds`.
                 None => continue,
             },
             None => continue,
         };
         let bound = match system {
-            Some((system, emitter)) => emitter.bound_settings(&|name| system.value_of(name, &source.values)),
+            Some((system, emitter)) => emitter.bound_settings(&|name| system.value_of_in(name, &[level_values, &source.values])),
             None => Cow::Borrowed(raw),
         };
         let settings = &*bound;
@@ -1032,7 +1041,7 @@ fn simulate(
                 }
                 let Some(nth) = system.emitters.iter().position(|other| other.name == start.emitter) else { continue };
                 let (Some(&into), Some(other)) = (source.clouds.get(nth), system.emitters.get(nth).filter(|other| other.on)) else { continue };
-                let settings = std::rc::Rc::new(other.bound_settings(&|name| system.value_of(name, &source.values)));
+                let settings = std::rc::Rc::new(other.bound_settings(&|name| system.value_of_in(name, &[level_values, &source.values])));
                 for (place, _) in places {
                     if start.count > 0 && (start.chance >= 1.0 || cloud.random() < start.chance) {
                         let at = GlobalTransform::from(Transform { translation: place, rotation, scale });
@@ -1134,7 +1143,8 @@ fn start_all_again(mut commands: Commands, mut sources: Query<(Entity, &mut Part
 }
 
 /// What game code set on what plays particles ([`ParticleSource::values`]) is forgotten
-/// as play stops.
+/// as play stops; the level's values ([`Particles::parameter_values`]) are kept apart, so
+/// they count again from then.
 fn forget_values(mut sources: Query<&mut ParticleSource>) {
     for mut source in &mut sources {
         if !source.values.is_empty() {
@@ -1188,7 +1198,7 @@ pub(crate) fn set_parameter(world: &mut World, entity: Entity, name: &str, value
     let file = match source_of(there.get::<LevelObject>(), there.get::<ObjectComponent>(), there.get::<SpawnedParticles>(), there.get::<LookParticles>()) {
         None => return Err("it isn't particles".into()),
         Some(Source::Own(_)) => return Err("it plays no particle system, only its own settings".into()),
-        Some(Source::System(file)) => file.to_owned(),
+        Some(Source::System(file, _)) => file.to_owned(),
     };
     let system = world.get_resource_or_init::<ParticleSystems>().read(&file)?;
     let Some(declared) = system.parameters.iter().find(|parameter| parameter.name == name) else {
@@ -1207,15 +1217,23 @@ pub(crate) fn set_parameter(world: &mut World, entity: Entity, name: &str, value
 }
 
 /// The value of the user parameter `name` of what plays particles at `entity`, as it has
-/// it: as game code set it, else its particle system's default; none if it has no such
-/// parameter (or its file isn't read yet). For tools and tests.
+/// it: as game code set it, else as the level set it there (Properties > Particles), else
+/// its particle system's default; none if it has no such parameter (or its file isn't
+/// read yet). For tools and tests.
 pub fn parameter_value(world: &World, entity: Entity, name: &str) -> Option<ParameterValue> {
     let there = world.get_entity(entity).ok()?;
-    let Some(Source::System(file)) = source_of(there.get::<LevelObject>(), there.get::<ObjectComponent>(), there.get::<SpawnedParticles>(), there.get::<LookParticles>()) else {
+    let Some(Source::System(file, level)) = source_of(there.get::<LevelObject>(), there.get::<ObjectComponent>(), there.get::<SpawnedParticles>(), there.get::<LookParticles>()) else {
         return None;
     };
     let set = there.get::<ParticleSource>().map_or(&[][..], |source| &source.values[..]);
-    world.get_resource::<ParticleSystems>()?.get(file)?.value_of(name, set)
+    world.get_resource::<ParticleSystems>()?.get(file)?.value_of_in(name, &[level, set])
+}
+
+/// The particle system `file` (in `assets/`) as the engine plays it: read once, again as
+/// its file changes in the editor, or as a tool edits it ([`play_edited`]); why not if it
+/// can't be read. For tools: Properties shows its user parameters from it.
+pub fn read_system(world: &mut World, file: &str) -> Result<Arc<ParticleSystem>, String> {
+    world.get_resource_or_init::<ParticleSystems>().read(file)
 }
 
 /// What plays the particle system `file` at `at` once, then goes (`auto_destroy`), or
@@ -1635,6 +1653,15 @@ mod tests {
         (0..60).for_each(|_| cloud.step_hitting(&heavy, &above, STEP, true, usize::MAX, &mut floor_hit));
         assert_eq!(cloud.hits.len(), hits, "lying still: no more hits");
         assert!(cloud.particles.iter().all(|p| p.at.y >= 0.0 && p.at.y < 0.01 && p.speed.x.abs() < 0.01), "on the floor, stopped by its friction: {:?}", cloud.particles[0]);
+
+        // One whose life ends in the frame it reaches the floor dies on it, not past it.
+        let mut cloud = super::tests::cloud();
+        cloud.wants = [false, true, true];
+        cloud.particles = vec![Particle { at: Vec3::new(0.0, 0.01, 0.0), speed: Vec3::new(0.0, -2.0, 0.0), age: 0.495, life: 0.5, seed: 0.0 }];
+        cloud.step_hitting(&falling, &GlobalTransform::IDENTITY, STEP, false, usize::MAX, &mut floor_hit);
+        assert!(cloud.particles.is_empty());
+        assert_eq!(cloud.hits.len(), 1, "its hit counts");
+        assert!(cloud.died.len() == 1 && cloud.died[0].y.abs() < 1e-4, "on the floor: {:?}", cloud.died);
 
         let through = Particles { collision: ParticleCollision::default(), ..falling };
         let mut cloud = super::tests::cloud();

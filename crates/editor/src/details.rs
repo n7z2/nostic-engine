@@ -44,6 +44,7 @@ use nos_engine::{
 };
 use nos_engine::actor::game_classes::{GameClass, GameClasses};
 use nos_engine::collision::{CollisionFilter, CollisionResponse, ProjectCollision};
+use nos_engine::particles::{ParameterValue, UserParameter};
 use ron::{Number, Value};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -92,6 +93,10 @@ pub(crate) struct Files<'w> {
     levels: Vec<String>,
     /// Particle systems (`.particles.ron`), for Particles and class fields.
     particle_systems: Vec<String>,
+    /// The user parameters of the particle systems the object shown and its components
+    /// play, by file, as the engine plays them (`particles::read_system`): their rows in
+    /// Properties > Particles.
+    particle_parameters: BTreeMap<String, Vec<UserParameter>>,
     /// Data assets (`.data.ron`) and the kind of data each is, for class fields
     /// that take one.
     data: Vec<(String, String)>,
@@ -282,6 +287,18 @@ pub(crate) fn put_level_settings_back(mut before: ResMut<LevelSettingsBeforePlay
     }
 }
 
+/// The user parameters of the particle systems `object` and its components play, by file,
+/// as the engine plays them (read once, again as they change or are edited in the
+/// Particle System tab); none for a file that can't be read.
+fn particle_parameters(world: &mut World, object: &LevelObjectData) -> BTreeMap<String, Vec<UserParameter>> {
+    let kinds = std::iter::once(&object.kind).chain(object.components.iter().map(|component| &component.kind));
+    let files = kinds.filter_map(|kind| match kind {
+        ObjectKind::Particles(p) => p.system.clone().filter(|file| !file.is_empty()),
+        _ => None,
+    });
+    files.filter_map(|file| Some((file.clone(), nos_engine::particles::read_system(world, &file).ok()?.parameters.clone()))).collect()
+}
+
 pub(crate) fn is_playing(world: &World) -> bool {
     world.get_resource::<State<EngineMode>>().is_some_and(|mode| *mode.get() == EngineMode::Playing)
 }
@@ -356,13 +373,16 @@ pub fn details_tab(ui: &mut egui::Ui, world: &mut World) {
     files.real_time_shadows = world.get_resource::<ProjectSettings>().is_none_or(|p| p.rendering.shadow_quality.casts());
     files.volumetric_fog = has_volumetric_fog(world);
     files.playing = is_playing(world);
+    let before = main.and_then(|e| world.get_entity(e).ok()).and_then(object_data);
+    if let Some(object) = &before {
+        files.particle_parameters = particle_parameters(world, object);
+    }
     // Thumbnails are drawn while the world is only read.
     let mut thumbs = world.remove_resource::<Thumbnails>();
     let pictures = thumbs.as_mut().zip(world.get_resource::<Assets<Image>>());
     files.library = Library::new(in_browser, pictures);
     files.effects = world.get_resource::<EffectShaders>();
 
-    let before = main.and_then(|e| world.get_entity(e).ok()).and_then(object_data);
     let mut after = before.clone();
     let mut queue = CommandQueue::default();
     let mut commands = Commands::new(&mut queue, world);
@@ -920,6 +940,32 @@ fn effect_settings(ui: &mut egui::Ui, id: egui::Id, effect: &mut ScreenEffect, f
                 effect.set_vector(&setting.name, value);
             }
             None => {}
+        }
+    }
+}
+
+/// A row for each of a particle system's user parameters (`declared`, with their defaults)
+/// on a Particles object or component: its value here (`values`, only those that differ
+/// from the default kept), the reset arrow going back to the default. The level's, under
+/// what game code sets while playing. (Unreal: a Niagara component's User Parameters in its
+/// Details.)
+fn particle_parameter_rows(ui: &mut egui::Ui, declared: &[UserParameter], values: &mut Vec<UserParameter>) {
+    for parameter in declared {
+        let set = values.iter().rev().find(|value| value.name == parameter.name && value.value.same_kind(&parameter.value));
+        let mut value = set.map_or(parameter.value, |set| set.value);
+        let was = value;
+        let hint = "A parameter of its particle system: its value here, over the system's default (the arrow goes back to it), under what game code sets while playing";
+        field(ui, &parameter.name, hint, &mut value, &parameter.value, |ui, value| match value {
+            ParameterValue::Number(n) => drop(ui.add(number(ui, n, 0.01, 0.0..=10000.0, ""))),
+            ParameterValue::Colour(colour) => rgba(ui, &format!("particles_parameter_{}", parameter.name), colour),
+        });
+        // A pasted value of the other kind isn't this one's.
+        if value == was || !value.same_kind(&parameter.value) {
+            continue;
+        }
+        values.retain(|kept| kept.name != parameter.name);
+        if value != parameter.value {
+            values.push(UserParameter { name: parameter.name.clone(), value });
         }
     }
 }
@@ -2516,13 +2562,26 @@ impl Panel<'_, '_> {
 
     fn particles(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
         let ObjectKind::Particles(p) = &mut object.kind else { return };
-        let words = "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist collides collision hit bounce bounciness friction";
-        self.section("Particles", words, |ui, files| {
+        let declared = p.system.as_ref().and_then(|file| self.files.particle_parameters.get(file)).cloned().unwrap_or_default();
+        let names: Vec<String> = declared.iter().map(|parameter| parameter.name.to_lowercase()).collect();
+        let words = format!(
+            "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist collides collision hit bounce bounciness friction user parameters\n{}",
+            names.join("\n")
+        );
+        self.section("Particles", &words, |ui, files| {
             grid(ui, "particle_system", |ui| {
                 let hint = "Emitters kept in a file, played here instead of the settings below";
+                let was = p.system.clone();
                 field(ui, "Particle System", hint, &mut p.system, &None, |ui, t| {
                     files.picker(ui, "particle_system", t, ContentKind::ParticleSystem, "None", commands);
                 });
+                // Another system's parameters aren't this one's (Unreal drops the overrides
+                // its new system doesn't have).
+                if p.system != was {
+                    p.parameter_values.clear();
+                } else if p.system.is_some() {
+                    particle_parameter_rows(ui, &declared, &mut p.parameter_values);
+                }
             });
             if p.system.is_some() {
                 note(ui, "Plays the particle system's emitters, each with its own settings. Its own below come back with None.");
@@ -2857,23 +2916,37 @@ impl Panel<'_, '_> {
     }
 
     fn class(&mut self, object: &mut LevelObjectData, entity: Entity, classes: &ActorRegistry, commands: &mut Commands) {
-        self.section("Game Class", "game class code behaviour door zone event array", |ui, files| {
-            if files.playing {
+        let (words, find) = self.class_search("game class code behaviour door zone event array", object.actor.as_ref(), classes);
+        self.section("Game Class", &words, |ui, files| {
+            if files.playing && find.is_empty() {
                 note(ui, "Its settings as placed. Changes count from the next Play.");
             }
-            actor_settings(ui, (classes, false), &mut object.actor, egui::Id::new(entity), files, commands);
+            actor_settings(ui, (classes, false), &mut object.actor, egui::Id::new(entity), &find, files, commands);
         });
     }
 
     /// A component's class, of the game's component classes, and its settings.
     pub(crate) fn component_class(&mut self, component: &mut LevelObjectData, entity: Entity, classes: &ActorRegistry, commands: &mut Commands) {
-        self.section("Game Class", "game class code behaviour component array", |ui, files| {
-            if files.playing {
+        let (words, find) = self.class_search("game class code behaviour component array", component.actor.as_ref(), classes);
+        self.section("Game Class", &words, |ui, files| {
+            if files.playing && find.is_empty() {
                 note(ui, "Its settings as placed. Changes count from the next Play.");
             }
             let of = egui::Id::new((entity, "component", component.name.as_str()));
-            actor_settings(ui, (classes, true), &mut component.actor, of, files, commands);
+            actor_settings(ui, (classes, true), &mut component.actor, of, &find, files, commands);
         });
+    }
+
+    /// What the Game Class section is found by, `words` and its class's fields by their
+    /// names (as Unreal's search matches each property's name), and what its rows are then
+    /// sought by: all of them ("") when the search finds the section itself, else only the
+    /// fields it finds, as a data asset's.
+    fn class_search(&self, words: &str, actor: Option<&ActorData>, classes: &ActorRegistry) -> (String, String) {
+        let fields = actor.and_then(|actor| classes.0.get(&actor.class)).map(|class| &class.fields);
+        let found_itself = "game class".contains(&self.find) || words.contains(&self.find);
+        let find = if found_itself { String::new() } else { self.find.clone() };
+        let names = fields.map(|fields| fields.defaults.iter().map(|(name, _)| search_words(fields, name)).collect::<Vec<_>>().join("\n"));
+        (format!("{words}\n{}", names.unwrap_or_default()), find)
     }
 
     /// A data asset's values, in a section called as their `kind` of data: the rows a
@@ -3761,30 +3834,35 @@ fn actor_changes(
 /// gives its name's tooltip, its number's unit and limits, an asset picker for
 /// a text naming a file of `assets/`, and greys it out (or hides it) while its
 /// edit condition isn't met. Fields that are arrays get `array_field`'s rows,
-/// their ids made with `of` (the object shown).
+/// their ids made with `of` (the object shown). With `find` (lowercase), only the
+/// fields it finds by their names, without the Class row ("" for all).
 fn actor_settings(
     ui: &mut egui::Ui,
     (classes, for_component): (&ActorRegistry, bool),
     actor: &mut Option<ActorData>,
     of: egui::Id,
+    find: &str,
     files: &Files,
     commands: &mut Commands,
 ) {
     // The class by name, so a pasted name changes it.
     let current = actor.as_ref().map_or("None", |a| a.class.as_str()).to_owned();
     let mut chosen = current.clone();
-    grid(ui, "actor_class_row", |ui| {
-        let what = if for_component { "The game's class on this component" } else { "The game's class this object is" };
-        field(ui, "Class", what, &mut chosen, &"None".to_owned(), |ui, chosen| {
-            egui::ComboBox::from_id_salt("actor_class").selected_text(chosen.as_str()).show_ui(ui, |ui| {
-                for name in std::iter::once("None").chain(offered_classes(classes, for_component)) {
-                    if ui.selectable_label(*chosen == name, name).clicked() {
-                        *chosen = name.to_owned();
+    // Found by its fields' names: only those, without it.
+    if find.is_empty() {
+        grid(ui, "actor_class_row", |ui| {
+            let what = if for_component { "The game's class on this component" } else { "The game's class this object is" };
+            field(ui, "Class", what, &mut chosen, &"None".to_owned(), |ui, chosen| {
+                egui::ComboBox::from_id_salt("actor_class").selected_text(chosen.as_str()).show_ui(ui, |ui| {
+                    for name in std::iter::once("None").chain(offered_classes(classes, for_component)) {
+                        if ui.selectable_label(*chosen == name, name).clicked() {
+                            *chosen = name.to_owned();
+                        }
                     }
-                }
+                });
             });
         });
-    });
+    }
     if chosen != current {
         match chosen.as_str() {
             "None" => *actor = None,
@@ -3802,7 +3880,7 @@ fn actor_settings(
         );
         return;
     };
-    field_rows(ui, &class.fields, &mut actor.fields, of, "", files, commands);
+    field_rows(ui, &class.fields, &mut actor.fields, of, find, files, commands);
 }
 
 /// The classes a Class dropdown offers: the object classes, or with `for_component`
@@ -5353,6 +5431,106 @@ mod tests {
             failed = failed.or(fail);
         }
         (copied, failed)
+    }
+
+    /// A class with a few fields, for the search.
+    #[derive(Component, Default, serde::Serialize, serde::Deserialize, nos_engine::actor::ClassFields)]
+    #[serde(default)]
+    struct Zone {
+        particle_system: String,
+        particle_number_value: f32,
+        delay: f32,
+    }
+
+    impl nos_engine::actor::Actor for Zone {}
+
+    /// Properties' search finds a class's fields by their names (as shown and as in the
+    /// code), only those, without the Class row; the section's own words show them all.
+    #[test]
+    fn the_search_finds_a_class_field_by_its_name() {
+        use nos_engine::actor::{ActorAppExt, ActorData};
+        use std::cell::RefCell;
+        let mut app = App::new();
+        app.add_actor::<Zone>();
+        let classes = app.world_mut().remove_resource::<ActorRegistry>().unwrap();
+        let object = RefCell::new(LevelObjectData { actor: Some(ActorData::new("Zone")), ..cube() });
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let (world, mut queue, files) = (World::new(), CommandQueue::default(), Files::default());
+        let mut texts = |find: &str| {
+            let mut commands = Commands::new(&mut queue, &world);
+            let mut shown = (Vec::new(), 0);
+            for _ in 0..2 {
+                let output = ctx.run(default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut panel = Panel { ui, find: find.to_owned(), files: &files, shown: 0, pass: Pass::Sections };
+                        panel.class(&mut object.borrow_mut(), Entity::from_raw(1), &classes, &mut commands);
+                        shown.1 = panel.shown;
+                    });
+                });
+                let said = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                });
+                shown.0 = said.collect::<Vec<_>>();
+            }
+            shown
+        };
+        let (shown, sections) = texts("particle");
+        assert_eq!(sections, 1, "found by its fields' names: {shown:?}");
+        assert!(shown.iter().any(|t| t == "Particle System") && shown.iter().any(|t| t == "Particle Number Value"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "Delay" || t == "Class"), "only the fields it finds: {shown:?}");
+        let (shown, _) = texts("particle_number");
+        assert!(shown.iter().any(|t| t == "Particle Number Value") && !shown.iter().any(|t| t == "Particle System"), "by its name in the code: {shown:?}");
+        let (shown, _) = texts("class");
+        assert!(["Class", "Particle System", "Delay"].iter().all(|row| shown.iter().any(|t| t == row)), "the section's own word: all its rows: {shown:?}");
+        assert_eq!(texts("nothing like it").1, 0);
+        assert_eq!(texts("").1, 1);
+    }
+
+    /// Properties > Particles: a row for each parameter of the system it plays, its value
+    /// here kept only while it differs from the default, the reset arrow taking it back;
+    /// another system clears them; none for its own settings.
+    #[test]
+    fn a_particles_objects_parameters_are_set_and_reset_in_properties() {
+        use nos_engine::particles::Particles;
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let file = "Particles/Sparks.particles.ron".to_owned();
+        let declared = vec![
+            UserParameter { name: "Amount".into(), value: ParameterValue::Number(1.0) },
+            UserParameter { name: "Tint".into(), value: ParameterValue::Colour([1.0, 0.5, 0.0, 1.0]) },
+        ];
+        let mut files = Files { particle_systems: vec![file.clone(), "Other.particles.ron".into()], ..default() };
+        files.particle_parameters.insert(file.clone(), declared.clone());
+        let particles = Particles { system: Some(file.clone()), ..default() };
+        let object = RefCell::new(LevelObjectData::new("Sparks", Transform::IDENTITY, ObjectKind::Particles(particles)));
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.particles(&mut object.borrow_mut(), commands);
+        let shown = || panel_frame_input(&ctx, "", default(), &files, draw).2;
+        shown();
+        let texts: Vec<String> = shown().into_iter().map(|(text, _)| text).collect();
+        assert!(["Particle System", "Amount", "Tint"].iter().all(|row| texts.iter().any(|t| t == row)), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Rate"), "its own settings hidden");
+        let values = |object: &RefCell<LevelObjectData>| match &object.borrow().kind {
+            ObjectKind::Particles(p) => p.parameter_values.clone(),
+            _ => unreachable!(),
+        };
+        assert!(values(&object).is_empty(), "drawn, nothing set");
+        // Pasted onto its row: kept, as it differs; the default again: not kept.
+        on_menu(&ctx, &files, ("Amount", false), property_menu::Action::Paste, "Number(2.5)", draw);
+        assert_eq!(values(&object), [UserParameter { name: "Amount".into(), value: ParameterValue::Number(2.5) }]);
+        on_menu(&ctx, &files, ("Amount", false), property_menu::Action::Paste, "Colour((1.0, 1.0, 1.0, 1.0))", draw);
+        assert_eq!(values(&object).len(), 1, "a colour isn't a number's");
+        on_menu(&ctx, &files, ("Amount", false), property_menu::Action::Reset, "", draw);
+        assert!(values(&object).is_empty(), "back to its default: not kept");
+        on_menu(&ctx, &files, ("Amount", false), property_menu::Action::Paste, "Number(3.0)", draw);
+        // Another system: its values cleared.
+        if let ObjectKind::Particles(p) = &mut object.borrow_mut().kind {
+            p.system = Some("Other.particles.ron".into());
+        }
+        on_menu(&ctx, &files, ("Particle System", false), property_menu::Action::Paste, &file, draw);
+        assert!(values(&object).is_empty());
     }
 
     /// Properties > Collision: Default and its filter's responses in a line;

@@ -118,7 +118,7 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
      Apartment's Tube Sparks: sparks live 0.5 to 1.1 s again and die on the kitchen floor
      and counters, their wisps there, half the hits playing Spark Splash (sparklets that
      bounce).
-   - 3c. [ ] User parameters (split in two, 2026-12-31):
+   - 3c. [x] User parameters (split in two, 2026-12-31; both done):
      - 3c1. [x] In the engine and game code (done 2026-12-31): a system's **parameters**
        (named numbers and colours with defaults) and an emitter's **bindings** (Rate,
        Burst, Life, Size, Speed times a number, Colour times a colour); set on what plays
@@ -129,15 +129,19 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
        given in turn, played systems gone as what played them starts again (and at Play),
        a played system that never ends said. The Apartment: Tube Sparks' Amount (its
        burst), set to 1.5 by the kitchen's EventZone from C++. Written by hand until 3c2.
-     - 3c2. [ ] In the editor and the level: the Particle System tab's **Parameters**
-       section (declare, name, kind, default) and a way to bind an emitter's setting to
-       one; Properties > Particles showing the chosen system's parameters on a Particles
-       object or component, set per object and kept in the level (Unreal's User
-       Parameters on the component's Details), the level's value under game code's. Note:
-       `forget_values` clears all of `ParticleSource::values` at Stop, so the level's
-       per-object values must be kept apart from game code's (in the level's `Particles`),
-       not in that list. Also the known bug of Properties' search not finding a class's
-       fields by name (EDITOR.md's Later).
+     - 3c2. [x] In the editor and the level (done 2026-12-31): the Particle System tab's
+       **Parameters** under the emitters (+ Parameter: Number or Colour; name typed in
+       place, bindings following a rename; default; a bin taking what's bound with it) and
+       the emitter's **Bindings** section (Rate, Burst, Life, Size, Speed, Colour: a
+       dropdown each of None and the parameters of its kind); the preview plays the
+       defaults. Properties > Particles: a row per parameter of the chosen system on a
+       Particles object or component, kept in the level's `Particles::parameter_values`
+       only while it differs from the default (Unreal's User Parameters in the
+       component's Details), the level's under game code's, Stop forgetting only game
+       code's. Properties' search finds a class's fields by their names (EDITOR.md's known
+       bug). The Apartment: Dust Motes (faint specks drifting in the living room's
+       moonlight, by the window; a number Amount on its rate and a colour Tint), its
+       Particles object giving Amount 0.5 and a moonlit Tint of its own.
 4. [ ] Many particles drawn by the graphics card: an emitter's Simulate On (Processor /
    Graphics Card), the graphics card's worked out in a compute shader and drawn without
    a mesh made each frame, for tens of thousands (rain, snow, dust), the PS2 look kept;

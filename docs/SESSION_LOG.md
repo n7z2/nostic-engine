@@ -5,6 +5,89 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-31: Session 234, parameters in the tab, Properties and the level (item 50 part 3c2)
+
+**Done**
+- Engine (`particles.rs`, `particles/system.rs`): a Particles object's or component's own values for its system's
+  user parameters, `Particles::parameter_values` (kept in the level, left out while empty), over the defaults and
+  under game code's (`ParticleSystem::value_of_in`), apart from `ParticleSource::values`, so Stop forgets only game
+  code's; `parameter_value` gives them too; `rename_parameter` (bindings follow); `read_system` for tools; an
+  emitter's own parameter values said as unused. Unreal: a Niagara component's User Parameters in its Details.
+- The Particle System tab (`particle_tab.rs`): **Parameters** under the emitters, the line between them dragged
+  (+ Parameter: Number or Colour; the name typed in place, kept unique as it's let go of, bindings following; the
+  default as a number box or swatch; a bin taking what's bound with it); the emitter's **Bindings** section (Rate,
+  Burst, Life, Size, Speed, Colour: a dropdown with radio buttons of None and the parameters of its kind, a missing
+  one in the warning colour); undo steps Add / Delete / Rename Parameter, Change Parameter Default, Change Binding;
+  the preview plays the defaults.
+- Properties > Particles (`details.rs`): a row per parameter of the chosen system (number box or colour swatch),
+  kept only while it differs from the default, the reset arrow taking it back; another system clears them; found by
+  the search by their names. Objects and components alike.
+- The Properties search bug: the Game Class section is found by its class's fields' names (as shown and as in the
+  code), showing only those fields, without the Class row; the section's own words still show all.
+- The Apartment (after review): a new particle system, `Particles/Dust Motes.particles.ron` (made for this project:
+  faint specks drifting in a small box, 12 a second for 6 to 10 s, no collision; a number Amount on its Rate, a
+  colour Tint on its Colour), played by a "Dust Motes" Particles object in the living room by the window, its own
+  values Amount 0.5 and a moonlit Tint kept in the level. `Apartment.navmesh` built again on a copy (the game's
+  `--build-navigation`): the same 30 polygons, only its fingerprint (bytes 13 to 20) changed. The Spark Test with
+  Tube Sparks' Spark Colour stays on the copy `target/s128/i50p3c2/proj` only.
+- A fix the new object showed (`particles.rs`): a particle that collides is checked on its last frame too, so one
+  whose life runs out in the frame it reaches a surface dies on it, not past it (each particle's random numbers come
+  from its entity's index; with one more object in the level the kitchen's sparks drew others, and one died 2.5 cm
+  under the floor, its wisp there: `apartment_kitchen_ceiling_light_goes_off...` failed the same way each time).
+  `particles_that_hit_the_level_die_there_or_bounce_and_come_to_rest` checks it.
+- The tab's Parameters rows in a narrow list (after review): the default box gives way (at most 35 % of the row,
+  never under 48) so the bin stays on the row; "+ Parameter" shows only its + under 112 points.
+- Docs: five DOCS_TODO lines; EDITOR.md's known bug ticked and four Later lines (a parameter's kind changed,
+  reordering, its uses; the level's values following a rename, Check Level, values kept across systems; values left
+  behind by a renamed or deleted parameter staying unseen in the file; a stored value equal to a later default
+  staying stored); WORLD.md
+  3c2 ticked, the ROADMAP line.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i50p3c2/`): `cargo.exe build`
+finished (exit 0, no warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4
+--workspace --lib --bins --tests --no-fail-fast` exit 0: 37 test results, 1856 passed, 0 failed, 2 ignored
+(`editor_speed` passed in it; final run after review, logs in `r3/`). The run before the last fix (`r2/`) had two
+failures: the kitchen's sparks (fixed above) and `editor_speed` (a 400 ms frame; Windows went into standby at 17:06
+and 17:21, Kernel-Power 506/507, and Unreal Editor was open), which passed in the final run. New: engine `the_levels_parameter_values_count_under_game_codes_and_stay_through_stop`
+(an object and a component, game code's over the level's, Stop), `user_parameters_scale_the_settings_bound_to_them`
+and `a_file_reads_back_as_written...` extended (`value_of_in`, `rename_parameter`, an emitter's own values); editor
+`parameters_are_added_renamed_with_their_bindings_and_deleted`,
+`an_emitters_settings_are_bound_to_parameters_in_its_bindings`, `undo_says_which_parameter_change_it_takes_back`,
+`a_particles_objects_parameters_are_set_and_reset_in_properties`, `the_search_finds_a_class_field_by_its_name`;
+after review, engine `the_levels_parameter_values_are_saved_and_read_back` (a level saved and read again, the field
+left out where empty) and the Apartment's `apartment_dust_motes_play_with_the_levels_own_parameter_values`
+(`classes.rs`: the level's Amount 0.5 and Tint applied, a few dozen motes, kept through Stop).
+
+**Checked by eye** (`target/s128/i50p3c2`, the copy; display scale 1.5)
+- `props_values.png`: Properties of Spark Test: Particle System Tube Sparks, then Amount 2.0 and Spark Colour (light
+  blue) with their reset arrows; its own settings hidden.
+- `tab_bindings.png` (taken again after review on the final rows): the tab on Tube Sparks, Sparks chosen, searched
+  "bindings": Rate None, Burst Amount, Life / Size / Speed None, Colour Spark Colour (reset arrows on the two
+  bound); PARAMETERS under the emitters with the full names Amount (1.0) and Spark Colour (white swatch), bins, +
+  Parameter.
+- `tab_narrow_crop.png`: the emitter list dragged to its narrowest (160 points): PARAMETERS with only +, each row
+  its icon, the name cut ("Amou", "Spark"), its default and its bin still on the row.
+- `dust_motes_editor.png`: the Apartment (a copy) with Dust Motes chosen: Properties > Particles shows Particle
+  System Dust Motes, Amount 0.5 and Tint (pale blue), each with its reset arrow.
+- `game_dust_motes(_crop).png`: the game on the Apartment (a copy), the intro's first shot: faint specks hang in
+  the moonbeam from the living room's window.
+- `tab_bindings_menu.png`: Burst's dropdown open (a click): radio buttons None and Amount, no colour parameter.
+- `search_class_field.png`: the kitchen zone searched "particle": Game Class with only Particle Number, Particle
+  Number Value, Particle System and Particle System At (before: "No setting with that name");
+  `search_class_field2_crop.png` the same on the final code, without the empty gap the hidden Class row left.
+
+**Unverified**
+- By hand: typing a parameter's name and Enter / Esc, dragging the line above Parameters, the colour picker on a
+  parameter's default and on Properties' Spark Colour, undo and redo with the keys; the tests drive these.
+- The level's values in the game: a game screenshot on the copy (`game_level_sparks.png`) showed the intro, not
+  the sparks (they're over in a second at the level's start); covered by the engine test only. The Dust Motes'
+  level values are seen in the game (above), not told apart from the defaults by eye (a test checks them).
+
+**Next**
+- Item 50 part 4: many particles drawn by the graphics card.
+
+---
+
 ## 2026-12-31: Session 233, user parameters and spawn options (item 50 part 3c1)
 
 **Done**
