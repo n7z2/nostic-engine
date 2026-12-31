@@ -2482,13 +2482,11 @@ a game needs them:
       from the setting's own row in its section (Niagara's dropdown on each module input; the
       Bindings section now)
 - [ ] Properties > Particles (item 50 part 3c2): the level's parameter values following a
-      parameter renamed or deleted in the tab (they're kept by name now, one no longer the
-      system's counting for nothing), Check Level saying such a value, and values kept for
-      the parameters both systems have when another is chosen (cleared now)
-- [ ] Properties > Particles (item 50 part 3c2): a level value left behind by a parameter
-      renamed or deleted in the tab stays in the level file, unseen in Properties, and counts
-      again if a parameter of that name and kind comes back; it should be dropped (or shown
-      as such) instead
+      parameter renamed or deleted in the tab (they're kept by name now: one left behind
+      stays in the level file, unseen in Properties, counting for nothing, and counts again
+      if a parameter of that name and kind comes back; it should follow the rename, or be
+      dropped or shown as such), Check Level saying such a value, and values kept for the
+      parameters both systems have when another is chosen (cleared now)
 - [ ] Properties > Particles (item 50 part 3c2): a value stored on an object that later
       equals the system's default (the default changed to it in the tab) stays stored,
       so it no longer follows the default; only an edit in Properties drops it now

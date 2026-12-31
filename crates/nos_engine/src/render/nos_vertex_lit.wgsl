@@ -205,6 +205,25 @@ struct NosLevelLight {
 };
 @group(2) @binding(115) var<storage, read> level_light: NosLevelLight;
 
+#ifdef NOS_GPU_PARTICLES
+// Particles worked out on the graphics card (`particles/gpu.rs`, `gpu_particles.wgsl`):
+// each quad of the mesh is one, its place in this list as its corners' depth. Must
+// match `NosGpuParticle` in `gpu_particles.wgsl`.
+struct NosGpuParticle {
+    // Where, and its age in seconds.
+    at_age: vec4<f32>,
+    // Metres a second, and how long it lives.
+    speed_life: vec4<f32>,
+    // Linear, as it's drawn.
+    colour: vec4<f32>,
+    // Half its streak along its way, and half its size.
+    stretch_half: vec4<f32>,
+    // Its own place in the wandering, and 1 if it's streaked.
+    seed: vec4<f32>,
+};
+@group(2) @binding(116) var<storage, read> gpu_particles: array<NosGpuParticle>;
+#endif
+
 // The light from all around, towards the sun and the sun's colour: with
 // NOS_OWN_LIGHT the material's own light's, else the level's.
 fn ambient_light() -> vec3<f32> {
@@ -519,6 +538,25 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 #endif
 
+#ifdef NOS_GPU_PARTICLES
+    // A particle's corner: facing the view, or streaked along its way, as the
+    // processor's are (`Cloud::draw` in `particles.rs`). One that's not out is nowhere.
+    let particle = gpu_particles[u32(vertex.position.z)];
+    if particle.at_age.w >= particle.speed_life.w {
+        out.clip_position = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return out;
+    }
+    let half = particle.stretch_half.w;
+    let right = view.world_from_view[0].xyz;
+    var across = right * half;
+    var up = view.world_from_view[1].xyz * half;
+    if particle.seed.y > 0.5 {
+        up = particle.stretch_half.xyz;
+        let side = cross(up, view.world_position - particle.at_age.xyz);
+        across = select(right, normalize(side), dot(side, side) > 1e-12) * half;
+    }
+    let world_position = vec4<f32>(particle.at_age.xyz + across * vertex.position.x + up * vertex.position.y, 1.0);
+#else
 #ifdef NOS_SWAY
     // As in `nos_cutout_shadow.wgsl`.
     let at_rest = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
@@ -531,12 +569,16 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
 #else
     let world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
 #endif
+#endif
     out.clip_position = position_world_to_clip(world_position.xyz);
 
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv * material.tiling.xy + fract(material.tiling.zw * globals.time);
 #else
     out.uv = vec2<f32>(0.0, 0.0);
+#endif
+#ifdef NOS_GPU_PARTICLES
+    out.uv = vec2<f32>(vertex.position.x * 0.5 + 0.5, 0.5 - vertex.position.y * 0.5) * material.tiling.xy + fract(material.tiling.zw * globals.time);
 #endif
 #ifdef NOS_LAYERS
     out.mesh_uv = vec2<f32>(0.0, 0.0);
@@ -570,6 +612,9 @@ fn vertex(vertex: Vertex) -> NosVertexOutput {
     var vcol = vec4<f32>(1.0, 1.0, 1.0, 1.0);
 #ifdef VERTEX_COLORS
     vcol = vertex.color;
+#endif
+#ifdef NOS_GPU_PARTICLES
+    vcol = particle.colour;
 #endif
 #ifdef NOS_GRAPH
     out.graph_colour = vcol;

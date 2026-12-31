@@ -5,8 +5,10 @@
 //! (`particles.spawn_at`, `activate`, `deactivate`: Unreal's Niagara components).
 //!
 //! Like on the PS2 they're small squares that face the camera, worked out on the
-//! processor. All of one emitter are a single mesh.
+//! processor, all of one emitter a single mesh; or, an emitter's Simulate On set to
+//! Graphics Card, for tens of thousands, on the graphics card ([`gpu`]).
 
+pub mod gpu;
 pub mod system;
 
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
@@ -15,10 +17,12 @@ use avian3d::prelude::{SpatialQueryFilter, SpatialQueryPipeline};
 use bevy::{
     asset::RenderAssetUsages,
     ecs::{entity_disabling::Disabled, system::SystemParam},
+    pbr::NotShadowCaster,
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology},
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat},
+        storage::ShaderStorageBuffer,
         view::{NoFrustumCulling, RenderLayers},
     },
 };
@@ -67,7 +71,8 @@ pub struct ParticlesPlugin;
 
 impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ParticleSystems>()
+        app.add_plugins(gpu::OnCardPlugin)
+            .init_resource::<ParticleSystems>()
             .add_systems(Update, (system::read_changed_files, begin, match_clouds, simulate, finish).chain())
             // What plays starts again as play starts and stops, as the level is new then.
             .add_systems(OnEnter(EngineMode::Playing), start_all_again)
@@ -149,6 +154,31 @@ pub struct Particles {
     /// What they do as they hit the level while playing; off unless it says.
     #[serde(skip_serializing_if = "ParticleCollision::is_default")]
     pub collision: ParticleCollision,
+    /// Where they're worked out: on the graphics card for many more (rain, snow, dust),
+    /// with less they can do there. Unreal: an emitter's Sim Target.
+    #[serde(skip_serializing_if = "SimulateOn::is_processor")]
+    pub simulate_on: SimulateOn,
+}
+
+/// Where an emitter's particles are worked out. Unreal: an emitter's Sim Target (CPU Sim,
+/// GPU Compute Sim); Unity: the Particle System or the VFX Graph; Godot: CPUParticles3D
+/// or GPUParticles3D.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SimulateOn {
+    /// On the processor, each one: everything an emitter can do, at most 3000 out at once.
+    #[default]
+    Processor,
+    /// On the graphics card ([`gpu`]), for tens of thousands, at most
+    /// [`gpu::MOST_ON_GRAPHICS_CARD`] out at once: everything but hitting the level
+    /// (Collision) and starting or being started by others (Starts), which the processor
+    /// does. Not sorted from far to near.
+    GraphicsCard,
+}
+
+impl SimulateOn {
+    fn is_processor(&self) -> bool {
+        *self == Self::Processor
+    }
 }
 
 /// Whether an emitter's particles hit the level while playing, and what they do then:
@@ -241,6 +271,7 @@ impl Particles {
             add: false,
             streak: 0.0,
             collision: ParticleCollision::default(),
+            simulate_on: SimulateOn::Processor,
         }
     }
 
@@ -547,6 +578,9 @@ struct Cloud {
     collided: bool,
     /// The particle the next frame's rays start at, when it hasn't one for each.
     ray_from: usize,
+    /// Its particles on the graphics card ([`SimulateOn::GraphicsCard`]), not in
+    /// `particles`.
+    card: Option<gpu::OnCard>,
 }
 
 impl Cloud {
@@ -569,6 +603,7 @@ impl Cloud {
             hits: Vec::new(),
             collided: false,
             ray_from: 0,
+            card: None,
         }
     }
 
@@ -590,12 +625,59 @@ impl Cloud {
         (self.clock, self.rounds, self.due) = (0.0, 0, 0.0);
         if clear {
             self.particles.clear();
+            if let Some(card) = &mut self.card {
+                card.clear();
+            }
         }
+    }
+
+    /// How many it has out (on the graphics card: may have, [`gpu::OnCard::out`]).
+    fn out(&self) -> usize {
+        self.card.as_ref().map_or(self.particles.len(), gpu::OnCard::out)
     }
 
     /// It has nothing out and gives off nothing more: off, or its duration over.
     fn is_done(&self, settings: &Particles, on: bool) -> bool {
-        self.particles.is_empty() && (!on || settings.done_at(self.clock) || settings.gives_off_nothing())
+        self.out() == 0 && (!on || settings.done_at(self.clock) || settings.gives_off_nothing())
+    }
+
+    /// How many it gives off `dt` seconds on, if `on`: its burst as a round begins, and as
+    /// many as its rate has made due; no more than `room`, and none due past `most`.
+    fn due_now(&mut self, settings: &Particles, dt: f32, on: bool, room: usize, most: usize) -> usize {
+        if !on {
+            return 0;
+        }
+        self.clock += dt;
+        let mut new = 0;
+        let (rounds, giving) = settings.rounds_at(self.clock);
+        if rounds > self.rounds {
+            // (Rounds missed in a long frame give one burst.)
+            self.rounds = rounds;
+            new = (settings.burst.min(most as u32) as usize).min(room);
+        }
+        match giving {
+            true => self.due = (self.due + settings.rate.max(0.0) * dt).min(most as f32),
+            false => self.due = 0.0,
+        }
+        while self.due >= 1.0 {
+            self.due -= 1.0;
+            if new >= room {
+                break;
+            }
+            new += 1;
+        }
+        new
+    }
+
+    /// [`step`](Self::step) on the graphics card: how many are given off told to it.
+    fn step_on_card(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32, on: bool) {
+        let Some(room) = self.card.as_ref().map(|card| card.room) else { return };
+        let new = self.due_now(settings, dt, on, room as usize, gpu::MOST_ON_GRAPHICS_CARD as usize);
+        self.random();
+        let seed = self.random;
+        if let Some(card) = &mut self.card {
+            card.step(settings, emitter, dt, new as u32, seed);
+        }
     }
 
     fn give_off(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32) {
@@ -632,27 +714,9 @@ impl Cloud {
     /// the next.
     #[allow(clippy::too_many_arguments)]
     fn step_hitting(&mut self, settings: &Particles, emitter: &GlobalTransform, dt: f32, on: bool, rays: usize, hit: &mut dyn FnMut(Vec3, Vec3) -> Option<(Vec3, Vec3)>) {
-        if on {
-            self.clock += dt;
-            let (rounds, giving) = settings.rounds_at(self.clock);
-            if rounds > self.rounds {
-                // (Rounds missed in a long frame give one burst.)
-                self.rounds = rounds;
-                for _ in 0..settings.burst.min(MOST as u32) {
-                    self.give_off(settings, emitter, dt);
-                }
-            }
-            match giving {
-                true => self.due = (self.due + settings.rate.max(0.0) * dt).min(MOST as f32),
-                false => self.due = 0.0,
-            }
-            while self.due >= 1.0 {
-                self.due -= 1.0;
-                if self.particles.len() >= MOST {
-                    break;
-                }
-                self.give_off(settings, emitter, dt);
-            }
+        let new = self.due_now(settings, dt, on, MOST.saturating_sub(self.particles.len()), MOST);
+        for _ in 0..new {
+            self.give_off(settings, emitter, dt);
         }
         let collision = &settings.collision;
         let hits = &mut self.hits;
@@ -806,8 +870,7 @@ fn match_clouds(
             continue;
         }
         for emitter in 0..count {
-            let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
+            let mesh = empty_mesh();
             let cloud = Cloud { start: source.starts, clear: source.clears, ..Cloud::new(entity, emitter) };
             let mut made = commands.spawn((cloud, Effect, Mesh3d(meshes.add(mesh)), Transform::IDENTITY, Visibility::default(), NoFrustumCulling));
             if let Some(layers) = layers {
@@ -901,7 +964,9 @@ fn simulate(
     mut dot: Local<Option<Handle<Image>>>,
     mut done: Local<Done>,
     hitting: Hitting,
+    (mut buffers, mut quads, mut card_steps): (Option<ResMut<Assets<ShaderStorageBuffer>>>, ResMut<gpu::CardQuads>, ResMut<gpu::CardSteps>),
 ) {
+    card_steps.0.clear();
     let shown = show.is_none_or(|s| s.particles);
     let camera = cameras.iter().find(|(_, c)| c.is_active).map(|(at, _)| *at).unwrap_or_default();
     done.0.clear();
@@ -951,10 +1016,32 @@ fn simulate(
             None => Cow::Borrowed(raw),
         };
         let settings = &*bound;
-        let starts = system.map_or(&[][..], |(_, emitter)| &emitter.starts[..]);
+        // On the graphics card: kept room for as many as it may have out, its quads
+        // shared, it casts no shadow; back on the processor, a mesh of its own again.
+        let room = (settings.simulate_on == SimulateOn::GraphicsCard).then(|| gpu::room_for(settings));
+        let moved = cloud.card.as_ref().map(|card| card.room) != room;
+        if moved {
+            cloud.particles.clear();
+            match room {
+                Some(room) => {
+                    let bytes = room as usize * gpu::CardParticle::min_size().get() as usize;
+                    let buffer = buffers.as_mut().map_or_else(Handle::default, |buffers| buffers.add(ShaderStorageBuffer::with_size(bytes, RenderAssetUsages::default())));
+                    cloud.card = Some(gpu::OnCard::new(buffer, room));
+                    commands.entity(entity).insert((Mesh3d(quads.of(room, &mut meshes)), NotShadowCaster));
+                }
+                None => {
+                    cloud.card = None;
+                    commands.entity(entity).insert(Mesh3d(meshes.add(empty_mesh()))).remove::<NotShadowCaster>();
+                }
+            }
+        }
+        let on_card = cloud.card.is_some();
+        // (On the graphics card it starts nothing.)
+        let starts = system.filter(|_| !on_card).map_or(&[][..], |(_, emitter)| &emitter.starts[..]);
         cloud.wants = [ParticleEvent::Birth, ParticleEvent::Death, ParticleEvent::Hit].map(|event| starts.iter().any(|start| start.on == event));
-        // (What a tool's picture plays hits nothing of the level.)
-        let collides = looked.is_none() && settings.collision.on;
+        // (What a tool's picture plays hits nothing of the level, nor what's on the
+        // graphics card.)
+        let collides = looked.is_none() && settings.collision.on && !on_card;
         let all = if cloud.collided { colliding } else { colliding + cloud.particles.len() };
         let share = ray_share(cloud.particles.len(), all);
         cloud.collided = collides;
@@ -968,49 +1055,54 @@ fn simulate(
             (cloud.start, cloud.clear) = (source.starts, source.clears);
         }
         // (What game code sets, a user parameter, doesn't start a done one again.)
-        if cloud.made_for.as_ref() != Some(raw) {
-            let look = |p: &Particles| (p.texture.clone(), p.glow, p.add);
-            if cloud.made_for.as_ref().map(look) != Some(look(raw)) {
-                let texture = match &settings.texture {
-                    Some(path) => server.load(path.clone()),
-                    None => dot.get_or_insert_with(|| images.add(soft_dot())).clone(),
-                };
-                let material = materials.add(NosMaterial {
-                    texture: Some(texture),
-                    unlit: settings.glow,
-                    vertex_color_is_lighting: false,
-                    alpha_mode: if settings.add { AlphaMode::Add } else { AlphaMode::Blend },
-                    ..default()
-                });
-                commands.entity(entity).insert(MeshMaterial3d(material));
-            }
-            if cloud.made_for.is_some() && source.inactive && spawned.is_none() {
-                // Done, and changed (its Properties, its file saved): shown again.
-                source.activate(false);
-                cloud.start_again(false);
-                cloud.start = source.starts;
-            }
+        let look = |p: &Particles| (p.texture.clone(), p.glow, p.add);
+        let changed = cloud.made_for.as_ref() != Some(raw);
+        if moved || (changed && cloud.made_for.as_ref().map(look) != Some(look(raw))) {
+            let texture = match &settings.texture {
+                Some(path) => server.load(path.clone()),
+                None => dot.get_or_insert_with(|| images.add(soft_dot())).clone(),
+            };
+            let material = materials.add(NosMaterial {
+                texture: Some(texture),
+                unlit: settings.glow,
+                vertex_color_is_lighting: false,
+                alpha_mode: if settings.add { AlphaMode::Add } else { AlphaMode::Blend },
+                particles: cloud.card.as_ref().map_or(crate::render::NO_PARTICLES, |card| card.buffer.clone()),
+                ..default()
+            });
+            commands.entity(entity).insert(MeshMaterial3d(material));
+        }
+        if changed && cloud.made_for.is_some() && source.inactive && spawned.is_none() {
+            // Done, and changed (its Properties, its file saved): shown again.
+            source.activate(false);
+            cloud.start_again(false);
+            cloud.start = source.starts;
         }
         let fresh = cloud.made_for.is_none() || clear;
-        if cloud.made_for.as_ref() != Some(raw) {
+        if changed {
             cloud.made_for = Some(raw.clone());
         }
         let on = on && !source.inactive;
         if fresh && on && spawned.is_none() && looked.is_none() && settings.is_steady() {
             // As if it had been there for a while.
             let life = settings.life[1].min(20.0);
-            match collides {
-                true => (0..60).for_each(|_| cloud.step_hitting(settings, at, life / 60.0, true, usize::MAX, &mut hit)),
-                false => (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true)),
+            match (on_card, collides) {
+                (true, _) => (0..60).for_each(|_| cloud.step_on_card(settings, at, life / 60.0, true)),
+                (false, true) => (0..60).for_each(|_| cloud.step_hitting(settings, at, life / 60.0, true, usize::MAX, &mut hit)),
+                (false, false) => (0..60).for_each(|_| cloud.step(settings, at, life / 60.0, true)),
             }
             // (What those would have started isn't: the others start empty.)
             cloud.born.clear();
             cloud.died.clear();
             cloud.hits.clear();
         }
-        match collides {
-            true => cloud.step_hitting(settings, at, time.delta_secs().min(0.1), on, share, &mut hit),
-            false => cloud.step(settings, at, time.delta_secs().min(0.1), on),
+        match (on_card, collides) {
+            (true, _) => cloud.step_on_card(settings, at, time.delta_secs().min(0.1), on),
+            (false, true) => cloud.step_hitting(settings, at, time.delta_secs().min(0.1), on, share, &mut hit),
+            (false, false) => cloud.step(settings, at, time.delta_secs().min(0.1), on),
+        }
+        if let Some(card) = cloud.card.as_mut().filter(|card| !card.steps.is_empty()) {
+            card_steps.0.push(gpu::CardRun { buffer: card.buffer.id(), room: card.room, steps: std::mem::take(&mut card.steps) });
         }
         let finished = cloud.is_done(settings, on);
         *done.0.entry(cloud.source).or_insert(true) &= finished;
@@ -1050,7 +1142,8 @@ fn simulate(
                 }
             }
         }
-        if visible {
+        // (On the graphics card it's drawn as it is there; its mesh is changed this frame.)
+        if visible && !on_card && !moved {
             // Facing the camera that sees it: a tool's picture's, for one on its layers.
             let seen_from = layers.and_then(|layers| tool_cameras.iter().find(|(_, seeing)| seeing.intersects(layers))).map_or(camera, |(at, _)| *at);
             if let Some(mesh) = meshes.get_mut(&mesh.0) {
@@ -1060,7 +1153,11 @@ fn simulate(
     }
     // What was started gives off now, shown from the next frame; its source isn't done.
     for Started { cloud, source, settings, at, count } in started {
+        // (What's on the graphics card isn't started.)
         let Ok((_, mut cloud, ..)) = clouds.get_mut(cloud) else { continue };
+        if cloud.card.is_some() {
+            continue;
+        }
         for _ in 0..count {
             if cloud.particles.len() >= MOST {
                 break;
@@ -1258,6 +1355,11 @@ pub fn play_edited(world: &mut World, file: &str, system: &ParticleSystem) {
     world.get_resource_or_init::<ParticleSystems>().set(file, system.clone());
 }
 
+/// A mesh of no particles, to be drawn into.
+fn empty_mesh() -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new())
+}
+
 /// The particles playing at `entity`: a Particles object or component, or a spawned
 /// particle system; none for what isn't particles. Its state is made here if it hasn't
 /// been yet (in the frame it was made).
@@ -1271,20 +1373,22 @@ pub(crate) fn source_mut(world: &mut World, entity: Entity) -> Option<Mut<'_, Pa
 }
 
 /// How many particles are out at `entity` (a Particles object or component, or a
-/// spawned particle system), all its emitters'. For tools and tests.
+/// spawned particle system), all its emitters': on the graphics card, as many as may be
+/// (those given off less than their longest life ago). For tools and tests.
 pub fn particles_out(world: &World, entity: Entity) -> usize {
     let Some(source) = world.get::<ParticleSource>(entity) else { return 0 };
-    source.clouds.iter().filter_map(|cloud| world.get::<Cloud>(*cloud)).map(|cloud| cloud.particles.len()).sum()
+    source.clouds.iter().filter_map(|cloud| world.get::<Cloud>(*cloud)).map(Cloud::out).sum()
 }
 
 /// How many particles one emitter of what plays at `entity` has out: the `emitter`th of
 /// its particle system's (0 for a Particles object's own settings). For tools and tests.
 pub fn particles_out_of(world: &World, entity: Entity, emitter: usize) -> usize {
     let Some(source) = world.get::<ParticleSource>(entity) else { return 0 };
-    source.clouds.get(emitter).and_then(|cloud| world.get::<Cloud>(*cloud)).map_or(0, |cloud| cloud.particles.len())
+    source.clouds.get(emitter).and_then(|cloud| world.get::<Cloud>(*cloud)).map_or(0, Cloud::out)
 }
 
-/// Where the particles out at `entity` are, all its emitters'. For tools and tests.
+/// Where the particles out at `entity` are, all its emitters' but those on the graphics
+/// card (the processor doesn't know). For tools and tests.
 pub fn particle_places(world: &World, entity: Entity) -> Vec<Vec3> {
     let Some(source) = world.get::<ParticleSource>(entity) else { return Vec::new() };
     let clouds = source.clouds.iter().filter_map(|cloud| world.get::<Cloud>(*cloud));
@@ -1601,6 +1705,96 @@ mod tests {
         let made = spawn_system(app.world_mut(), &path, Transform::IDENTITY, ParticleSpawnOptions::default()).unwrap();
         run(&mut app, 0.5);
         assert_eq!(particle_places(app.world(), made).len(), 0);
+    }
+
+    /// Rain on the graphics card: its particles kept there, the processor only counting
+    /// what's given off (as if there a while, as on the processor) and telling the card
+    /// each frame's step; its quads shared, its material reading them, no shadow; back
+    /// on the processor, each of its own again.
+    #[test]
+    fn particles_on_the_graphics_card_are_counted_and_stepped_there() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let rain = Particles { simulate_on: SimulateOn::GraphicsCard, ..Particles::rain() };
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Rain", Transform::IDENTITY, ObjectKind::Particles(rain.clone())));
+        for _ in 0..3 {
+            app.update();
+            if !app.world().resource::<gpu::CardSteps>().0.is_empty() {
+                break;
+            }
+        }
+        let first = app.world().resource::<gpu::CardSteps>().0.clone();
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].room, first[0].steps.len()), (1024, 61), "as if there a while, then this frame's");
+        run(&mut app, 0.5);
+        let out = particles_out(app.world(), object);
+        assert!((430..=520).contains(&out), "500 a second for up to a second: {out}");
+        let steps = app.world().resource::<gpu::CardSteps>().0.clone();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].steps.len(), 1, "a step a frame");
+        let new = steps[0].steps[0].counts.y;
+        assert!((5..=12).contains(&new), "500 a second at 60 frames a second: {new}");
+        let mut clouds = app.world_mut().query::<(&Cloud, &Mesh3d, &MeshMaterial3d<NosMaterial>, Has<NotShadowCaster>)>();
+        let (cloud, mesh, material, no_shadow) = clouds.single(app.world()).unwrap();
+        let card = cloud.card.as_ref().unwrap();
+        assert!(cloud.particles.is_empty() && no_shadow);
+        assert_eq!(app.world().resource::<Assets<Mesh>>().get(&mesh.0).unwrap().count_vertices(), 1024 * 4, "a quad each");
+        assert_eq!(app.world().resource::<Assets<NosMaterial>>().get(&material.0).unwrap().particles, card.buffer);
+        assert!(particle_places(app.world(), object).is_empty(), "the processor doesn't know");
+
+        // A second with as much room shares the quads.
+        let other = spawn_object(app.world_mut(), &LevelObjectData::new("More Rain", Transform::IDENTITY, ObjectKind::Particles(rain.clone())));
+        run(&mut app, 0.1);
+        let meshes: Vec<AssetId<Mesh>> = app.world_mut().query::<(&Cloud, &Mesh3d)>().iter(app.world()).map(|(_, mesh)| mesh.0.id()).collect();
+        assert_eq!((meshes.len(), meshes[0]), (2, meshes[1]));
+        app.world_mut().entity_mut(other).despawn();
+
+        // Back on the processor.
+        let mut data = crate::level::object_data(app.world().entity(object)).unwrap();
+        data.kind = ObjectKind::Particles(Particles::rain());
+        crate::level::apply_object(app.world_mut(), object, &data);
+        run(&mut app, 0.2);
+        let mut clouds = app.world_mut().query::<(&Cloud, &Mesh3d, &MeshMaterial3d<NosMaterial>, Has<NotShadowCaster>)>();
+        let (cloud, mesh, material, no_shadow) = clouds.single(app.world()).unwrap();
+        assert!(cloud.card.is_none() && !cloud.particles.is_empty() && !no_shadow);
+        assert_eq!(app.world().resource::<Assets<Mesh>>().get(&mesh.0).unwrap().count_vertices(), cloud.particles.len() * 4, "its own mesh again");
+        assert_eq!(app.world().resource::<Assets<NosMaterial>>().get(&material.0).unwrap().particles, crate::render::NO_PARTICLES);
+        assert!(app.world().resource::<gpu::CardSteps>().0.is_empty());
+    }
+
+    /// A burst on the graphics card: done once its longest life is over, a spawned one
+    /// gone then; its Starts and Collision left out there, and a start of it from the
+    /// processor giving off nothing; a reset clears what's out.
+    #[test]
+    fn a_burst_on_the_graphics_card_is_done_and_starts_nothing() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let still = "area: (0.0, 0.0, 0.0), spread: 0.0, wander: 0.0, gravity: 0.0, drag: 0.0";
+        let text = format!(
+            r#"(emitters: [
+            (name: "Card", particles: (rate: 0.0, burst: 30, duration: 0.2, life: (0.2, 0.4), {still}, simulate_on: GraphicsCard,
+                collision: (on: true, response: Die)),
+                starts: [(on: Birth, emitter: "Puffs")]),
+            (name: "Puffs", particles: (rate: 0.0, life: (0.5, 0.5), {still})),
+            (name: "Sparks", particles: (rate: 0.0, burst: 5, duration: 0.2, life: (0.1, 0.1), {still}),
+                starts: [(on: Birth, emitter: "Started")]),
+            (name: "Started", particles: (rate: 0.0, life: (0.5, 0.5), {still}, simulate_on: GraphicsCard)),
+        ])"#
+        );
+        let path = file("Card.particles.ron", &text);
+        let made = spawn_system(app.world_mut(), &path, Transform::IDENTITY, ParticleSpawnOptions::default()).unwrap();
+        run(&mut app, 0.05);
+        assert_eq!(particles_out_of(app.world(), made, 0), 30, "its burst");
+        assert_eq!((particles_out_of(app.world(), made, 1), particles_out_of(app.world(), made, 3)), (0, 0), "nothing started");
+        source_mut(app.world_mut(), made).unwrap().activate(true);
+        app.update();
+        assert_eq!(particles_out_of(app.world(), made, 0), 30, "cleared, and its burst again");
+        let steps = app.world().resource::<gpu::CardSteps>().0.clone();
+        assert!(steps.iter().any(|run| run.steps.iter().any(|step| step.counts.w == 1)), "told to clear: {steps:?}");
+        run(&mut app, 0.3);
+        assert_eq!(particles_out_of(app.world(), made, 0), 30, "its longest life isn't over");
+        run(&mut app, 0.2);
+        assert!(app.world().get_entity(made).is_err(), "done, and gone");
     }
 
     /// A floor at height 0, as the level's physics would say it's hit.

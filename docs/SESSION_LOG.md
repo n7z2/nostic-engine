@@ -5,6 +5,75 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-31: Session 235, particles on the graphics card in the engine (item 50 part 4a)
+
+**Done**
+- Part 4 split in two (`docs/roadmap/WORLD.md`, ROADMAP item 50): 4a, the engine (done); 4b, the tab's and
+  Properties' Simulate On, the preview checked with it, the Apartment's rain on the graphics card and frame times.
+- Engine (`particles.rs`, new `particles/gpu.rs`, `particles/gpu_particles.wgsl`): an emitter's **Simulate On**
+  (`Particles::simulate_on`, `SimulateOn::Processor` / `GraphicsCard`, left out of the file on the processor; Unreal:
+  an emitter's Sim Target CPU Sim / GPU Compute Sim, Unity: the VFX Graph, Godot: GPUParticles3D). On the graphics
+  card the processor still says when and how many are given off (`Cloud::due_now`, shared with the processor's step:
+  rate, burst, rounds, delay, parameters) and sends each frame's steps (`CardStep`); a compute shader, run once a frame
+  before any view (a node before Bevy's camera driver, as Bevy's compute examples), gives them off into a ring sized
+  for the most out at once (`room_for`: rate x longest life + burst, x1.25, powers of two, 256 to 131072; the oldest
+  give way past it) and moves them as the processor does (speed, spread, gravity, drag, wander, size, colour and speed
+  over life, the first 8 keys of each). Steps wait while the shader or the buffer isn't ready (at most 120 frames), so
+  a level's steady rain still starts "as if there a while". What's out is counted from when they were given off and
+  their longest life (`OnCard::out`), so done, Auto Destroy and the tab's count work as on the processor.
+- Drawing (`render/mod.rs`, `nos_vertex_lit.wgsl`): `NosMaterial::particles` (binding 116, `NO_PARTICLES` for every
+  other surface; shader switch `NOS_GPU_PARTICLES`): the engine's own material reads the particle of each quad of a
+  mesh made once per room and shared (`CardQuads`; the corners' depth is the place in the ring), facing each view or
+  streaked along its way, so the light, fog, colour levels, dither, sharp texture and blending are the processor's.
+  No mesh is made each frame. Unsorted, no shadow (`NotShadowCaster`).
+- Left to the processor, and said by the file's problems (`Emitter::left_out_on_graphics_card`): Collision, its own
+  Starts, others' starts of it (nothing is given off there), more than 8 keys, more than 131072 out at once.
+- From 3c2's review: WORLD.md part 3 ticked; a Later line for fixed random seeds (Niagara's Deterministic, Unity's
+  Random Seed); EDITOR.md's two Later lines about the level's values left behind by a renamed or deleted parameter
+  merged into one. Also WORLD.md Later (4a): depth-buffer collision and GPU events, sorting on the graphics card.
+- DOCS_TODO: one line (Simulate On, with Unreal / Unity / Godot).
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i50p4/`): `cargo.exe build` exit 0 (no
+warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins
+--tests --no-fail-fast` exit 101: 38 test results, 1864 passed, 2 failed, 2 ignored. The two: the known flaky
+`bake::tests::bakes_work_on_their_own_threads_not_the_frames` (passed alone after) and `editor_speed`'s
+`playing_the_apartment_has_steady_frames_in_both_lighting_methods` (per-vertex Play's middle frame 19.1 ms over 16.7),
+with Windows awake (last Kernel-Power 506/507 at 17:21 / 17:23, before the run) and the user's Unreal Editor (and its
+trace server) open. Alone afterwards, 3 rounds: passed; failed (17.4 ms); failed (17.5 ms) (the same test has gone
+from 14.6 to 23.8 ms with Unreal open before, session 226's log). Nothing new runs in the Apartment's Play but an
+empty check of the graphics card's steps (its rain is on the processor). Engine lib 952 passed (2 ignored).
+New: engine `particles_on_the_graphics_card_are_counted_and_stepped_there` (61 steps as it starts, a step a frame,
+the quads shared, the material reading the buffer, no shadow; back on the processor), `a_burst_on_the_graphics_card_is_done_and_starts_nothing`
+(done and gone after its longest life, starts left out both ways, a reset clears the card),
+`what_the_graphics_card_leaves_out_is_said`, and in `particles/gpu.rs` the room, the quads, the counting round the ring,
+a step's numbers and `the_shaders_read_the_same_numbers` (the two shaders' structs and the Rust ones' sizes); the
+compute shader added to `shaders_use_no_name_they_cannot` (it first used `from`, which WGSL keeps: nothing was drawn);
+drawn for real, `tests/gpu_particles.rs`: the same squares on the graphics card as on the processor (as many pixels,
+in the same place, per pixel and per vertex), and one moving down, streaked.
+
+**Checked by eye** (`target/s128/i50p4/`, a copy of the project with the Apartment's rain set to Graphics Card and its
+intro's Play On Start off, the game hidden, `--start-at=-3.2,0,4.1,160`: by the living room's window)
+- `game_rain_card3.png`: the rain on the graphics card through the window: thin sharp moonlit streaks falling over
+  the trees and grass, as `game_rain_processor.png` (the same view on the processor).
+- `game_rain_40000.png`: the copy's rain at 40000 a second on the graphics card (about 40000 out, 65536 room): a
+  downpour over the whole window, streaks sharp, the moon through them.
+- `game_rain_card.png` (from outside, `--start-at=-2.5,0,19,0`): the player under the ground (a start outside has
+  fallen through before, item 39's log), rain streaks seen; not used.
+- Frame times, a first look (not 4b's measuring: one hidden 300-frame run each, frames 150 to 300, medians): rain at
+  450/s on the processor 30.5 ms a frame (Update 3.8, render 22.2, graphics card 7.8); on the graphics card 30.5
+  (Update 3.3, render 22.3, card 7.8); 40000/s on the graphics card 28.0 (Update 3.6, render 20.9, card 8.2).
+
+**Unverified**
+- The tab's preview with an emitter on the graphics card (4b); Properties has no Simulate On row yet (set in the file).
+- The ring given way to (more than its room out) and a room made again by a parameter, by eye; tests count them.
+- Per-pixel lighting of particles on the graphics card in the game (the drawing test checks both methods).
+
+**Next**
+- Item 50 part 4b: Simulate On in the tab and Properties, the preview, the Apartment's rain on the graphics card with
+  frame times before and after.
+
+---
+
 ## 2026-12-31: Session 234, parameters in the tab, Properties and the level (item 50 part 3c2)
 
 **Done**

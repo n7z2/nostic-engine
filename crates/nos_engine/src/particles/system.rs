@@ -14,7 +14,10 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc, time::SystemTime};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::Particles;
+use super::{
+    gpu::{MOST_KEYS_ON_GRAPHICS_CARD, MOST_ON_GRAPHICS_CARD},
+    Particles, SimulateOn,
+};
 
 /// The ending of a particle system's file.
 pub const PARTICLE_SYSTEM_EXTENSION: &str = "particles.ron";
@@ -131,6 +134,32 @@ impl Default for Emitter {
 }
 
 impl Emitter {
+    /// What it does that isn't done where it's worked out on the graphics card
+    /// ([`SimulateOn::GraphicsCard`]), in words; nothing on the processor.
+    pub fn left_out_on_graphics_card(&self) -> Vec<String> {
+        let (p, name) = (&self.particles, &self.name);
+        if p.simulate_on != SimulateOn::GraphicsCard {
+            return Vec::new();
+        }
+        let mut left_out = Vec::new();
+        let there = "is worked out on the graphics card, where";
+        if p.collision.on {
+            left_out.push(format!("the emitter {name:?} {there} particles don't hit the level: its Collision is left out (Simulate On: Processor for it)"));
+        }
+        if !self.starts.is_empty() {
+            left_out.push(format!("the emitter {name:?} {there} particles start nothing: its Starts are left out (Simulate On: Processor for them)"));
+        }
+        let keys = [p.size_over_life.len(), p.color_over_life.len(), p.speed_over_life.len()];
+        if keys.iter().any(|count| *count > MOST_KEYS_ON_GRAPHICS_CARD) {
+            left_out.push(format!("the emitter {name:?} {there} only the first {MOST_KEYS_ON_GRAPHICS_CARD} keys of each of Size, Colour and Speed over life are used"));
+        }
+        let life = p.life[0].max(p.life[1]).max(0.0);
+        if p.rate.max(0.0) * life + p.burst as f32 > MOST_ON_GRAPHICS_CARD as f32 {
+            left_out.push(format!("the emitter {name:?} {there} at most {MOST_ON_GRAPHICS_CARD} are out at once: past it, the oldest go as new ones come"));
+        }
+        left_out
+    }
+
     /// Its settings with its [`bindings`](Self::bindings) in, `value` giving each
     /// parameter's value by name (as [`ParticleSystem::value_of`]); one with none, or of
     /// the other kind, or not a number, counts for nothing. Numbers below 0 count as 0.
@@ -331,10 +360,18 @@ impl ParticleSystem {
                     if start.system_file().is_none() {
                         problems.push(format!("a start of the emitter {:?} plays no particle system: choose one", emitter.name));
                     }
-                } else if !self.emitters.iter().any(|other| other.name == start.emitter) {
-                    problems.push(format!("the emitter {:?} starts {:?}, which isn't an emitter of this system", emitter.name, start.emitter));
+                } else {
+                    match self.emitters.iter().find(|other| other.name == start.emitter) {
+                        None => problems.push(format!("the emitter {:?} starts {:?}, which isn't an emitter of this system", emitter.name, start.emitter)),
+                        Some(other) if other.particles.simulate_on == SimulateOn::GraphicsCard => problems.push(format!(
+                            "the emitter {:?} starts {:?}, which is worked out on the graphics card, where nothing is started: it gives off nothing there (Simulate On: Processor for it)",
+                            emitter.name, start.emitter
+                        )),
+                        Some(_) => {}
+                    }
                 }
             }
+            problems.extend(emitter.left_out_on_graphics_card());
             if emitter.on && self.starts_itself(nth) {
                 problems.push(format!("the emitter {:?} starts itself, through its starts, so it gives off more and more and may never end", emitter.name));
             }
@@ -700,6 +737,32 @@ mod tests {
     /// Parameters read back; bound settings are scaled by the value set (of its kind) or
     /// the default; unbound ones and a system without bindings stay as they are; what
     /// can't work is said.
+    /// What an emitter on the graphics card can't do there is said, and a start of it.
+    #[test]
+    fn what_the_graphics_card_leaves_out_is_said() {
+        let text = r#"(emitters: [
+            (name: "Rain", particles: (rate: 200000.0, life: (1.0, 1.0), simulate_on: GraphicsCard, collision: (on: true),
+                size_over_life: [(at: 0.0, value: 1.0), (at: 0.1, value: 1.0), (at: 0.2, value: 1.0), (at: 0.3, value: 1.0), (at: 0.4, value: 1.0),
+                    (at: 0.5, value: 1.0), (at: 0.6, value: 1.0), (at: 0.7, value: 1.0), (at: 0.8, value: 1.0)]),
+                starts: [(on: Death, emitter: "Splash")]),
+            (name: "Splash", particles: (rate: 0.0, simulate_on: GraphicsCard)),
+            (name: "Snow", particles: (rate: 100.0, simulate_on: GraphicsCard)),
+        ])"#;
+        let system = ParticleSystem::from_text(text).unwrap();
+        let said = system.problems().join("\n");
+        for words in ["\"Rain\" is worked out on the graphics card, where particles don't hit the level", "\"Rain\" is worked out on the graphics card, where particles start nothing", "only the first 8 keys", "at most 131072 are out at once", "\"Rain\" starts \"Splash\", which is worked out on the graphics card, where nothing is started"] {
+            assert!(said.contains(words), "{words:?} in {said}");
+        }
+        assert_eq!(system.problems().len(), 5, "nothing of Snow, nor of Splash itself: {said}");
+        assert!(system.emitters[2].left_out_on_graphics_card().is_empty());
+        let mut on_processor = system.emitters[0].clone();
+        on_processor.particles.simulate_on = SimulateOn::Processor;
+        assert!(on_processor.left_out_on_graphics_card().is_empty());
+        // Written only when it's on the graphics card.
+        assert!(system.to_text().contains("simulate_on: GraphicsCard"));
+        assert!(!ParticleSystem { emitters: vec![on_processor], ..default() }.to_text().contains("simulate_on"));
+    }
+
     #[test]
     fn user_parameters_scale_the_settings_bound_to_them() {
         let text = r#"(

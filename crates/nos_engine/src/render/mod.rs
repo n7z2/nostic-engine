@@ -83,6 +83,14 @@ const SHADER_PATH: &str = "embedded://nos_engine/render/nos_vertex_lit.wgsl";
 /// shader there of what sways.
 const CUTOUT_SHADOW_SHADER: Handle<Shader> = weak_handle!("e8146b3a-07d9-45c2-a6f1-3d92c5b80e67");
 
+/// [`NosMaterial::particles`] of a surface that draws no particles worked out on the
+/// graphics card: one that's never out, as the shader reads none there.
+pub const NO_PARTICLES: Handle<ShaderStorageBuffer> = weak_handle!("2c7e94b1-6f03-4d8a-a5b2-93e01f6c7d48");
+
+/// The bytes of one particle worked out on the graphics card (`NosGpuParticle` in
+/// `nos_vertex_lit.wgsl`).
+pub(crate) const GPU_PARTICLE_BYTES: usize = 80;
+
 const FLAG_UNLIT: u32 = 1;
 const FLAG_VCOL_IS_LIGHTING: u32 = 2;
 const FLAG_ALPHA_MASK: u32 = 4;
@@ -99,6 +107,9 @@ impl Plugin for NosRenderPlugin {
         load_internal_asset!(app, CUTOUT_SHADOW_SHADER, "nos_cutout_shadow.wgsl", Shader::from_wgsl);
         let project = app.world().get_resource::<ProjectSettings>();
         let switches = project.map_or_else(default, |p| NosRenderSettings::from_project(&p.rendering));
+        if let Some(mut buffers) = app.world_mut().get_resource_mut::<Assets<ShaderStorageBuffer>>() {
+            buffers.insert(&NO_PARTICLES, ShaderStorageBuffer::new(&[0; GPU_PARTICLE_BYTES], default()));
+        }
 
         app.add_plugins((sky::SkyPlugin, time_of_day::TimeOfDayPlugin, world_light::WorldLightPlugin, screen_effect::ScreenEffectPlugin, post_process_volume::PostProcessVolumePlugin, picture::PicturePlugin, ambient_occlusion::AmbientOcclusionPlugin, volumetric_fog::VolumetricFogPlugin, wind::WindPlugin, level_light::LevelLightPlugin, draw_mode::DrawModePlugin, lighting::LightingMethodPlugin, light_settings::LightSettingsPlugin, light_groups::LightGroupsPlugin)).add_plugins(crate::widget::model::ModelPicturePlugin).add_plugins(crate::widget::material::WidgetMaterialPlugin).add_plugins(MaterialPlugin::<NosMaterial> {
             // Lit per vertex, shadows are baked into vertex colours or drawn as
@@ -777,6 +788,12 @@ pub struct NosMaterial {
     /// leave it as it is.
     #[storage(115, read_only, visibility(vertex, fragment))]
     pub level_light: Handle<ShaderStorageBuffer>,
+    /// The particles it draws, worked out on the graphics card
+    /// ([`crate::particles::gpu`]): its mesh's quads are put where they are, sized and
+    /// coloured as they are now; [`NO_PARTICLES`] for every other surface. Set by the
+    /// engine: leave it as it is.
+    #[storage(116, read_only, visibility(vertex))]
+    pub particles: Handle<ShaderStorageBuffer>,
     /// Built from blocks ([`crate::material::graph`]): the function they make, which its
     /// shader calls for its colour, glow and alpha in place of `texture` times
     /// `base_color`; `None` for a plain material. Unreal: a material's compiled graph.
@@ -883,6 +900,8 @@ pub struct NosMaterialKey {
     graph: u64,
     /// The Material Quality its blocks are compiled for; High for blocks without By Quality.
     quality: crate::material::MaterialQuality,
+    /// It draws particles worked out on the graphics card ([`NosMaterial::particles`]).
+    particles: bool,
 }
 
 impl From<&NosMaterial> for NosMaterialKey {
@@ -896,6 +915,7 @@ impl From<&NosMaterial> for NosMaterialKey {
             own_light: material.own_light.is_some(),
             graph: material.graph.as_ref().map_or(0, |graph| graph.key),
             quality: if material.graph.as_ref().is_some_and(|graph| graph.by_quality) { material.quality } else { default() },
+            particles: material.particles.id() != NO_PARTICLES.id(),
         }
     }
 }
@@ -929,6 +949,7 @@ impl Default for NosMaterial {
             wind: wind::WIND_BUFFER,
             lightmaps: None,
             level_light: level_light::LEVEL_LIGHT_BUFFER,
+            particles: NO_PARTICLES,
             graph: None,
             graph_values: NosGraphValues::default(),
             quality: default(),
@@ -1033,8 +1054,13 @@ fn quality_def(graph: u64, quality: crate::material::MaterialQuality) -> Option<
 /// light of their own, so their shader is the PS2 one whatever maps they have.
 fn shader_defs(key: NosMaterialKey, high_range: bool) -> Vec<&'static str> {
     let per_pixel = key.per_pixel;
-    let switches =
-        [("PER_PIXEL", per_pixel), ("NOS_NORMAL_MAP", per_pixel && key.normal_map), (picture::HIGH_RANGE, per_pixel && high_range), ("NOS_OWN_LIGHT", key.own_light)];
+    let switches = [
+        ("PER_PIXEL", per_pixel),
+        ("NOS_NORMAL_MAP", per_pixel && key.normal_map),
+        (picture::HIGH_RANGE, per_pixel && high_range),
+        ("NOS_OWN_LIGHT", key.own_light),
+        ("NOS_GPU_PARTICLES", key.particles),
+    ];
     switches.into_iter().filter(|(_, on)| *on).map(|(def, _)| def).collect()
 }
 
@@ -1712,7 +1738,8 @@ mod tests {
     /// itself (`from`) is only found when drawn too, some only per pixel.
     #[test]
     fn shaders_use_no_name_they_cannot() {
-        for source in [include_str!("nos_vertex_lit.wgsl"), include_str!("nos_cutout_shadow.wgsl"), include_str!("wind.wgsl")] {
+        let particles = include_str!("../particles/gpu_particles.wgsl");
+        for source in [include_str!("nos_vertex_lit.wgsl"), include_str!("nos_cutout_shadow.wgsl"), include_str!("wind.wgsl"), particles] {
             let mut names = Vec::new();
             for block in source.split("#import").skip(1) {
                 // To the line's end, or to the `}` closing its first `{`.

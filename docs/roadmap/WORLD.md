@@ -94,7 +94,7 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
    (`particles::play_edited`). The Apartment's Tube Sparks: its Sparks' burst raised to 60
    in the tab (checked in the tab and the game). Also part 1's review: a burst-only
    emitter with no Gives off for is warned of, a hidden one-shot finishes, `--start-at=`.
-3. [ ] Systems that start others, and user parameters (split in three, 2026-12-30):
+3. [x] Systems that start others, and user parameters (split in three, 2026-12-30; all done):
    - 3a. [x] Emitters that start others (done 2026-12-30): an emitter's **Starts** (`starts`:
      on a particle's Birth or Death, another emitter of the system by name gives off
      Count particles there, with its own settings, Chance of the times; Unreal: Death /
@@ -142,11 +142,35 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
        bug). The Apartment: Dust Motes (faint specks drifting in the living room's
        moonlight, by the window; a number Amount on its rate and a colour Tint), its
        Particles object giving Amount 0.5 and a moonlit Tint of its own.
-4. [ ] Many particles drawn by the graphics card: an emitter's Simulate On (Processor /
-   Graphics Card), the graphics card's worked out in a compute shader and drawn without
-   a mesh made each frame, for tens of thousands (rain, snow, dust), the PS2 look kept;
-   measured against the processor's (Unreal: GPU Compute Sim). Then the Apartment's
-   rain on it, frame times before and after.
+4. [ ] Many particles drawn by the graphics card (split in two, 2026-12-31: the engine's
+   part, about 10 files, stands on its own, written in the file; the editor and the
+   Apartment come after):
+   - 4a. [x] In the engine (done 2026-12-31): an emitter's **Simulate On** (`simulate_on`:
+     Processor, Graphics Card; Unreal: an emitter's Sim Target CPU Sim / GPU Compute Sim,
+     Unity: the VFX Graph, Godot: GPUParticles3D). On the graphics card the processor still
+     says when and how many are given off (rate, burst, rounds, delay, parameters), and a
+     compute shader (`particles/gpu_particles.wgsl`, run once a frame before the views) gives
+     them off into a ring of room for the most out at once (at most 131072 an emitter) and
+     moves them (speed, spread, gravity, drag, wander, size, colour and speed over life, the
+     first 8 keys of each); they're drawn by the engine's own material from quads made once
+     and shared, facing each view or streaked (the same light, fog, colour levels, dither and
+     blending as the processor's), unsorted and casting no shadow. Collision, Starts (its own
+     and others' of it) stay the processor's: the file's problems say so. What's out is
+     counted by when they were given off.
+   - 4b. [ ] The Particle System tab's Simulate On (and Properties' for a Particles
+     object's own settings) with a plain note of what's left out there, the preview checked
+     with it; the Apartment's rain on the graphics card if it holds up, frame times before
+     and after (`--frame-times`), and pushed to tens of thousands on a copy.
+
+Later (part 4a):
+- [ ] Particles on the graphics card hitting the level by the view's depth (Niagara's GPU
+      depth-buffer collision; Unity VFX Graph's Collide with Depth Buffer), and Starts there
+      (Niagara's GPU events, Unity's GPU events)
+- [ ] Particles on the graphics card sorted from far to near (Niagara's Sort Mode on GPU
+      sprites), for see-through ones that aren't added
+- [ ] Particle random seeds come from entity indices, so any level edit reshuffles every
+      effect: an optional fixed seed per object or emitter (Niagara's Deterministic and fixed
+      seed; Unity's Random Seed / Auto Random Seed)
 
 Later (part 3c1):
 - [ ] Bindings that replace a setting outright, and more settings bound (gravity, drag,
