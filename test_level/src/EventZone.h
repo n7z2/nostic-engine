@@ -52,6 +52,11 @@ public:
     /// Where it plays, turned as it is (the lamp, an Empty placed for it); none plays
     /// it in the middle of the zone.
     nos::Entity particle_system_at;
+    /// A number of the particle system (a user parameter, e.g. "Amount") set as it
+    /// plays: one system for a lamp that only flickers out and one that bursts.
+    std::string particle_number;
+    /// What particle_number is set to.
+    float particle_number_value = 1.0f;
     /// A thing that simulates physics, thrown toward the player then (level
     /// with the ground, a little up).
     nos::Entity push;
@@ -96,6 +101,8 @@ public:
         f.add("prefab_at", &EventZone::prefab_at);
         f.add("particle_system", &EventZone::particle_system).asset(nos::AssetKind::ParticleSystem);
         f.add("particle_system_at", &EventZone::particle_system_at);
+        f.add("particle_number", &EventZone::particle_number);
+        f.add("particle_number_value", &EventZone::particle_number_value);
         f.add("push", &EventZone::push);
         f.add("push_speed", &EventZone::push_speed).units(nos::Unit::MetresPerSecond).clamp_min(0);
         f.add("delay", &EventZone::delay).units(nos::Unit::Seconds).clamp_min(0);

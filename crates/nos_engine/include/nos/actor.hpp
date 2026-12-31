@@ -3586,10 +3586,23 @@ public:
     }
 };
 
+/// How particles.spawn_at_with and spawn_attached_with play a particle system; the
+/// default as spawn_at does. Unreal: SpawnSystemAtLocation's bAutoDestroy and
+/// bAutoActivate; Unity: Stop Action Destroy and Play On Awake.
+struct ParticleSpawnOptions {
+    /// It goes by itself once it's done. Off, it stays, done (is_active false), to be
+    /// activated again, until the level closes, play stops or world.despawn destroys it
+    /// (Unreal: DestroyComponent).
+    bool auto_destroy = true;
+    /// It starts giving off particles at once. Off, it waits, giving off nothing, until
+    /// activate; it isn't done (or gone) before that.
+    bool auto_activate = true;
+};
+
 /// `particles`: particle systems (.particles.ron files of emitters, kept in
 /// assets/) played at a place or on an object, and any particles started and stopped:
-/// a Particles object or component of the level, or a system spawned. Unreal:
-/// UNiagaraFunctionLibrary and UNiagaraComponent.
+/// a Particles object or component of the level, or a system spawned, its system's user
+/// parameters set there. Unreal: UNiagaraFunctionLibrary and UNiagaraComponent.
 class ParticlesGroup : public detail::Group {
 public:
     using Group::Group;
@@ -3615,6 +3628,21 @@ public:
     Entity spawn_attached(const std::string& system, Entity to, const std::string& point = "", const nos::Transform& offset = {}) {
         return Entity(api().particles_spawn_attached(ctx(), system.c_str(), to.bits(), point.c_str(), detail::c(offset)));
     }
+    /// Plays `system` at `at` as spawn_at does, as `options` say: without auto_destroy it
+    /// stays once done (is_active false), to be activated again, until the level closes,
+    /// play stops or world.despawn destroys it; without auto_activate it gives off nothing until activated (and
+    /// isn't done, or gone, before that). Unreal:
+    /// UNiagaraFunctionLibrary::SpawnSystemAtLocation's bAutoDestroy and bAutoActivate.
+    Entity spawn_at_with(const std::string& system, const nos::Transform& at, const ParticleSpawnOptions& options) {
+        return Entity(api().particles_spawn_at_with(ctx(), system.c_str(), detail::c(at), options.auto_destroy, options.auto_activate));
+    }
+    /// Plays `system` attached to `to` as spawn_attached does, as `options` say (as
+    /// spawn_at_with). Unreal: UNiagaraFunctionLibrary::SpawnSystemAttached's
+    /// bAutoDestroy and bAutoActivate.
+    Entity spawn_attached_with(const std::string& system, Entity to, const std::string& point, const nos::Transform& offset, const ParticleSpawnOptions& options) {
+        return Entity(api().particles_spawn_attached_with(ctx(), system.c_str(), to.bits(), point.c_str(), detail::c(offset), options.auto_destroy,
+                                                          options.auto_activate));
+    }
     /// Starts `particles` giving off particles again: a Particles object or component
     /// of the level, or a system spawn_at gave. If it was off (or done) it starts from
     /// its beginning, its delay and burst again; with `reset` it does so when it's on
@@ -3631,6 +3659,23 @@ public:
     /// and its last particles gone). False for what isn't particles. Unreal:
     /// UNiagaraComponent::IsActive.
     bool is_active(Entity particles) const { return api().particles_is_active(ctx(), particles.bits()); }
+    /// Sets the number `name`, a user parameter of the particle system `particles` plays
+    /// (a Particles object or component of the level, or a system spawned), to `value`
+    /// there: the emitter settings it scales (its Rate, Burst, Life, Size or Speed) follow
+    /// it from the next frame, for as long as it plays or until set again; play stopping
+    /// gives every one its default again. Nothing (said in the log) if it plays no
+    /// particle system, its system has no number of that name, or `value` isn't a number.
+    /// Unreal: UNiagaraComponent::SetVariableFloat.
+    void set_number(Entity particles, const std::string& name, float value) {
+        api().particles_set_number(ctx(), particles.bits(), name.c_str(), value);
+    }
+    /// Sets the colour `name`, a user parameter of the particle system `particles` plays,
+    /// to `colour` there, as set_number does a number: the particles' colour it tints
+    /// (times each of red, green, blue and alpha) follows it. Unreal:
+    /// UNiagaraComponent::SetVariableLinearColor.
+    void set_colour(Entity particles, const std::string& name, nos::Colour colour) {
+        api().particles_set_colour(ctx(), particles.bits(), name.c_str(), {colour.r, colour.g, colour.b, colour.a});
+    }
 };
 
 // --- Classes to build on -------------------------------------------------------

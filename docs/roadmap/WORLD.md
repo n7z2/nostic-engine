@@ -118,18 +118,39 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
      Apartment's Tube Sparks: sparks live 0.5 to 1.1 s again and die on the kitchen floor
      and counters, their wisps there, half the hits playing Spark Splash (sparklets that
      bounce).
-   - 3c. [ ] User parameters: named numbers and colours in the file that emitters' settings
-     use, set on what plays by game code (`particles.set_number` / `set_colour`, Unreal
-     `UNiagaraComponent::SetVariableFloat` / `SetVariableLinearColor`) and by the level
-     (Properties > Particles, Unreal's User Parameters on the component), with
-     `spawn_at` / `spawn_attached`'s Auto Destroy and Auto Activate as options (from part
-     1's review; new C API functions appended). The tab's parameters list. Then the
-     Apartment sets one from C++.
+   - 3c. [ ] User parameters (split in two, 2026-12-31):
+     - 3c1. [x] In the engine and game code (done 2026-12-31): a system's **parameters**
+       (named numbers and colours with defaults) and an emitter's **bindings** (Rate,
+       Burst, Life, Size, Speed times a number, Colour times a colour); set on what plays
+       by game code (`particles.set_number` / `set_colour`, Unreal
+       `UNiagaraComponent::SetVariableFloat` / `SetVariableLinearColor`), forgotten at
+       Stop; `spawn_at_with` / `spawn_attached_with` with Auto Destroy and Auto Activate
+       (`ParticleSpawnOptions`; C API 87). 3b's review: rays shared out by particles out and
+       given in turn, played systems gone as what played them starts again (and at Play),
+       a played system that never ends said. The Apartment: Tube Sparks' Amount (its
+       burst), set to 1.5 by the kitchen's EventZone from C++. Written by hand until 3c2.
+     - 3c2. [ ] In the editor and the level: the Particle System tab's **Parameters**
+       section (declare, name, kind, default) and a way to bind an emitter's setting to
+       one; Properties > Particles showing the chosen system's parameters on a Particles
+       object or component, set per object and kept in the level (Unreal's User
+       Parameters on the component's Details), the level's value under game code's. Note:
+       `forget_values` clears all of `ParticleSource::values` at Stop, so the level's
+       per-object values must be kept apart from game code's (in the level's `Particles`),
+       not in that list. Also the known bug of Properties' search not finding a class's
+       fields by name (EDITOR.md's Later).
 4. [ ] Many particles drawn by the graphics card: an emitter's Simulate On (Processor /
    Graphics Card), the graphics card's worked out in a compute shader and drawn without
    a mesh made each frame, for tens of thousands (rain, snow, dust), the PS2 look kept;
    measured against the processor's (Unreal: GPU Compute Sim). Then the Apartment's
    rain on it, frame times before and after.
+
+Later (part 3c1):
+- [ ] Bindings that replace a setting outright, and more settings bound (gravity, drag,
+      wander, the area, a key of a curve), as Niagara links any module input
+- [ ] Reading a user parameter back from game code (`particles.number_of`): not sure
+      Unreal 5.8's `UNiagaraComponent` has a getter beside its override parameters, so
+      kept out until that's looked up or a game needs one
+- [ ] Vector and true/false parameters (Niagara's Vector, Bool user parameters)
 
 Later (part 1; Properties' extras are under EDITOR.md's "Later"):
 - [ ] Curves other than straight lines between keys (Unreal's cubic keys)

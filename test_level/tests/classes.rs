@@ -678,6 +678,9 @@ fn apartment_kitchen_ceiling_light_goes_off_when_the_player_walks_in() {
     assert_eq!(tube_sparks.len(), 1, "{played:?}");
     assert!(played.iter().all(|(_, file)| file == "Particles/Tube Sparks.particles.ron" || file == "Particles/Spark Splash.particles.ron"), "{played:?}");
     let sparks = tube_sparks[0];
+    // The zone sets the system's Amount, its sparks' burst 40 times it.
+    let amount = nos_engine::particles::parameter_value(app.world(), sparks, "Amount");
+    assert_eq!(amount, Some(nos_engine::particles::ParameterValue::Number(1.5)), "set by the zone");
     let at_tube = transform_of(&mut app, "Ceiling Tube").translation;
     let places = particle_places(app.world(), sparks);
     // It fired within the last second: the smoke's 10 out, sparks among them (some gone),
@@ -3611,16 +3614,28 @@ fn cpp_plays_particle_systems_and_turns_particles_off_and_on() {
     let probe = spawn_object(app.world_mut(), &probe);
     app.update();
     let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
-    assert_eq!(tags, ["Spawned", "Attached", "Refused", "Off", "On", "NotParticles"]);
+    assert_eq!(tags, ["Spawned", "Attached", "Refused", "Off", "On", "NotParticles", "Waiting", "Kept"]);
     run(&mut app, 0.1);
-    let mut played: Vec<(Entity, Option<Entity>)> =
-        app.world_mut().query::<(Entity, &SpawnedParticles, Option<&ChildOf>)>().iter(app.world()).map(|(e, _, on)| (e, on.map(ChildOf::parent))).collect();
-    played.sort_by_key(|(_, on)| on.is_some());
-    assert_eq!(played.len(), 2, "{played:?}");
-    assert_eq!(played[1].1, Some(probe), "attached to the probe");
+    let mut played: Vec<(Entity, Option<Entity>, bool)> = app
+        .world_mut()
+        .query::<(Entity, &SpawnedParticles, Option<&ChildOf>)>()
+        .iter(app.world())
+        .map(|(e, p, on)| (e, on.map(ChildOf::parent), p.auto_destroy))
+        .collect();
+    // Tube Sparks: 40 sparks times its Amount, and 10 of smoke; the waiting one at half;
+    // the one kept without Auto Destroy attached.
+    use nos_engine::particles::ParameterValue::Number;
+    let amount = |app: &App, e: Entity| nos_engine::particles::parameter_value(app.world(), e, "Amount");
+    played.sort_by_key(|(e, on, destroys)| (on.is_some(), !destroys, amount(&app, *e) != Some(Number(1.0))));
+    assert_eq!(played.len(), 4, "{played:?}");
+    assert!(played[2..].iter().all(|(_, on, _)| *on == Some(probe)), "two attached to the probe: {played:?}");
+    assert!(!played[3].2 && played[..3].iter().all(|(_, _, destroys)| *destroys), "one without Auto Destroy: {played:?}");
     let near = |e: Entity, to: Vec3| particle_places(app.world(), e).iter().any(|at| at.distance(to) < 0.8);
+    assert_eq!((amount(&app, played[0].0), amount(&app, played[1].0)), (Some(Number(1.0)), Some(Number(0.5))), "set on the waiting one");
     assert!(particles_out(app.world(), played[0].0) >= 45, "its sparks' burst and smoke");
-    assert!(near(played[0].0, Vec3::new(1.0, 2.0, 3.0)) && near(played[1].0, Vec3::new(-4.0, 0.5, 0.0)));
+    let halved = particles_out(app.world(), played[1].0);
+    assert!((25..=31).contains(&halved), "half its sparks, once activated: {halved}");
+    assert!(near(played[0].0, Vec3::new(1.0, 2.0, 3.0)) && near(played[2].0, Vec3::new(-4.0, 0.5, 0.0)));
     assert!(particles_out(app.world(), dust) > 0, "the dust on again");
 }
 

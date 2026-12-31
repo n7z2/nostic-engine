@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 86
+#define NOS_API_VERSION 87
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -1462,6 +1462,20 @@ struct NosApi {
     void (*particles_deactivate)(void*, NosEntity particles);
     /* On: giving off particles or waiting for its delay. Unreal: IsActive. */
     bool (*particles_is_active)(void*, NosEntity particles);
+    /* particles_spawn_at as `auto_destroy` and `auto_activate` say: without auto
+       destroy it stays once done, to be activated again; without auto activate it
+       gives off nothing until activated. Unreal: SpawnSystemAtLocation's bAutoDestroy
+       and bAutoActivate. */
+    NosEntity (*particles_spawn_at_with)(void*, const char* system, NosTransform at, bool auto_destroy, bool auto_activate);
+    /* particles_spawn_attached, as particles_spawn_at_with. Unreal:
+       SpawnSystemAttached's bAutoDestroy and bAutoActivate. */
+    NosEntity (*particles_spawn_attached_with)(void*, const char* system, NosEntity to, const char* point, NosTransform offset, bool auto_destroy, bool auto_activate);
+    /* Sets the number `name`, a user parameter of the particle system `particles`
+       plays, to `value` there until play stops: nothing (said in the log) if it has no
+       number of that name. Unreal: UNiagaraComponent::SetVariableFloat. */
+    void (*particles_set_number)(void*, NosEntity particles, const char* name, float value);
+    /* The same for a colour (sRGB). Unreal: UNiagaraComponent::SetVariableLinearColor. */
+    void (*particles_set_colour)(void*, NosEntity particles, const char* name, NosColour colour);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

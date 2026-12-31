@@ -5,6 +5,87 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-31: Session 233, user parameters and spawn options (item 50 part 3c1)
+
+**Done**
+- Part 3c split in two (`docs/roadmap/WORLD.md`, ROADMAP item 50): it touched the engine and the editor (about 20
+  files), so 3c1 is the engine, game code and the Apartment (done); 3c2 is the tab's Parameters section and bindings,
+  and per-object values in Properties and the level.
+- Engine (`particles.rs`, `particles/system.rs`): a system's **parameters** (`UserParameter { name, value }`,
+  `ParameterValue::Number` / `Colour`, the default) and an emitter's **bindings** (`ParameterBinding { setting,
+  parameter }`: Rate, Burst, Life, Size, Speed times a number, Colour times a colour), applied each frame with the
+  values of what plays it (game code's, else the default); a changed value doesn't start a done one again; a binding
+  to no parameter, of the other kind, and two parameters of one name are said. Unreal: Niagara User Parameters
+  linked to module inputs (ours only scale: replacing and more settings under WORLD.md's Later).
+- Game code, Rust and C++ (C API 87, appended and pinned): `particles.set_number` / `set_colour` (Unreal
+  `UNiagaraComponent::SetVariableFloat` / `SetVariableLinearColor`; forgotten at Stop; a warning for no such
+  name or kind, no system, not a number), `particles.spawn_at_with` / `spawn_attached_with` with
+  `ParticleSpawnOptions { auto_destroy, auto_activate }` (`nos::ParticleSpawnOptions` in C++; Unreal
+  `SpawnSystemAtLocation`'s `bAutoDestroy` / `bAutoActivate`): kept once done to be activated again, or waiting
+  (not done, not gone) until activated. No getter: not sure Unreal has one on the component (WORLD.md Later).
+- 3b's review: past `MOST_RAYS_A_FRAME` each emitter gets a share of the rays by its particles out, given in
+  turn from frame to frame (`ray_share`, `Cloud::ray_from`); a system played by a start goes as what played it
+  starts again from its beginning (a reset, the tab's Restart), with what it played, and those played while editing
+  go as play starts; `problems_playing` says a played system that never ends; `MOST_PLAYED` has its own comment.
+- Found in the review's round: a Particles object (or a system kept without Auto Destroy) that game code destroys
+  (`world.despawn` hides it until Stop) loses its clouds, and a level object gave off nothing after Stop (its
+  clouds' ids stale, since part 1); `match_clouds` now makes them again once they're gone. Unity equivalents
+  corrected (VFX Graph's `VisualEffect.SetFloat` / `SetVector4`, the Shuriken modules' multipliers).
+- The Apartment: `Tube Sparks.particles.ron` has a number Amount (1) its Sparks' Burst (now 40) is bound to; the
+  EventZone's new `particle_number` / `particle_number_value` set it on what it plays from C++
+  (`particles.set_number`), the kitchen's zone to 1.5 (60 sparks, as before). `ParticleProbe.cpp` (a test class)
+  spawns one waiting, sets its Amount and activates it, and one kept attached. The level changed, so
+  `Apartment.navmesh` was built again on a copy (the game's `--build-navigation`): the same 30 polygons, only its
+  level's fingerprint differs.
+- Docs: five DOCS_TODO lines and 3b's ray line corrected; WORLD.md 3c1 ticked with three Later lines.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i50p3c/`). First, as asked, `editor_speed`
+alone before any change (`speed_first.log`): 0 passed, 4 failed (single frames of 444 to 529 ms), Windows in standby
+(Kernel-Power 506 at 01:06, no 507 after it as of 02:25), no Unreal Editor running. Final full check (`r1/full_*.log`,
+after the navigation mesh was built again): `cargo.exe build` finished (exit 0, no warnings); the Apartment's C++
+(`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` exit
+101: 37 test results, 1844 passed, 4 failed, 2 ignored, the 4 failures all `editor_speed` (single frames of 440 to
+513 ms). Still in standby (no 507 since 01:06, as of 04:03), no Unreal Editor; alone 3 times: round 1 0 passed 4
+failed (457 to 510 ms), round 2 0 / 4 (452 to 506 ms), round 3 0 / 4 (454 to 507 ms), so not checked awake. (The full
+run before it, `full_*.log`: 1843 passed, 5 failed: `editor_speed`'s 4 and the Apartment's navigation test, as the
+level's change left `Apartment.navmesh` out of date; built again, that test passed alone and in the final run.) New:
+engine `user_parameters_scale_the_settings_bound_to_them`, `a_played_system_that_never_ends_is_said`,
+`rays_are_shared_out_and_every_particle_has_one_in_turn`, `what_starts_played_goes_as_what_played_it_starts_again`,
+`spawned_without_auto_destroy_stays_and_without_auto_activate_waits`,
+`user_parameters_set_from_code_change_what_plays`, the C table's test (null and non-UTF-8 names and systems, entity
+0, `u64::MAX`, unknown names, a value that isn't a number); the Apartment's ParticleProbe and kitchen tests check
+the options and Amount. After the review's round 1 (logs `r2/*.log`): `cargo.exe build` exit 0, no warnings; the
+C++ exit 0; `nos_engine` particles tests 27 passed, 0 failed (with `world.despawn` of a kept system and of a level
+object, back at Stop); `cpp_parity` 3 passed; the Apartment's `classes` 171 passed, 0 failed; `editor_speed` alone
+4 passed, 0 failed, with Windows awake (Kernel-Power 507 at 14:36, no 506 after it as of 14:47), no Unreal Editor.
+(The whole workspace wasn't run again after round 1.)
+
+**Checked by eye** (`target/s128/i50p3c`, a copy of the Apartment whose kitchen zone fires at once, seen, with no
+intro; display scale 1.5)
+- `game_sparks_45.png`: the game facing the kitchen just after the zone fired: the tube dark, the line "Something
+  moved behind you.", many orange spark streaks falling to the floor (Amount 1.5, 60), nearest-filtered, the PS2
+  look kept. `game_sparks_quarter.png`: the same with the copy's value at 0.25: two streaks (frame timing differs a
+  little from run to run, so it's no exact count). `game_sparks.png` / `game_sparks_55.png`: later, smoke under the
+  ceiling and wisps. (One take of the quarter run drew only the sky, the level not yet shown at frame 45; taken
+  again, fine.)
+- `zone_properties_crop.png`: Properties of the kitchen zone, its rows pinned: Particle Number "Amount", Particle
+  Number Value 1.5, Particle System Tube Sparks, Particle System At Ceiling Tube.
+- `tab_tube_sparks.png`: the Particle System tab on Tube Sparks reads the file with its parameter and binding, no
+  problem shown, Sparks "burst 40" (the tab doesn't show bindings until 3c2).
+
+**Unverified**
+- Nothing new in the editor to use by hand; the bindings and parameters can't be made in the tab yet (3c2).
+- Properties' search doesn't find a class's fields by their names ("particle" on the zone says "No setting with
+  that name"): the Game Class section only matches its own keywords. Already in EDITOR.md's Later (item 44 part
+  2c), now marked a known bug to fix in 3c2.
+- `editor_speed` failed in standby in the full runs; passed once alone, awake, after round 1.
+
+**Next**
+- Item 50 part 3c2: the Particle System tab's Parameters section and bindings; parameters set per object in
+  Properties and kept in the level.
+
+---
+
 ## 2026-12-31: Session 232, particles hitting the level (item 50 part 3b)
 
 **Done**

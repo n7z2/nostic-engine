@@ -278,7 +278,7 @@ pub mod prelude {
         level_path, spawn_object, CurrentLevel, Level, LevelCommand, LevelObject, LevelObjectData,
         ObjectKind, Shape, LEVEL_EXTENSION,
     };
-    pub use crate::particles::Particles;
+    pub use crate::particles::{ParticleSpawnOptions, Particles};
     pub use crate::physics::PhysicsProp;
     pub use crate::input_actions::{InputKey, MouseAxis};
     pub use crate::player::{InputMode, PlayerCamera, PlayerController, PlayerViewArm};

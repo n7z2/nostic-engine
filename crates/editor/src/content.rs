@@ -2651,6 +2651,7 @@ mod tests {
         let root = assets("particles");
         let system = nos_engine::particles::ParticleSystem {
             emitters: vec![nos_engine::particles::Emitter { particles: Particles { texture: Some("models/sofa2.glb".into()), ..default() }, ..default() }],
+            ..default()
         };
         std::fs::write(root.join("Kitchen/Sparks.particles.ron"), system.to_text()).unwrap();
         assert_eq!(move_asset(&root, "models/sofa2.glb", "Kitchen/spark.png", &default()), corrected(2));

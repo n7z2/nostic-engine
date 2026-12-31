@@ -1,14 +1,18 @@
 //! The `particles` group: particle systems (`.particles.ron` files of emitters) played
 //! where game code says, at a place or attached to an object, and any particles (a
 //! Particles object or component of the level, or a system spawned) started and
-//! stopped. Like Unreal's `UNiagaraFunctionLibrary::SpawnSystemAtLocation` /
-//! `SpawnSystemAttached` and `UNiagaraComponent::Activate` / `Deactivate` / `IsActive`
-//! (rule 14).
+//! stopped, and a system's user parameters set on what plays it. Like Unreal's
+//! `UNiagaraFunctionLibrary::SpawnSystemAtLocation` / `SpawnSystemAttached` and
+//! `UNiagaraComponent::Activate` / `Deactivate` / `IsActive` / `SetVariableFloat` /
+//! `SetVariableLinearColor` (rule 14).
 
 use bevy::prelude::*;
 
 use super::{group::ParticlesGroup, SpawnedInPlay};
-use crate::{level::opening::MadeBy, particles};
+use crate::{
+    level::opening::MadeBy,
+    particles::{self, ParameterValue, ParticleSpawnOptions},
+};
 
 impl ParticlesGroup<'_, '_> {
     /// Plays the particle system `system` (a `.particles.ron` file of `assets/`, best a
@@ -22,7 +26,18 @@ impl ParticlesGroup<'_, '_> {
     /// `UNiagaraFunctionLibrary::SpawnSystemAtLocation` with Auto Destroy; Unity:
     /// `Instantiate` of a particle system; Godot: a `GPUParticles3D` with One Shot.
     pub fn spawn_at(self, system: &str, at: Transform) -> Option<Entity> {
-        spawn(self.ctx, system, at, "particles.spawn_at")
+        spawn(self.ctx, system, at, ParticleSpawnOptions::default(), "particles.spawn_at")
+    }
+
+    /// Plays `system` at `at` as [`spawn_at`](Self::spawn_at) does, as `options` say:
+    /// without Auto Destroy it stays once done ([`is_active`](Self::is_active) false), to
+    /// be [`activate`](Self::activate)d again, until the level closes, play stops or
+    /// `world.despawn` destroys it (Unreal: `DestroyComponent`);
+    /// without Auto Activate it gives off nothing until activated (and isn't done, or
+    /// gone, before that). Unreal: `UNiagaraFunctionLibrary::SpawnSystemAtLocation`'s
+    /// `bAutoDestroy` and `bAutoActivate`; Unity: Stop Action Destroy and Play On Awake.
+    pub fn spawn_at_with(self, system: &str, at: Transform, options: ParticleSpawnOptions) -> Option<Entity> {
+        spawn(self.ctx, system, at, options, "particles.spawn_at_with")
     }
 
     /// Plays `system` as [`spawn_at`](Self::spawn_at) does, attached to `to` at `point`
@@ -33,25 +48,15 @@ impl ParticlesGroup<'_, '_> {
     /// be read or has no emitters, `to` isn't there or has no such point. Unreal:
     /// `UNiagaraFunctionLibrary::SpawnSystemAttached` (`KeepRelativeOffset`).
     pub fn spawn_attached(self, system: &str, to: Entity, point: &str, offset: Transform) -> Option<Entity> {
-        if !super::attach::is_there(self.ctx.ecs, to) {
-            self.ctx.log().warning(&format!("particles.spawn_attached: no object to attach {system} to"));
-            return None;
-        }
-        let made = spawn(self.ctx, system, Transform::IDENTITY, "particles.spawn_attached")?;
-        match super::attach::attach_made(self.ctx.ecs, made, to, point, offset) {
-            Ok(()) => {
-                // Where it is from its first frame, not where it was made.
-                let place = super::looking::world_transform(self.ctx.ecs, made);
-                self.ctx.ecs.entity_mut(made).insert(GlobalTransform::from(place));
-                Some(made)
-            }
-            Err(why) => {
-                self.ctx.ecs.despawn(made);
-                let why = why.unwrap_or_else(|| "its place isn't one".into());
-                self.ctx.log().warning(&format!("particles.spawn_attached: {system} not played, as {why}"));
-                None
-            }
-        }
+        spawn_attached(self.ctx, system, to, point, offset, ParticleSpawnOptions::default(), "particles.spawn_attached")
+    }
+
+    /// Plays `system` attached to `to` as [`spawn_attached`](Self::spawn_attached) does,
+    /// as `options` say (as [`spawn_at_with`](Self::spawn_at_with)). Unreal:
+    /// `UNiagaraFunctionLibrary::SpawnSystemAttached`'s `bAutoDestroy` and
+    /// `bAutoActivate`.
+    pub fn spawn_attached_with(self, system: &str, to: Entity, point: &str, offset: Transform, options: ParticleSpawnOptions) -> Option<Entity> {
+        spawn_attached(self.ctx, system, to, point, offset, options, "particles.spawn_attached_with")
     }
 
     /// Starts `particles` giving off particles again: a Particles object or component
@@ -82,11 +87,67 @@ impl ParticlesGroup<'_, '_> {
     pub fn is_active(self, particles: Entity) -> bool {
         particles::source_mut(self.ctx.ecs, particles).is_some_and(|source| !source.inactive)
     }
+
+    /// Sets the number `name`, a user parameter of the particle system `particles` plays
+    /// (a Particles object or component of the level, or a system spawned), to `value`
+    /// there: the emitter settings it scales (its Rate, Burst, Life, Size or Speed) follow
+    /// it from the next frame, for as long as it plays or until set again; play stopping
+    /// gives every one its default again. Nothing (said in the log) if it plays no particle
+    /// system, its system has no number of that name, or `value` isn't a number. Unreal:
+    /// `UNiagaraComponent::SetVariableFloat`; Unity: `VisualEffect.SetFloat` (a VFX Graph's
+    /// exposed property).
+    pub fn set_number(self, particles: Entity, name: &str, value: f32) {
+        set(self.ctx, particles, name, ParameterValue::Number(value), "particles.set_number");
+    }
+
+    /// Sets the colour `name`, a user parameter of the particle system `particles` plays,
+    /// to `colour` there, as [`set_number`](Self::set_number) does a number: the
+    /// particles' colour it tints (times each of red, green, blue and alpha) follows it.
+    /// Unreal: `UNiagaraComponent::SetVariableLinearColor`; Unity: `VisualEffect.SetVector4`.
+    pub fn set_colour(self, particles: Entity, name: &str, colour: Color) {
+        let colour = colour.to_srgba();
+        set(self.ctx, particles, name, ParameterValue::Colour([colour.red, colour.green, colour.blue, colour.alpha]), "particles.set_colour");
+    }
 }
 
-/// [`ParticlesGroup::spawn_at`], called as `called` (what a refusal's warning names).
-fn spawn(ctx: &mut super::ActorContext, system: &str, at: Transform, called: &str) -> Option<Entity> {
-    match particles::spawn_system(ctx.ecs, system, at) {
+/// [`ParticlesGroup::set_number`] and `set_colour`, called as `called`.
+fn set(ctx: &mut super::ActorContext, particles: Entity, name: &str, value: ParameterValue, called: &str) {
+    let finite = match value {
+        ParameterValue::Number(number) => number.is_finite(),
+        ParameterValue::Colour(colour) => colour.iter().all(|c| c.is_finite()),
+    };
+    let done = if finite { particles::set_parameter(ctx.ecs, particles, name, value) } else { Err("its value isn't a number".into()) };
+    if let Err(why) = done {
+        ctx.log().warning(&format!("{called}: {name:?} not set, as {why}"));
+    }
+}
+
+/// [`ParticlesGroup::spawn_attached_with`], called as `called`.
+fn spawn_attached(ctx: &mut super::ActorContext, system: &str, to: Entity, point: &str, offset: Transform, options: ParticleSpawnOptions, called: &str) -> Option<Entity> {
+    if !super::attach::is_there(ctx.ecs, to) {
+        ctx.log().warning(&format!("{called}: no object to attach {system} to"));
+        return None;
+    }
+    let made = spawn(ctx, system, Transform::IDENTITY, options, called)?;
+    match super::attach::attach_made(ctx.ecs, made, to, point, offset) {
+        Ok(()) => {
+            // Where it is from its first frame, not where it was made.
+            let place = super::looking::world_transform(ctx.ecs, made);
+            ctx.ecs.entity_mut(made).insert(GlobalTransform::from(place));
+            Some(made)
+        }
+        Err(why) => {
+            ctx.ecs.despawn(made);
+            let why = why.unwrap_or_else(|| "its place isn't one".into());
+            ctx.log().warning(&format!("{called}: {system} not played, as {why}"));
+            None
+        }
+    }
+}
+
+/// [`ParticlesGroup::spawn_at_with`], called as `called` (what a refusal's warning names).
+fn spawn(ctx: &mut super::ActorContext, system: &str, at: Transform, options: ParticleSpawnOptions, called: &str) -> Option<Entity> {
+    match particles::spawn_system(ctx.ecs, system, at, options) {
         Ok(made) => {
             ctx.ecs.entity_mut(made).insert((SpawnedInPlay, MadeBy(ctx.entity)));
             Some(made)
@@ -203,6 +264,106 @@ mod tests {
         assert_eq!(spawned(&mut app), 1, "nothing left of those refused");
     }
 
+    /// Without Auto Destroy it stays once done, to be activated again; without Auto
+    /// Activate it waits, not done or gone, until activated; attached too; all gone at Stop.
+    #[test]
+    fn spawned_without_auto_destroy_stays_and_without_auto_activate_waits() {
+        let (mut app, someone) = app();
+        let sparks = file("Options.particles.ron", SPARKS);
+        let there = Transform::from_xyz(1.0, 0.0, 0.0);
+        let kept = ParticleSpawnOptions { auto_destroy: false, ..default() };
+        let kept = with(&mut app, someone, |ctx| ctx.particles().spawn_at_with(&sparks, there, kept)).expect("played");
+        run(&mut app, 0.1);
+        assert!(particles_out(app.world(), kept) >= 12, "on at once");
+        run(&mut app, 1.5);
+        assert!(app.world().get_entity(kept).is_ok(), "done, and there");
+        assert!(!with(&mut app, someone, |ctx| ctx.particles().is_active(kept)) && particles_out(app.world(), kept) == 0);
+        with(&mut app, someone, |ctx| ctx.particles().activate(kept, false));
+        run(&mut app, 0.1);
+        assert!(particles_out(app.world(), kept) >= 12 && with(&mut app, someone, |ctx| ctx.particles().is_active(kept)), "again from its beginning");
+        // Destroyed by game code (hidden until Stop, as every object): its clouds go.
+        let clouds = |app: &mut App| app.world_mut().query::<&crate::shadows::Effect>().iter(app.world()).count();
+        assert!(clouds(&mut app) > 0 && spawned(&mut app) == 1);
+        with(&mut app, someone, |ctx| ctx.world().despawn(kept));
+        run(&mut app, 0.1);
+        assert!(spawned(&mut app) == 0 && clouds(&mut app) == 0, "world.despawn takes it and its clouds");
+
+        let waits = ParticleSpawnOptions { auto_activate: false, ..default() };
+        let waiting = with(&mut app, someone, |ctx| ctx.particles().spawn_at_with(&sparks, there, waits)).expect("played");
+        assert!(!with(&mut app, someone, |ctx| ctx.particles().is_active(waiting)));
+        run(&mut app, 1.0);
+        assert!(app.world().get_entity(waiting).is_ok() && particles_out(app.world(), waiting) == 0, "waiting, not done");
+        with(&mut app, someone, |ctx| ctx.particles().activate(waiting, false));
+        run(&mut app, 0.1);
+        assert!(particles_out(app.world(), waiting) >= 12, "activated");
+        run(&mut app, 1.5);
+        assert!(app.world().get_entity(waiting).is_err(), "then gone once done, as Auto Destroy says");
+
+        let neither = ParticleSpawnOptions { auto_destroy: false, auto_activate: false };
+        let up = Transform::from_xyz(0.0, 1.0, 0.0);
+        let attached = with(&mut app, someone, |ctx| ctx.particles().spawn_attached_with(&sparks, someone, "", up, neither)).expect("played");
+        run(&mut app, 1.0);
+        assert!(app.world().get_entity(attached).is_ok() && particles_out(app.world(), attached) == 0);
+        let gone = Entity::from_raw(9999);
+        assert_eq!(with(&mut app, someone, |ctx| ctx.particles().spawn_attached_with(&sparks, gone, "", up, neither)), None);
+        assert_eq!(with(&mut app, someone, |ctx| ctx.particles().spawn_at_with("No Such.particles.ron", up, neither)), None);
+        stop(&mut app);
+        run(&mut app, 0.1);
+        assert_eq!(spawned(&mut app), 0, "gone at Stop");
+    }
+
+    /// A system with an Amount bound to its burst and a Tint to its colour.
+    const AMOUNT: &str = r#"(
+        parameters: [(name: "Amount", value: Number(1.0)), (name: "Tint", value: Colour((1.0, 1.0, 1.0, 1.0)))],
+        emitters: [(name: "Sparks", particles: (rate: 0.0, burst: 10, duration: 0.2, life: (0.5, 0.5)),
+            bindings: [(setting: Burst, parameter: "Amount"), (setting: Colour, parameter: "Tint")])],
+    )"#;
+
+    /// User parameters set from code: what they scale follows, on a spawned system and a
+    /// Particles object of the level; what can't be set isn't; forgotten as play stops.
+    #[test]
+    fn user_parameters_set_from_code_change_what_plays() {
+        let (mut app, someone) = app();
+        let amount = file("Amount.particles.ron", AMOUNT);
+        let made = with(&mut app, someone, |ctx| ctx.particles().spawn_at(&amount, Transform::IDENTITY)).expect("played");
+        with(&mut app, someone, |ctx| {
+            ctx.particles().set_number(made, "Amount", 2.5);
+            ctx.particles().set_colour(made, "Tint", Color::srgba(1.0, 0.5, 0.0, 1.0));
+        });
+        run(&mut app, 0.05);
+        assert_eq!(particles_out(app.world(), made), 25, "its burst times 2.5");
+        let tint = ParameterValue::Colour([1.0, 0.5, 0.0, 1.0]);
+        assert_eq!(particles::parameter_value(app.world(), made, "Tint"), Some(tint));
+        // Not set: no such name, the other kind, not a number; what isn't particles, or plays no system.
+        let own = spawn_object(app.world_mut(), &LevelObjectData::new("Own", Transform::IDENTITY, ObjectKind::Particles(Particles::sparks())));
+        with(&mut app, someone, |ctx| {
+            ctx.particles().set_number(made, "Nothing", 3.0);
+            ctx.particles().set_number(made, "Tint", 3.0);
+            ctx.particles().set_colour(made, "Amount", Color::WHITE);
+            ctx.particles().set_number(made, "Amount", f32::NAN);
+            ctx.particles().set_number(made, "Amount", f32::INFINITY);
+            ctx.particles().set_number(someone, "Amount", 1.0);
+            ctx.particles().set_number(own, "Amount", 1.0);
+            ctx.particles().set_number(Entity::from_raw(9999), "Amount", 1.0);
+        });
+        assert_eq!(particles::parameter_value(app.world(), made, "Amount"), Some(ParameterValue::Number(2.5)));
+        assert_eq!(particles::parameter_value(app.world(), made, "Tint"), Some(tint));
+        assert_eq!(particles::parameter_value(app.world(), made, "Nothing"), None);
+        assert!(app.world().get::<particles::ParticleSource>(someone).is_none(), "nothing made on what isn't particles");
+        assert_eq!(particles::parameter_value(app.world(), own, "Amount"), None);
+        // A Particles object of the level playing it: none from its burst, from its first frame.
+        let placed = Particles { system: Some(amount.clone()), ..Particles::dust() };
+        let placed = spawn_object(app.world_mut(), &LevelObjectData::new("Placed", Transform::IDENTITY, ObjectKind::Particles(placed)));
+        with(&mut app, someone, |ctx| ctx.particles().set_number(placed, "Amount", 0.0));
+        run(&mut app, 0.1);
+        assert_eq!(particles_out(app.world(), placed), 0);
+        // Forgotten as play stops: its default again.
+        stop(&mut app);
+        assert_eq!(particles::parameter_value(app.world(), placed, "Amount"), Some(ParameterValue::Number(1.0)));
+        run(&mut app, 0.1);
+        assert_eq!(particles_out(app.world(), placed), 10, "its own burst again");
+    }
+
     /// On and off from code: a Particles object of the level, and what isn't particles.
     #[test]
     fn particles_of_the_level_are_deactivated_and_activated() {
@@ -227,6 +388,18 @@ mod tests {
         // Stop turns it on again (and Play would).
         stop(&mut app);
         assert!(with(&mut app, someone, |ctx| ctx.particles().is_active(pops)));
+
+        // Destroyed by game code while playing: its clouds go; back at Stop, it plays again.
+        let steady = spawn_object(app.world_mut(), &LevelObjectData::new("Steady", Transform::IDENTITY, ObjectKind::Particles(Particles::smoke())));
+        app.world_mut().resource_mut::<NextState<crate::EngineMode>>().set(crate::EngineMode::Playing);
+        run(&mut app, 0.5);
+        assert!(particles_out(app.world(), steady) > 0);
+        with(&mut app, someone, |ctx| ctx.world().despawn(steady));
+        run(&mut app, 0.1);
+        assert_eq!(particles_out(app.world(), steady), 0, "its clouds gone");
+        stop(&mut app);
+        run(&mut app, 0.5);
+        assert!(particles_out(app.world(), steady) > 0, "giving off particles again after Stop");
 
         // Not particles: nothing.
         with(&mut app, someone, |ctx| ctx.particles().activate(someone, true));

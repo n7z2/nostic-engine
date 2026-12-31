@@ -5,7 +5,7 @@
             on: true,
             particles: (
                 rate: 0.0,
-                burst: 60,
+                burst: 40,
                 duration: 0.3,
                 life: (0.5, 1.1),
                 area: (1.1, 0.02, 0.06),
@@ -52,6 +52,12 @@
                     system: Some("Particles/Spark Splash.particles.ron"),
                     count: 1,
                     chance: 0.5,
+                ),
+            ],
+            bindings: [
+                (
+                    setting: Burst,
+                    parameter: "Amount",
                 ),
             ],
         ),
@@ -118,6 +124,12 @@
                 add: false,
                 streak: 0.0,
             ),
+        ),
+    ],
+    parameters: [
+        (
+            name: "Amount",
+            value: Number(1.0),
         ),
     ],
 )

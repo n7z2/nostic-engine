@@ -2248,9 +2248,11 @@ a game needs them:
 - [ ] A sound's subtitle lines (item 44 part 2c, typed in Subtitles > Lines and drawn along
       the wave): one added at the marker, dragged along the wave or chosen there, a line's
       speaker, lines in other languages
-- [ ] Properties' search doesn't find a class's field by its name (found in item 44 part 2c):
+- [ ] Known bug, Properties' search doesn't find a class's field by its name (found in item 44
+      part 2c, seen again in item 50 part 3c1: "particle" on the kitchen zone finds nothing):
       it finds Game Class by its section's words, so a field like Cutscene shows only by
-      pinning it or scrolling; Unreal's Details search matches each property's name
+      pinning it or scrolling; Unreal's Details search matches each property's name. To be
+      fixed in item 50 part 3c2
 - [ ] A long sound's wave keeps all of it unpacked while its Sound tab is open (about 230 MB
       for 10 minutes of stereo at 48 kHz; for a moment while it's made more than twice that,
       its file's bytes and kira's unpacking beside it): only the part zoomed in to read from

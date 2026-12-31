@@ -9,7 +9,7 @@
 //! off (a burst, a duration, a delay, repeating). Files are read once and, in the
 //! editor, again when they change ([`read_changed_files`]).
 
-use std::{collections::HashMap, sync::Arc, time::SystemTime};
+use std::{borrow::Cow, collections::HashMap, sync::Arc, time::SystemTime};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,77 @@ const LOOK_EVERY: f32 = 0.5;
 pub struct ParticleSystem {
     /// In the order they're drawn over each other, the last on top.
     pub emitters: Vec<Emitter>,
+    /// Named numbers and colours, with their defaults, that game code
+    /// (`particles.set_number`) and the level set on what plays it, and its emitters'
+    /// settings use ([`Emitter::bindings`]). Unreal: a Niagara System's User Parameters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<UserParameter>,
+}
+
+/// A value of a particle system set on what plays it (by game code, or the level), its
+/// emitters' settings scaled by it ([`ParameterBinding`]). In the file, its default.
+/// Unreal: a Niagara System's User Parameter (`User.SparkAmount`), set with
+/// `UNiagaraComponent::SetVariableFloat`; Unity: a VFX Graph's exposed property, set with
+/// `VisualEffect.SetFloat` / `SetVector4`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserParameter {
+    /// What it's called ("Amount", "Spark Colour").
+    pub name: String,
+    pub value: ParameterValue,
+}
+
+/// A [`UserParameter`]'s value: a number or a colour.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ParameterValue {
+    Number(f32),
+    /// sRGB with alpha, 0 to 1.
+    Colour([f32; 4]),
+}
+
+impl ParameterValue {
+    /// Whether `other` is of the same kind (both numbers, or both colours).
+    pub fn same_kind(&self, other: &ParameterValue) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+/// An emitter's setting a [`ParameterBinding`] scales.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmitterSetting {
+    /// New ones per second.
+    #[default]
+    Rate,
+    /// How many its burst gives off (rounded).
+    Burst,
+    /// How long each lives.
+    Life,
+    /// How big they are, over their life too.
+    Size,
+    /// How fast they're given off, their spread too.
+    Speed,
+    /// Their colour, over their life too: times a colour parameter, R, G, B and A each.
+    Colour,
+}
+
+impl EmitterSetting {
+    /// Scaled by a colour parameter; the others by a number.
+    pub fn takes_colour(self) -> bool {
+        self == EmitterSetting::Colour
+    }
+}
+
+/// One of an emitter's settings times a [`UserParameter`] of its system, as what plays it
+/// has it: Rate, Burst, Life, Size or Speed times a number (2 gives twice as many, 0
+/// none), Colour times a colour (white leaves it as it is). Unreal: a module's input
+/// linked to a User parameter (a Spawn Rate times `User.Amount`); Unity: a module's
+/// multiplier (`emission.rateOverTimeMultiplier`, `main.startSizeMultiplier`), or a VFX
+/// Graph block's input linked to an exposed property.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParameterBinding {
+    pub setting: EmitterSetting,
+    /// The name of the system's parameter.
+    pub parameter: String,
 }
 
 /// One emitter of a [`ParticleSystem`]. Unreal: an emitter of a Niagara System.
@@ -48,11 +119,55 @@ pub struct Emitter {
     /// Emitters module.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub starts: Vec<EmitterStart>,
+    /// Its settings scaled by the system's user parameters ([`ParticleSystem::parameters`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<ParameterBinding>,
 }
 
 impl Default for Emitter {
     fn default() -> Self {
-        Self { name: "Emitter".into(), on: true, particles: Particles::default(), starts: Vec::new() }
+        Self { name: "Emitter".into(), on: true, particles: Particles::default(), starts: Vec::new(), bindings: Vec::new() }
+    }
+}
+
+impl Emitter {
+    /// Its settings with its [`bindings`](Self::bindings) in, `value` giving each
+    /// parameter's value by name (as [`ParticleSystem::value_of`]); one with none, or of
+    /// the other kind, or not a number, counts for nothing. Numbers below 0 count as 0.
+    pub fn bound_settings(&self, value: &dyn Fn(&str) -> Option<ParameterValue>) -> Cow<'_, Particles> {
+        if self.bindings.is_empty() {
+            return Cow::Borrowed(&self.particles);
+        }
+        let mut p = self.particles.clone();
+        for binding in &self.bindings {
+            match (binding.setting, value(&binding.parameter)) {
+                (EmitterSetting::Colour, Some(ParameterValue::Colour(tint))) if tint.iter().all(|c| c.is_finite()) => {
+                    let times = |c: &mut [f32; 4]| (0..4).for_each(|i| c[i] *= tint[i].max(0.0));
+                    times(&mut p.color);
+                    times(&mut p.end_color);
+                    p.color_over_life.iter_mut().for_each(|key| times(&mut key.color));
+                }
+                (setting, Some(ParameterValue::Number(times))) if !setting.takes_colour() && times.is_finite() => {
+                    let times = times.max(0.0);
+                    match setting {
+                        EmitterSetting::Rate => p.rate *= times,
+                        EmitterSetting::Burst => p.burst = (p.burst as f32 * times).round().min(u32::MAX as f32) as u32,
+                        EmitterSetting::Life => p.life = p.life.map(|life| life * times),
+                        EmitterSetting::Size => {
+                            p.size = p.size.map(|size| size * times);
+                            p.size_over_life.iter_mut().for_each(|key| key.value *= times);
+                        }
+                        EmitterSetting::Speed => {
+                            p.speed = p.speed.map(|speed| speed * times);
+                            p.spread *= times;
+                        }
+                        EmitterSetting::Colour => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Cow::Owned(p)
     }
 }
 
@@ -143,6 +258,15 @@ impl ParticleSystem {
         text
     }
 
+    /// The value of its parameter `name` as what plays it has it: `set` there (by game code,
+    /// the level) if it's set to one of its kind, else its default; none if it has no
+    /// such parameter.
+    pub fn value_of(&self, name: &str, set: &[UserParameter]) -> Option<ParameterValue> {
+        let declared = &self.parameters.iter().find(|parameter| parameter.name == name)?.value;
+        let set = set.iter().rev().find(|parameter| parameter.name == name && parameter.value.same_kind(declared));
+        Some(set.map_or(*declared, |parameter| parameter.value))
+    }
+
     /// Gives the emitters' starts that name `from` the name `to`: an emitter renamed, as
     /// what starts it should follow.
     pub fn rename_starts(&mut self, from: &str, to: &str) {
@@ -174,6 +298,11 @@ impl ParticleSystem {
     /// What in it won't work as it seems, in words.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
+        for (nth, parameter) in self.parameters.iter().enumerate() {
+            if self.parameters[..nth].iter().any(|other| other.name == parameter.name) {
+                problems.push(format!("two parameters are called {:?}: only the first is used", parameter.name));
+            }
+        }
         for (nth, emitter) in self.emitters.iter().enumerate() {
             if self.emitters[..nth].iter().any(|other| other.name == emitter.name) {
                 problems.push(format!("two emitters are called {:?}: what starts one of them starts the first", emitter.name));
@@ -190,6 +319,16 @@ impl ParticleSystem {
             if emitter.on && self.starts_itself(nth) {
                 problems.push(format!("the emitter {:?} starts itself, through its starts, so it gives off more and more and may never end", emitter.name));
             }
+            for binding in &emitter.bindings {
+                match self.parameters.iter().find(|parameter| parameter.name == binding.parameter) {
+                    None => problems.push(format!("the emitter {:?} uses the parameter {:?}, which this system doesn't have", emitter.name, binding.parameter)),
+                    Some(parameter) if matches!(parameter.value, ParameterValue::Colour(_)) != binding.setting.takes_colour() => {
+                        let kind = if binding.setting.takes_colour() { "a colour" } else { "a number" };
+                        problems.push(format!("the emitter {:?}'s {:?} uses the parameter {:?}, which isn't {kind}", emitter.name, binding.setting, binding.parameter));
+                    }
+                    Some(_) => {}
+                }
+            }
             if emitter.particles.system.is_some() {
                 problems.push(format!("the emitter {:?} names a particle system of its own, which isn't played", emitter.name));
             }
@@ -200,6 +339,13 @@ impl ParticleSystem {
             }
         }
         problems
+    }
+
+    /// Played, it gives off particles for ever: one of its emitters that's on repeats, or
+    /// gives off particles with no Gives off for (only deactivating it ends it).
+    pub fn never_ends(&self) -> bool {
+        let endless = |p: &Particles| !p.gives_off_nothing() && (p.repeat || p.duration <= 0.0);
+        self.emitters.iter().any(|emitter| emitter.on && endless(&emitter.particles))
     }
 
     /// The particle systems its emitters that are on play through their starts.
@@ -233,7 +379,15 @@ impl ParticleSystem {
             }
             seen.push(other.clone());
             match read(&other) {
-                Some(system) => to_visit.extend(system.systems_played().into_iter().map(str::to_owned)),
+                Some(system) => {
+                    if system.never_ends() && self.systems_played().contains(&other.as_str()) {
+                        problems.push(format!(
+                            "it plays {other:?}, which never ends (an emitter of it repeats, or has no Gives off for): each one played stays until this one starts again or play starts or stops, at most {} at once",
+                            super::MOST_PLAYED
+                        ));
+                    }
+                    to_visit.extend(system.systems_played().into_iter().map(str::to_owned));
+                }
                 // Only said of what it plays itself.
                 None if self.systems_played().contains(&other.as_str()) => problems.push(format!("it plays {other:?}, which can't be read")),
                 None => {}
@@ -405,9 +559,10 @@ mod tests {
                         speed_over_life: vec![LifeKey { at: 1.0, value: 0.0 }],
                         ..Particles::smoke()
                     },
-                    starts: Vec::new(),
+                    ..default()
                 },
             ],
+            parameters: vec![UserParameter { name: "Amount".into(), value: ParameterValue::Number(1.0) }],
         };
         let text = system.to_text();
         assert_eq!(ParticleSystem::from_text(&text).unwrap(), system, "{text}");
@@ -416,7 +571,7 @@ mod tests {
         assert_eq!(short.emitters[0].particles, Particles { rate: 3.0, ..Particles::default() });
         assert!(short.emitters[0].on, "on unless it says");
         assert!(ParticleSystem::from_text("(emitters: [").is_err());
-        let naming = ParticleSystem { emitters: vec![Emitter { particles: Particles { system: Some("Other.particles.ron".into()), ..default() }, ..default() }] };
+        let naming = ParticleSystem { emitters: vec![Emitter { particles: Particles { system: Some("Other.particles.ron".into()), ..default() }, ..default() }], ..default() };
         assert_eq!(naming.problems().len(), 1);
         assert!(system.problems().is_empty(), "a burst that gives off for a time is done once that's over");
     }
@@ -425,6 +580,7 @@ mod tests {
     fn a_burst_with_no_time_to_give_off_for_is_said_to_never_end() {
         let burst = |rate: f32, duration: f32, on: bool| ParticleSystem {
             emitters: vec![Emitter { name: "Pop".into(), on, particles: Particles { rate, burst: 20, duration, ..Particles::sparks() }, ..default() }],
+            ..default()
         };
         let problems = burst(0.0, 0.0, true).problems();
         assert_eq!(problems.len(), 1);
@@ -485,7 +641,7 @@ mod tests {
         assert!(system.problems().is_empty(), "an emitter that's off starts nothing, so no loop: {:?}", system.problems());
         assert_eq!(system.systems_played(), ["Splash.particles.ron"]);
         // Splash plays Sparks' file again: a loop through two files; one that isn't there is said.
-        let splash = ParticleSystem::from_text(r#"(emitters: [(name: "Bits", starts: [(on: Death, system: Some("Sparks.particles.ron"))])])"#).unwrap();
+        let splash = ParticleSystem::from_text(r#"(emitters: [(name: "Bits", particles: (rate: 0.0, burst: 2, duration: 0.1), starts: [(on: Death, system: Some("Sparks.particles.ron"))])])"#).unwrap();
         let mut read = |file: &str| (file == "Splash.particles.ron").then(|| splash.clone());
         let problems = system.problems_playing("Sparks.particles.ron", &mut read);
         assert!(problems.len() == 1 && problems[0].contains("plays itself again"), "{problems:?}");
@@ -497,5 +653,77 @@ mod tests {
         none.emitters[0].starts[0].system = Some(String::new());
         assert!(none.problems()[0].contains("plays no particle system"), "{:?}", none.problems());
         assert!(none.systems_played().is_empty());
+    }
+
+    /// A played system that never ends (a steady emitter, one that repeats) is said; one
+    /// that ends isn't.
+    #[test]
+    fn a_played_system_that_never_ends_is_said() {
+        let player = ParticleSystem::from_text(r#"(emitters: [(name: "Sparks", starts: [(on: Death, system: Some("Puff.particles.ron"))])])"#).unwrap();
+        let puff = |text: &str| ParticleSystem::from_text(text).unwrap();
+        let steady = puff(r#"(emitters: [(name: "Smoke", particles: (rate: 5.0))])"#);
+        let repeats = puff(r#"(emitters: [(name: "Pop", particles: (rate: 0.0, burst: 3, duration: 0.5, repeat: true))])"#);
+        let ends = puff(r#"(emitters: [(name: "Pop", particles: (rate: 0.0, burst: 3, duration: 0.5)), (name: "Started", particles: (rate: 0.0))])"#);
+        let off = puff(r#"(emitters: [(name: "Smoke", on: false, particles: (rate: 5.0))])"#);
+        for (system, endless) in [(&steady, true), (&repeats, true), (&ends, false), (&off, false)] {
+            assert_eq!(system.never_ends(), endless, "{system:?}");
+            let problems = player.problems_playing("Player.particles.ron", &mut |_| Some(system.clone()));
+            assert_eq!(problems.iter().any(|problem| problem.contains("\"Puff.particles.ron\", which never ends")), endless, "{problems:?}");
+        }
+    }
+
+    /// Parameters read back; bound settings are scaled by the value set (of its kind) or
+    /// the default; unbound ones and a system without bindings stay as they are; what
+    /// can't work is said.
+    #[test]
+    fn user_parameters_scale_the_settings_bound_to_them() {
+        let text = r#"(
+            parameters: [(name: "Amount", value: Number(2.0)), (name: "Tint", value: Colour((1.0, 0.5, 0.0, 1.0)))],
+            emitters: [(
+                name: "Sparks",
+                particles: (rate: 10.0, burst: 5, life: (1.0, 2.0), size: (0.1, 0.2), speed: (0.0, 1.0, 0.0), spread: 0.5, color: (1.0, 1.0, 1.0, 1.0), end_color: (0.5, 0.5, 0.5, 0.0),
+                    size_over_life: [(at: 0.0, value: 0.3)], color_over_life: [(at: 0.0, color: (1.0, 1.0, 1.0, 0.5))]),
+                bindings: [(setting: Rate, parameter: "Amount"), (setting: Burst, parameter: "Amount"), (setting: Life, parameter: "Amount"),
+                    (setting: Size, parameter: "Amount"), (setting: Speed, parameter: "Amount"), (setting: Colour, parameter: "Tint")],
+            )],
+        )"#;
+        let system = ParticleSystem::from_text(text).unwrap();
+        assert_eq!(ParticleSystem::from_text(&system.to_text()).unwrap(), system);
+        assert!(system.problems().is_empty(), "{:?}", system.problems());
+        let emitter = &system.emitters[0];
+        let none: &[UserParameter] = &[];
+        let defaults = emitter.bound_settings(&|name| system.value_of(name, none));
+        let p = &*defaults;
+        assert_eq!((p.rate, p.burst, p.life, p.size, p.speed, p.spread), (20.0, 10, [2.0, 4.0], [0.2, 0.4], [0.0, 2.0, 0.0], 1.0), "twice, by the default");
+        assert_eq!((p.size_over_life[0].value, p.color, p.end_color, p.color_over_life[0].color), (0.6, [1.0, 0.5, 0.0, 1.0], [0.5, 0.25, 0.0, 0.0], [1.0, 0.5, 0.0, 0.5]));
+        assert_eq!((p.gravity, p.drag, p.add), (emitter.particles.gravity, emitter.particles.drag, emitter.particles.add), "the others as they are");
+        // Set: a number of its kind counts, a colour given for a number doesn't; 0 gives none.
+        let set = [UserParameter { name: "Amount".into(), value: ParameterValue::Colour([9.0; 4]) }, UserParameter { name: "Amount".into(), value: ParameterValue::Number(0.0) }];
+        assert_eq!(system.value_of("Amount", &set), Some(ParameterValue::Number(0.0)));
+        assert_eq!(system.value_of("Amount", &set[..1]), Some(ParameterValue::Number(2.0)), "not its kind: the default");
+        assert_eq!(system.value_of("Nothing", &set), None);
+        let p = emitter.bound_settings(&|name| system.value_of(name, &set));
+        assert_eq!((p.rate, p.burst, p.life), (0.0, 0, [0.0, 0.0]));
+        let below = [UserParameter { name: "Amount".into(), value: ParameterValue::Number(-3.0) }];
+        assert_eq!(emitter.bound_settings(&|name| system.value_of(name, &below)).rate, 0.0, "below 0 counts as 0");
+        let silly = [UserParameter { name: "Amount".into(), value: ParameterValue::Number(f32::NAN) }];
+        assert_eq!(emitter.bound_settings(&|name| system.value_of(name, &silly)).rate, 10.0, "not a number counts for nothing");
+        assert!(matches!(Emitter::default().bound_settings(&|_| None), Cow::Borrowed(_)), "nothing bound: its own");
+        // A binding to no parameter, one of the other kind, two of one name: said.
+        let mut wrong = system.clone();
+        wrong.emitters[0].bindings = vec![
+            ParameterBinding { setting: EmitterSetting::Rate, parameter: "Gone".into() },
+            ParameterBinding { setting: EmitterSetting::Rate, parameter: "Tint".into() },
+            ParameterBinding { setting: EmitterSetting::Colour, parameter: "Amount".into() },
+        ];
+        wrong.parameters.push(UserParameter { name: "Tint".into(), value: ParameterValue::Number(1.0) });
+        let problems = wrong.problems();
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems[0].contains("two parameters are called \"Tint\""), "{problems:?}");
+        assert!(problems[1].contains("uses the parameter \"Gone\", which this system doesn't have"), "{problems:?}");
+        assert!(problems[2].contains("Rate uses the parameter \"Tint\", which isn't a number"), "{problems:?}");
+        assert!(problems[3].contains("Colour uses the parameter \"Amount\", which isn't a colour"), "{problems:?}");
+        assert_eq!(wrong.emitters[0].bound_settings(&|name| wrong.value_of(name, none)).rate, 10.0, "they count for nothing");
+        assert!(!ParticleSystem::default().to_text().contains("parameters"), "none, left out");
     }
 }

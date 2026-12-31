@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 86;
+pub const NOS_API_VERSION: u32 = 87;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1429,6 +1429,13 @@ pub struct NosApi {
     pub particles_activate: extern "C" fn(Ctx, u64, bool),
     pub particles_deactivate: extern "C" fn(Ctx, u64),
     pub particles_is_active: extern "C" fn(Ctx, u64) -> bool,
+    /// System, at, auto destroy, auto activate: what plays it; 0 if it can't be played.
+    pub particles_spawn_at_with: extern "C" fn(Ctx, Text, NosTransform, bool, bool) -> u64,
+    /// System, to, point, offset, auto destroy, auto activate: as `particles_spawn_attached`.
+    pub particles_spawn_attached_with: extern "C" fn(Ctx, Text, u64, Text, NosTransform, bool, bool) -> u64,
+    /// Particles, a user parameter's name, its value.
+    pub particles_set_number: extern "C" fn(Ctx, u64, Text, f32),
+    pub particles_set_colour: extern "C" fn(Ctx, u64, Text, NosColour),
 }
 
 // --- The API, on top of ActorContext ---
@@ -1896,6 +1903,26 @@ extern "C" fn api_particles_deactivate(ctx: Ctx, particles: u64) {
 }
 extern "C" fn api_particles_is_active(ctx: Ctx, particles: u64) -> bool {
     entity(particles).is_some_and(|particles| with(ctx, |ctx| ctx.particles().is_active(particles)))
+}
+extern "C" fn api_particles_spawn_at_with(ctx: Ctx, system: Text, at: NosTransform, auto_destroy: bool, auto_activate: bool) -> u64 {
+    let Some(system) = text_or_none(system) else { return 0 };
+    let options = crate::particles::ParticleSpawnOptions { auto_destroy, auto_activate };
+    with(ctx, |ctx| bits(ctx.particles().spawn_at_with(system, at.into(), options)))
+}
+extern "C" fn api_particles_spawn_attached_with(ctx: Ctx, system: Text, to: u64, point: Text, offset: NosTransform, auto_destroy: bool, auto_activate: bool) -> u64 {
+    let (Some(system), Some(point), Some(to)) = (text_or_none(system), text_or_none(point), entity(to)) else { return 0 };
+    let options = crate::particles::ParticleSpawnOptions { auto_destroy, auto_activate };
+    with(ctx, |ctx| bits(ctx.particles().spawn_attached_with(system, to, point, offset.into(), options)))
+}
+extern "C" fn api_particles_set_number(ctx: Ctx, particles: u64, name: Text, value: f32) {
+    if let (Some(particles), Some(name)) = (entity(particles), text_or_none(name)) {
+        with(ctx, |ctx| ctx.particles().set_number(particles, name, value))
+    }
+}
+extern "C" fn api_particles_set_colour(ctx: Ctx, particles: u64, name: Text, colour: NosColour) {
+    if let (Some(particles), Some(name)) = (entity(particles), text_or_none(name)) {
+        with(ctx, |ctx| ctx.particles().set_colour(particles, name, colour.into()))
+    }
 }
 
 // widgets
@@ -3451,6 +3478,10 @@ static API: NosApi = NosApi {
     particles_activate: api_particles_activate,
     particles_deactivate: api_particles_deactivate,
     particles_is_active: api_particles_is_active,
+    particles_spawn_at_with: api_particles_spawn_at_with,
+    particles_spawn_attached_with: api_particles_spawn_attached_with,
+    particles_set_number: api_particles_set_number,
+    particles_set_colour: api_particles_set_colour,
 };
 
 // --- C++ objects in the world ---
@@ -5095,6 +5126,37 @@ mod tests {
             (API.particles_deactivate)(ctx, particles);
             assert!(!(API.particles_is_active)(ctx, particles));
         }
+        // With options, and user parameters: the same refusals; a name that's none, not
+        // UTF-8 or no parameter, a value that isn't a number, set nothing.
+        for system in [std::ptr::null(), not_utf8.as_ptr(), c"".as_ptr(), c"No Such.particles.ron".as_ptr()] {
+            assert_eq!((API.particles_spawn_at_with)(ctx, system, at, false, false), 0);
+            assert_eq!((API.particles_spawn_attached_with)(ctx, system, someone.to_bits(), c"".as_ptr(), at, true, false), 0);
+        }
+        assert_eq!((API.particles_spawn_attached_with)(ctx, c"No Such.particles.ron".as_ptr(), 0, c"".as_ptr(), at, true, true), 0);
+        assert_eq!((API.particles_spawn_attached_with)(ctx, c"No Such.particles.ron".as_ptr(), someone.to_bits(), not_utf8.as_ptr(), at, true, true), 0);
+        let folder = std::env::temp_dir().join(format!("nos_cpp_particles_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Amount.particles.ron");
+        let text = r#"(parameters: [(name: "Amount", value: Number(1.0))], emitters: [(name: "Pops", particles: (rate: 0.0, burst: 4, duration: 0.2), bindings: [(setting: Burst, parameter: "Amount")])])"#;
+        std::fs::write(&path, text).unwrap();
+        let path = std::ffi::CString::new(path.to_string_lossy().into_owned()).unwrap();
+        let made = (API.particles_spawn_at_with)(ctx, path.as_ptr(), at, false, false);
+        assert_ne!(made, 0, "played, waiting");
+        assert!(!(API.particles_is_active)(ctx, made));
+        let white = NosColour { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        for particles in [0, someone.to_bits(), u64::MAX, made] {
+            for name in [std::ptr::null(), not_utf8.as_ptr(), c"".as_ptr(), c"No Such".as_ptr(), c"Amount".as_ptr()] {
+                (API.particles_set_number)(ctx, particles, name, f32::NAN);
+                (API.particles_set_colour)(ctx, particles, name, white);
+            }
+        }
+        let amount = |world: &World| crate::particles::parameter_value(world, Entity::from_bits(made), "Amount");
+        assert_eq!(amount(actx.ecs), Some(crate::particles::ParameterValue::Number(1.0)), "none of those set it");
+        (API.particles_set_number)(ctx, made, c"Amount".as_ptr(), 3.0);
+        assert_eq!(amount(actx.ecs), Some(crate::particles::ParameterValue::Number(3.0)));
+        let attached = (API.particles_spawn_attached_with)(ctx, path.as_ptr(), someone.to_bits(), c"".as_ptr(), at, false, true);
+        assert!(attached != 0 && (API.particles_is_active)(ctx, attached));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The player's volumes and the game's values kept for them, through the C

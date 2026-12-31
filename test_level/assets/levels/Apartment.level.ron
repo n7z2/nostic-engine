@@ -2224,6 +2224,8 @@
                     "move_seconds": 0.5,
                     "move_to": "Stool 2 Moved Here",
                     "needs_flag": "tape taken",
+                    "particle_number": "Amount",
+                    "particle_number_value": 1.5,
                     "particle_system": "Particles/Tube Sparks.particles.ron",
                     "particle_system_at": "Ceiling Tube",
                     "tell": [

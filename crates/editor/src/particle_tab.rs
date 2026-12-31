@@ -178,7 +178,7 @@ pub(crate) fn new_asset(root: &Path, folder: &str) -> Result<String, String> {
     let first = join(folder, &format!("New Particle System.{PARTICLE_SYSTEM_EXTENSION}"));
     let taken = |path: &str| root.join(path).exists();
     let path = if taken(&first) { copy_name(&first, taken) } else { first };
-    let system = ParticleSystem { emitters: vec![Emitter { name: "Smoke".into(), ..default() }] };
+    let system = ParticleSystem { emitters: vec![Emitter { name: "Smoke".into(), ..default() }], ..default() };
     write_safely(&root.join(&path), &system.to_text()).map_err(|why| format!("Can't create {why}"))?;
     Ok(path)
 }
