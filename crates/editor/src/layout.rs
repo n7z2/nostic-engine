@@ -57,6 +57,9 @@ pub enum EditorTab {
     Preferences,
     /// The open data files' settings (Unreal: a data asset's editor).
     DataAsset,
+    /// The open data tables: their rows in a grid, the chosen row's settings under it
+    /// (Unreal: the Data Table editor).
+    DataTable,
     /// How the file of the asset chosen in Assets is read (Unreal: the import settings in
     /// an asset's editor).
     ImportSettings,
@@ -88,13 +91,14 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
         Self::DataAsset,
+        Self::DataTable,
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
@@ -109,13 +113,14 @@ impl EditorTab {
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 19] = [
+    pub const EVERY: [Self; 20] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
         Self::Scene,
         Self::LevelSettings,
         Self::DataAsset,
+        Self::DataTable,
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
@@ -143,6 +148,7 @@ impl EditorTab {
             Self::ProjectSettings => "Project Settings",
             Self::Preferences => "Preferences",
             Self::DataAsset => "Data File",
+            Self::DataTable => "Data Table",
             Self::ImportSettings => "Import Settings",
             Self::Model => "Model",
             Self::Texture => "Texture",
@@ -167,6 +173,7 @@ impl EditorTab {
             Self::ProjectSettings => icons::GEAR_SIX,
             Self::Preferences => icons::USER_GEAR,
             Self::DataAsset => icons::IDENTIFICATION_CARD,
+            Self::DataTable => icons::TABLE,
             Self::ImportSettings => icons::SLIDERS,
             Self::Model => icons::CUBE,
             Self::Texture => icons::IMAGE,
@@ -186,7 +193,7 @@ impl EditorTab {
         match self {
             Self::ProjectSettings => egui::vec2(760.0, 540.0),
             Self::Preferences => egui::vec2(720.0, 480.0),
-            Self::Model | Self::Texture | Self::Sound | Self::AnimationStates | Self::Material | Self::ParticleSystem => egui::vec2(900.0, 560.0),
+            Self::Model | Self::Texture | Self::Sound | Self::AnimationStates | Self::Material | Self::ParticleSystem | Self::DataTable => egui::vec2(900.0, 560.0),
             // The bars and the rows of a frame want the room.
             Self::Profiler => egui::vec2(900.0, 640.0),
             _ => FLOAT_SIZE,
@@ -333,8 +340,10 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Settings, as Properties': beside it.
         EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
-        // A picture with its settings beside it needs the room.
-        EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates | EditorTab::Material | EditorTab::ParticleSystem => vec![Home::With(vec![EditorTab::Viewport])],
+        // A picture with its settings beside it needs the room, as does a grid of rows.
+        EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates | EditorTab::Material | EditorTab::ParticleSystem | EditorTab::DataTable => {
+            vec![Home::With(vec![EditorTab::Viewport])]
+        }
         // Under the viewport too, as Unreal docks its Message Log.
         EditorTab::Messages => vec![Home::With(vec![EditorTab::Assets, EditorTab::Timeline, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Under the viewport too, as Unreal docks its Output Log.
@@ -807,6 +816,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::DataAsset) && state.open_tab != Some(EditorTab::DataAsset) {
         state.data.not_drawn();
     }
+    if !shown.contains(&EditorTab::DataTable) && state.open_tab != Some(EditorTab::DataTable) {
+        state.data.tables.not_drawn();
+    }
     let opened = state.open_tab;
     if !shown.contains(&EditorTab::ImportSettings) && opened != Some(EditorTab::ImportSettings) {
         crate::import_settings::not_drawn(world);
@@ -862,7 +874,12 @@ impl TabViewer for Tabs<'_> {
     type Tab = EditorTab;
 
     fn title(&mut self, tab: &mut EditorTab) -> egui::WidgetText {
-        let unsaved = *tab == EditorTab::DataAsset && self.world.resource::<EditorState>().data.has_unsaved();
+        let data = &self.world.resource::<EditorState>().data;
+        let unsaved = match tab {
+            EditorTab::DataAsset => data.has_unsaved(),
+            EditorTab::DataTable => data.tables.has_unsaved(),
+            _ => false,
+        };
         format!("{}  {}{}", tab.icon(), tab.title(), if unsaved { "*" } else { "" }).into()
     }
 
@@ -881,6 +898,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::Properties => crate::details::details_tab(ui, self.world),
             EditorTab::LevelSettings => crate::details::world_settings_tab(ui, self.world),
             EditorTab::DataAsset => crate::data_assets::data_tab(ui, self.world),
+            EditorTab::DataTable => crate::table_tab::table_tab(ui, self.world),
             EditorTab::ImportSettings => crate::import_settings::import_settings_tab(ui, self.world),
             EditorTab::Model => crate::model_tab::model_tab(ui, self.world),
             EditorTab::Texture => crate::texture_tab::texture_tab(ui, self.world),
@@ -1841,10 +1859,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Particle System", "Timeline", "Messages", "Console", "Profiler"]);
-        assert_eq!(EditorTab::EVERY[..17], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[17].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[18].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Data Table", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Particle System", "Timeline", "Messages", "Console", "Profiler"]);
+        assert_eq!(EditorTab::EVERY[..18], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[18].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[19].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.

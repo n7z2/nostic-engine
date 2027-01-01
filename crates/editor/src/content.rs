@@ -898,7 +898,8 @@ fn show_on_disk(full: &Path) -> Result<(), String> {
     command.spawn().map(drop).map_err(|e| format!("Can't open the folder: {e}"))
 }
 
-/// Opens the data file, the model, the texture or the sound at `path` in its tab.
+/// Opens the data file, the data table, the model, the texture or the sound at `path` in
+/// its tab.
 pub fn open_asset(world: &mut World, path: &str) {
     match kind_of(path) {
         ContentKind::Model => crate::model_tab::open(world, path),
@@ -908,6 +909,7 @@ pub fn open_asset(world: &mut World, path: &str) {
         ContentKind::Sequence => crate::timeline::open(world, path),
         ContentKind::Material | ContentKind::BlockGroup => crate::material_tab::open(world, path),
         ContentKind::ParticleSystem => crate::particle_tab::open(world, path),
+        ContentKind::DataTable => crate::table_tab::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -964,6 +966,7 @@ fn still_naming(files: &[String], from: &str) -> String {
 pub fn follow_move(world: &mut World, from: &str, to: &str) {
     if world.contains_resource::<EditorState>() {
         crate::data_assets::follow_move(world, from, to);
+        crate::table_tab::follow_move(world, from, to);
     }
     let correct = |path: &mut String| {
         if let Some(new) = after_move(path, from, to) {
@@ -1046,9 +1049,11 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
     if result.is_ok() {
         if let Some(to) = replace_with {
             crate::data_assets::retarget(world, path, to);
+            crate::table_tab::retarget(world, path, to);
             crate::timeline::retarget(world, path, to);
         }
         crate::data_assets::close_deleted(world, path);
+        crate::table_tab::close_deleted(world, path);
         crate::model_tab::close_deleted(world, path);
         crate::texture_tab::close_deleted(world, path);
         crate::sound_tab::close_deleted(world, path);
@@ -2673,12 +2678,12 @@ mod tests {
     /// rows name are corrected when they move; its rows' kind and names aren't paths.
     #[test]
     fn a_data_table_is_its_own_kind_and_follows_what_its_rows_name() {
-        assert_eq!(kind_of("Data/Notices.table.ron"), ContentKind::DataTable);
-        assert_eq!(kind_of("Data/NOTICES.TABLE.RON"), ContentKind::DataTable);
-        assert_eq!(shown_name("Data/Notices.table.ron", Some(ContentKind::DataTable)), "Notices");
-        assert_eq!(split_ending("Notices.table.ron"), ("Notices", ".table.ron"));
+        assert_eq!(kind_of("Data/Enemies.table.ron"), ContentKind::DataTable);
+        assert_eq!(kind_of("Data/ENEMIES.TABLE.RON"), ContentKind::DataTable);
+        assert_eq!(shown_name("Data/Enemies.table.ron", Some(ContentKind::DataTable)), "Enemies");
+        assert_eq!(split_ending("Enemies.table.ron"), ("Enemies", ".table.ron"));
         assert_eq!(ContentKind::DataTable.label(), "Data Table");
-        assert!(crate::references::can_refer("Data/Notices.table.ron"));
+        assert!(crate::references::can_refer("Data/Enemies.table.ron"));
         let root = assets("table");
         let mut table = nos_engine::actor::DataTable::new("models/sofa2.glb");
         for name in ["models/sofa2.glb", "Other"] {

@@ -71,7 +71,9 @@
 //!   "Speed=2,Hurt=1"` sets the preview's values and `--states-choose "Moving"` (or
 //!   `"Idle > Moving"`, `"Any State > Flinch"`) chooses that state or transition in its list;
 //!   for a particle system, `--particles-choose "Smoke"` chooses that emitter in its list and
-//!   `--particles-search "life"` types that in its settings' search box;
+//!   `--particles-search "life"` types that in its settings' search box; for a data table,
+//!   `--table-choose "Rat"` chooses that row and `--table-search "rat"` types that in
+//!   Search rows;
 //!   for a sequence (in the Timeline), `--timeline-time 1.5` puts the playhead there and
 //!   `--timeline-choose "Camera Cuts,1"` chooses that track's second key (an object's
 //!   track: `"Lamp/Events,0"`); `--import-settings "Meshes/sofa.glb"` shows that asset's import
@@ -327,6 +329,8 @@ struct AutoScreenshot {
     timeline: [Option<String>; 2],
     /// `--particles-choose` and `--particles-search`.
     particles: [Option<String>; 2],
+    /// `--table-choose` and `--table-search`.
+    table: [Option<String>; 2],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -405,6 +409,7 @@ impl AutoScreenshot {
             material: ["--material-preview", "--material-lighting", "--material-block"].map(value_after),
             timeline: ["--timeline-time", "--timeline-choose"].map(value_after),
             particles: ["--particles-choose", "--particles-search"].map(value_after),
+            table: ["--table-choose", "--table-search"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -763,6 +768,10 @@ fn auto_screenshot(
     if auto.elapsed == 150 && auto.particles.iter().any(Option::is_some) {
         let [choose, search] = auto.particles.clone();
         commands.queue(move |world: &mut World| crate::particle_tab::set_up(world, choose.as_deref(), search.as_deref()));
+    }
+    if auto.elapsed == 150 && auto.table.iter().any(Option::is_some) {
+        let [choose, search] = auto.table.clone();
+        commands.queue(move |world: &mut World| crate::table_tab::set_up(world, choose.as_deref(), search.as_deref()));
     }
     if auto.elapsed == 150 && auto.material.iter().any(Option::is_some) {
         let [preview, lighting, block] = auto.material.clone();

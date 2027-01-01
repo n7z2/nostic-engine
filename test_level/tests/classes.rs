@@ -1045,7 +1045,7 @@ fn the_notices_table_is_its_csv_imported() {
     let app = game_app(GamePlugin);
     let kind = &app.world().resource::<nos_engine::actor::DataRegistry>().0["NoticeText"];
     let csv = std::fs::read_to_string(asset_root().join("Data/Notices.csv")).unwrap();
-    let (imported, problems) = nos_engine::actor::DataTable::from_csv(&csv, "NoticeText", &kind.fields).unwrap();
+    let (imported, problems) = nos_engine::actor::DataTable::from_csv(&csv, "NoticeText", kind).unwrap();
     assert!(problems.is_empty(), "{problems:?}");
     let table = nos_engine::actor::DataTable::load(&asset_root().join("Data/Notices.table.ron")).unwrap();
     assert_eq!(table, imported, "as made from the CSV:\n{}", imported.to_text().unwrap());

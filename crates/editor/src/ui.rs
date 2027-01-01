@@ -164,10 +164,11 @@ impl EditorState {
         self.timeline.lose_keys();
     }
 
-    /// An asset's own tab (Model, Texture, Sound, Animation States, Timeline) has the keys:
-    /// the level's shortcuts don't act behind it.
+    /// An asset's own tab (Model, Texture, Sound, Animation States, Timeline, Data Table) has
+    /// the keys: the level's shortcuts don't act behind it.
     pub fn asset_tab_has_keys(&self) -> bool {
-        self.models.with_keys().is_some()
+        self.data.tables.has_keys()
+            || self.models.with_keys().is_some()
             || self.textures.with_keys().is_some()
             || self.sounds.with_keys().is_some()
             || self.anim_states.with_keys().is_some()

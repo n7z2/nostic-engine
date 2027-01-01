@@ -344,9 +344,9 @@ impl DataAssets {
         self.root = Some(folder.into());
     }
 
-    /// From the next play on, reads each data asset of `texts` (by its path in
-    /// `assets/`) from the text given, not from its file: what a tool has changed
-    /// and not saved yet. Empty: all from their files again.
+    /// From the next play on, reads each data asset and [data table](super::DataTable)
+    /// of `texts` (by its path in `assets/`) from the text given, not from its file:
+    /// what a tool has changed and not saved yet. Empty: all from their files again.
     pub fn read_instead(&mut self, texts: BTreeMap<String, String>) {
         self.instead = texts;
     }
@@ -432,6 +432,11 @@ impl Plugin for DataPlugin {
     }
 }
 
+/// Whether `path` ends in `.` and `ending`, in any case: "Tape.DATA.ron" in `data.ron`.
+pub(crate) fn ends_in(path: &str, ending: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(&format!(".{}", ending.to_ascii_lowercase()))
+}
+
 /// Every file under `folder` whose name ends in `.` and `ending` (in any case), by its
 /// path there with `/`s: the data assets, the tables.
 pub(crate) fn files_under(folder: &Path, ending: &str) -> Vec<String> {
@@ -448,7 +453,7 @@ pub(crate) fn files_under(folder: &Path, ending: &str) -> Vec<String> {
             // the ending in any case.
             if entry.path().is_dir() {
                 folders.push((entry.path(), path + "/"));
-            } else if name.to_ascii_lowercase().ends_with(&format!(".{ending}")) {
+            } else if ends_in(&name, ending) {
                 files.push(path);
             }
         }
@@ -465,7 +470,9 @@ fn read_all(world: &mut World) {
         let folder = assets.folder();
         assets.loaded.clear();
         let mut read = Vec::new();
-        let files: BTreeSet<String> = files_under(&folder, DATA_EXTENSION).into_iter().chain(assets.instead.keys().cloned()).collect();
+        // (A table's text given instead is the tables' to read.)
+        let given = assets.instead.keys().filter(|path| ends_in(path, DATA_EXTENSION)).cloned();
+        let files: BTreeSet<String> = files_under(&folder, DATA_EXTENSION).into_iter().chain(given).collect();
         for path in files {
             let asset = match assets.instead.get(&path) {
                 Some(text) => DataAsset::from_text(text).map_err(|why| format!("{path}: {why}")),

@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 238, the Data Table tab (item 51 part 2a)
+
+**Done**
+- Part 2 split in two (`docs/roadmap/GAME_CODE.md`, ROADMAP line): 2a the tab (done), 2b Import / Reimport / Export
+  as CSV, a table-and-row field (Unreal `FDataTableRowHandle`, not called `TableRow`), tables read again while playing.
+- Editor (`table_tab.rs`, new; Unreal: the DataTable editor): Assets' double click on a `.table.ron` opens the
+  **Data Table** tab (docked by the Viewport, a chip per open table). The rows as a grid: #, Row Name, a column a
+  field of the row's kind (data assets by name, lists joined, defaults dimmed, values its kind can't hold warned),
+  Search rows. + Row, Duplicate (Ctrl+D), Rename (F2, a double click in the grid, Enter / Esc), Delete, Move Up /
+  Down; the chosen row's name and fields under the grid with Properties' own rows per kind of field (Search
+  settings, lists' item menus). Each change a step of the tab's own undo (Ctrl+Z / Ctrl+Y while it has the keys),
+  the unsaved `*` on the chip and the tab, Save / Back to saved, Ctrl+S; closing a table, the tab or the editor asks
+  (as data assets do: the tables live in `OpenDataAssets`, so the status bar's "to save", Save All and the editor's
+  closing count them). A file changed outside is read again, or asked about when there are changes here (Use the
+  File's / Keep Mine); deleted or moved in Assets, the open one closes or follows. Play reads an unsaved table as
+  the tab has it (engine: `DataAssets::read_instead` takes tables too).
+- Part 1's review: `from_csv` finds a row already there with a `HashSet`, takes the `DataKind` and says a number its
+  field can't hold (a Rust kind's own check, an int beyond C++'s `int`); `///` on `load` / `save`; on / off
+  documented; doc examples `Data/Enemies` (Rust and `actor.hpp`). Found while checking by eye: a saved table had
+  Windows line ends and no last one; `to_text` now writes `\n` and ends with one.
+- Docs: DOCS_TODO lines for `from_csv`, `read_instead` and the tab; EDITOR.md's Later: the tab's extras (right-click
+  row menu, copy / paste rows, dragging rows, sorting and resizing columns, editing in the grid, hiding columns).
+- Review round 1: a name typed in Row Name (not yet Enter) or a field still being changed, then Move / + Row /
+  Duplicate / Delete, made one wrong undo step (the move never undone). Those now first make what was being typed
+  its own step (`settle`), and a rename is always a step of its own. Editor doc examples `Rat` instead of `Lift`.
+  EDITOR.md Later: one shared `Document<T>` and save window for the table and data-asset tabs; a note when Search
+  rows hides the chosen row, and the moved row chosen again after undoing a Move.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i51p2a/`): `cargo.exe build` exit 0 (no
+warnings); the Apartment's C++ (`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins
+--tests --no-fail-fast` (`final_test.log`): 38 test results, 1890 passed, 1 failed, 2 ignored; the one failure the
+known flaky `bakes_work_on_their_own_threads_not_the_frames` (another test's thread named), passed alone after
+(`bake_alone.log`). `editor_speed` passed in the full run. Engine lib 963 passed, editor lib 597. Windows went to
+standby during the test build (Kernel-Power 506 at 07:36, 507 at 12:34); the tests ran after it woke. New: engine
+`a_table_not_saved_yet_is_read_as_the_tool_has_it`, `a_number_its_field_cant_hold_is_said_as_the_game_would_fail_it`,
+the save test checking `\n` line ends; editor (`table_tab_tests.rs`) `opened_from_assets_its_rows_are_a_grid_with_the_chosen_rows_settings_under_it`,
+`rows_are_added_duplicated_renamed_moved_and_deleted_each_a_step_then_saved`, `a_rows_fields_are_edited_with_properties_rows`,
+`its_keys_save_undo_and_act_on_the_chosen_row_not_the_level`,
+`a_file_changed_outside_is_read_again_or_asked_about_and_closing_asks`,
+`play_reads_it_as_it_is_here_and_the_editor_closing_saves_it`, `moved_and_deleted_in_assets_the_open_one_follows`. Review round 1: (logs `r1_*`) `cargo.exe build` exit 0, no warnings; the Apartment's C++ exit 0; `cargo.exe test -j
+4 -p editor` exit 0 (editor lib 598 passed); `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast`
+exit 0: 38 test results, 1892 passed, 0 failed, 2 ignored (engine lib 964, `editor_speed` passed). New: editor
+`a_name_or_field_still_being_typed_is_its_own_step_before_a_change_to_the_rows` (a name typed then Move Up, a list
+item typed then + Row, each undone back to the file's table).
+
+**Checked by eye** (`target/s128/i51p2a/`, on the copy `proj`; display scale 1.5)
+- `1_grid.png`: the Data Table tab on Notices: chip, "NoticeText · 2 rows · Data/Notices.table.ron", Save / Back to
+  saved / Show in Assets / Close, ROWS with Search rows and + Row, the grid (# / Row Name / Lines / Signed By / Title,
+  Storage Room chosen), the row buttons, ROW 1 with Row Name and the NoticeText fields (Lines' five items). First
+  picture: the row buttons were cut in half by the grid; the grid now leaves room.
+- `2_row_item_menu.png`: a Lines item's dropdown (Insert, Delete, Duplicate) in the row's fields.
+- `3_row_edited.png`: Lift chosen (`--table-choose`), + on Lines: 6 items, `Notices*` and `Data Table*`, "1 to save".
+- `4_duplicated_unsaved.png`: Ctrl+D: "Lift 2" added under Lift and chosen, 3 rows, still unsaved.
+- `5_saved.png`: Ctrl+S: the `*` gone, "Saved Notices", "0 to save"; the copy's file had Lift's new line and Lift 2
+  (the line ends found here, fixed and tested).
+
+**Unverified**
+- By hand with the mouse and keys: renaming by a double click and typing, dragging the row settings' divider,
+  scrolling a long table, the ask-to-save window's buttons and "Use the File's / Keep Mine" (all in unit tests
+  through egui's input, not by eye).
+
+**Next**
+- Item 51 part 2b: Import / Reimport / Export as CSV, the table-and-row field, tables changed while playing read
+  again.
+
+---
+
 ## 2027-01-01: Session 237, data tables in the engine, the Apartment's notices table (item 51 part 1)
 
 **Done**

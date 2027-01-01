@@ -2365,8 +2365,8 @@ private:
 /// `tables`: the game's data tables, files of assets/ (Name.table.ron) of named rows,
 /// every row of one kind of data the game declares (a nos::GameData listed with
 /// NOS_DATA): an item list, enemies' stats, lines of text, made from a spreadsheet's
-/// CSV. A table is given by its path in assets/ ("Data/Notices.table.ron", best a
-/// field of AssetKind::DataTable) or only its name ("Notices"); rows by their names,
+/// CSV. A table is given by its path in assets/ ("Data/Enemies.table.ron", best a
+/// field of AssetKind::DataTable) or only its name ("Enemies"); rows by their names,
 /// in any case. Read as play starts, only to be read. Unreal: UDataTable.
 class TablesGroup : public detail::Group {
 public:

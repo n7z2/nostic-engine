@@ -349,8 +349,9 @@ impl MenuCommand {
             Delete if now.timeline_keys => None,
             Duplicate | Rename | HideSelected | DropToFloor if now.timeline_keys => Some("Click in the level first"),
             KeepChanges if now.playing && now.timeline_keys => Some("Click in the level first"),
-            // The Particle System tab's are for its chosen emitter.
-            Duplicate | Delete | Rename if now.emitter_keys => None,
+            // The Particle System tab's are for its chosen emitter, the Data Table tab's for
+            // its chosen row.
+            Duplicate | Delete | Rename if now.emitter_keys || now.row_keys => None,
             Duplicate | Delete | Rename | HideSelected | DropToFloor if now.picture_or_sound_keys => Some("Click in the level first"),
             KeepChanges if now.playing && now.picture_or_sound_keys => Some("Click in the level first"),
             Play | Simulate if now.playing => Some("Already playing"),
@@ -425,6 +426,9 @@ pub struct MenuContext {
     /// The Particle System tab has them with an emitter chosen: Delete, Duplicate and
     /// Rename are for that.
     pub emitter_keys: bool,
+    /// The Data Table tab has them with a row chosen: Delete, Duplicate and Rename are for
+    /// that.
+    pub row_keys: bool,
     /// The Timeline has the keys: Delete is its own, the level's other commands aren't.
     pub timeline_keys: bool,
     /// The level has unsaved changes.
@@ -485,6 +489,7 @@ impl MenuContext {
                 || state.materials.with_keys().is_some()
                 || state.particle_systems.with_keys().is_some(),
             emitter_keys: state.particle_systems.emitter_with_keys().is_some(),
+            row_keys: state.data.tables.row_with_keys().is_some(),
             timeline_keys: state.timeline.has_keys(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
@@ -647,8 +652,12 @@ pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Optio
         .filter(|c| c.why_not(now).is_none())
         // Esc is Stop's while playing, also where Deselect All can run (detached).
         .filter(|c| !(now.playing && *c == MenuCommand::DeselectAll))
-        // (The Timeline's Delete is its own: its keys or track.)
-        .filter(|c| !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()) || (now.timeline_keys && *c == MenuCommand::Delete))
+        // (The Timeline's Delete is its own: its keys or track; the Data Table tab's Delete,
+        // Ctrl+D and F2 are for its chosen row.)
+        .filter(|c| {
+            let rows = now.row_keys && matches!(c, MenuCommand::Duplicate | MenuCommand::Delete | MenuCommand::Rename);
+            !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()) || (now.timeline_keys && *c == MenuCommand::Delete) || rows
+        })
         .find(|c| now.keymap.pressed(Command::Menu(*c), keys))
 }
 
@@ -802,6 +811,9 @@ pub fn run(world: &mut World, command: MenuCommand) {
     }
     if matches!(command, Duplicate | Delete | Rename) && world.resource::<EditorState>().particle_systems.emitter_with_keys().is_some() {
         return crate::particle_tab::act_on_emitter(world, command);
+    }
+    if matches!(command, Duplicate | Delete | Rename) && world.resource::<EditorState>().data.tables.row_with_keys().is_some() {
+        return crate::table_tab::act_on_row(world, command);
     }
     if command == Delete && timeline_keys {
         return crate::timeline::delete_chosen(world); // its keys or track

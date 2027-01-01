@@ -6,8 +6,9 @@
 //! - A column is the field of that name, or of it in any case, or of the name the
 //!   editor shows for it ("Signed By" for `signed_by`).
 //! - A cell is read as the field's kind: a text as it is (empty is empty); a number
-//!   (`2`, `0.5`); a yes or no (`true` / `false`, also `yes` / `no`, `1` / `0`, any
-//!   case); a list of texts one a line in the cell (a spreadsheet's line break inside a
+//!   (`2`, `0.5`), one the field can hold (not `-1` for an unsigned one, nor more than
+//!   its size holds); a yes or no (`true` / `false`, also `yes` / `no`, `on` / `off`,
+//!   `1` / `0`, any case); a list of texts one a line in the cell (a spreadsheet's line break inside a
 //!   cell), or written as `ron` (`["a", "b"]`); a list of anything else separated by
 //!   commas in the cell (`1, 2, 3`); anything else as `ron` writes it (`(1.0, 2.0, 0.0)`).
 //!   An empty cell of a number, a yes or no or anything but a text or list leaves the
@@ -18,23 +19,27 @@
 //!
 //! What can't be read is said, line by line, and left out ([`DataTable::from_csv`]).
 
+use std::collections::{BTreeMap, HashSet};
+
 use ron::{Number, Value};
 
 use super::{
-    tables::{wrong_row_name, DataTable, TableRow},
-    FieldKind, FieldList,
+    data::Make,
+    tables::{row_key, wrong_row_name, DataTable, TableRow},
+    DataKind, FieldKind, FieldList,
 };
 
 impl DataTable {
-    /// A table of the kind of data `kind` (its fields `fields`, as
-    /// [`DataRegistry`](super::DataRegistry) has them) made from the CSV `csv`: a row
+    /// A table of the kind of data called `kind` (`data`, as
+    /// [`DataRegistry`](super::DataRegistry) has it) made from the CSV `csv`: a row
     /// for each line after the first, in their order. With it, what couldn't be read
-    /// and was left out (a column no field has, a cell that isn't of its field's kind, a
-    /// row with no name or a name already there, a field no column gives), one a line, for
-    /// the person importing. An error if there's no first line. Unreal:
-    /// `UDataTable::CreateTableFromCSVString`, which gives its problems the same way;
-    /// Unity and Godot have none of their own.
-    pub fn from_csv(csv: &str, kind: &str, fields: &FieldList) -> Result<(DataTable, Vec<String>), String> {
+    /// and was left out (a column no field has, a cell that isn't of its field's kind or
+    /// that its field can't hold, a row with no name or a name already there, a field no
+    /// column gives), one a line, for the person importing. An error if there's no first
+    /// line. Unreal: `UDataTable::CreateTableFromCSVString`, which gives its problems the
+    /// same way; Unity and Godot have none of their own.
+    pub fn from_csv(csv: &str, kind: &str, data: &DataKind) -> Result<(DataTable, Vec<String>), String> {
+        let fields = &data.fields;
         let (records, unclosed) = records(csv);
         let mut problems = Vec::new();
         let mut records = records.into_iter().filter(|(_, cells)| cells.iter().any(|cell| !cell.trim().is_empty()));
@@ -61,13 +66,14 @@ impl DataTable {
             }
         }
         let mut table = DataTable::new(kind);
+        let mut names = HashSet::new();
         for (line, cells) in records {
             let name = cells[0].trim();
             if let Some(why) = wrong_row_name(name) {
                 problems.push(format!("Line {line}: the row {why}: left out"));
                 continue;
             }
-            if table.row(name).is_some() {
+            if !names.insert(row_key(name)) {
                 problems.push(format!("Line {line}: there's a row \"{name}\" already: left out"));
                 continue;
             }
@@ -77,7 +83,7 @@ impl DataTable {
             let mut row = TableRow { name: name.to_owned(), ..Default::default() };
             for (cell, field) in cells.iter().skip(1).zip(&columns) {
                 let Some(field) = field else { continue };
-                match cell_value(fields, field, cell) {
+                match cell_value(fields, field, cell).and_then(|value| holds(data, field, value)) {
                     Ok(Some(value)) => {
                         row.fields.insert(field.clone(), value);
                     }
@@ -129,8 +135,8 @@ fn cell_value(fields: &FieldList, field: &str, cell: &str) -> Result<Option<Valu
             Value::String(_) => Value::String(cell.to_owned()),
             _ if trimmed.is_empty() => return Ok(None),
             Value::Bool(_) => match trimmed.to_lowercase().as_str() {
-                "true" | "yes" | "1" | "on" => Value::Bool(true),
-                "false" | "no" | "0" | "off" => Value::Bool(false),
+                "true" | "yes" | "on" | "1" => Value::Bool(true),
+                "false" | "no" | "off" | "0" => Value::Bool(false),
                 _ => return Err(format!("is \"{trimmed}\", not true or false")),
             },
             Value::Number(Number::Integer(_)) => match trimmed.parse::<i64>() {
@@ -152,6 +158,36 @@ fn cell_value(fields: &FieldList, field: &str, cell: &str) -> Result<Option<Valu
     } else {
         Err(format!("is \"{trimmed}\", not of its kind"))
     }
+}
+
+/// `value` (none: the default), if the field `field` of `data` can hold it: a Rust
+/// kind's field takes it as the game makes a row (a `u8` no `-1`, an `i32` nothing past
+/// its size), a C++ kind's whole numbers are `int`s; why not, if it can't.
+fn holds(data: &DataKind, field: &str, value: Option<Value>) -> Result<Option<Value>, String> {
+    let Some(value) = value else { return Ok(None) };
+    let said = || match &value {
+        Value::String(text) => text.clone(),
+        other => ron::to_string(other).unwrap_or_default(),
+    };
+    match &data.make {
+        Make::Rust(make) => {
+            if let Err(why) = make(&BTreeMap::from([(field.to_owned(), value.clone())])) {
+                return Err(format!("is \"{}\", which it can't hold ({why})", said()));
+            }
+        }
+        Make::Cpp(_) => {
+            let whole = |value: &Value| !matches!(value, Value::Number(Number::Integer(n)) if i32::try_from(*n).is_err());
+            let fits = match &value {
+                Value::Seq(items) if data.fields.arrays.get(field) == Some(&FieldKind::Int) => items.iter().all(whole),
+                value if matches!(data.fields.default_of(field), Some(Value::Number(Number::Integer(_)))) => whole(value),
+                _ => true,
+            };
+            if !fits {
+                return Err(format!("is \"{}\", more than a whole number (an int) holds", said()));
+            }
+        }
+    }
+    Ok(Some(value))
 }
 
 /// The records of a CSV text, each with the line it starts on (from 1) and its cells;
@@ -205,7 +241,7 @@ fn records(text: &str) -> (Vec<(usize, Vec<String>)>, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actor::{ClassFields, DataAppExt, DataRef, DataRegistry, Fields, GameData};
+    use crate::actor::{ClassFields, DataAppExt, DataKind, DataRef, DataRegistry, Fields, GameData};
     use bevy::prelude::*;
     use serde::{Deserialize, Serialize};
 
@@ -221,11 +257,12 @@ mod tests {
         colour: (f32, f32, f32),
         drops: DataRef<Enemy>,
         signed_by: String,
+        level: u32,
     }
 
     impl Default for Enemy {
         fn default() -> Self {
-            Self { health: 10, speed: 1.5, flies: false, says: Vec::new(), hits: vec![1.0], colour: (1.0, 1.0, 1.0), drops: default(), signed_by: "Nobody".into() }
+            Self { health: 10, speed: 1.5, flies: false, says: Vec::new(), hits: vec![1.0], colour: (1.0, 1.0, 1.0), drops: default(), signed_by: "Nobody".into(), level: 1 }
         }
     }
 
@@ -235,10 +272,10 @@ mod tests {
         }
     }
 
-    fn fields() -> FieldList {
+    fn enemy() -> DataKind {
         let mut app = App::new();
         app.add_data::<Enemy>();
-        app.world_mut().resource_mut::<DataRegistry>().0.remove("Enemy").unwrap().fields
+        app.world_mut().resource_mut::<DataRegistry>().0.remove("Enemy").unwrap()
     }
 
     fn number(x: f64) -> Value {
@@ -251,13 +288,13 @@ mod tests {
 
     #[test]
     fn a_csv_becomes_a_table_row_by_row() {
-        let csv = "\u{feff}Name,HEALTH,speed,flies,says,hits,colour,drops,signed\r\n\
-                   Rat,3,2.5,no,\"squeak\r\n\r\nsqueak\",\"0.5, 2\",\"(1.0, 0.5, 0.0)\", Enemies/Cat.data.ron ,\"\"\"Me\"\", I said\"\r\n\
-                   Bat,,,YES,,,,,\r\n\
+        let csv = "\u{feff}Name,HEALTH,speed,flies,says,hits,colour,drops,signed,level\r\n\
+                   Rat,3,2.5,no,\"squeak\r\n\r\nsqueak\",\"0.5, 2\",\"(1.0, 0.5, 0.0)\", Enemies/Cat.data.ron ,\"\"\"Me\"\", I said\",2\r\n\
+                   Bat,,,YES,,,,,,\r\n\
                    \r\n\
                    ,,,,\r\n\
                    Ghost";
-        let (table, problems) = DataTable::from_csv(csv, "Enemy", &fields()).unwrap();
+        let (table, problems) = DataTable::from_csv(csv, "Enemy", &enemy()).unwrap();
         assert_eq!(table.kind, "Enemy");
         let names: Vec<&str> = table.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["Rat", "Bat", "Ghost"], "blank lines left out");
@@ -269,6 +306,7 @@ mod tests {
         assert_eq!(rat["colour"], ron::from_str::<Value>("(1.0, 0.5, 0.0)").unwrap());
         assert_eq!(rat["drops"], Value::String("Enemies/Cat.data.ron".into()), "a data asset's path without spaces");
         assert_eq!(rat["signed_by"], Value::String("\"Me\", I said".into()), "by the name shown, quotes written twice");
+        assert_eq!(rat["level"], Value::Number(Number::Integer(2)));
         let bat = &table.rows[1].fields;
         assert_eq!(bat.keys().collect::<Vec<_>>(), ["drops", "flies", "hits", "says", "signed_by"], "empty cells leave the defaults, but texts, lists and data assets (none)");
         assert_eq!((&bat["flies"], &bat["says"], &bat["signed_by"]), (&Value::Bool(true), &texts(&[]), &Value::String(String::new())));
@@ -288,7 +326,7 @@ mod tests {
                    Dog,2.5,,,,,\n\
                    \"Line\nBreak\",1\n\
                    Owl,\"1";
-        let (table, problems) = DataTable::from_csv(csv, "Enemy", &fields()).unwrap();
+        let (table, problems) = DataTable::from_csv(csv, "Enemy", &enemy()).unwrap();
         let names: Vec<&str> = table.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["Rat", "Cat", "Dog", "Owl"]);
         assert!(table.rows[0].fields.is_empty(), "{:?}", table.rows[0].fields);
@@ -303,6 +341,7 @@ mod tests {
             "No column gives \"colour\": every row has its default",
             "No column gives \"drops\": every row has its default",
             "No column gives \"hits\": every row has its default",
+            "No column gives \"level\": every row has its default",
             "No column gives \"says\": every row has its default",
             "No column gives \"signed_by\": every row has its default",
             "No column gives \"speed\": every row has its default",
@@ -316,9 +355,27 @@ mod tests {
             "Line 9: a quote (\") opened there isn't closed: read to the end as one cell",
         ];
         assert_eq!(problems, expected);
-        assert!(DataTable::from_csv("", "Enemy", &fields()).is_err());
-        assert!(DataTable::from_csv("\n ,\n", "Enemy", &fields()).is_err());
-        let (names_only, _) = DataTable::from_csv("Name\nA\nB", "Enemy", &fields()).unwrap();
+        assert!(DataTable::from_csv("", "Enemy", &enemy()).is_err());
+        assert!(DataTable::from_csv("\n ,\n", "Enemy", &enemy()).is_err());
+        let (names_only, _) = DataTable::from_csv("Name\nA\nB", "Enemy", &enemy()).unwrap();
         assert_eq!(names_only.rows.len(), 2, "a table of names, all else by default");
+    }
+
+    #[test]
+    fn a_number_its_field_cant_hold_is_said_as_the_game_would_fail_it() {
+        let csv = "Name,health,level,hits,flies\nBig,99999999999,-1,\"1, 2\",on\nSmall,-5,3,,OFF";
+        let (table, problems) = DataTable::from_csv(csv, "Enemy", &enemy()).unwrap();
+        let big = &table.rows[0].fields;
+        assert!(!big.contains_key("health") && !big.contains_key("level"), "{big:?}");
+        assert_eq!((&big["hits"], &big["flies"]), (&Value::Seq(vec![Value::Number(Number::Integer(1)), Value::Number(Number::Integer(2))]), &Value::Bool(true)));
+        let small = &table.rows[1].fields;
+        assert_eq!((&small["health"], &small["level"], &small["flies"]), (&Value::Number(Number::Integer(-5)), &Value::Number(Number::Integer(3)), &Value::Bool(false)));
+        let lines: Vec<&String> = problems.iter().filter(|problem| problem.starts_with("Line")).collect();
+        assert_eq!(lines.len(), 2, "{problems:?}");
+        assert!(lines[0].starts_with("Line 2, row \"Big\": health is \"99999999999\", which it can't hold (") && lines[0].ends_with("): its default"), "{}", lines[0]);
+        assert!(lines[1].starts_with("Line 2, row \"Big\": level is \"-1\", which it can't hold ("), "{}", lines[1]);
+        // Each row is made as the game makes it, with what's left.
+        let rows: Vec<Enemy> = table.rows.iter().map(|row| Value::Map(row.fields.iter().map(|(k, v)| (Value::String(k.clone()), v.clone())).collect()).into_rust().unwrap()).collect();
+        assert_eq!((rows[0].health, rows[0].level, rows[1].level), (10, 1, 3));
     }
 }

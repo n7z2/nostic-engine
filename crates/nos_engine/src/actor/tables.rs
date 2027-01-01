@@ -12,12 +12,14 @@
 //!
 //! - All are read as play starts, after the data assets (a row may name one), before
 //!   any class's `on_begin`, and let go of after the last `on_end`. A table made or
-//!   changed while playing is read at the next Play.
+//!   changed while playing is read at the next Play. One a tool has changed and not
+//!   saved yet is read as the tool has it ([`DataAssets::read_instead`]), as a data
+//!   asset is.
 //! - The game reads them only: nothing writes a file back.
 //! - Row names are found in any case, as Unreal's row names (`FName`s) are.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::Arc,
 };
@@ -28,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     class_name, cpp,
-    data::{fill, files_under, known_fields, name_without, Data},
+    data::{ends_in, fill, files_under, known_fields, name_without, Data},
     group::TablesGroup,
     ActorContext, DataAssets, DataRegistry, GameData,
 };
@@ -71,25 +73,30 @@ impl DataTable {
         ron::from_str(text).map_err(|e| e.to_string())
     }
 
-    /// As it's saved, one row under the other.
+    /// As it's saved, one row under the other, its lines ending as on every system
+    /// (`\n`, the last too), so a file saved on Windows doesn't change each line.
     pub fn to_text(&self) -> Result<String, String> {
-        let config = ron::ser::PrettyConfig::default().struct_names(false);
-        ron::ser::to_string_pretty(self, config).map_err(|e| e.to_string())
+        let config = ron::ser::PrettyConfig::default().struct_names(false).new_line("\n".into());
+        ron::ser::to_string_pretty(self, config).map(|text| text + "\n").map_err(|e| e.to_string())
     }
 
+    /// The table in the file at `path`; why not, with the path, if it can't be read
+    /// or isn't a table ([`Self::from_text`]).
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Writes it to the file at `path` as [`Self::to_text`] gives it, written beside
+    /// it first and then put in its place, so a file is never left half written.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         crate::level::write_safely(path, &self.to_text()?)
     }
 
     /// The row called `name`, in any case (the first, if a file has two).
     pub fn row(&self, name: &str) -> Option<&TableRow> {
-        let name = key(name);
-        self.rows.iter().find(|row| key(&row.name) == name)
+        let name = row_key(name);
+        self.rows.iter().find(|row| row_key(&row.name) == name)
     }
 
     /// The texts of its rows' fields, also in arrays, such as the paths of files.
@@ -111,7 +118,7 @@ pub(crate) fn wrong_row_name(name: &str) -> Option<&'static str> {
 }
 
 /// A row's name as rows are found: in any case, without spaces around it.
-fn key(name: &str) -> String {
+pub(crate) fn row_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -126,7 +133,7 @@ struct Loaded {
 
 impl Loaded {
     fn row(&self, name: &str) -> Option<&Data> {
-        self.by_name.get(&key(name)).map(|&at| &self.rows[at].1)
+        self.by_name.get(&row_key(name)).map(|&at| &self.rows[at].1)
     }
 }
 
@@ -152,14 +159,22 @@ impl DataTables {
     }
 }
 
-/// Reads every table, as play starts, after the data assets.
+/// Reads every table, as play starts, after the data assets: from its file, or from
+/// the text a tool gave instead ([`DataAssets::read_instead`]).
 pub(crate) fn read_all(world: &mut World) {
     world.resource_scope(|world, mut tables: Mut<DataTables>| {
         tables.loaded.clear();
         let (Some(assets), Some(registry)) = (world.get_resource::<DataAssets>(), world.get_resource::<DataRegistry>()) else { return };
         let folder = assets.folder();
-        for path in files_under(&folder, TABLE_EXTENSION) {
-            let table = match DataTable::load(&folder.join(&path)) {
+        let instead = assets.read_instead_of_files();
+        let given = instead.keys().filter(|path| ends_in(path, TABLE_EXTENSION)).cloned();
+        let paths: BTreeSet<String> = files_under(&folder, TABLE_EXTENSION).into_iter().chain(given).collect();
+        for path in paths {
+            let read = match instead.get(&path) {
+                Some(text) => DataTable::from_text(text).map_err(|why| format!("{path}: {why}")),
+                None => DataTable::load(&folder.join(&path)),
+            };
+            let table = match read {
                 Ok(table) => table,
                 Err(why) => {
                     error!("Table left out, it can't be read: {why}");
@@ -177,7 +192,7 @@ pub(crate) fn read_all(world: &mut World) {
                     warn!("Table {path}: a row {why}; left out");
                     continue;
                 }
-                if loaded.by_name.contains_key(&key(name)) {
+                if loaded.by_name.contains_key(&row_key(name)) {
                     warn!("Table {path}: two rows are called \"{name}\"; only the first is read");
                     continue;
                 }
@@ -186,7 +201,7 @@ pub(crate) fn read_all(world: &mut World) {
                 match Data::make(kind, &fields) {
                     Ok(data) => {
                         fill(&what, &data, kind, &fields, assets);
-                        loaded.by_name.insert(key(name), loaded.rows.len());
+                        loaded.by_name.insert(row_key(name), loaded.rows.len());
                         loaded.rows.push((name.to_owned(), data));
                     }
                     Err(why) => error!("{what} left out: {why}"),
@@ -252,8 +267,8 @@ pub(crate) fn row_cpp(ctx: &mut ActorContext, table: &str, row: &str, kind: *con
 
 impl TablesGroup<'_, '_> {
     /// The row called `row` (in any case) of the table `table`, a `.table.ron` of
-    /// `assets/` by its path there ("Data/Notices.table.ron", best a class's field of
-    /// `AssetKind::DataTable`) or only its name ("Notices"), its rows of the kind of
+    /// `assets/` by its path there ("Data/Enemies.table.ron", best a class's field of
+    /// `AssetKind::DataTable`) or only its name ("Enemies"), its rows of the kind of
     /// data `T`: its values, as they were when play started. None, and a warning in
     /// the log, if there's no such table or row, or its rows are of another kind; of
     /// several tables of one name, the first by path (and a warning). Ask
@@ -402,6 +417,8 @@ mod tests {
         table.save(&file).unwrap();
         let mut read = DataTable::load(&file).unwrap();
         assert_eq!(read, table);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains('\r') && text.ends_with(")\n"), "lines end as the Apartment's do: {text:?}");
         assert_eq!(read.row("  RAT ").map(|row| row.name.as_str()), Some("Rat"), "in any case");
         assert!(read.row("Cat").is_none());
         assert_eq!(read.texts_mut().collect::<Vec<_>>(), ["Textures/rat.png"]);
@@ -453,6 +470,30 @@ mod tests {
         assert!(app.world().resource::<DataTables>().loaded.is_empty(), "none while editing");
         let left = std::fs::read_to_string(folder.0.join("Tables/Enemies.table.ron")).unwrap();
         assert_eq!(left, ENEMIES, "nothing is written");
+    }
+
+    #[test]
+    fn a_table_not_saved_yet_is_read_as_the_tool_has_it() {
+        let folder = Folder::new("instead");
+        folder.write("Tables/Enemies.table.ron", ENEMIES);
+        folder.write("Loot/Cheese.data.ron", r#"(kind: "Loot", fields: {"name": "Cheese"})"#);
+        let mut app = app(&folder);
+        let texts = [
+            ("Tables/Enemies.table.ron", r#"(kind: "Enemy", rows: [(name: "Owl", fields: {"health": 7})])"#),
+            ("Tables/Made.table.ron", r#"(kind: "Enemy", rows: [(name: "Moth")])"#),
+            ("Tables/Broken.table.ron", "(kind: "),
+            // A data asset's is the data assets': not read as a table.
+            ("Loot/Cheese.data.ron", r#"(kind: "Loot", fields: {"name": "Brie"})"#),
+        ];
+        let texts = texts.map(|(path, text)| (path.to_owned(), text.to_owned()));
+        app.world_mut().resource_mut::<DataAssets>().read_instead(BTreeMap::from(texts));
+        app.update();
+        let tables = app.world().resource::<DataTables>();
+        assert_eq!(tables.row_names("Tables/Enemies.table.ron"), ["Owl"], "as the tool has it, not its file");
+        assert_eq!(tables.row::<Enemy>("Tables/Enemies.table.ron", "owl").map(|owl| owl.health), Some(7));
+        assert_eq!(tables.row_names("Tables/Made.table.ron"), ["Moth"], "one with no file yet too");
+        assert_eq!(tables.loaded.len(), 2, "one that can't be read is left out, a data asset isn't a table");
+        assert_eq!(app.world().resource::<DataAssets>().get::<Loot>("Loot/Cheese.data.ron").map(|loot| loot.name.clone()).as_deref(), Some("Brie"));
     }
 
     #[test]

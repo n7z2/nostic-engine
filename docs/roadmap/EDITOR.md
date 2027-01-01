@@ -2494,6 +2494,16 @@ a game needs them:
       Starts rows greyed out, each with why, while Simulate On is Graphics Card (Niagara
       marks the modules a GPU emitter can't run); the note under Simulate On and the
       file's problems say it now
+- [ ] Data Table tab (item 51 part 2a): a right-click menu on a row (Unreal's Insert Above / Below,
+      Duplicate, Rename, Delete, Move to Top / Bottom), rows copied and pasted (Ctrl+C / Ctrl+V), rows
+      dragged to a new place, columns sorted by a click on their name, columns made wider or narrower
+      by dragging, a cell edited in the grid itself (it's edited in the row's settings under it), a column
+      hidden; comments in a table written by hand kept on saving (as a data asset's `DataText` does)
+- [ ] Data Table tab and data-asset tab shared: one `Document<T>` (now / saved / undo / the file looked at)
+      and one "Save the changes?" window for `table_tab.rs`'s `OpenTable` and `data_assets.rs`'s
+      `Document`, which are near-copies; `free_name` and `row_key` kept once.
+- [ ] Data Table tab: a note when Search rows hides the chosen row (Delete, Ctrl+D and F2 still act on
+      it); undoing a Move Row chooses the moved row again, not the one now in its place.
 - [ ] Properties with several objects chosen (item 50 part 4b): a Particles object's
       Collision is copied as a whole, so a change to its Bounciness also gives the others
       the first one's Collides, On Hit and Friction; Unreal's multi-edit changes only the
