@@ -40,15 +40,12 @@ use crate::{
     ui::{assets_root, EditorState},
 };
 
-/// How many undo steps each keeps.
-const STEPS: usize = 200;
-
 /// How often the open ones' files are looked at, in seconds.
 const LOOK_EVERY: f32 = 1.0;
 
 pub fn build(app: &mut App) {
     app.add_systems(OnExit(EngineMode::Editing), hand_over)
-        .add_systems(Update, (follow_files, (show_to_game, crate::table_tab::show_to_game).run_if(in_state(EngineMode::Playing)), crate::table_tab::take_chosen_export).chain());
+        .add_systems(Update, (follow_files, (show_to_game, crate::table_tab::show_to_game, crate::curve_tab::show_to_game).run_if(in_state(EngineMode::Playing)), crate::table_tab::take_chosen_export).chain());
 }
 
 /// A text to go back (or on) to, and what that undoes.
@@ -60,13 +57,7 @@ struct Step {
 
 /// What became of an open one's file outside the editor, where that can't be taken
 /// over.
-#[derive(Clone, Debug, PartialEq)]
-enum Outside {
-    /// It says something else now, and there are unsaved edits here.
-    Changed(DataText),
-    /// It can't be read, and why.
-    Unreadable(String),
-}
+type Outside = crate::document::Outside<DataText>;
 
 /// An open data asset.
 struct Document {
@@ -121,7 +112,7 @@ impl Document {
 
     fn add_step(&mut self, label: String, before: DataText) {
         self.undo.push(Step { label, text: before });
-        if self.undo.len() > STEPS {
+        if self.undo.len() > crate::document::STEPS {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -250,13 +241,16 @@ fn name_of(path: &str) -> String {
     crate::content::shown_name(path, Some(ContentKind::Data))
 }
 
-/// The data files open in the editor: the data assets of the Data File tab, and the
-/// data tables of the Data Table tab (`tables`). What's asked of both (what's unsaved,
-/// Save All, the keys for Save, Undo and Redo) is asked here.
+/// The data files open in the editor: the data assets of the Data File tab, the data
+/// tables of the Data Table tab (`tables`) and the curves of the Curve tab (`curves`).
+/// What's asked of them all (what's unsaved, Save All, the keys for Save, Undo and Redo)
+/// is asked here.
 #[derive(Default)]
 pub struct OpenDataAssets {
     /// The data tables open in the Data Table tab.
     pub tables: crate::table_tab::OpenTables,
+    /// The curves open in the Curve tab.
+    pub curves: crate::curve_tab::OpenCurves,
     open: Vec<Document>,
     /// The one shown, of `open`.
     shown: usize,
@@ -290,12 +284,12 @@ impl OpenDataAssets {
         self.open.get(self.shown)
     }
 
-    /// Of the shown data asset, or of the shown data table while its tab has the keys;
-    /// the unsaved ones of both.
+    /// Of the shown data asset, or of the shown data table or curve while its tab has the
+    /// keys; the unsaved ones of all.
     pub fn now(&self) -> DataNow {
-        let (own, tables) = (self.own_now(), self.tables.now());
-        let mut now = if tables.keys { tables.clone() } else { own.clone() };
-        now.unsaved = own.unsaved.into_iter().chain(tables.unsaved).collect();
+        let (own, tables, curves) = (self.own_now(), self.tables.now(), self.curves.now());
+        let mut now = if tables.keys { tables.clone() } else if curves.keys { curves.clone() } else { own.clone() };
+        now.unsaved = own.unsaved.into_iter().chain(tables.unsaved).chain(curves.unsaved).collect();
         now
     }
 
@@ -316,30 +310,32 @@ impl OpenDataAssets {
         self.open.iter().any(Document::unsaved)
     }
 
-    /// Those with unsaved changes, data assets and tables: their paths and their texts as
-    /// they are now.
+    /// Those with unsaved changes, data assets, tables and curves: their paths and their
+    /// texts as they are now.
     pub fn unsaved_texts(&self) -> BTreeMap<String, String> {
         let unsaved = self.open.iter().filter(|one| one.unsaved());
         let mut texts: BTreeMap<String, String> = unsaved.map(|one| (one.path.clone(), one.now.text().to_owned())).collect();
         texts.extend(self.tables.unsaved_texts());
+        texts.extend(self.curves.unsaved_texts());
         texts
     }
 
-    /// The paths of those with unsaved changes, data assets and tables.
+    /// The paths of those with unsaved changes, data assets, tables and curves.
     pub fn unsaved_paths(&self) -> Vec<String> {
         let own = self.open.iter().filter(|one| one.unsaved()).map(|one| one.path.clone());
-        own.chain(self.tables.unsaved_paths()).collect()
+        own.chain(self.tables.unsaved_paths()).chain(self.curves.unsaved_paths()).collect()
     }
 
-    /// Whether the keys are the shown data asset's, or the shown data table's.
+    /// Whether the keys are the shown data asset's, or the shown data table's or curve's.
     pub fn has_keys(&self) -> bool {
-        self.focused && self.shown().is_some() || self.tables.has_keys()
+        self.focused && self.shown().is_some() || self.tables.has_keys() || self.curves.has_keys()
     }
 
-    /// Something else was clicked: neither tab has the keys.
+    /// Something else was clicked: none of the three tabs has the keys.
     pub fn lose_keys(&mut self) {
         self.focused = false;
         self.tables.lose_keys();
+        self.curves.lose_keys();
     }
 
     /// The tab isn't drawn: its question goes too.
@@ -352,6 +348,7 @@ impl OpenDataAssets {
     pub fn forget_changes(&mut self) {
         self.open.iter_mut().for_each(Document::go_back_to_saved);
         self.tables.forget_changes();
+        self.curves.forget_changes();
     }
 
     fn close(&mut self, path: &str) {
@@ -372,9 +369,10 @@ impl OpenDataAssets {
                 Err(why) => failed.push(why),
             }
         }
-        let (tables, why_not) = self.tables.save_all(root);
-        saved.extend(tables);
-        failed.extend(why_not);
+        for (names, why_not) in [self.tables.save_all(root), self.curves.save_all(root)] {
+            saved.extend(names);
+            failed.extend(why_not);
+        }
         (saved, failed)
     }
 }
@@ -406,12 +404,15 @@ pub fn open(world: &mut World, path: &str) {
     state.open_tab = Some(EditorTab::DataAsset);
 }
 
-/// Save Data File: the one shown (the data table shown while its tab has the keys). With
+/// Save Data File: the one shown (the data table or curve shown while its tab has the keys). With
 /// nothing to save (its tab has Save Level's keys), says so where the level has unsaved
 /// changes, which the person may have meant.
 pub fn save_shown(world: &mut World) {
     if world.resource::<EditorState>().data.tables.has_keys() {
         return crate::table_tab::save_shown(world);
+    }
+    if world.resource::<EditorState>().data.curves.has_keys() {
+        return crate::curve_tab::save_shown(world);
     }
     let data = &world.resource::<EditorState>().data;
     let Some((path, name, can_save)) = data.shown().map(|one| (one.path.clone(), one.name(), one.can_save())) else { return };
@@ -453,12 +454,16 @@ pub fn save_all(world: &mut World) {
         save(world, &path);
     }
     crate::table_tab::save_all(world);
+    crate::curve_tab::save_all(world);
 }
 
-/// Undo or Redo while the tab has the keys (or the Data Table tab).
+/// Undo or Redo while the tab has the keys (or the Data Table or Curve tab).
 pub fn undo_or_redo(world: &mut World, redo: bool) {
     if world.resource::<EditorState>().data.tables.has_keys() {
         return crate::table_tab::undo_or_redo(world, redo);
+    }
+    if world.resource::<EditorState>().data.curves.has_keys() {
+        return crate::curve_tab::undo_or_redo(world, redo);
     }
     let data = &mut world.resource_mut::<EditorState>().into_inner().data;
     if let Some(one) = data.open.get_mut(data.shown) {
@@ -475,6 +480,7 @@ fn hand_over(world: &mut World) {
     let Some(mut state) = world.get_resource_mut::<EditorState>() else { return };
     state.data.lose_keys();
     state.data.tables.hand_over();
+    state.data.curves.hand_over();
     let unsaved = state.data.unsaved_texts();
     for one in &mut state.data.open {
         one.end_edit();
@@ -637,6 +643,9 @@ pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
         if keeps != EditorTab::DataTable {
             state.data.tables.lose_keys();
         }
+        if keeps != EditorTab::Curve {
+            state.data.curves.lose_keys();
+        }
         if keeps != EditorTab::ImportSettings {
             state.import_settings.lose_keys();
         }
@@ -712,24 +721,12 @@ fn bar(ui: &mut egui::Ui, data: &OpenDataAssets, world: &World) -> Option<Act> {
 fn notices(ui: &mut egui::Ui, data: &OpenDataAssets, world: &World) -> Option<Act> {
     let one = data.shown()?;
     let mut act = None;
-    let mut warn = |text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
     if kind_of(world, one.now.kind()).is_none() {
-        warn(format!("The game has no kind of data called {}. Was it renamed, or its code not built? What the file says is kept.", one.now.kind()));
+        crate::document::warn(ui, &format!("The game has no kind of data called {}. Was it renamed, or its code not built? What the file says is kept.", one.now.kind()));
     }
-    match &one.outside {
-        Some(Outside::Unreadable(why)) => warn(format!("Its file can't be read now, so it won't be written over: {why}")),
-        Some(Outside::Changed(_)) => {
-            warn("Its file was changed outside the editor, and there are unsaved changes here.".into());
-            ui.horizontal(|ui| {
-                if ui.button("Use the File's").on_hover_text("Undo brings back what's here").clicked() {
-                    act = Some(Act::UseFiles);
-                }
-                if ui.button("Keep Mine").on_hover_text("Saving then writes over the file").clicked() {
-                    act = Some(Act::KeepMine);
-                }
-            });
-        }
-        None if one.gone => warn("Its file isn't there any more. Save makes it again.".into()),
+    match crate::document::outside_notice(ui, one.outside.as_ref(), one.gone) {
+        Some(crate::document::OutsideChoice::UseFiles) => act = Some(Act::UseFiles),
+        Some(crate::document::OutsideChoice::KeepMine) => act = Some(Act::KeepMine),
         None => {}
     }
     act
@@ -861,31 +858,18 @@ fn close(world: &mut World, path: &str, playing: bool) {
 /// "Save the changes?", closing one with some.
 fn ask_to_save(ctx: &egui::Context, world: &mut World) {
     let Some(path) = world.resource::<EditorState>().data.closing.clone() else { return };
-    let (mut save_it, mut close_it, mut cancel) = (false, false, false);
-    let modal = egui::Modal::new("unsaved data file".into()).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.label(egui::RichText::new(format!("Save the changes to {}?", name_of(&path))).font(theme::bold(15.0)));
-        ui.add_space(4.0);
-        ui.label("They're lost if you don't.");
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            save_it = theme::tool_button(ui, "Save", theme::ACCENT_FILL, true).clicked();
-            close_it = ui.button("Don't save").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    cancel |= modal.should_close();
-    if save_it {
-        close_it = save(world, &path);
-        cancel = !close_it; // why not is a toast
-    }
+    let Some(answer) = crate::document::ask_to_save(ctx, "unsaved data file", &name_of(&path)) else { return };
+    // Why not, if it can't be saved, is a toast.
+    let close_it = match answer {
+        crate::document::Answer::Save => save(world, &path),
+        crate::document::Answer::DontSave => true,
+        crate::document::Answer::Cancel => false,
+    };
     if close_it {
         let playing = is_playing(world);
         close(world, &path, playing);
     }
-    if close_it || cancel {
-        world.resource_mut::<EditorState>().data.closing = None;
-    }
+    world.resource_mut::<EditorState>().data.closing = None;
 }
 
 #[cfg(test)]

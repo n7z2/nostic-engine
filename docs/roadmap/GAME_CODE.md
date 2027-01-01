@@ -546,7 +546,7 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     `tables.row(field)`; Properties' table picker offers only tables of its kind, a Row
     dropdown with radio buttons under it; moves fix the table, not the row. The Apartment:
     the Notice's `table` and `row` are one `words` field, the level moved over
-- [ ] 3. Curve assets, in two parts:
+- [x] 3. Curve assets, in two parts:
   - [x] 3a. The curves in the engine (Unreal: `UCurveFloat` / `UCurveVector` /
     `UCurveLinearColor` of `FRichCurve`s, `GetFloatValue`, `GetTimeRange`; Unity
     `AnimationCurve.Evaluate`, `WrapMode`; Godot `Curve.sample`): `Name.curve.ron`
@@ -559,7 +559,7 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     particle systems' over-life keys stay straight lines (as the graphics card takes
     them) but share how keys are found (`curve::straight_line_at`). The Apartment: the
     Flashlight flickers on by `Data/Flashlight Switch On.curve.ron`
-  - [ ] 3b. The Curve tab (Unreal: the Curve Editor of a curve asset): Assets' double
+  - [x] 3b. The Curve tab (Unreal: the Curve Editor of a curve asset): Assets' double
     click opens a curve, New Curve in Assets' menu (its kind chosen); its channels drawn
     on a grid with time and value rulers, zoom and pan, Frame All (F); keys added
     (a double click, or Add Key at the time line), dragged, deleted (Delete), their time
@@ -568,4 +568,10 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     ends; undo, the unsaved `*`, Save (Ctrl+S), closing asks, a file changed outside read
     again or asked about; Play reads a curve as the tab has it (`DataAssets::read_instead`)
     and each change at once (`read_curve_again`). The Apartment: its Switch On curve
-    opened and a key moved and saved in the tab (on a copy)
+    opened and a key moved and saved in the tab (on a copy). Done: `curve_tab.rs` (keys added by a double click on
+    the nearest channel shown; Add Key at a time line left for the right-click menu, in
+    EDITOR.md's Later), `document.rs` (`Document<T>` shared with the Data Table tab, the
+    save window and changed-outside notice with the Data File tab too), New > Curve with
+    Number / Vector / Colour, `CurveChannel::tangents` for drawing; 3a's review: the
+    particle shader's comment, Extend's doc (the outside tangent), the Flashlight asks
+    `curves.value` once, EDITOR.md's Later line for curve fields of a kind

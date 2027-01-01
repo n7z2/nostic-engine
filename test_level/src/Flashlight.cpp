@@ -8,8 +8,9 @@ void Flashlight::on_begin() {
     light.set_cone_angle(self, cone_angle);
     light.set_fades_evenly(self, fades_evenly);
     light.set_fog_glow(self, fog_glow);
-    // Only asked once: a curve that isn't there is said in the log once.
-    follows_curve = !switch_on.empty() && curves.time_range(switch_on).has_value();
+    // Only asked once: a curve that isn't there, or isn't a number curve, is said
+    // in the log once (curves.value warns of another kind; time_range takes any).
+    follows_curve = !switch_on.empty() && curves.value(switch_on, 0.0f).has_value() && curves.time_range(switch_on).has_value();
     set_on(starts_on);
     hold();
 }

@@ -346,7 +346,7 @@ impl MenuCommand {
             KeepChanges if now.playing && now.model_keys => Some("Click in the level first"),
             // Nor behind the Texture or Sound tab, which have nothing of their own for them.
             // The Timeline's Delete is its own (keys, or a track).
-            Delete if now.timeline_keys => None,
+            Delete if now.timeline_keys || now.curve_keys => None,
             Duplicate | Rename | HideSelected | DropToFloor if now.timeline_keys => Some("Click in the level first"),
             KeepChanges if now.playing && now.timeline_keys => Some("Click in the level first"),
             // The Particle System tab's are for its chosen emitter, the Data Table tab's for
@@ -429,6 +429,8 @@ pub struct MenuContext {
     /// The Data Table tab has them with a row chosen: Delete, Duplicate and Rename are for
     /// that.
     pub row_keys: bool,
+    /// Keys of a curve are chosen in the Curve tab, which has the keys: Delete is for them.
+    pub curve_keys: bool,
     /// The Timeline has the keys: Delete is its own, the level's other commands aren't.
     pub timeline_keys: bool,
     /// The level has unsaved changes.
@@ -490,6 +492,7 @@ impl MenuContext {
                 || state.particle_systems.with_keys().is_some(),
             emitter_keys: state.particle_systems.emitter_with_keys().is_some(),
             row_keys: state.data.tables.row_with_keys().is_some(),
+            curve_keys: state.data.curves.keys_with_keys(),
             timeline_keys: state.timeline.has_keys(),
             level_unsaved: history.unsaved(),
             content_keys: state.content.has_keys(),
@@ -656,7 +659,7 @@ pub fn shortcut_command(keys: &ButtonInput<KeyCode>, now: &MenuContext) -> Optio
         // Ctrl+D and F2 are for its chosen row.)
         .filter(|c| {
             let rows = now.row_keys && matches!(c, MenuCommand::Duplicate | MenuCommand::Delete | MenuCommand::Rename);
-            !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()) || (now.timeline_keys && *c == MenuCommand::Delete) || rows
+            !((now.content_keys || now.data.keys || now.import_keys) && c.acts_on_selection()) || ((now.timeline_keys || now.curve_keys) && *c == MenuCommand::Delete) || rows
         })
         .find(|c| now.keymap.pressed(Command::Menu(*c), keys))
 }
@@ -814,6 +817,9 @@ pub fn run(world: &mut World, command: MenuCommand) {
     }
     if matches!(command, Duplicate | Delete | Rename) && world.resource::<EditorState>().data.tables.row_with_keys().is_some() {
         return crate::table_tab::act_on_row(world, command);
+    }
+    if command == Delete && world.resource::<EditorState>().data.curves.keys_with_keys() {
+        return crate::curve_tab::delete_chosen(world); // its chosen keys
     }
     if command == Delete && timeline_keys {
         return crate::timeline::delete_chosen(world); // its keys or track

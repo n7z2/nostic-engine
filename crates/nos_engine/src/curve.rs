@@ -132,7 +132,10 @@ pub enum CurveExtrapolation {
     /// The end key's value, for ever. Unreal: Constant; Unity: Clamp.
     #[default]
     Hold,
-    /// On in a straight line, as steep as the curve is at its end key. Unreal: Linear.
+    /// On in a straight line from its end key along the tangent on the outside of that
+    /// key: its leave tangent after the last key, its arrive tangent before the first
+    /// (where the way beside it is Smooth; a Linear way's own slope, a Constant way's
+    /// flat). Unreal: Linear.
     Extend,
     /// Its keys again and again. Unreal: Cycle; Unity: Loop.
     Repeat,
@@ -240,6 +243,17 @@ impl CurveChannel {
     /// Its first key's time and its last's; none without keys.
     pub fn time_range(&self) -> Option<(f32, f32)> {
         self.ends().map(|(first, last)| (self.keys[first].time, self.keys[last].time))
+    }
+
+    /// The tangents the key `at` has as the curve goes through it, arriving and leaving
+    /// (value per unit of time): as set where they're Manual or Split, else as Auto works
+    /// them out from the keys beside it. For a tool drawing them. Unreal: a key's
+    /// `ArriveTangent` / `LeaveTangent` after `FRichCurve::AutoSetTangents`.
+    pub fn tangents(&self, at: usize) -> (f32, f32) {
+        if at >= self.keys.len() || !self.keys[at].time.is_finite() {
+            return (0.0, 0.0);
+        }
+        (self.tangent(at, false), self.tangent(at, true))
     }
 
     /// Where its first key and its last are in `keys` (by time; of two at one time, the
@@ -405,6 +419,20 @@ mod tests {
         let early = set.value_at(0.01).unwrap();
         assert!((early / 0.01 - 2.0).abs() < 0.05, "leaves at 2: {early}");
         assert!(near(set.value_at(1.0).unwrap(), 1.0) && near(set.value_at(0.5).unwrap(), 0.75), "{:?}", set.value_at(0.5));
+    }
+
+    #[test]
+    fn a_keys_tangents_are_as_set_or_as_auto_works_them_out() {
+        use CurveInterpolation::Smooth;
+        let mut hill = channel(vec![key(0.0, 0.0, Smooth), key(1.0, 1.0, Smooth), key(2.0, 0.5, Smooth), key(3.0, 0.0, Smooth)]);
+        assert_eq!(hill.tangents(1), (0.0, 0.0), "flat at the peak");
+        let (arrive, leave) = hill.tangents(2);
+        assert!(arrive == leave && near(leave, -0.5), "through the keys beside it: {leave}");
+        assert_eq!(hill.tangents(0), (0.0, 0.0), "an end key held is flat");
+        hill.keys[2].tangents = CurveTangents::Split;
+        (hill.keys[2].arrive, hill.keys[2].leave) = (2.0, -3.0);
+        assert_eq!(hill.tangents(2), (2.0, -3.0), "as set");
+        assert_eq!(hill.tangents(9), (0.0, 0.0), "no such key");
     }
 
     #[test]

@@ -74,7 +74,10 @@
 //!   for a particle system, `--particles-choose "Smoke"` chooses that emitter in its list and
 //!   `--particles-search "life"` types that in its settings' search box; for a data table,
 //!   `--table-choose "Rat"` chooses that row and `--table-search "rat"` types that in
-//!   Search rows;
+//!   Search rows; for a curve, `--curve-choose "0:2,0:3"` chooses those keys (a channel,
+//!   then a key's place in it by time), `--curve-key "0.3,0.5"` moves the (first) chosen
+//!   key to that time and value as Key's boxes do, and `--curve-view "-1,2,-0.2,1.2"` shows
+//!   those times and values (from, to, from, to) of the graph;
 //!   for a sequence (in the Timeline), `--timeline-time 1.5` puts the playhead there and
 //!   `--timeline-choose "Camera Cuts,1"` chooses that track's second key (an object's
 //!   track: `"Lamp/Events,0"`); `--import-settings "Meshes/sofa.glb"` shows that asset's import
@@ -333,6 +336,8 @@ struct AutoScreenshot {
     particles: [Option<String>; 2],
     /// `--table-choose` and `--table-search`.
     table: [Option<String>; 2],
+    /// `--curve-choose`, `--curve-key` and `--curve-view`.
+    curve: [Option<String>; 3],
     import_settings: Option<String>,
     import: Option<String>,
     reimport: Option<String>,
@@ -412,6 +417,7 @@ impl AutoScreenshot {
             timeline: ["--timeline-time", "--timeline-choose"].map(value_after),
             particles: ["--particles-choose", "--particles-search"].map(value_after),
             table: ["--table-choose", "--table-search"].map(value_after),
+            curve: ["--curve-choose", "--curve-key", "--curve-view"].map(value_after),
             import_settings: value_after("--import-settings"),
             import: value_after("--import"),
             reimport: value_after("--reimport"),
@@ -774,6 +780,10 @@ fn auto_screenshot(
     if auto.elapsed == 150 && auto.table.iter().any(Option::is_some) {
         let [choose, search] = auto.table.clone();
         commands.queue(move |world: &mut World| crate::table_tab::set_up(world, choose.as_deref(), search.as_deref()));
+    }
+    if auto.elapsed == 150 && auto.curve.iter().any(Option::is_some) {
+        let [choose, key, view] = auto.curve.clone();
+        commands.queue(move |world: &mut World| crate::curve_tab::set_up(world, choose.as_deref(), key.as_deref(), view.as_deref()));
     }
     if auto.elapsed == 150 && auto.material.iter().any(Option::is_some) {
         let [preview, lighting, block] = auto.material.clone();

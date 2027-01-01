@@ -5,6 +5,82 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 242, the Curve tab (item 51 part 3b; item 51 done)
+
+**Done**
+- Editor (`curve_tab.rs` new, Unreal: a curve asset's Curve Editor): Assets' double click (its menu's Open) opens
+  a curve in the **Curve** tab (docked by the Viewport, a chip per open curve). A graph with time and value rulers,
+  each channel in its colour (the accent for a number; red, green, blue and grey for X, Y, Z / R, G, B, A), shown
+  and hidden by its box in CHANNELS; a colour curve's colour over time in a strip over the graph (a checker under
+  see-through parts); what a channel does before its first key and after its last drawn on, dashed. The wheel
+  zooms (Ctrl: time only, Shift: value only), the right or middle button drags the view, Frame All (F, and the bar).
+  A click chooses a key (Shift / Ctrl adds or takes away), a box chooses several, a drag moves the chosen, a double
+  click adds a key (Smooth, Auto) to the channel shown nearest there, Delete (and KEY's button) deletes; keys kept in
+  order of time once let go. A chosen Smooth key's tangent handles: an Auto key dragged becomes Manual, a Manual
+  key's arrive and leave stay equal (3a's review), a Split key's one side alone. KEY: Channel, Time, Value,
+  Interpolation (Constant / Linear / Smooth) and Tangents (Auto / Manual / Split) dropdowns with radio buttons (for
+  several keys, "Several" where they differ), Tangent (Manual; Auto's greyed) or Arrive / Leave (Split); Before and
+  After (Hold / Extend / Repeat / Repeat Offset / Ping Pong) of the channel chosen. Undo / Redo, the unsaved `*`
+  (chip, tab, "to save"), Save (Ctrl+S while it has the keys), Back to the saved file, closing asks, a file changed
+  outside read again or asked about (only its time looked at once a second). Play reads a curve as the tab has it
+  (`read_instead`), and each change while playing at once (`read_curve_again`); closed unsaved, the game has the
+  saved one again. New > Curve (Number / Vector / Colour) in Assets' New button and a folder's menu makes an empty
+  `New Curve.curve.ron`. A channel is drawn with at most a point every 2 pixels and 3 a key (tested).
+- Shared (`document.rs` new): `Document<T>` (now / saved / undo / held change / the file looked at / Save) under the
+  Data Table and Curve tabs (`OpenTable` and `OpenCurve` deref to it, so the table tab's code stays as it was), and
+  the "Save the changes?" window and changed-outside notice for all three data tabs; the Data File tab's own
+  document edits a file's text in place, so it stays (EDITOR.md's old Later line ticked, with why).
+- Found on the way: a data table's double click in Assets did nothing (only its menu's Open worked); it opens now.
+- Engine (`curve.rs`): `CurveChannel::tangents(at)` (for tools drawing a curve); Extend's doc says it goes on along
+  the end key's outside tangent (3a's review). `gpu_particles.wgsl`'s comment names `curve::straight_line_at`.
+- The Apartment (`Flashlight.cpp`, 3a's review): follows its curve only if `curves.value(switch_on, 0)` gives a
+  value, so a curve of another kind warns once, not every frame.
+- Docs: three DOCS_TODO lines; EDITOR.md Later: curve fields of a kind (a typed `TObjectPtr<UCurveFloat>`), the Curve
+  tab's extras (Frame Selection, right-click menu with Add Key, copy / paste, axis lock, snapping, weighted tangents,
+  several curves on one graph, normalized view, an end key's outside handle).
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code; logs `target/s128/i51p3b/final_*`) `cargo.exe build`:
+  exit 0, no warnings; `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib
+  --bins --tests --no-fail-fast`: 38 test results, 1916 passed, 5 failed, 2 ignored (editor lib 612 with the 8 new
+  `curve_tab` tests, nos_engine lib 976 passed and 1 failed, classes 176, cpp_parity 3, own_look 2). The failures:
+  the known flaky `bakes_work_on_their_own_threads_not_the_frames` (another test's thread named), passed alone after
+  (`bake_alone.log`: 1 passed), and `editor_speed.rs` 0 passed, 4 failed ("frame 221 took 445.63 ms while playing",
+  "frame 314 took 452.21 ms", "frame 416 took 420.73 ms", "frame 350 took 454.59 ms"). Windows was in standby through
+  both full runs: Kernel-Power 506 at 17:51:38 UTC and no 507 after it, checked at 20:37, 21:28, 22:06 and 22:28 UTC,
+  so editor_speed is still unchecked awake (2b, 2c, 3a and 3b). A first full run found the Curve tab's own colours
+  outside `theme.rs` (`own_look`): they're `theme::curve` now.
+- Review fix: the rulers stepped a float (`time += step`), which never ends once the step is too small to change
+  the number (far from 0, zoomed in): they now go by a count of steps, at most 400 lines (`ruler_lines`), and zoom,
+  pan and framing keep each view at least `max(1e-4, |number| * 1e-5)` wide (`least_range`, `fits`). Tests: rulers
+  at 1000..1000.0001, 300..300.00001, a huge range and bad steps; zooming in at 86400 and 300 stops at that floor,
+  a long pan too. Also `theme::kind` has its doc comment back, and EDITOR.md's Curve tab Later line says comments
+  written by hand in a `.curve.ron` are lost on save. After the fix: editor lib 614 passed, `own_look` 2 passed;
+  Windows awake (Kernel-Power 507 at 22:30:25 UTC), `editor_speed.rs` alone: 4 passed in 154.15 s.
+
+**Checked by eye** (`target/s128/i51p3b/`, on the copy `proj`; display scale 1.5)
+- `1_flashlight.png`: the Curve tab on the Apartment's Flashlight Switch On: its four Constant steps, the Linear
+  ramp and the smooth rise to 1, rulers 0.0 to 0.6 s and -0.1 to 1.0, Hold drawn dashed at both ends, CHANNELS
+  Value 7 keys, Before / After Hold. The top ruler number was cut in half: numbers too near the top are left out now.
+- `2_key_chosen.png`: the 0.4 s key chosen (white), its leave handle (a Smooth key after a Linear way has no arrive
+  handle); KEY: Channel Value, Time 0.400, Value 0.700, Smooth, Auto, Tangent 1.522 greyed, Delete. The handle's
+  line was lost on the curve: it's drawn lighter now.
+- `3_colour.png`: a colour curve (on the copy): the gradient strip from dark blue through orange to cream over the
+  graph, R, G, B, A in their colours with boxes, the R key at 0.5 chosen with both handles flat at its peak.
+- `4_outside.png`: a number curve (on the copy) with Before Extend (straight down along the first key's tangent)
+  and After Ping Pong (back and forth), dashed, from -1.5 to 3.5 s (`--curve-view`).
+- `5a_moved_unsaved.png` / `5_saved.png`: the Switch On curve's 0.4 key moved to 0.45, 0.6 as typed in KEY
+  (`--curve-key`): `Curve*`, `Flashlight Switch On*`, "1 to save"; then Ctrl+S: the marks gone, "Saved Flashlight
+  Switch On", "0 to save", and the copy's file has `(time: 0.45, value: 0.6)` in place (rule 4, on the copy).
+- `6_new_curve.png` (`6_new_curve_crop.png`): Assets' New menu, Curve with Number / Vector / Colour.
+
+**Unverified**
+- By hand with the mouse and keys: dragging keys, handles and the box, the wheel and panning, double clicks and the
+  dropdowns were checked through egui's input in the unit tests, not by hand; the ask-to-save window by eye.
+  editor_speed passed awake after the review fix (above); the full run after the fix wasn't repeated.
+
+**Next**
+- Item 51 is done: the next unticked item in the ROADMAP's Next up.
+
 ## 2027-01-01: Session 241, curve assets in the engine, read from Rust and C++ (item 51 part 3a)
 
 **Done** (part 3 split: 3a the curves in the engine and the Apartment, 3b the Curve tab)

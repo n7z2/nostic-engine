@@ -32,7 +32,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
-    time::SystemTime,
 };
 
 use bevy::{ecs::world::CommandQueue, prelude::*};
@@ -44,6 +43,7 @@ use crate::{
     asset_picker::Library,
     content::{after_move, shown_name, ContentKind},
     data_assets::{self, DataNow},
+    document::{self, stamp_of, Answer, Document, OutsideChoice},
     details::{self, is_playing, Files, Panel},
     details_view::DetailsViewOptions,
     layout::EditorTab,
@@ -55,12 +55,6 @@ use crate::{
     thumbs::Thumbnails,
     ui::EditorState,
 };
-
-/// How many undo steps each keeps.
-const STEPS: usize = 200;
-
-/// How often the shown one's file is looked at, in seconds.
-const LOOK_EVERY: f64 = 1.0;
 
 /// This panel's name for what's kept between frames (`property_menu`, `details_view`).
 const PANEL: &str = "data table";
@@ -75,41 +69,10 @@ const CELL: f32 = 150.0;
 /// How tall the chosen row's settings under the grid are at first.
 const ROW_SETTINGS: f32 = 300.0;
 
-/// What it was, to go back (or on) to, and what that undoes.
-#[derive(Clone)]
-struct Step {
-    label: String,
-    table: DataTable,
-}
-
-/// What became of an open one's file outside the editor, where that can't be taken over.
-#[derive(Clone, Debug, PartialEq)]
-enum Outside {
-    /// It says something else now, and there are unsaved changes here.
-    Changed(DataTable),
-    /// It can't be read, and why.
-    Unreadable(String),
-}
-
-/// A data table open in the tab.
+/// A data table open in the tab: the file ([`Document`], which it derefs to) and what's
+/// chosen and typed in it.
 struct OpenTable {
-    /// Its file's path in `assets/`.
-    path: String,
-    now: DataTable,
-    /// As its file was when it was last read or written.
-    saved: DataTable,
-    /// When its file was last changed, as last read or written, and when it was last
-    /// looked at.
-    stamp: Option<SystemTime>,
-    looked: f64,
-    /// Its file isn't there any more.
-    gone: bool,
-    outside: Option<Outside>,
-    undo: Vec<Step>,
-    redo: Vec<Step>,
-    /// As it was before the change being made (dragged, typed, clicked), and what that
-    /// change is called: an undo step once it's let go of ([`OpenTable::finish`]).
-    held: Option<(DataTable, String)>,
+    doc: Document<DataTable>,
     /// The row chosen, the one being renamed in its cell with its name so far, and a
     /// name being typed in the Row Name box: the name that row had as typing began and
     /// what's typed (it becomes the row's once typing ends, found by that name).
@@ -118,10 +81,21 @@ struct OpenTable {
     naming: Option<(String, String)>,
     /// The grid scrolls to the chosen row next time it's drawn.
     reveal: bool,
-    /// The table the game that's playing has read.
-    played: DataTable,
     /// What the last Reimport left out of its CSV, said under the bar until hidden.
     reimported: Option<Vec<String>>,
+}
+
+impl std::ops::Deref for OpenTable {
+    type Target = Document<DataTable>;
+    fn deref(&self) -> &Self::Target {
+        &self.doc
+    }
+}
+
+impl std::ops::DerefMut for OpenTable {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.doc
+    }
 }
 
 /// A row's name as rows are found: in any case, without spaces around it.
@@ -136,32 +110,10 @@ fn free_name(table: &DataTable, wanted: &str, except: Option<usize>) -> String {
     (1..).map(|nth| if nth == 1 { wanted.to_owned() } else { format!("{wanted} {nth}") }).find(|name| !taken(name)).unwrap_or_default()
 }
 
-/// When the file at `path` of `root` was last changed.
-fn stamp_of(root: &Path, path: &str) -> Option<SystemTime> {
-    std::fs::metadata(root.join(path)).and_then(|meta| meta.modified()).ok()
-}
-
 impl OpenTable {
     fn open(root: &Path, path: &str) -> Result<Self, String> {
-        let table = DataTable::load(&root.join(path))?;
-        Ok(Self {
-            path: path.to_owned(),
-            saved: table.clone(),
-            row: (!table.rows.is_empty()).then_some(0),
-            now: table,
-            stamp: stamp_of(root, path),
-            looked: f64::NEG_INFINITY,
-            gone: false,
-            outside: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            held: None,
-            renaming: None,
-            naming: None,
-            reveal: false,
-            played: DataTable::default(),
-            reimported: None,
-        })
+        let doc = Document::<DataTable>::open(root, path)?;
+        Ok(Self { row: (!doc.now.rows.is_empty()).then_some(0), doc, renaming: None, naming: None, reveal: false, reimported: None })
     }
 
     /// Its name, as Assets shows it.
@@ -169,141 +121,55 @@ impl OpenTable {
         shown_name(&self.path, Some(ContentKind::DataTable))
     }
 
-    fn unsaved(&self) -> bool {
-        self.now != self.saved
-    }
-
-    fn can_save(&self) -> bool {
-        self.unsaved() || self.gone
-    }
-
-    fn add_step(&mut self, label: String, before: DataTable) {
-        self.undo.push(Step { label, table: before });
-        if self.undo.len() > STEPS {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-    }
-
-    /// It was `before` until now, the change called `label`; part of the change held, if
-    /// one is.
-    fn hold(&mut self, before: DataTable, label: &str) {
-        if self.held.is_none() && before != self.now {
-            self.held = Some((before, label.to_owned()));
-        }
-    }
-
-    /// The change being made is over: an undo step, unless it came back to where it began.
-    fn finish(&mut self) {
-        let Some((before, label)) = self.held.take() else { return };
-        if before != self.now {
-            self.add_step(label, before);
-        }
-    }
-
     /// Goes a step back, or on again. Not while a change is being made.
     fn undo_or_redo(&mut self, redo: bool) {
-        if self.held.is_some() {
-            return;
-        }
-        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        let Some(step) = from.pop() else { return };
-        // A name being typed is given up: it was typed for what's undone.
-        (self.renaming, self.naming) = (None, None);
-        to.push(Step { label: step.label, table: std::mem::replace(&mut self.now, step.table) });
-        self.keep_chosen();
-    }
-
-    /// Goes back to what's saved, as a step of its own.
-    fn go_back_to_saved(&mut self) {
-        self.finish();
-        if self.unsaved() {
-            let before = std::mem::replace(&mut self.now, self.saved.clone());
-            self.add_step("Back to the Saved File".into(), before);
+        if self.doc.undo_or_redo(redo) {
+            // A name being typed is given up: it was typed for what's undone.
+            (self.renaming, self.naming) = (None, None);
             self.keep_chosen();
         }
     }
 
+    /// Goes back to what's saved, as a step of its own.
+    fn go_back_to_saved(&mut self) {
+        self.doc.go_back_to_saved();
+        self.keep_chosen();
+    }
+
     /// Shows what the file says now instead, as a step of its own.
     fn use_files(&mut self, file: DataTable) {
-        (self.held, self.renaming, self.naming) = (None, None, None);
-        let before = std::mem::replace(&mut self.now, file.clone());
-        if before != self.now {
-            self.add_step("Change of the File".into(), before);
-        }
-        (self.saved, self.outside) = (file, None);
+        (self.renaming, self.naming) = (None, None);
+        self.doc.use_files(file);
         self.keep_chosen();
     }
 
     /// Now and then (`time`, in seconds), [`look_now`](Self::look_now).
     fn look(&mut self, root: &Path, time: f64) -> bool {
-        if time - self.looked < LOOK_EVERY || self.held.is_some() {
-            return false;
+        let took = self.doc.look(root, time);
+        if took {
+            (self.renaming, self.naming) = (None, None);
+            self.keep_chosen();
         }
-        self.looked = time;
-        self.look_now(root)
+        took
     }
 
     /// Looks whether its file was changed or deleted outside the editor. Gives true if it
     /// shows what the file says now.
     fn look_now(&mut self, root: &Path) -> bool {
-        let stamp = match std::fs::metadata(root.join(&self.path)).and_then(|meta| meta.modified()) {
-            Ok(stamp) => stamp,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                (self.gone, self.outside, self.stamp) = (true, None, None);
-                return false;
-            }
-            Err(e) => {
-                self.outside = Some(Outside::Unreadable(e.to_string()));
-                return false;
-            }
-        };
-        self.gone = false;
-        if self.stamp == Some(stamp) {
-            return false;
+        let took = self.doc.look_now(root);
+        if took {
+            (self.renaming, self.naming) = (None, None);
+            self.keep_chosen();
         }
-        self.stamp = Some(stamp);
-        match DataTable::load(&root.join(&self.path)) {
-            Err(why) => self.outside = Some(Outside::Unreadable(why)),
-            Ok(file) if file == self.saved => self.outside = None,
-            Ok(file) if file == self.now => (self.saved, self.outside) = (file, None),
-            Ok(file) if self.unsaved() => self.outside = Some(Outside::Changed(file)),
-            Ok(file) => {
-                self.use_files(file);
-                return true;
-            }
-        }
-        false
+        took
     }
 
     /// Writes its file, unless that says something else by now.
     fn save(&mut self, root: &Path) -> Result<(), String> {
         self.commit_naming();
-        self.finish();
+        self.doc.finish();
         self.look_now(root);
-        match &self.outside {
-            Some(Outside::Unreadable(why)) => return Err(format!("{} isn't written over, as it can't be read now: {why}", self.path)),
-            Some(Outside::Changed(_)) => return Err(format!("{} was changed outside the editor: choose which to keep in the Data Table tab", self.path)),
-            None => {}
-        }
-        self.now.save(&root.join(&self.path)).map_err(|why| format!("Couldn't save {}: {why}", self.path))?;
-        (self.saved, self.gone, self.stamp) = (self.now.clone(), false, stamp_of(root, &self.path));
-        Ok(())
-    }
-
-    /// `correct` done to its text, the saved one and every step's.
-    fn correct(&mut self, correct: impl Fn(&str) -> String) {
-        let steps = self.undo.iter_mut().chain(&mut self.redo).map(|step| &mut step.table);
-        let held = self.held.iter_mut().map(|(table, _)| table);
-        for table in steps.chain(held).chain([&mut self.now, &mut self.saved]) {
-            let Ok(text) = table.to_text() else { continue };
-            let new = correct(&text);
-            if new != text {
-                if let Ok(new) = DataTable::from_text(&new) {
-                    *table = new;
-                }
-            }
-        }
+        self.doc.save(root, "Data Table")
     }
 
     /// The row chosen is one it has (the last, if it has fewer now).
@@ -504,7 +370,7 @@ impl OpenTables {
         DataNow {
             keys: self.has_keys(),
             shown: shown.map(OpenTable::name),
-            can_save: shown.is_some_and(OpenTable::can_save),
+            can_save: shown.is_some_and(|one| one.can_save()),
             undo: shown.and_then(|one| Some(one.undo.last()?.label.clone())),
             redo: shown.and_then(|one| Some(one.redo.last()?.label.clone())),
             unsaved: self.open.iter().filter(|one| one.unsaved()).map(OpenTable::name).collect(),
@@ -512,7 +378,7 @@ impl OpenTables {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.open.iter().any(OpenTable::unsaved)
+        self.open.iter().any(|one| one.unsaved())
     }
 
     /// Those with unsaved changes: their paths and their texts as they are now.
@@ -935,24 +801,12 @@ fn bar(ui: &mut egui::Ui, one: &OpenTable, playing: bool, known: bool, source: &
 /// `source` left out.
 fn notices(ui: &mut egui::Ui, one: &OpenTable, known: bool, source: &str) -> Option<Act> {
     let mut act = None;
-    let mut warn = |text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
     if !known {
-        warn(format!("The game has no kind of data called {}. Was it renamed, or its code not built? Its rows are shown as the file writes them, and kept.", one.now.kind));
+        document::warn(ui, &format!("The game has no kind of data called {}. Was it renamed, or its code not built? Its rows are shown as the file writes them, and kept.", one.now.kind));
     }
-    match &one.outside {
-        Some(Outside::Unreadable(why)) => warn(format!("Its file can't be read now, so it won't be written over: {why}")),
-        Some(Outside::Changed(_)) => {
-            warn("Its file was changed outside the editor, and there are unsaved changes here.".into());
-            ui.horizontal(|ui| {
-                if ui.button("Use the File's").on_hover_text("Undo brings back what's here").clicked() {
-                    act = Some(Act::UseFiles);
-                }
-                if ui.button("Keep Mine").on_hover_text("Saving then writes over the file").clicked() {
-                    act = Some(Act::KeepMine);
-                }
-            });
-        }
-        None if one.gone => warn("Its file isn't there any more. Save makes it again.".into()),
+    match document::outside_notice(ui, one.outside.as_ref(), one.gone) {
+        Some(OutsideChoice::UseFiles) => act = Some(Act::UseFiles),
+        Some(OutsideChoice::KeepMine) => act = Some(Act::KeepMine),
         None => {}
     }
     if let Some(left_out) = &one.reimported {
@@ -1326,15 +1180,11 @@ fn run(world: &mut World, act: Act) {
         }
         Act::GoBack => one.go_back_to_saved(),
         Act::UseFiles => {
-            if let Some(Outside::Changed(file)) = one.outside.take() {
+            if let Some(document::Outside::Changed(file)) = one.outside.take() {
                 one.use_files(file);
             }
         }
-        Act::KeepMine => {
-            if let Some(Outside::Changed(file)) = one.outside.take() {
-                one.saved = file;
-            }
-        }
+        Act::KeepMine => one.keep_mine(),
         Act::HideReimported => one.reimported = None,
         Act::Reimport => {
             let path = one.path.clone();
@@ -1360,25 +1210,13 @@ fn run(world: &mut World, act: Act) {
 /// "Save the changes?", closing one with some.
 fn ask_to_save(ctx: &egui::Context, world: &mut World) {
     let Some(path) = tables(world).closing.clone() else { return };
-    let name = shown_name(&path, Some(ContentKind::DataTable));
-    let (mut save_it, mut close_it, mut cancel) = (false, false, false);
-    let modal = egui::Modal::new("unsaved data table".into()).show(ctx, |ui| {
-        ui.set_width(340.0);
-        ui.label(egui::RichText::new(format!("Save the changes to {name}?")).font(theme::bold(15.0)));
-        ui.add_space(4.0);
-        ui.label("They're lost if you don't.");
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            save_it = theme::tool_button(ui, "Save", theme::ACCENT_FILL, true).clicked();
-            close_it = ui.button("Don't save").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    cancel |= modal.should_close();
-    if save_it {
-        close_it = save(world, &path);
-        cancel = !close_it; // why not is a toast
-    }
+    let Some(answer) = document::ask_to_save(ctx, "unsaved data table", &shown_name(&path, Some(ContentKind::DataTable))) else { return };
+    // Why not, if it can't be saved, is a toast.
+    let close_it = match answer {
+        Answer::Save => save(world, &path),
+        Answer::DontSave => true,
+        Answer::Cancel => false,
+    };
     // Closed without saving while playing: the game has what's saved again.
     let playing = is_playing(world);
     let saved = tables(world).find(&path).filter(|one| close_it && playing && one.played != one.saved).map(|one| one.saved.to_text());
@@ -1389,9 +1227,7 @@ fn ask_to_save(ctx: &egui::Context, world: &mut World) {
     if close_it {
         open.close(&path);
     }
-    if close_it || cancel {
-        open.closing = None;
-    }
+    open.closing = None;
 }
 
 #[cfg(test)]

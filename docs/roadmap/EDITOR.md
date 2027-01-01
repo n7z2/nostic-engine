@@ -2499,9 +2499,12 @@ a game needs them:
       dragged to a new place, columns sorted by a click on their name, columns made wider or narrower
       by dragging, a cell edited in the grid itself (it's edited in the row's settings under it), a column
       hidden; comments in a table written by hand kept on saving (as a data asset's `DataText` does)
-- [ ] Data Table tab and data-asset tab shared: one `Document<T>` (now / saved / undo / the file looked at)
+- [x] Data Table tab and data-asset tab shared: one `Document<T>` (now / saved / undo / the file looked at)
       and one "Save the changes?" window for `table_tab.rs`'s `OpenTable` and `data_assets.rs`'s
-      `Document`, which are near-copies; `free_name` and `row_key` kept once.
+      `Document`, which are near-copies; `free_name` and `row_key` kept once. (Item 51 part 3b:
+      `document.rs`'s `Document<T>` under the Data Table and Curve tabs, its "Save the changes?"
+      window and changed-outside notice shared by all three; the Data File tab's own document
+      edits a file's text in place and stays, see the Curve tab line.)
 - [ ] Data Table tab: a note when Search rows hides the chosen row (Delete, Ctrl+D and F2 still act on
       it); undoing a Move Row chooses the moved row again, not the one now in its place.
 - [ ] Data tables and CSV (item 51 part 2b): Reimport With New File (a table's CSV chosen again in a
@@ -2530,3 +2533,16 @@ a game needs them:
 - [ ] Curves in Properties (item 51 part 3a): a curve field's small picture of its curve in
       the picker and the row (Unreal's curve thumbnail), a curve drawn inside a class's field
       instead of a file (Unreal's `FRuntimeFloatCurve` with its inline curve editor)
+- [ ] Curve fields of a kind (item 51 part 3b, from 3a's review): a curve field filtered to
+      number, vector or colour curves, as a typed `TObjectPtr<UCurveFloat>` offers only float
+      curves; the picker offers every curve for now, and game code warns once when it reads
+      one of another kind
+- [ ] Curve tab (item 51 part 3b): Frame Selection (Unreal's F frames the chosen keys; ours
+      frames all), a right-click menu on the graph and its keys (Add Key, Delete, interpolation,
+      Flatten and Straighten tangents), keys copied and pasted, Shift held to move keys in time
+      or in value only, snapping to a grid of times and values, weighted tangents, several curves
+      on one graph (Unreal's tree of curves), a normalized view, key reduction, the time or value
+      of several keys typed at once, a handle for an end key's outside tangent where it goes on
+      Extend, the Data File tab on the shared `Document<T>` too (it edits a file's text in place,
+      so it keeps its own; it shares the questions), comments written by hand in a `.curve.ron`
+      kept on save (it writes the file again from the curve, so they're lost)

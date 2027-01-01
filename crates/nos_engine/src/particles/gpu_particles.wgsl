@@ -60,7 +60,7 @@ fn random_vec() -> vec3<f32> {
     return vec3<f32>(random(), random(), random()) * 2.0 - 1.0;
 }
 
-// Keys as `curve_at` in `particles/system.rs` reads them: the last at or before `t` and
+// Keys as `curve::straight_line_at` (`curve.rs`) reads them: the last at or before `t` and
 // the first after it, a straight line between; `which` 0 the size's, 1 the speed's.
 fn number_at(count: u32, which: u32, t: f32, fallback: f32) -> f32 {
     var before = -1;

@@ -106,6 +106,17 @@ pub const PANEL_RADIUS: u8 = 6;
 /// How round a button's or a box's corners are.
 pub const WIDGET_RADIUS: u8 = 4;
 
+/// The Curve tab's colours: a vector's or colour curve's channels (X, Y, Z or R, G, B,
+/// and A), and a chosen key's tangent handles.
+pub mod curve {
+    use super::Color32;
+    pub const RED: Color32 = Color32::from_rgb(226, 98, 86);
+    pub const GREEN: Color32 = Color32::from_rgb(124, 198, 106);
+    pub const BLUE: Color32 = Color32::from_rgb(96, 150, 232);
+    pub const ALPHA: Color32 = Color32::from_rgb(200, 198, 192);
+    pub const HANDLE: Color32 = Color32::from_gray(235);
+}
+
 /// Colour per kind of thing, the same in every panel.
 pub mod kind {
     use super::Color32;
