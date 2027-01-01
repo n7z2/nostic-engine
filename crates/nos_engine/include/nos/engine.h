@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 87
+#define NOS_API_VERSION 88
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -340,7 +340,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10, NOS_ASSET_PARTICLE_SYSTEM = 11 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10, NOS_ASSET_PARTICLE_SYSTEM = 11, NOS_ASSET_DATA_TABLE = 12 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */
@@ -1476,6 +1476,20 @@ struct NosApi {
     void (*particles_set_number)(void*, NosEntity particles, const char* name, float value);
     /* The same for a colour (sRGB). Unreal: UNiagaraComponent::SetVariableLinearColor. */
     void (*particles_set_colour)(void*, NosEntity particles, const char* name, NosColour colour);
+
+    /* The row called `row` (in any case) of the data table `table` (a .table.ron of
+       assets/: its path there, or only its name), its rows of the kind of data with
+       the table `kind`: its values, an object of the kind's struct, alive until play
+       stops; NULL (said in the log) if there's no such table or row, or its rows are of
+       another kind. Unreal: UDataTable::FindRow. */
+    const void* (*tables_row)(void*, const char* table, const struct NosClass* kind, const char* row);
+    /* Whether the table has a row called `row`, in any case: nothing said if it
+       hasn't. Unreal: UDataTableFunctionLibrary::DoesDataTableRowExist. */
+    bool (*tables_has_row)(void*, const char* table, const char* row);
+    /* The names of the table's rows in its order, one a line ("\n" between them),
+       into `out` (cut to `size`, ended with a 0), giving the whole length. Unreal:
+       UDataTable::GetRowNames. */
+    uint32_t (*tables_row_names)(void*, const char* table, char* out, uint32_t size);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

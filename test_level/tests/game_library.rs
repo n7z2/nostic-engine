@@ -46,7 +46,7 @@ fn the_apartment_is_a_library_of_its_own() {
         "PlayerCharacter", "RoomSwitch", "SaveSlot", "ScreenOptions", "Spin", "Stalker", "Subtitles",
     ];
     assert_eq!(game.classes, expected);
-    assert_eq!(game.data_kinds, ["Item"], "its kinds of data, not classes");
+    assert_eq!(game.data_kinds, ["Item", "NoticeText"], "its kinds of data, not classes");
     // Whichever build was made last (cargo's RelWithDebInfo, or Visual Studio's
     // Debug): the tests have debug checks, so no note either way.
     assert_eq!(game.note, None);

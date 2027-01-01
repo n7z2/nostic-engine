@@ -19,7 +19,7 @@ use std::{
 
 use bevy::prelude::*;
 use nos_engine::{
-    actor::{DataRegistry, FieldList, DATA_EXTENSION},
+    actor::{DataRegistry, FieldList, DATA_EXTENSION, TABLE_EXTENSION},
     asset_names::{quoted, Quoted, NOT_PATHS},
     anim::{sequence::SEQUENCE_EXTENSION, states::STATES_EXTENSION},
     level::{apply_object, collect_level, object_data, CurrentLevel},
@@ -61,7 +61,7 @@ fn is_gltf(file: &str) -> bool {
 /// file they're named after, and go where it goes, `content`.)
 pub fn can_refer(file: &str) -> bool {
     let name = file.to_ascii_lowercase();
-    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION]
+    [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION, TABLE_EXTENSION]
         .iter()
         .any(|ending| name.ends_with(&format!(".{ending}")))
         || is_gltf(&name)
@@ -183,7 +183,11 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
             let plain = match (says("kind"), says("class")) {
                 (Some(kind), _) => not.data.get(kind),
                 (None, Some(class)) => not.classes.get(class),
-                _ => None,
+                // A data table's rows: of the kind it says first, outside its rows.
+                _ => all
+                    .iter()
+                    .find(|q| !q.is_name && q.place.len() == 2 && q.place[1].1 == "kind")
+                    .and_then(|kind| not.data.get(kind.says.as_ref())),
             };
             return !plain.is_some_and(|fields| fields.contains(field));
         }
@@ -689,6 +693,28 @@ mod tests {
         for broken in [r#"(kind: "Item", fields: {"picture": "Item/a"#, "(((", "))\"", "r#\"Item", "/* \"", "'", "'\\", ":,é"] {
             retarget(file, broken, "Item", "Things", &not);
         }
+    }
+
+    /// A data table's rows are of the kind it names first: their plain texts stay, as
+    /// a data asset's do; its kind and its rows' names are never paths.
+    #[test]
+    fn a_tables_rows_rename_only_the_paths_their_kind_says() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_data::<Item>();
+        let not = NotPaths::of(app.world());
+        let file = "Item/Things.table.ron";
+        let table = r#"(
+    kind: "Item",
+    rows: [
+        (name: "Item", fields: {"name": "Item", "picture": "Item/key.png", "goes_with": ["Item/Tape.data.ron"]}),
+        (name: "Item/x.png", fields: {"sounds": ["Item"]}),
+    ],
+)"#;
+        assert!(nos_engine::actor::DataTable::from_text(table).is_ok());
+        assert_eq!(uses_in(file, table, "Item", &not), 3, "not the kind, a row's name or a plain text");
+        let expected = table.replace(r#""picture": "Item/key.png", "goes_with": ["Item/"#, r#""picture": "Things/key.png", "goes_with": ["Things/"#)
+            .replace(r#"{"sounds": ["Item"]}"#, r#"{"sounds": ["Things"]}"#);
+        assert_eq!(retarget(file, table, "Item", "Things", &not), expected);
     }
 
     #[test]

@@ -269,16 +269,55 @@ impl<'de, T: 'static> Deserialize<'de> for DataRef<T> {
 }
 
 fn name_of(path: &str) -> &str {
+    name_without(path, DATA_EXTENSION)
+}
+
+/// The file's name of `path` without its folder and `.` `ending` (in any case):
+/// "Tape" for "Items/Tape.data.ron".
+pub(crate) fn name_without<'a>(path: &'a str, ending: &str) -> &'a str {
     let file = path.rsplit('/').next().unwrap_or(path);
-    let name = file.len().checked_sub(DATA_EXTENSION.len() + 1);
-    let has = |at: &usize| file.get(*at..).is_some_and(|ending| ending.eq_ignore_ascii_case(".data.ron"));
+    let name = file.len().checked_sub(ending.len() + 1);
+    let has = |at: &usize| file.get(*at..).is_some_and(|rest| rest.len() == ending.len() + 1 && rest.starts_with('.') && rest[1..].eq_ignore_ascii_case(ending));
     name.filter(has).map_or(file, |at| &file[..at])
 }
 
-/// One data asset's values, while playing.
-enum Data {
+/// One data asset's values, or one row's of a [table](super::tables), while playing.
+pub(crate) enum Data {
     Rust(Arc<dyn Any + Send + Sync>),
     Cpp(cpp::CppData),
+}
+
+impl Data {
+    /// One of the kind `kind` with `fields` (those [`known_fields`] kept); a C++ one
+    /// gets its values with [`fill`].
+    pub(crate) fn make(kind: &DataKind, fields: &BTreeMap<String, Value>) -> Result<Self, String> {
+        match &kind.make {
+            Make::Rust(make) => make(fields).map(Data::Rust),
+            Make::Cpp(class) => cpp::CppData::new(class).map(Data::Cpp),
+        }
+    }
+
+    /// Its values, if it's of the Rust kind `T`.
+    pub(crate) fn rust<T: GameData>(&self) -> Option<Arc<T>> {
+        match self {
+            Data::Rust(data) => data.clone().downcast::<T>().ok(),
+            Data::Cpp(_) => None,
+        }
+    }
+
+    /// Whether it's of the Rust kind `T`.
+    pub(crate) fn is_rust<T: GameData>(&self) -> bool {
+        matches!(self, Data::Rust(data) if data.is::<T>())
+    }
+
+    /// The C++ object, if it's of the kind with the table `kind` (of the same
+    /// library): what C++ may read as that struct.
+    pub(crate) fn cpp(&self, kind: *const cpp::NosClass) -> Option<*const std::ffi::c_void> {
+        match self {
+            Data::Cpp(data) if std::ptr::eq(data.table(), kind) => Some(data.ptr()),
+            _ => None,
+        }
+    }
 }
 
 struct Loaded {
@@ -320,10 +359,7 @@ impl DataAssets {
     /// The values of the Rust kind `T` at `path`, for a Bevy system, which has no
     /// [`ActorContext`]; classes ask their [`DataRef`]s.
     pub fn get<T: GameData>(&self, path: &str) -> Option<Arc<T>> {
-        match &self.loaded.get(path)?.data {
-            Data::Rust(data) => data.clone().downcast::<T>().ok(),
-            Data::Cpp(_) => None,
-        }
+        self.loaded.get(path)?.data.rust::<T>()
     }
 
     /// Where they're read from: the game's `assets/`, or what [`Self::read_from`] said.
@@ -339,10 +375,7 @@ impl DataAssets {
     /// The C++ data at `path`, if it's of the kind `kind` (its table, of the same
     /// library): what C++ may read as that struct.
     pub(crate) fn cpp_data(&self, path: &str, kind: *const cpp::NosClass) -> Option<*const std::ffi::c_void> {
-        match &self.loaded.get(path)?.data {
-            Data::Cpp(data) if std::ptr::eq(data.table(), kind) => Some(data.ptr()),
-            _ => None,
-        }
+        self.loaded.get(path)?.data.cpp(kind)
     }
 
     /// What's wrong with the data assets `values` name in `fields`: each that
@@ -387,8 +420,10 @@ impl Plugin for DataPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DataRegistry>()
             .init_resource::<DataAssets>()
-            .add_systems(OnEnter(EngineMode::Playing), read_all)
-            .add_systems(OnExit(EngineMode::Playing), let_go.in_set(StopSet::Restore));
+            .init_resource::<super::tables::DataTables>()
+            // Tables after the data assets, which their rows may name.
+            .add_systems(OnEnter(EngineMode::Playing), (read_all, super::tables::read_all).chain())
+            .add_systems(OnExit(EngineMode::Playing), (let_go, super::tables::let_go).in_set(StopSet::Restore));
         if app.world().contains_resource::<AssetServer>() {
             app.init_asset::<DataFile>()
                 .register_asset_loader(DataFileLoader)
@@ -397,8 +432,9 @@ impl Plugin for DataPlugin {
     }
 }
 
-/// Every data asset under `folder`, by its path there with `/`s.
-fn files_under(folder: &Path) -> Vec<String> {
+/// Every file under `folder` whose name ends in `.` and `ending` (in any case), by its
+/// path there with `/`s: the data assets, the tables.
+pub(crate) fn files_under(folder: &Path, ending: &str) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![(folder.to_path_buf(), String::new())];
     while let Some((folder, at)) = folders.pop() {
@@ -412,7 +448,7 @@ fn files_under(folder: &Path) -> Vec<String> {
             // the ending in any case.
             if entry.path().is_dir() {
                 folders.push((entry.path(), path + "/"));
-            } else if name.to_ascii_lowercase().ends_with(&format!(".{DATA_EXTENSION}")) {
+            } else if name.to_ascii_lowercase().ends_with(&format!(".{ending}")) {
                 files.push(path);
             }
         }
@@ -429,7 +465,7 @@ fn read_all(world: &mut World) {
         let folder = assets.folder();
         assets.loaded.clear();
         let mut read = Vec::new();
-        let files: BTreeSet<String> = files_under(&folder).into_iter().chain(assets.instead.keys().cloned()).collect();
+        let files: BTreeSet<String> = files_under(&folder, DATA_EXTENSION).into_iter().chain(assets.instead.keys().cloned()).collect();
         for path in files {
             let asset = match assets.instead.get(&path) {
                 Some(text) => DataAsset::from_text(text).map_err(|why| format!("{path}: {why}")),
@@ -446,12 +482,8 @@ fn read_all(world: &mut World) {
                 warn!("Data file {path}: the game has no kind of data \"{}\"; its file stays as it is", asset.kind);
                 continue;
             };
-            let fields = known_fields(&path, &asset, kind);
-            let data = match &kind.make {
-                Make::Rust(make) => make(&fields).map(Data::Rust),
-                Make::Cpp(class) => cpp::CppData::new(class).map(Data::Cpp),
-            };
-            match data {
+            let fields = known_fields(&format!("Data file {path}"), &asset.kind, &asset.fields, kind);
+            match Data::make(kind, &fields) {
                 Ok(data) => {
                     assets.loaded.insert(path.clone(), Loaded { kind: asset.kind, data });
                     read.push((path, fields));
@@ -467,16 +499,16 @@ fn read_all(world: &mut World) {
     });
 }
 
-/// The fields of `asset` its kind has, of the right kind of value; the others
-/// said in the log.
-fn known_fields(path: &str, asset: &DataAsset, kind: &DataKind) -> BTreeMap<String, Value> {
-    let mut fields = asset.fields.clone();
+/// The fields of `given` the kind `kind` (called `kind_name`) has, of the right
+/// kind of value; the others said in the log after `what` ("Data file Items/Tape.data.ron").
+pub(crate) fn known_fields(what: &str, kind_name: &str, given: &BTreeMap<String, Value>, kind: &DataKind) -> BTreeMap<String, Value> {
+    let mut fields = given.clone();
     fields.retain(|name, value| {
         let fits = kind.fields.fits(name, value);
         if !fits && kind.fields.has(name) {
-            warn!("Data file {path}: \"{name}\" is the wrong kind of value; the default is used, the file stays as it is");
+            warn!("{what}: \"{name}\" is the wrong kind of value; the default is used, the file stays as it is");
         } else if !fits {
-            warn!("Data file {path}: {} has no \"{name}\"; the file stays as it is", asset.kind);
+            warn!("{what}: {kind_name} has no \"{name}\"; the file stays as it is");
         }
         fits
     });
@@ -488,11 +520,17 @@ fn known_fields(path: &str, asset: &DataAsset, kind: &DataKind) -> BTreeMap<Stri
 fn fill_in(assets: &DataAssets, registry: &DataRegistry, path: &str, fields: &BTreeMap<String, Value>) {
     let Some(loaded) = assets.loaded.get(path) else { return };
     let Some(kind) = registry.0.get(&loaded.kind) else { return };
-    if let Data::Cpp(data) = &loaded.data {
+    fill(&format!("Data file {path}"), &loaded.data, kind, fields, assets);
+}
+
+/// Gives C++ `data` of `kind` its values, `fields` and the defaults, with the data
+/// assets they name; what they name wrongly is said in the log after `what`.
+pub(crate) fn fill(what: &str, data: &Data, kind: &DataKind, fields: &BTreeMap<String, Value>, assets: &DataAssets) {
+    if let Data::Cpp(data) = data {
         data.fill(&kind.fields, fields, assets);
     }
     for wrong in assets.wrong_names(&kind.fields, fields) {
-        warn!("Data file {path}: {wrong}");
+        warn!("{what}: {wrong}");
     }
 }
 
@@ -522,7 +560,7 @@ pub fn read_data_again(world: &mut World, path: &str, text: &str) {
             warn!("Data file {path} is a {} now: it stays the {} it was until play stops", asset.kind, loaded.kind);
             return;
         };
-        let fields = known_fields(path, &asset, kind);
+        let fields = known_fields(&format!("Data file {path}"), &asset.kind, &asset.fields, kind);
         if let Make::Rust(make) = &kind.make {
             match make(&fields) {
                 Ok(data) => loaded.data = Data::Rust(data),
@@ -601,11 +639,11 @@ fn find(ctx: &mut ActorContext, name: &str, kind: &str, is: impl Fn(&Loaded) -> 
 }
 
 fn is_rust<T: GameData>(loaded: &Loaded) -> bool {
-    matches!(&loaded.data, Data::Rust(data) if data.is::<T>())
+    loaded.data.is_rust::<T>()
 }
 
 fn is_cpp(kind: *const cpp::NosClass) -> impl Fn(&Loaded) -> bool {
-    move |loaded| matches!(&loaded.data, Data::Cpp(data) if std::ptr::eq(data.table(), kind))
+    move |loaded| loaded.data.cpp(kind).is_some()
 }
 
 /// `data.get` for C++: the path of `name`, of the kind with the table `kind`.

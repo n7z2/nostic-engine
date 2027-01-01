@@ -212,6 +212,16 @@ namespace detail {
 template <class T>
 inline const NosClass* data_kind = nullptr;
 
+/// That table; an exception, saying `group` asked, if T isn't listed.
+template <class T>
+const NosClass* listed_kind(const char* group) {
+    static_assert(std::is_base_of_v<GameData, T>, "a kind of data derives from nos::GameData");
+    if (!data_kind<T>) {
+        throw std::logic_error(std::string(group) + ": " + typeid(T).name() + " isn't in NOS_GAME_CLASSES: add its NOS_DATA(...)");
+    }
+    return data_kind<T>;
+}
+
 /// A DataRef of any kind, as the engine fills it in.
 class AnyDataRef {
 public:
@@ -2336,11 +2346,7 @@ public:
 private:
     template <class T>
     static const NosClass* listed() {
-        static_assert(std::is_base_of_v<GameData, T>, "a kind of data derives from nos::GameData");
-        if (!detail::data_kind<T>) {
-            throw std::logic_error(std::string("data: ") + typeid(T).name() + " isn't in NOS_GAME_CLASSES: add its NOS_DATA(...)");
-        }
-        return detail::data_kind<T>;
+        return detail::listed_kind<T>("data");
     }
     /// One data asset, from `give(data, path, size)`, asked again if its path is long.
     template <class T, class Give>
@@ -2353,6 +2359,48 @@ private:
         give(&data, path.data(), length + 1);
         path.resize(length);
         return DataRef<T>(std::move(path), data);
+    }
+};
+
+/// `tables`: the game's data tables, files of assets/ (Name.table.ron) of named rows,
+/// every row of one kind of data the game declares (a nos::GameData listed with
+/// NOS_DATA): an item list, enemies' stats, lines of text, made from a spreadsheet's
+/// CSV. A table is given by its path in assets/ ("Data/Notices.table.ron", best a
+/// field of AssetKind::DataTable) or only its name ("Notices"); rows by their names,
+/// in any case. Read as play starts, only to be read. Unreal: UDataTable.
+class TablesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// The row called `row` of the table `table`, its rows of the kind T: its values,
+    /// where they are until play stops; nullptr, and a warning in the log, if there's no
+    /// such table or row, or its rows are of another kind (of several tables of one
+    /// name, the first by path, and a warning). Ask has_row first for a row that may not
+    /// be there. Unreal: UDataTable::FindRow<T>(RowName, ContextString).
+    template <class T>
+    const T* row(const std::string& table, const std::string& row) const {
+        const NosClass* kind = detail::listed_kind<T>("tables");
+        return static_cast<const T*>(api().tables_row(ctx(), table.c_str(), kind, row.c_str()));
+    }
+    /// Whether the table has a row called `row`, of whatever kind: no warning for one
+    /// that isn't there (one for a table that isn't). Unreal:
+    /// UDataTableFunctionLibrary::DoesDataTableRowExist.
+    bool has_row(const std::string& table, const std::string& row) const {
+        return api().tables_has_row(ctx(), table.c_str(), row.c_str());
+    }
+    /// The names of the table's rows, in its order; none, and a warning, if there's no
+    /// such table. Unreal: UDataTable::GetRowNames.
+    std::vector<std::string> row_names(const std::string& table) const {
+        std::string all = detail::text([&](char* out, uint32_t size) {
+            return api().tables_row_names(ctx(), table.c_str(), out, size);
+        });
+        std::vector<std::string> names;
+        for (size_t at = 0; at < all.size();) {
+            size_t end = all.find('\n', at);
+            if (end == std::string::npos) end = all.size();
+            names.push_back(all.substr(at, end - at));
+            at = end + 1;
+        }
+        return names;
     }
 };
 
@@ -3790,6 +3838,7 @@ protected:
     PhysicsGroup physics{link_};
     CameraGroup camera{link_};
     DataGroup data{link_};
+    TablesGroup tables{link_};
     ComponentsGroup components{link_};
     LightGroup light{link_};
     SkyGroup sky{link_};
@@ -3905,6 +3954,8 @@ enum class AssetKind : uint32_t {
     /// A particle system (.particles.ron), for particles.spawn_at. Unreal: a
     /// TObjectPtr<UNiagaraSystem>.
     ParticleSystem = NOS_ASSET_PARTICLE_SYSTEM,
+    /// A data table (.table.ron), for tables.row. Unreal: a TObjectPtr<UDataTable>.
+    DataTable = NOS_ASSET_DATA_TABLE,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

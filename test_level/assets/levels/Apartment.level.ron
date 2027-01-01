@@ -3341,15 +3341,8 @@
             actor: Some((
                 class: "Notice",
                 fields: {
-                    "lines": [
-                        "Tenants must not",
-                        "enter the storage",
-                        "room after 11 PM.",
-                        "",
-                        "Whatever you hear.",
-                    ],
-                    "signed_by": "- The Management",
-                    "title": "NOTICE",
+                    "row": "Storage Room",
+                    "table": "Data/Notices.table.ron",
                 },
             )),
         ),

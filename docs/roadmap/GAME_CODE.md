@@ -500,3 +500,37 @@ and leaving the Apartment working:
       or play stops (Unreal's `EndPlay`); `cast_ray` leaves out the actor itself
       like `overlap_box`. C API version 10
 
+
+## Roadmap item 51 in parts
+
+Data tables and curves (Unreal: `UDataTable` with its row struct, CSV import and
+re-import, `FDataTableRowHandle`; `UCurveFloat`, `UCurveLinearColor`, `GetFloatValue`;
+Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` and
+`Curve.sample`). A table's rows are of a kind of data the game already declares
+(`GameData`, `NOS_DATA`), so a row is what a data asset is, many to a file. Three parts:
+
+- [x] 1. Data tables in the engine: `Name.table.ron` (its rows' kind, rows in order, each
+  a name and the fields it gives), read as play starts after the data assets and let go
+  at Stop; `tables.row<T>(table, row)`, `has_row`, `row_names` in Rust and C++ (C API 88),
+  a table by its path or name, rows in any case; `DataTable::from_csv` (columns by field
+  name or shown name, cells as their field's kind, lines of a cell for a list of texts,
+  what it leaves out said line by line); `AssetKind::DataTable` for class fields, chosen
+  in Properties; Assets shows Data Table; exports take every table; moves correct what
+  rows name. The Apartment: `Data/Notices.csv` made into `Notices.table.ron`
+  (`NoticeText` rows), the Storage Notice reading its row
+- [ ] 2. The Data Table tab: Assets' double click; rows as a grid (a column a field, the
+  row name first), rows added, duplicated, renamed, deleted and moved, cells edited with
+  the field's own editor, undo, saved; Assets' Import of a `.csv` asking the rows' kind
+  (Unreal: the DataTable Options dialog), the source file kept in the table and
+  Reimport from it, Export as CSV; what the import left out shown; a table changed while
+  playing read again at once (rows kept where they are, so C++ pointers stay good); a
+  field choosing a table and one of its rows from a dropdown (Unreal:
+  `FDataTableRowHandle`), and Properties' table picker offering only tables of the kind
+  a field asks for (Unreal: `RowType` meta). The Apartment: a row edited in the tab
+- [ ] 3. Curve assets: `Name.curve.ron`, keys with their interpolation (constant, linear,
+  smooth with tangents), before and after the ends (hold, repeat); a number curve and a
+  colour curve; `curves.value(curve, time)` / `colour(curve, time)` in Rust and C++
+  (Unreal: `UCurveFloat::GetFloatValue`, `UCurveLinearColor::GetLinearColorValue`); a
+  Curve tab to draw them by hand (keys added, dragged, their tangents, zoom and pan, a
+  grid), `AssetKind::Curve` fields. The Apartment: a curve used by a class (a flicker, or
+  the night's light over the hours)

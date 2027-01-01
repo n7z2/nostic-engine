@@ -50,6 +50,8 @@ mod senses;
 mod sequences;
 pub(crate) mod sky;
 mod subtitles;
+mod table_csv;
+mod tables;
 mod timers;
 pub(crate) mod see_through;
 
@@ -58,6 +60,7 @@ pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 /// derive share the name, as serde's `Serialize`).
 pub use nos_derive::ClassFields;
 pub use data::{read_data_again, DataAppExt, DataAsset, DataAssets, DataKind, DataPlugin, DataRef, DataRegistry, GameData, DATA_EXTENSION};
+pub use tables::{DataTable, DataTables, TableRow, TABLE_EXTENSION};
 pub use data_text::DataText;
 pub use event_call::{answered_by, EventCall, EventInfo, EventList};
 pub(crate) use event_call::engine_answers;
@@ -1833,7 +1836,8 @@ mod tests {
         assert_eq!(AssetKind::from_c(9), Some(AssetKind::Material));
         assert_eq!(AssetKind::from_c(10), Some(AssetKind::Level));
         assert_eq!(AssetKind::from_c(11), Some(AssetKind::ParticleSystem));
-        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(12)), (None, None));
+        assert_eq!(AssetKind::from_c(12), Some(AssetKind::DataTable));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(13)), (None, None));
     }
 
     #[test]

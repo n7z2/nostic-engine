@@ -66,5 +66,6 @@ NOS_GAME_CLASSES(
     NOS_CLASS(Spin),
     NOS_CLASS(Stalker),
     NOS_CLASS(Subtitles),
-    NOS_DATA(Item)
+    NOS_DATA(Item),
+    NOS_DATA(NoticeText)
 )

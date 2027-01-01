@@ -7,6 +7,13 @@ void Notice::on_begin() {
         log.warning("Notice: put it on a Panel");
         return;
     }
+    // Its own words, or its row's of the table (the log says why if it isn't there).
+    const NoticeText* from_table = table.empty() ? nullptr : tables.row<NoticeText>(table, row);
+    NoticeText own;
+    own.title = title;
+    own.lines = lines;
+    own.signed_by = signed_by;
+    const NoticeText& words = from_table ? *from_table : own;
     // The paper, filling the panel.
     nos::Entity paper = widgets.add(root, nos::WidgetType::Box, "Paper");
     widgets.set_anchor(paper, nos::Anchor::Stretch);
@@ -21,7 +28,7 @@ void Notice::on_begin() {
     widgets.set_alignment(heading, nos::Align::Centre, nos::Align::Start);
     widgets.set_font(heading, "", 26.0f);
     widgets.set_colour(heading, red);
-    widgets.set_text(heading, title);
+    widgets.set_text(heading, words.title);
     nos::Entity rule = widgets.add(column, nos::WidgetType::Box, "Rule");
     widgets.set_alignment(rule, nos::Align::Fill, nos::Align::Start);
     widgets.set_size(rule, 0.0f, 2.0f);
@@ -29,7 +36,7 @@ void Notice::on_begin() {
 
     // Its lines, one under the other.
     std::string text;
-    for (size_t i = 0; i < lines.size(); ++i) text += (i ? "\n" : "") + lines[i];
+    for (size_t i = 0; i < words.lines.size(); ++i) text += (i ? "\n" : "") + words.lines[i];
     nos::Entity body = widgets.add(column, nos::WidgetType::Text, "Body");
     widgets.set_font(body, "", 13.0f);
     widgets.set_colour(body, {0.1f, 0.1f, 0.12f});
@@ -41,5 +48,5 @@ void Notice::on_begin() {
     widgets.set_alignment(signature, nos::Align::End, nos::Align::Start);
     widgets.set_font(signature, "", 11.0f);
     widgets.set_colour(signature, {0.25f, 0.25f, 0.3f});
-    widgets.set_text(signature, signed_by);
+    widgets.set_text(signature, words.signed_by);
 }

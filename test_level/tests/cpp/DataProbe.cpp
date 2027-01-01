@@ -1,6 +1,7 @@
 // Only for tests/classes.rs, not the Apartment's: kinds of data (nos::GameData)
-// and a class that reads them: by its fields, by name, and all of a kind. As it
-// begins, and a frame later, it tags itself with what it read.
+// and a class that reads them: by its fields, by name, and all of a kind, and rows of
+// a data table of them. As it begins, and a frame later, it tags itself with what it
+// read.
 #include <nos/actor.hpp>
 
 struct Lock;
@@ -57,12 +58,14 @@ public:
     static constexpr bool ticks = false;
     nos::DataRef<Key> usual{"Keys/Master.data.ron"};
     std::string look_up;
+    std::string table;
 
     static void fields(nos::Fields<DataProbe>& f) {
         f.add("item", &DataProbe::item);
         f.add("spares", &DataProbe::spares);
         f.add("usual", &DataProbe::usual).tooltip("Where none is chosen.");
         f.add("look_up", &DataProbe::look_up);
+        f.add("table", &DataProbe::table).asset(nos::AssetKind::DataTable);
     }
 
     void on_begin() override {
@@ -105,6 +108,18 @@ private:
             tags.add(self, "Found=" + found.path());
             tags.add(self, data.get<Lock>(look_up) ? "A lock too" : "No lock");
             if (found && found->opens) tags.add(self, "Opens=" + found->opens->room + " with " + found->opens->key->title);
+        }
+        if (!table.empty()) {
+            std::string rows;
+            for (const auto& name : tables.row_names(table)) rows += name + ";";
+            tags.add(self, "Rows=" + rows);
+            // A row in any case, with the data asset it names; of a kind its rows aren't.
+            if (const Key* brass = tables.row<Key>(table, "BRASS")) {
+                tags.add(self, "Row=" + brass->title + " " + std::to_string(brass->teeth) + " opens " + (brass->opens ? brass->opens->room : "none"));
+            }
+            tags.add(self, std::string(tables.row<Lock>(table, "Brass") ? "A lock row" : "No lock row"));
+            tags.add(self, std::string(tables.row<Key>(table, "Gold") ? "Gold" : "No gold"));
+            tags.add(self, "Has=" + std::to_string(tables.has_row(table, "plain key")) + std::to_string(tables.has_row(table, "Gold")));
         }
     }
     static std::string said(const nos::DataRef<Key>& key) {

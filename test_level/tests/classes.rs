@@ -1014,6 +1014,45 @@ fn notice_writes_itself_on_its_panel() {
     assert!(element(&mut app, "Title").is_none(), "gone on stop");
 }
 
+/// A Notice given the Apartment's table of notices and a row shows that row's words
+/// (the storage room's, as the level's Storage Notice does); with a row the table
+/// hasn't, its own.
+#[test]
+fn notice_shows_its_row_of_the_notices_table() {
+    use nos_engine::widget::WidgetPlugin;
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let storage = level.objects.iter().find(|o| o.name == "Storage Notice").and_then(|o| o.actor.clone()).expect("the Storage Notice");
+    assert_eq!(storage.class, "Notice");
+    let mut app = game_app((GamePlugin, WidgetPlugin));
+    let settings = PlacedWidget { glow: false, ..default() };
+    spawn_object(app.world_mut(), &LevelObjectData::new("Storage Notice", Transform::IDENTITY, ObjectKind::Panel(settings.clone())).with_actor(storage));
+    run(&mut app, 0.2);
+    assert_eq!(text_of(&mut app, "Title"), "NOTICE");
+    assert_eq!(text_of(&mut app, "Body"), "Tenants must not\nenter the storage\nroom after 11 PM.\n\nWhatever you hear.");
+    assert_eq!(text_of(&mut app, "Signed"), "- The Management");
+
+    let mut app = game_app((GamePlugin, WidgetPlugin));
+    let fields = [("table", "\"Notices\""), ("row", "\"Laundry\""), ("title", "\"OWN\"")];
+    spawn_object(app.world_mut(), &LevelObjectData::new("Other", Transform::IDENTITY, ObjectKind::Panel(settings)).with_actor(actor("Notice", &fields)));
+    run(&mut app, 0.2);
+    assert_eq!(text_of(&mut app, "Title"), "OWN", "a row that isn't there: its own words");
+}
+
+/// The Apartment's table of notices is its CSV made into a table, as importing it
+/// makes it: the spreadsheet and the table say the same.
+#[test]
+fn the_notices_table_is_its_csv_imported() {
+    let app = game_app(GamePlugin);
+    let kind = &app.world().resource::<nos_engine::actor::DataRegistry>().0["NoticeText"];
+    let csv = std::fs::read_to_string(asset_root().join("Data/Notices.csv")).unwrap();
+    let (imported, problems) = nos_engine::actor::DataTable::from_csv(&csv, "NoticeText", &kind.fields).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let table = nos_engine::actor::DataTable::load(&asset_root().join("Data/Notices.table.ron")).unwrap();
+    assert_eq!(table, imported, "as made from the CSV:\n{}", imported.to_text().unwrap());
+    let names: Vec<&str> = table.rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["Storage Room", "Lift"]);
+}
+
 #[test]
 fn cctv_overlay_gives_its_camera_the_tape_look_and_writing() {
     use nos_engine::{
@@ -3861,6 +3900,8 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
     write("Keys/Hall.data.ron", hall);
     write("Hall.data.ron", r#"(kind: "Lock", fields: {"room": "The Hall", "key": "Keys/Hall.data.ron"})"#);
     write(&long, r#"(kind: "Key")"#);
+    let ring = r#"(kind: "Key", rows: [(name: "Brass", fields: {"title": "Brass", "teeth": 9, "opens": "Hall.data.ron"}), (name: "Plain Key")])"#;
+    write("Keys/Ring.table.ron", ring);
 
     let mut app = test_app_with(60.0, GamePlugin);
     app.add_cpp_game(data_probe_test_classes);
@@ -3878,7 +3919,7 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
 
     let tags_of = |app: &App, e: Entity| app.world().get::<nos_engine::level::Tags>(e).map(|t| t.0.clone()).unwrap_or_default();
     let spares = format!(r#"["Keys/Hall.data.ron", "Gone.data.ron", "Hall.data.ron", "{long}"]"#);
-    let fields = [("item", r#""Keys/Hall.data.ron""#), ("spares", spares.as_str()), ("look_up", r#""Hall""#)];
+    let fields = [("item", r#""Keys/Hall.data.ron""#), ("spares", spares.as_str()), ("look_up", r#""Hall""#), ("table", r#""Ring""#)];
     let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("DataProbe", &fields));
     let probe = spawn_object(app.world_mut(), &probe);
     // A value of the wrong kind (a field that was a number before): the default,
@@ -3903,6 +3944,12 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
         "Found=Keys/Hall.data.ron",
         "A lock too",
         "Opens=The Hall with Hall",
+        // Rows of a table of them, by the table's name.
+        "Rows=Brass;Plain Key;",
+        "Row=Brass 9 opens The Hall",
+        "No lock row",
+        "No gold",
+        "Has=10",
         "Same",
     ];
     assert_eq!(tags_of(&app, probe), read);

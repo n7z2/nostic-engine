@@ -929,6 +929,9 @@ mod tests {
             ("assets/Sounds/Doors/Close/close.wav", "sound"),
             ("assets/Items/Key.data.ron", "(kind: \"Item\", fields: {\"picture\": \"Textures/key.png\"})"),
             ("assets/Textures/key.png", "picture"),
+            ("assets/Data/Enemies.table.ron", "(kind: \"Enemy\", rows: [(name: \"Rat\", fields: {\"picture\": \"Textures/rat.png\"})])"),
+            ("assets/Data/Enemies.csv", "Name,picture\nRat,Textures/rat.png"),
+            ("assets/Textures/rat.png", "picture"),
             ("assets/Voice/hello.wav", "sound"),
             ("assets/Voice/Takes/take_1.wav", "sound"),
             ("assets/Shaders/VHS.wgsl", "shader"),
@@ -956,6 +959,7 @@ mod tests {
         assert_eq!(
             taken,
             [
+                "Data/Enemies.table.ron",      // every data table: found by name at run time
                 "Items/Key.data.ron",          // every data asset: found by name at run time
                 "Materials/Base.material.ron", // the parent of
                 "Materials/Wood.material.ron", // what the level's class field names
@@ -971,6 +975,7 @@ mod tests {
                 "Textures/CREDITS.md",
                 "Textures/Table Top.png", // from the model's folder, %20 a space
                 "Textures/key.png",       // named by a data asset
+                "Textures/rat.png",       // named by a data table's row
                 "Textures/wood.png",      // the material's
                 "Textures/wood.png.import.ron",
                 "Voice/Takes/take_1.wav", // Always Export: a folder, with those in it
@@ -986,6 +991,7 @@ mod tests {
         assert_eq!(
             left,
             [
+                ("Data/Enemies.csv", nothing), // what the table was made from
                 ("Meshes/chair.glb", nothing),
                 ("Shaders/VHS.wgsl", nothing),
                 ("Sounds/Doors/Close/close.wav", nothing),
@@ -1024,7 +1030,7 @@ mod tests {
         }
         // Without the class's default, its model and what it names stay out.
         let files = files_to_export(&dir.join("Game"), &every, &[]).unwrap();
-        assert!(!places(&files).iter().any(|place| place.contains("table")), "{:?}", places(&files));
+        assert!(!places(&files).iter().any(|place| place.contains("Meshes/table")), "{:?}", places(&files));
         let _ = std::fs::remove_dir_all(dir);
     }
 

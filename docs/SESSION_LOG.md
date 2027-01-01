@@ -5,6 +5,75 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 237, data tables in the engine, the Apartment's notices table (item 51 part 1)
+
+**Done**
+- Item 51 planned in three parts (`docs/roadmap/GAME_CODE.md`, "Roadmap item 51 in parts"; ROADMAP line marked): 1
+  data tables in the engine (done), 2 the Data Table tab (grid editing, Import / Reimport from CSV, a table-and-row
+  field, changes seen while playing), 3 curve assets and their tab.
+- Engine (`actor/tables.rs`, `actor/table_csv.rs`; `data.rs` shares its pieces): a **data table** is a file
+  `Name.table.ron` of named rows, every row of one kind of data the game already declares (`GameData` / `NOS_DATA`,
+  as data assets are; Unreal: `UDataTable` and its row struct). Read as play starts after the data assets (a row may
+  name one; C++ rows filled as data assets are), let go at Stop; what a row has that its kind hasn't, a wrong kind of
+  value, rows with no name or a name already there, and tables of a kind the game lacks are said in the log.
+  `DataTable::from_csv` (Unreal: `CreateTableFromCSVString`): the first line names the columns (a field's name, in
+  any case, or its shown name), the first cell of each line after it is the row's name, cells read as their field's
+  kind (a list of texts one a line in a cell), quotes / line breaks in quotes / BOM / Windows line ends; what it
+  leaves out is given line by line.
+- Game code, Rust and C++ (C API 88, pinned in `cpp_parity.rs`): `tables.row<T>(table, row)` (Unreal `FindRow`),
+  `tables.has_row` (`DoesDataTableRowExist`), `tables.row_names` (`GetRowNames`); a table by its path or only its
+  name, rows in any case. `AssetKind::DataTable` (C 12) for class fields: Properties' picker offers the game's tables,
+  Assets shows them as Data Table (a table icon, the data colour). Export Game takes every table (found by name at
+  run time, as data assets); Assets' moves correct the paths rows name (their kind's plain texts left, as a data
+  asset's).
+- The Apartment: `NoticeText` (a kind of data: title, lines, signed_by), `Data/Notices.csv` (Name, Title, Lines,
+  Signed By; rows Storage Room and Lift) made into `Data/Notices.table.ron`; the Notice class has `table` and `row`
+  and shows the row's words (its own if the row isn't there); the level's Storage Notice reads Storage Room instead
+  of its own fields. `Apartment.navmesh` built again on a copy (the game's `--build-navigation`): the same 30
+  polygons, only its fingerprint (bytes 13 to 20) changed.
+- Docs: seven DOCS_TODO lines; GAME_CODE.md's plan; ROADMAP item 51 marked (not ticked).
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`, logs in `target/s128/i51p1/`): `cargo.exe build` exit 0 (no warnings); the
+Apartment's C++ (`nos_build_tool -- test_level`) exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib --bins
+--tests --no-fail-fast` (`final2_test.log`): 38 test results, 1881 passed, 1 failed, 2 ignored; the one failure
+`editor_speed`'s `playing_the_apartment_has_steady_frames_in_both_lighting_methods` (frame 348 took 319 ms; Windows
+awake, last Kernel-Power 507 at 03:06; the user's Unreal Editor open since 22:33), then `editor_speed` alone three
+times: 4 passed each round (178, 160, 155 s). Engine lib 962 passed, editor lib 590. The run before
+(`final_test.log`) had three failures: `game_library`'s list of the Apartment's kinds of data (now Item and
+NoticeText, fixed), the known flaky `bakes_work_on_their_own_threads_not_the_frames` (passed in the run after), and
+`editor_speed` (frame 519 took 363 ms, while Windows was in standby: Kernel-Power 506 at 02:23, 507 only at 03:06).
+New: engine `a_table_is_saved_and_read_back_as_it_was`, `classes_read_rows_by_table_and_name`,
+`many_rows_are_read_fast` (5000 rows), `a_csv_becomes_a_table_row_by_row`, `what_cant_be_read_is_said_and_left_out`,
+`tables_through_the_c_table_give_row_names_and_nothing_for_what_isnt_there`, the export test taking a table (and
+leaving its CSV out), `cpp_parity` pinned to 88; editor `a_data_table_is_its_own_kind_and_follows_what_its_rows_name`,
+`a_tables_rows_rename_only_the_paths_their_kind_says`, the class-field picker test offering tables; the Apartment's
+`notice_shows_its_row_of_the_notices_table`, `the_notices_table_is_its_csv_imported`, and the C++ `DataProbe` reading
+a table's rows (`tables.row` in any case with the data asset a row names, another kind, a missing row, `has_row`,
+`row_names`).
+
+**Checked by eye** (`target/s128/i51p1/`, on the copy `proj`)
+- `1_properties_notice.png`: Assets > Data with Notices (the CSV, a plain file) and Notices (Data Table: a table icon
+  in the data colour); the Storage Notice chosen.
+- `2_properties_class.png`: Properties > Game Class of the Storage Notice: Row "Storage Room", Table
+  "Notices.table.r..." with its picker and thumbnail, its own Title / Lines / Signed By beside (fields listed by
+  name, as before).
+- `3_table_picker.png`: the Table picker open: "Search data tables", Notices.table.ron in Data, 1 item.
+- `4_game_notice.png`: the game at the storage notice (the copy without the intro): NOTICE, its four lines and gap,
+  "- The Management", as before, read from the table. `5_game_notice_lift_row.png`: the copy's row set to Lift: LIFT
+  and its lines (the Lift row first had OUT OF ORDER and a line that wrapped; shortened to LIFT / Use the stairs.).
+
+**Unverified**
+- By hand: choosing a table in Properties with the mouse (the picker was opened by the screenshot flag), and typing
+  a row's name.
+- Nothing edits a table in the editor yet (part 2): the Apartment's table was written to match its CSV, and a test
+  checks that importing the CSV gives the same table.
+
+**Next**
+- Item 51 part 2: the Data Table tab (rows in a grid, Import and Reimport from CSV, a table-and-row field, tables
+  changed while playing read again).
+
+---
+
 ## 2026-12-31: Session 236, Simulate On in the editor, the Apartment's rain on the graphics card (item 50 part 4b; item 50 done)
 
 **Done**

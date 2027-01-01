@@ -1,0 +1,33 @@
+(
+    kind: "NoticeText",
+    rows: [
+        (
+            name: "Storage Room",
+            fields: {
+                "lines": [
+                    "Tenants must not",
+                    "enter the storage",
+                    "room after 11 PM.",
+                    "",
+                    "Whatever you hear.",
+                ],
+                "signed_by": "- The Management",
+                "title": "NOTICE",
+            },
+        ),
+        (
+            name: "Lift",
+            fields: {
+                "lines": [
+                    "The lift is out of",
+                    "order until further",
+                    "notice.",
+                    "",
+                    "Use the stairs.",
+                ],
+                "signed_by": "- The Management",
+                "title": "LIFT",
+            },
+        ),
+    ],
+)

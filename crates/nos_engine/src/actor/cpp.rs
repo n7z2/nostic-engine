@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 87;
+pub const NOS_API_VERSION: u32 = 88;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1436,6 +1436,13 @@ pub struct NosApi {
     /// Particles, a user parameter's name, its value.
     pub particles_set_number: extern "C" fn(Ctx, u64, Text, f32),
     pub particles_set_colour: extern "C" fn(Ctx, u64, Text, NosColour),
+    /// Table (its path in `assets/` or its name), the kind of its rows, the row's name:
+    /// the row's values, alive until play stops; null if there's none of that kind.
+    pub tables_row: extern "C" fn(Ctx, Text, *const NosClass, Text) -> *const c_void,
+    /// Table, row: whether it has such a row.
+    pub tables_has_row: extern "C" fn(Ctx, Text, Text) -> bool,
+    /// Table: its rows' names, one a line, into `out`; the whole length.
+    pub tables_row_names: extern "C" fn(Ctx, Text, *mut c_char, u32) -> u32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1923,6 +1930,24 @@ extern "C" fn api_particles_set_colour(ctx: Ctx, particles: u64, name: Text, col
     if let (Some(particles), Some(name)) = (entity(particles), text_or_none(name)) {
         with(ctx, |ctx| ctx.particles().set_colour(particles, name, colour.into()))
     }
+}
+
+// tables
+extern "C" fn api_tables_row(ctx: Ctx, table: Text, kind: *const NosClass, row: Text) -> *const c_void {
+    let (Some(table), Some(row)) = (text_or_none(table), text_or_none(row)) else { return std::ptr::null() };
+    with(ctx, |ctx| {
+        // SAFETY: a table of the calling library, or null.
+        let kind_name = unsafe { kind.as_ref() }.map_or("", |kind| text(kind.name));
+        super::tables::row_cpp(ctx, table, row, kind, kind_name).unwrap_or(std::ptr::null())
+    })
+}
+extern "C" fn api_tables_has_row(ctx: Ctx, table: Text, row: Text) -> bool {
+    let (Some(table), Some(row)) = (text_or_none(table), text_or_none(row)) else { return false };
+    with(ctx, |ctx| ctx.tables().has_row(table, row))
+}
+extern "C" fn api_tables_row_names(ctx: Ctx, table: Text, out: *mut c_char, size: u32) -> u32 {
+    let Some(table) = text_or_none(table) else { return put_text("", out, size) };
+    put_text(&with(ctx, |ctx| ctx.tables().row_names(table)).join("\n"), out, size)
 }
 
 // widgets
@@ -3482,6 +3507,9 @@ static API: NosApi = NosApi {
     particles_spawn_attached_with: api_particles_spawn_attached_with,
     particles_set_number: api_particles_set_number,
     particles_set_colour: api_particles_set_colour,
+    tables_row: api_tables_row,
+    tables_has_row: api_tables_has_row,
+    tables_row_names: api_tables_row_names,
 };
 
 // --- C++ objects in the world ---
@@ -5099,6 +5127,51 @@ mod tests {
         assert_eq!(out[0], 0, "an empty text written");
         assert_eq!((API.files_find)(ctx, not_utf8.as_ptr(), c"*".as_ptr(), true, std::ptr::null_mut(), 0), 0);
         assert_eq!((API.files_find)(ctx, c"".as_ptr(), not_utf8.as_ptr(), true, std::ptr::null_mut(), 0), 0);
+    }
+
+    /// The tables group through the C table: rows' names one a line, cut to the room
+    /// given with their whole length; a row found in any case; no row for a kind that
+    /// isn't C++'s (here a Rust one, with no table), none for text that isn't UTF-8 or
+    /// none given. (The Apartment's tests read rows from C++: DataProbe.cpp, Notice.)
+    #[test]
+    fn tables_through_the_c_table_give_row_names_and_nothing_for_what_isnt_there() {
+        use crate::actor::{ClassFields, DataAppExt, DataAssets, GameData};
+        #[derive(Default, serde::Serialize, serde::Deserialize, ClassFields)]
+        #[serde(default)]
+        struct Line {
+            text: String,
+        }
+        impl GameData for Line {}
+        let folder = std::env::temp_dir().join(format!("nos_c_tables_{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("Text")).unwrap();
+        let rows = r#"(kind: "Line", rows: [(name: "Hello"), (name: "Good Night", fields: {"text": "Bye"})])"#;
+        std::fs::write(folder.join("Text/Lines.table.ron"), rows).unwrap();
+        let mut app = test_app(60.0);
+        app.add_data::<Line>();
+        app.world_mut().resource_mut::<DataAssets>().read_from(&folder);
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+        let mut out = [1 as c_char; 8];
+        let whole = "Hello\nGood Night";
+        assert_eq!((API.tables_row_names)(ctx, c"Lines".as_ptr(), out.as_mut_ptr(), out.len() as u32), whole.len() as u32);
+        // SAFETY: the engine ended the text with a 0 in the room given.
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()) }.to_str().unwrap(), &whole[..7], "cut to the room given");
+        assert_eq!((API.tables_row_names)(ctx, c"Text/Lines.table.ron".as_ptr(), std::ptr::null_mut(), 0), whole.len() as u32);
+        for none in [std::ptr::null(), not_utf8.as_ptr(), c"Nowhere".as_ptr()] {
+            assert_eq!((API.tables_row_names)(ctx, none, out.as_mut_ptr(), out.len() as u32), 0);
+            assert_eq!(out[0], 0, "an empty text written");
+            assert!(!(API.tables_has_row)(ctx, none, c"Hello".as_ptr()));
+        }
+        assert!((API.tables_has_row)(ctx, c"Lines".as_ptr(), c"good night".as_ptr()), "in any case");
+        assert!(!(API.tables_has_row)(ctx, c"Lines".as_ptr(), not_utf8.as_ptr()) && !(API.tables_has_row)(ctx, c"Lines".as_ptr(), std::ptr::null()));
+        assert!((API.tables_row)(ctx, c"Lines".as_ptr(), std::ptr::null(), c"Hello".as_ptr()).is_null(), "a Rust kind's rows aren't C++ objects");
+        assert!((API.tables_row)(ctx, not_utf8.as_ptr(), std::ptr::null(), c"Hello".as_ptr()).is_null());
+        assert!((API.tables_row)(ctx, c"Lines".as_ptr(), std::ptr::null(), not_utf8.as_ptr()).is_null());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The particles group through the C table: no system, one that isn't UTF-8 or

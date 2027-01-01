@@ -72,6 +72,9 @@ groups! {
     /// kind the game declares ([`GameData`](super::GameData)), like Unreal's
     /// `UDataAsset` and `UAssetManager`.
     data -> DataGroup;
+    /// The game's data tables: files of `assets/` of named rows, each of a kind of
+    /// data the game declares, like Unreal's `UDataTable`.
+    tables -> TablesGroup;
     /// The level as a whole: time, finding, adding and removing objects, like
     /// Unreal's `UWorld` and `UGameplayStatics`.
     world -> WorldGroup;
