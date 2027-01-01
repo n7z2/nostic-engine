@@ -705,14 +705,15 @@ mod tests {
         let file = "Item/Things.table.ron";
         let table = r#"(
     kind: "Item",
+    source: "Item/Things.csv",
     rows: [
         (name: "Item", fields: {"name": "Item", "picture": "Item/key.png", "goes_with": ["Item/Tape.data.ron"]}),
         (name: "Item/x.png", fields: {"sounds": ["Item"]}),
     ],
 )"#;
         assert!(nos_engine::actor::DataTable::from_text(table).is_ok());
-        assert_eq!(uses_in(file, table, "Item", &not), 3, "not the kind, a row's name or a plain text");
-        let expected = table.replace(r#""picture": "Item/key.png", "goes_with": ["Item/"#, r#""picture": "Things/key.png", "goes_with": ["Things/"#)
+        assert_eq!(uses_in(file, table, "Item", &not), 4, "not the kind, a row's name or a plain text; the CSV it's made from");
+        let expected = table.replace(r#"source: "Item/"#, r#"source: "Things/"#).replace(r#""picture": "Item/key.png", "goes_with": ["Item/"#, r#""picture": "Things/key.png", "goes_with": ["Things/"#)
             .replace(r#"{"sounds": ["Item"]}"#, r#"{"sounds": ["Things"]}"#);
         assert_eq!(retarget(file, table, "Item", "Things", &not), expected);
     }

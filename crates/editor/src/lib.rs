@@ -68,6 +68,7 @@ mod sound_ui;
 mod start_here;
 mod states_tab;
 mod status_bar;
+mod table_import;
 mod table_tab;
 mod texture_tab;
 mod theme;

@@ -60,7 +60,7 @@ pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 /// derive share the name, as serde's `Serialize`).
 pub use nos_derive::ClassFields;
 pub use data::{read_data_again, DataAppExt, DataAsset, DataAssets, DataKind, DataPlugin, DataRef, DataRegistry, GameData, DATA_EXTENSION};
-pub use tables::{DataTable, DataTables, TableRow, TABLE_EXTENSION};
+pub use tables::{read_table_again, DataTable, DataTables, TableRow, TABLE_EXTENSION};
 pub use data_text::DataText;
 pub use event_call::{answered_by, EventCall, EventInfo, EventList};
 pub(crate) use event_call::engine_answers;

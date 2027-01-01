@@ -38,7 +38,7 @@ use std::{
 
 use crate::{
     actor::{DATA_EXTENSION, TABLE_EXTENSION},
-    asset_names::{may_be_path, quoted},
+    asset_names::{may_be_path, quoted, Quoted},
     import::{files_a_model_names, MODEL_EXTENSIONS, SETTINGS_ENDING, TEXTURE_EXTENSIONS},
     level::LEVEL_EXTENSION,
     lightmap::level_of_lightmap_file,
@@ -273,7 +273,10 @@ impl<'a> Finder<'a> {
         let name = lower(place);
         if name.ends_with(".ron") {
             let Ok(text) = std::fs::read_to_string(file) else { return };
-            for one in quoted(&text).into_iter().filter(may_be_path) {
+            // A data table's CSV is the editor's, for Reimport: the game never reads it.
+            let table = name.ends_with(&format!(".{TABLE_EXTENSION}"));
+            let is_source = |one: &Quoted| table && one.place.last().is_some_and(|(_, field)| field == "source") && !one.place.iter().any(|(_, field)| field == "rows");
+            for one in quoted(&text).into_iter().filter(|one| may_be_path(one) && !is_source(one)) {
                 self.name(&one.says, "", place);
             }
         } else if name.ends_with(".wgsl") {

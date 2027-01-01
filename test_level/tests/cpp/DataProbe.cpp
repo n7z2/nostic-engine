@@ -72,8 +72,17 @@ public:
         kept_ = item.get();
         read();
         for (const char* event : {"read none", "unlisted", "again"}) events.send(self, event);
-        // The test changes the file meanwhile: the same pointer has its new values.
-        timers.after(0.3f, [this] { tags.add(self, "Later=" + kept_->title + " " + said(item)); });
+        // The test changes the file meanwhile: the same pointer has its new values. And
+        // the table: the row kept has its new values too, the rows are the new ones.
+        kept_row_ = table.empty() ? nullptr : tables.row<Key>(table, "Brass");
+        timers.after(0.3f, [this] {
+            if (kept_row_) {
+                std::string rows;
+                for (const auto& name : tables.row_names(table)) rows += name + ";";
+                tags.add(self, "LaterRow=" + kept_row_->title + " " + std::to_string(kept_row_->teeth) + " rows " + rows);
+            }
+            tags.add(self, "Later=" + kept_->title + " " + said(item));
+        });
     }
     void on_event(const std::string& name, nos::Entity) override {
         // Each throws, which ends the event with a line in the log.
@@ -95,6 +104,7 @@ public:
 
 private:
     const Key* kept_ = nullptr;
+    const Key* kept_row_ = nullptr;
 
     void read() {
         tags.add(self, "Item=" + said(item));

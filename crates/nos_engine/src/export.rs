@@ -929,7 +929,8 @@ mod tests {
             ("assets/Sounds/Doors/Close/close.wav", "sound"),
             ("assets/Items/Key.data.ron", "(kind: \"Item\", fields: {\"picture\": \"Textures/key.png\"})"),
             ("assets/Textures/key.png", "picture"),
-            ("assets/Data/Enemies.table.ron", "(kind: \"Enemy\", rows: [(name: \"Rat\", fields: {\"picture\": \"Textures/rat.png\"})])"),
+            // It names the CSV it's made from, which stays out all the same.
+            ("assets/Data/Enemies.table.ron", "(kind: \"Enemy\", source: \"Data/Enemies.csv\", rows: [(name: \"Rat\", fields: {\"picture\": \"Textures/rat.png\"})])"),
             ("assets/Data/Enemies.csv", "Name,picture\nRat,Textures/rat.png"),
             ("assets/Textures/rat.png", "picture"),
             ("assets/Voice/hello.wav", "sound"),

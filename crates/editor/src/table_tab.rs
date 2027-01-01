@@ -6,7 +6,7 @@
 //!   dimmed where the row gives none, one the kind can't read in the warning colour.
 //!   **Search rows** finds rows by their name or a cell. A click chooses a row, a double
 //!   click (or F2) renames it in its cell.
-//! - **+ Row** adds one after the chosen row; the buttons under the grid move the chosen
+//! - **+ Row** adds one after the chosen row; the buttons over the grid move the chosen
 //!   one up and down, rename, duplicate (Ctrl+D) and delete it (Delete). Names stay
 //!   their own in any case, as game code finds rows (`Rat 2` for a second `Rat`).
 //! - Under the grid the chosen row: its name, and its fields with the rows Properties
@@ -16,7 +16,13 @@
 //!   an unsaved change marks it `*` (its name, the tab's title, the status bar), Save
 //!   (Save Level's keys while it has the keys, File > Save Data File) writes it, Undo and
 //!   Redo are its own then, closing it or the editor asks. Play reads it as it is here,
-//!   saved or not; while playing the game keeps the table it read as play started.
+//!   saved or not, and while playing the game reads each change once it's made
+//!   (`read_table_again`, its rows kept where they are in memory).
+//! - **Reimport** (here, or in Assets' menu) reads the CSV it was made from again
+//!   (`DataTable::reimported`): its rows become the CSV's, as a step to undo, unsaved
+//!   until saved, with what the CSV left out said under the bar. **Export as CSV...**
+//!   writes its rows as a spreadsheet's CSV (`DataTable::to_csv`) where the person
+//!   chooses. (Unreal: the Data Table editor's Reimport and Export as CSV.)
 //! - Its file is looked at now and then: one changed outside is read again, or with
 //!   unsaved changes here the person chooses; one that can't be read is never written
 //!   over. It's written as `DataTable::to_text` writes a table: comments in a file
@@ -24,13 +30,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{mpsc, Mutex},
     time::SystemTime,
 };
 
 use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
-use nos_engine::actor::{DataRegistry, DataTable, FieldList, TableRow};
+use nos_engine::actor::{read_table_again, DataRegistry, DataTable, FieldList, TableRow};
 use ron::Value;
 
 use crate::{
@@ -111,6 +118,10 @@ struct OpenTable {
     naming: Option<(String, String)>,
     /// The grid scrolls to the chosen row next time it's drawn.
     reveal: bool,
+    /// The table the game that's playing has read.
+    played: DataTable,
+    /// What the last Reimport left out of its CSV, said under the bar until hidden.
+    reimported: Option<Vec<String>>,
 }
 
 /// A row's name as rows are found: in any case, without spaces around it.
@@ -148,6 +159,8 @@ impl OpenTable {
             renaming: None,
             naming: None,
             reveal: false,
+            played: DataTable::default(),
+            reimported: None,
         })
     }
 
@@ -391,6 +404,22 @@ impl OpenTable {
         }
     }
 
+    /// Its rows become those of `table`, made from its CSV again, as a step of its own;
+    /// `left_out` is said under the bar.
+    fn reimport(&mut self, table: DataTable, left_out: Vec<String>) {
+        self.settle();
+        (self.renaming, self.naming) = (None, None);
+        let before = self.now.clone();
+        self.now.rows = table.rows;
+        self.hold(before, "Reimport");
+        self.finish();
+        self.keep_chosen();
+        if self.row.is_none() && !self.now.rows.is_empty() {
+            self.row = Some(0);
+        }
+        self.reimported = Some(left_out);
+    }
+
     /// The `nth` row's fields given `changes` (none: the default), the change `label`.
     fn edit(&mut self, nth: usize, changes: &[(String, Option<Value>)], label: &str) {
         let before = self.now.clone();
@@ -418,6 +447,8 @@ pub struct OpenTables {
     focused: bool,
     /// Closing this one asks about its changes.
     closing: Option<String>,
+    /// The computer's window for choosing where to export this one as CSV is open.
+    exporting: Option<(String, Mutex<mpsc::Receiver<Option<PathBuf>>>)>,
 }
 
 impl OpenTables {
@@ -448,6 +479,14 @@ impl OpenTables {
     pub fn not_drawn(&mut self) {
         (self.focused, self.closing) = (false, None);
         self.finish_all();
+    }
+
+    /// Play starts: the game reads them as they are now.
+    pub fn hand_over(&mut self) {
+        self.finish_all();
+        for one in &mut self.open {
+            one.played = one.now.clone();
+        }
     }
 
     /// What's being changed is done, and a name being typed is its row's.
@@ -573,6 +612,133 @@ pub fn save_all(world: &mut World) {
     }
 }
 
+/// While playing: what changed here, once it's let go of, is read by the game at once.
+pub fn show_to_game(world: &mut World) {
+    let changed: Vec<(String, String)> = {
+        let Some(state) = world.get_resource::<EditorState>() else { return };
+        let changed = state.data.tables.open.iter().filter(|one| one.held.is_none() && one.played != one.now);
+        changed.filter_map(|one| Some((one.path.clone(), one.now.to_text().ok()?))).collect()
+    };
+    for (path, text) in changed {
+        tell_game(world, &path, &text);
+    }
+}
+
+/// Has the game that's playing read `text` for the table at `path`.
+fn tell_game(world: &mut World, path: &str, text: &str) {
+    read_table_again(world, path, text);
+    if let (Some(one), Ok(table)) = (tables(world).find(path), DataTable::from_text(text)) {
+        one.played = table;
+    }
+}
+
+/// The CSV the table at `path` (`table`) was made from, and how it's called here: the one
+/// it names in `root` (the game's `assets/`), else the one outside the editor keeps in
+/// `.editor/` (`import::ImportedFrom`); none if it wasn't made from one.
+fn csv_of(world: &World, root: &Path, path: &str, table: &DataTable) -> Option<(PathBuf, String)> {
+    if let Some(file) = table.source_file(root) {
+        return Some((file, table.source.trim().to_owned()));
+    }
+    let from = world.get_resource::<crate::import::ImportedFrom>()?.of(path)?;
+    Some((from.to_path_buf(), from.display().to_string()))
+}
+
+/// Reimport: the table at `path` is opened (or shown) here and its rows become what its
+/// CSV says now, a step to undo, saved with Save; what the CSV left out is said under the
+/// bar. Says why not, if it wasn't made from a CSV or that can't be read.
+pub fn reimport(world: &mut World, path: &str) {
+    open(world, path);
+    let root = root(world);
+    let Some(table) = tables(world).find(path).map(|one| one.now.clone()) else { return };
+    let kind = world.get_resource::<DataRegistry>().and_then(|registry| registry.0.get(&table.kind));
+    let csv = csv_of(world, &root, path, &table);
+    let made = match (kind, &csv) {
+        (None, _) => Err(format!("The game has no kind of data called {}: was it renamed, or its code not built?", table.kind)),
+        (_, None) => Err("It wasn't made from a CSV: nothing to reimport".to_owned()),
+        (Some(kind), Some((file, _))) => table.reimported_from(file, kind),
+    };
+    let shown = csv.map(|(_, shown)| shown).unwrap_or_default();
+    let state = &mut *world.resource_mut::<EditorState>();
+    let name = shown_name(path, Some(ContentKind::DataTable));
+    match made {
+        Err(why) => drop(state.toasts.push(crate::toast::ToastKind::Fail, format!("Couldn't reimport {name}"), why)),
+        Ok((new, left_out)) => {
+            let Some(one) = state.data.tables.find(path) else { return };
+            let same = new.rows == one.now.rows;
+            one.reimport(new, left_out);
+            let text = if same { format!("{shown} says what {name} has already") } else { format!("Reimported {name} from {shown}: save it to keep it") };
+            state.toasts.info(text);
+        }
+    }
+}
+
+/// Export as CSV...: the computer's own window asks where to write the table at `path`
+/// as a spreadsheet's CSV. Never in a test or a run nobody is at ([`export_to`] there).
+fn choose_export(world: &mut World, path: &str) {
+    if tables(world).exporting.is_some() {
+        world.resource_mut::<EditorState>().toasts.info("The window for choosing where to export is open already");
+        return;
+    }
+    if cfg!(test) || nos_engine::settings::is_unattended() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use bevy::window::{PrimaryWindow, RawHandleWrapper};
+        let editor = world.query_filtered::<&RawHandleWrapper, With<PrimaryWindow>>().single(world).ok().cloned();
+        let root = root(world);
+        let Some(one) = tables(world).find(path).map(|one| (one.now.clone(), one.name())) else { return };
+        let (table, name) = one;
+        // Beside the CSV it was made from, else in its folder of Assets.
+        let source = csv_of(world, &root, path, &table).map(|(file, _)| file);
+        let folder = source.as_ref().and_then(|file| file.parent().map(Path::to_path_buf)).unwrap_or_else(|| root.join(crate::content::parent(path)));
+        let file = format!("{name}.csv");
+        let (send, chosen) = mpsc::channel();
+        // On a thread of its own, so the editor goes on behind it.
+        std::thread::spawn(move || {
+            let mut window = rfd::FileDialog::new().set_title("Export as CSV").add_filter("CSV", &["csv"]).set_file_name(file).set_directory(folder);
+            if let Some(editor) = &editor {
+                // SAFETY: on Windows a window can belong to one of another thread, and
+                // `editor` keeps that one until this is closed.
+                window = window.set_parent(&unsafe { editor.get_handle() });
+            }
+            let _ = send.send(window.save_file());
+        });
+        tables(world).exporting = Some((path.to_owned(), Mutex::new(chosen)));
+    }
+    #[cfg(not(windows))]
+    world.resource_mut::<EditorState>().toasts.info("Export as CSV chooses its file in Windows' own window");
+}
+
+/// Writes the table at `path`, as it is here, to `file` as a spreadsheet's CSV; says
+/// whether it could. Gives whether it did.
+pub fn export_to(world: &mut World, path: &str, file: &Path) -> bool {
+    let Some(table) = tables(world).find(path).map(|one| one.now.clone()) else { return false };
+    let written = match world.get_resource::<DataRegistry>().and_then(|registry| registry.0.get(&table.kind)) {
+        None => Err(format!("The game has no kind of data called {}, so its columns aren't known", table.kind)),
+        Some(kind) => nos_engine::level::write_safely(file, &table.to_csv(&kind.fields)),
+    };
+    let name = shown_name(path, Some(ContentKind::DataTable));
+    let done = written.is_ok();
+    world.resource_mut::<EditorState>().toasts.result(written.map(|()| format!("Exported {name} as {}", file.display())).map_err(|why| format!("Couldn't export {name}: {why}")));
+    done
+}
+
+/// The file chosen in the window [`choose_export`] opened is written.
+pub fn take_chosen_export(world: &mut World) {
+    let Some(state) = world.get_resource::<EditorState>() else { return };
+    let Some((_, chosen)) = &state.data.tables.exporting else { return };
+    let file = match chosen.lock().map(|chosen| chosen.try_recv()) {
+        Ok(Err(mpsc::TryRecvError::Empty)) => return,
+        Ok(Ok(file)) => file,
+        _ => None,
+    };
+    let Some((path, _)) = tables(world).exporting.take() else { return };
+    if let Some(file) = file {
+        export_to(world, &path, &file);
+    }
+}
+
 /// Undo or Redo of the one shown, while the tab has the keys.
 pub fn undo_or_redo(world: &mut World, redo: bool) {
     let open = tables(world);
@@ -655,6 +821,9 @@ enum Act {
     Close(String),
     UseFiles,
     KeepMine,
+    Reimport,
+    Export,
+    HideReimported,
 }
 
 /// The Data Table tab.
@@ -680,8 +849,9 @@ pub(crate) fn tab_in(ui: &mut egui::Ui, world: &mut World, root: &Path) {
             said.push(format!("{} was changed outside the editor, and is shown as it is now", one.path));
         }
         let known = kind_of(world, &one.now.kind).is_some();
-        act = bar(ui, one, is_playing(world)).or(act);
-        act = notices(ui, one, known).or(act);
+        let csv = csv_of(world, root, &one.path, &one.now).map(|(_, shown)| shown).unwrap_or_default();
+        act = bar(ui, one, is_playing(world), known, &csv).or(act);
+        act = notices(ui, one, known, &csv).or(act);
         said.extend(body(ui, one, (search, settings_search), world, &mut queue));
         // Once it's let go of.
         let busy = crate::import_settings::is_dragging_in(ui) || crate::import_settings::is_typing_in(ui) || ui.input(|i| i.pointer.any_down());
@@ -726,8 +896,8 @@ fn strip(ui: &mut egui::Ui, open: &OpenTables) -> Option<Act> {
     act
 }
 
-/// The shown one's buttons, and what it is.
-fn bar(ui: &mut egui::Ui, one: &OpenTable, playing: bool) -> Option<Act> {
+/// The shown one's buttons, and what it is; `source`: the CSV it's made from, if it is.
+fn bar(ui: &mut egui::Ui, one: &OpenTable, playing: bool, known: bool, source: &str) -> Option<Act> {
     let mut act = None;
     let mut button = |ui: &mut egui::Ui, enabled: bool, icon: &str, hint: &str, why_not: &str, then: Act| {
         let shown = ui.add_enabled_ui(enabled, |ui| theme::icon_button(ui, icon, hint).on_disabled_hover_text(format!("{hint}\n{why_not}"))).inner;
@@ -742,10 +912,16 @@ fn bar(ui: &mut egui::Ui, one: &OpenTable, playing: bool) -> Option<Act> {
         button(ui, !one.gone, icons::MAGNIFYING_GLASS, "Show in Assets", "Its file isn't there any more", Act::Reveal);
         button(ui, one.unsaved(), icons::CLOCK_COUNTER_CLOCKWISE, "Back to the saved file", nothing, Act::GoBack);
         button(ui, one.can_save(), icons::FLOPPY_DISK, &keys, nothing, Act::Save);
+        let unknown = format!("The game has no kind of data called {}", one.now.kind);
+        let export = if known { "" } else { unknown.as_str() };
+        button(ui, known, icons::FILE_CSV, "Export as CSV...", export, Act::Export);
+        let reimport = if source.is_empty() { "Reimport".to_owned() } else { format!("Reimport from {source}") };
+        let why_not = if source.is_empty() { "It wasn't made from a CSV: Import one in Assets to make a table of it" } else { unknown.as_str() };
+        button(ui, known && !source.is_empty(), icons::DOWNLOAD_SIMPLE, &reimport, why_not, Act::Reimport);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let count = one.now.rows.len();
             let about = match playing {
-                true => "The game has this table as play started: a change here is seen at the next Play.".to_owned(),
+                true => "The game sees changes here as they're made; they stay after Stop.".to_owned(),
                 false => format!("{}  ·  {count} row{}  ·  {}", one.now.kind, if count == 1 { "" } else { "s" }, one.path),
             };
             ui.add(egui::Label::new(egui::RichText::new(about).size(11.5).color(theme::TEXT_DIM)).truncate());
@@ -754,8 +930,9 @@ fn bar(ui: &mut egui::Ui, one: &OpenTable, playing: bool) -> Option<Act> {
     act
 }
 
-/// What's wrong with the shown one's file or kind.
-fn notices(ui: &mut egui::Ui, one: &OpenTable, known: bool) -> Option<Act> {
+/// What's wrong with the shown one's file or kind, and what a Reimport from the CSV
+/// `source` left out.
+fn notices(ui: &mut egui::Ui, one: &OpenTable, known: bool, source: &str) -> Option<Act> {
     let mut act = None;
     let mut warn = |text: String| drop(ui.add(egui::Label::new(egui::RichText::new(format!("{}  {text}", icons::WARNING)).color(theme::WARNING)).wrap()));
     if !known {
@@ -777,6 +954,25 @@ fn notices(ui: &mut egui::Ui, one: &OpenTable, known: bool) -> Option<Act> {
         None if one.gone => warn("Its file isn't there any more. Save makes it again.".into()),
         None => {}
     }
+    if let Some(left_out) = &one.reimported {
+        ui.horizontal(|ui| {
+            let (icon, colour, text) = match left_out.len() {
+                0 => (icons::INFO, theme::TEXT_DIM, format!("Reimported from {source}: everything in it is read.")),
+                n => (icons::WARNING, theme::WARNING, format!("Reimported from {source}: {n} thing{} left out.", if n == 1 { "" } else { "s" })),
+            };
+            ui.label(egui::RichText::new(format!("{icon}  {text}")).color(colour));
+            if small(ui, icons::X, "Hide", true) {
+                act = Some(Act::HideReimported);
+            }
+        });
+        if !left_out.is_empty() {
+            egui::ScrollArea::vertical().id_salt(("left out", one.path.as_str())).max_height(90.0).show(ui, |ui| {
+                for line in left_out {
+                    ui.add(egui::Label::new(egui::RichText::new(line).color(theme::WARNING)).wrap());
+                }
+            });
+        }
+    }
     act
 }
 
@@ -792,7 +988,9 @@ fn body(ui: &mut egui::Ui, one: &mut OpenTable, (search, settings_search): (&mut
     files.library = Library::new(in_browser, pictures);
     let list = kind_of(world, &one.now.kind);
     let mut commands = Commands::new(queue, world);
-    let under = egui::TopBottomPanel::bottom(egui::Id::new(("table_row", one.path.as_str()))).resizable(true).default_height(ROW_SETTINGS).height_range(120.0..=900.0);
+    // The grid keeps room for a few rows however short the tab (a notice over it too).
+    let room = ui.available_height();
+    let under = egui::TopBottomPanel::bottom(egui::Id::new(("table_row", one.path.as_str()))).resizable(true).default_height(ROW_SETTINGS.min(room * 0.5)).height_range(120.0..=(room - 150.0).clamp(120.0, 900.0));
     let frame = egui::Frame::NONE.inner_margin(egui::Margin { top: 6, ..egui::Margin::ZERO });
     let (typing, problem) = under.frame(frame).show_inside(ui, |ui| row_settings(ui, one, settings_search, list, (&files, &mut options), &mut commands)).inner;
     egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| grid(ui, one, search, list));
@@ -855,12 +1053,33 @@ fn small(ui: &mut egui::Ui, icon: &str, hint: &str, enabled: bool) -> bool {
     ui.add_enabled(enabled, button).on_hover_text(hint).on_disabled_hover_text(hint).clicked()
 }
 
-/// Its rows in a grid, found by Search rows; + Row over it and the chosen row's buttons
-/// under it.
+/// Its rows in a grid, found by Search rows; + Row and the chosen row's buttons over it.
 fn grid(ui: &mut egui::Ui, one: &mut OpenTable, search: &mut String, list: Option<&FieldList>) {
+    let chosen = one.row.filter(|nth| *nth < one.now.rows.len());
+    let count = one.now.rows.len();
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("ROWS").font(theme::bold(11.0)).color(theme::TEXT_DIM));
         theme::search_field(ui, search, "Search rows", 200.0);
+        ui.add_space(6.0);
+        // The chosen row's buttons, over the grid as in Unreal's Data Table editor.
+        let keys = |command: Key, hint: &str| shortcuts::with_keys(ui.ctx(), hint, command);
+        let rename = keys(Key::Menu(MenuCommand::Rename), "Rename the chosen row");
+        let (duplicate, delete) = (keys(Key::Menu(MenuCommand::Duplicate), "Duplicate the chosen row"), keys(Key::Menu(MenuCommand::Delete), "Delete the chosen row"));
+        if let (true, Some(nth)) = (small(ui, icons::ARROW_UP, "Move Up", chosen.is_some_and(|nth| nth > 0)), chosen) {
+            one.move_row(nth, true);
+        }
+        if let (true, Some(nth)) = (small(ui, icons::ARROW_DOWN, "Move Down", chosen.is_some_and(|nth| nth + 1 < count)), chosen) {
+            one.move_row(nth, false);
+        }
+        if let (true, Some(nth)) = (small(ui, icons::PENCIL_SIMPLE, &rename, chosen.is_some()), chosen) {
+            one.renaming = Some((nth, one.now.rows[nth].name.clone()));
+        }
+        if let (true, Some(nth)) = (small(ui, icons::COPY, &duplicate, chosen.is_some()), chosen) {
+            one.duplicate(nth);
+        }
+        if let (true, Some(nth)) = (small(ui, icons::TRASH, &delete, chosen.is_some()), chosen) {
+            one.delete(nth);
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(format!("{}  Row", icons::PLUS)).on_hover_text("A row after the chosen one, of its kind's defaults").clicked() {
                 one.add_row();
@@ -878,11 +1097,13 @@ fn grid(ui: &mut egui::Ui, one: &mut OpenTable, search: &mut String, list: Optio
     let shown: Vec<usize> = (0..one.now.rows.len()).filter(found).collect();
     let width = NUMBER + NAME + CELL * columns.len() as f32;
     let mut clicked = None;
-    egui::ScrollArea::horizontal().id_salt(("table grid", one.path.as_str())).auto_shrink([false, false]).max_height((ui.available_height() - 40.0).max(60.0)).show(ui, |ui| {
+    // Room under it for the sideways scroll bar; the rows' own scrolling kept within it.
+    let room = (ui.available_height() - 12.0).max(60.0);
+    egui::ScrollArea::horizontal().id_salt(("table grid", one.path.as_str())).auto_shrink([false, false]).max_height(room).show(ui, |ui| {
         ui.set_min_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
         header(ui, width, &columns, list);
-        let mut rows = egui::ScrollArea::vertical().id_salt(("table rows", one.path.as_str())).auto_shrink([false, false]);
+        let mut rows = egui::ScrollArea::vertical().id_salt(("table rows", one.path.as_str())).auto_shrink([false, false]).max_height((room - ROW_HEIGHT).max(ROW_HEIGHT));
         if let Some(at) = one.row.and_then(|nth| shown.iter().position(|found| *found == nth)).filter(|_| one.reveal) {
             rows = rows.vertical_scroll_offset(((at as f32 - 2.0) * ROW_HEIGHT).max(0.0));
         }
@@ -909,29 +1130,6 @@ fn grid(ui: &mut egui::Ui, one: &mut OpenTable, search: &mut String, list: Optio
         }
         None => {}
     }
-    let chosen = one.row.filter(|nth| *nth < one.now.rows.len());
-    let count = one.now.rows.len();
-    ui.separator();
-    ui.horizontal(|ui| {
-        let keys = |command: Key, hint: &str| shortcuts::with_keys(ui.ctx(), hint, command);
-        let rename = keys(Key::Menu(MenuCommand::Rename), "Rename the chosen row");
-        let (duplicate, delete) = (keys(Key::Menu(MenuCommand::Duplicate), "Duplicate the chosen row"), keys(Key::Menu(MenuCommand::Delete), "Delete the chosen row"));
-        if let (true, Some(nth)) = (small(ui, icons::ARROW_UP, "Move Up", chosen.is_some_and(|nth| nth > 0)), chosen) {
-            one.move_row(nth, true);
-        }
-        if let (true, Some(nth)) = (small(ui, icons::ARROW_DOWN, "Move Down", chosen.is_some_and(|nth| nth + 1 < count)), chosen) {
-            one.move_row(nth, false);
-        }
-        if let (true, Some(nth)) = (small(ui, icons::PENCIL_SIMPLE, &rename, chosen.is_some()), chosen) {
-            one.renaming = Some((nth, one.now.rows[nth].name.clone()));
-        }
-        if let (true, Some(nth)) = (small(ui, icons::COPY, &duplicate, chosen.is_some()), chosen) {
-            one.duplicate(nth);
-        }
-        if let (true, Some(nth)) = (small(ui, icons::TRASH, &delete, chosen.is_some()), chosen) {
-            one.delete(nth);
-        }
-    });
 }
 
 /// The grid's first line: the columns' names.
@@ -1136,6 +1334,15 @@ fn run(world: &mut World, act: Act) {
                 one.saved = file;
             }
         }
+        Act::HideReimported => one.reimported = None,
+        Act::Reimport => {
+            let path = one.path.clone();
+            reimport(world, &path);
+        }
+        Act::Export => {
+            let path = one.path.clone();
+            choose_export(world, &path);
+        }
         Act::Close(path) => {
             let Some(one) = open.find(&path) else { return };
             one.commit_naming();
@@ -1170,6 +1377,12 @@ fn ask_to_save(ctx: &egui::Context, world: &mut World) {
     if save_it {
         close_it = save(world, &path);
         cancel = !close_it; // why not is a toast
+    }
+    // Closed without saving while playing: the game has what's saved again.
+    let playing = is_playing(world);
+    let saved = tables(world).find(&path).filter(|one| close_it && playing && one.played != one.saved).map(|one| one.saved.to_text());
+    if let Some(Ok(text)) = saved {
+        tell_game(world, &path, &text);
     }
     let open = tables(world);
     if close_it {

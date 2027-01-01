@@ -100,6 +100,59 @@ impl DataTable {
     }
 }
 
+impl DataTable {
+    /// The table as a spreadsheet's CSV, as [`from_csv`](Self::from_csv) reads it back:
+    /// a first line `Name` and the names of the fields of its kind (`fields`, its
+    /// [`DataKind`]'s), then a line a row, its name and each field's value (the kind's
+    /// default where the row gives none, or gives one the kind can't read). A text as
+    /// it is, a list of texts one a line in its cell, other lists and values as `ron`
+    /// writes them (`[1, 2]`, `(1.0, 2.0, 0.0)`), a yes or no `true` / `false`; a cell
+    /// in quotes where it has a comma, a quote, a line break or spaces at an end.
+    /// Lines end in `\n`. Unreal: `UDataTable::GetTableAsCSV`, the editor's Export as
+    /// CSV.
+    pub fn to_csv(&self, fields: &FieldList) -> String {
+        let mut lines = vec![std::iter::once("Name").chain(fields.defaults.iter().map(|(name, _)| name.as_str())).map(csv_cell).collect::<Vec<_>>().join(",")];
+        for row in &self.rows {
+            let mut cells = vec![csv_cell(&row.name)];
+            for (name, default) in &fields.defaults {
+                let value = row.fields.get(name).filter(|value| fields.fits(name, value)).unwrap_or(default);
+                cells.push(csv_cell(&cell_of(fields, name, value)));
+            }
+            lines.push(cells.join(","));
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
+/// What the cell of `field` says of `value`, as [`cell_value`] reads it back.
+fn cell_of(fields: &FieldList, field: &str, value: &Value) -> String {
+    let texts = fields.arrays.get(field).is_some_and(|element| matches!(element, FieldKind::Text | FieldKind::Data));
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(yes) => yes.to_string(),
+        Value::Number(Number::Integer(whole)) => whole.to_string(),
+        Value::Number(number) => number.into_f64().to_string(),
+        Value::Seq(items) if items.is_empty() => String::new(),
+        // One a line, unless a line couldn't say it (a line break in one, only blank ones,
+        // which read back as none, a first one that would be read as `ron`).
+        Value::Seq(items) if texts => {
+            let lines: Option<Vec<&str>> = items.iter().map(|item| if let Value::String(text) = item { Some(text.as_str()) } else { None }).collect();
+            match lines {
+                Some(lines) if !lines.iter().any(|line| line.contains(['\n', '\r'])) && !lines.iter().all(|line| line.trim().is_empty()) && !lines[0].trim_start().starts_with('[') => lines.join("\n"),
+                _ => ron::to_string(value).unwrap_or_default(),
+            }
+        }
+        other => ron::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// `text` as a cell of a CSV line: in quotes, its quotes written twice, where it has a
+/// comma, a quote or a line break, or spaces at an end.
+fn csv_cell(text: &str) -> String {
+    let quoted = text.contains([',', '"', '\n', '\r']) || text.trim() != text;
+    if quoted { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() }
+}
+
 /// The field the column called `title` is: of that name, or of it in any case, or of
 /// the name the editor shows for it.
 fn field_named(fields: &FieldList, title: &str) -> Option<String> {
@@ -377,5 +430,37 @@ mod tests {
         // Each row is made as the game makes it, with what's left.
         let rows: Vec<Enemy> = table.rows.iter().map(|row| Value::Map(row.fields.iter().map(|(k, v)| (Value::String(k.clone()), v.clone())).collect()).into_rust().unwrap()).collect();
         assert_eq!((rows[0].health, rows[0].level, rows[1].level), (10, 1, 3));
+    }
+
+    /// Written as CSV for a spreadsheet and read back, a table is what it was, each row
+    /// with every field: its own value, or the kind's default.
+    #[test]
+    fn a_table_written_as_csv_reads_back_the_same() {
+        let csv = "Name,health,speed,flies,says,hits,colour,drops,signed,level\n\
+                   Rat,3,2.25,true,\"squeak\n\nsqueak\",\"0.5, 2\",\"(1.0, 0.5, 0.0)\",Enemies/Cat.data.ron,\"\"\"Me\"\", I said\",2\n\
+                   Bat\n";
+        let data = enemy();
+        let (mut table, _) = DataTable::from_csv(csv, "Enemy", &data).unwrap();
+        // Lines a cell can't say one a line, a value the kind can't read, a name in quotes.
+        let row = |name: &str, fields: Vec<(&str, Value)>| TableRow { name: name.into(), fields: fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect() };
+        table.rows.push(row("Odd, \"one\"", vec![("says", texts(&["a\nb", "c"])), ("health", Value::String("lots".into())), ("signed_by", Value::String(" spaced ".into()))]));
+        table.rows.push(row("Empty line", vec![("says", texts(&[""]))]));
+        table.rows.push(row("Bracket", vec![("says", texts(&["[not ron", "x"])), ("speed", number(0.1))]));
+        table.rows.push(row("Empty lines", vec![("says", texts(&["", ""]))]));
+        table.rows.push(row("Blank line", vec![("says", texts(&[" "]))]));
+        let written = table.to_csv(&data.fields);
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines[0], "Name,colour,drops,flies,health,hits,level,says,signed_by,speed", "the fields by their names");
+        assert_eq!(lines[1], "Rat,\"[1.0,0.5,0.0]\",Enemies/Cat.data.ron,true,3,\"[0.5,2]\",2,\"squeak", "{written}");
+        assert!(written.contains("\"Odd, \"\"one\"\"\",") && written.contains("\" spaced \""), "{written}");
+        assert!(written.ends_with('\n') && !written.contains('\r'));
+        let (read, problems) = DataTable::from_csv(&written, "Enemy", &data).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(read.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Rat", "Bat", "Odd, \"one\"", "Empty line", "Bracket", "Empty lines", "Blank line"]);
+        for (row, back) in table.rows.iter().zip(&read.rows) {
+            let given = |name: &str| row.fields.get(name).filter(|value| data.fields.fits(name, value));
+            let every: BTreeMap<String, Value> = data.fields.defaults.iter().map(|(name, default)| (name.clone(), given(name).unwrap_or(default).clone())).collect();
+            assert_eq!(back.fields, every, "{}", row.name);
+        }
     }
 }

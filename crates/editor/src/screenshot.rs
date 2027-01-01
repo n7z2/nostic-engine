@@ -79,7 +79,8 @@
 //!   track: `"Lamp/Events,0"`); `--import-settings "Meshes/sofa.glb"` shows that asset's import
 //!   settings in their tab, `--import "C:/a/chair.glb,C:/a/wood.png"` imports those
 //!   files into the folder that's open (with a question where a name is taken; run it on
-//!   a copy of a project), `--reimport "Meshes/sofa.glb"` is Reimport in its menu;
+//!   a copy of a project; a `.csv` opens the Import Data Table window), `--reimport
+//!   "Meshes/sofa.glb"` is Reimport in its menu (a data table's in the Data Table tab);
 //!   `--asset-tray` opens the Asset Tray (so do those three when
 //!   Assets isn't docked, until a click elsewhere); `--tray-size 900x320` gives
 //!   it that size and `--tray-auto-hide` ticks its Auto-hide (for this run).

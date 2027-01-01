@@ -518,7 +518,7 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
   in Properties; Assets shows Data Table; exports take every table; moves correct what
   rows name. The Apartment: `Data/Notices.csv` made into `Notices.table.ron`
   (`NoticeText` rows), the Storage Notice reading its row
-- [ ] 2. The Data Table tab, in two parts:
+- [ ] 2. The Data Table tab, in three parts:
   - [x] 2a. The tab: Assets' double click opens a table; its rows as a grid (the row's
     number and name first, a column a field of its kind, defaults dimmed), Search rows;
     rows added, duplicated (Ctrl+D), renamed (F2, a double click), deleted (Delete) and
@@ -530,14 +530,22 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     can't hold (it takes the `DataKind`); docs of `load` / `save`, on / off, neutral
     examples; a saved table's lines end in `\n` on Windows too. The Apartment:
     `Data/Notices.table.ron` opened and a row edited and saved in the tab (on a copy)
-  - [ ] 2b. Assets' Import of a `.csv` asking the rows' kind (Unreal: the DataTable
-    Options dialog), the source file kept in the table and Reimport from it, Export as
-    CSV; what the import left out shown; a table changed while playing read again at once
-    (rows kept where they are, so C++ pointers stay good); a field choosing a table and
-    one of its rows from a dropdown (Unreal: `FDataTableRowHandle`; in Rust and C++ and as
-    a C field kind, resolved from game code; not called `TableRow`, the file's row struct
-    has that name), and Properties' table picker offering only tables of the kind a field
-    asks for (Unreal: `RowType` meta). The Apartment: a row handle field used by a class
+  - [x] 2b. CSV in and out, and changes while playing: Assets' Import of a `.csv` asks
+    the rows' kind in an Import Data Table window (Unreal: the DataTable Options dialog),
+    showing the rows and what it leaves out, and makes `Name.table.ron` keeping where the
+    CSV is (`DataTable::source`, `set_source`); Reimport (Assets' menu, the tab) reads it
+    again (`DataTable::reimported`) as a step to undo, what it left out said under the
+    bar; Export as CSV... (`DataTable::to_csv`, read back the same); a table changed
+    while playing read again at once (`read_table_again`, rows kept where they are, so
+    C++ pointers stay good; files changed outside watched too); exports leave a table's
+    CSV out. The Apartment: `Notices.table.ron` keeps `Data/Notices.csv` and reimports
+    from it
+  - [ ] 2c. A field choosing a table and one of its rows from a dropdown (Unreal:
+    `FDataTableRowHandle`; in Rust and C++ and as a C field kind, resolved from game
+    code; not called `TableRow`, the file's row struct has that name), and Properties'
+    table picker offering only tables of the kind a field asks for (Unreal: `RowType`
+    meta). The Apartment: the Notice's `table` and `row` become one such field, the level
+    read as it is or moved over
 - [ ] 3. Curve assets: `Name.curve.ron`, keys with their interpolation (constant, linear,
   smooth with tangents), before and after the ends (hold, repeat); a number curve and a
   colour curve; `curves.value(curve, time)` / `colour(curve, time)` in Rust and C++

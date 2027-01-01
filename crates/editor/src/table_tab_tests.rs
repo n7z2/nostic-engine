@@ -51,6 +51,7 @@ struct Editor {
 impl Drop for Editor {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(self.root.with_extension("editor"));
     }
 }
 
@@ -63,6 +64,9 @@ impl Editor {
         app.init_resource::<CurrentLevel>().init_resource::<Events<WindowFocused>>().add_data::<Enemy>();
         crate::data_assets::build(&mut app);
         app.world_mut().resource_mut::<DataAssets>().read_from(&root);
+        // Its own `.editor/`, beside it.
+        let _ = std::fs::remove_dir_all(root.with_extension("editor"));
+        app.insert_resource(crate::import::ImportedFrom::load(root.with_extension("editor").join("ImportedFrom.ron")));
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let editor = Self { app, root, ctx, time: 0.0 };
@@ -110,6 +114,7 @@ impl Editor {
         let (ctx, root) = (self.ctx.clone(), self.root.clone());
         let output = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| tab_in(ui, self.app.world_mut(), &root));
+            crate::table_import::dialog(ctx, self.app.world_mut(), &root);
         });
         written(&output)
     }
@@ -419,4 +424,123 @@ fn moved_and_deleted_in_assets_the_open_one_follows() {
     assert!(e.says("Foes*"), "its unsaved changes kept");
     close_deleted(e.app.world_mut(), "Data");
     assert!(e.tables().open.is_empty());
+}
+
+/// A CSV imported asks its rows' kind in its own window, showing what it makes of it and
+/// what it leaves out, then makes a table beside the others that keeps where the CSV is.
+#[test]
+fn a_csv_imported_asks_its_rows_kind_and_becomes_a_table_that_keeps_its_source() {
+    let mut e = Editor::new("import");
+    let outside = e.root.with_extension("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let csv = outside.join("Foes.csv");
+    std::fs::write(&csv, "Name,Health,Says,Wings\nOwl,8,\"hoot\nhoot\",2\nMoth,x,,\n").unwrap();
+    let root = e.root.clone();
+    crate::import::import_into(e.app.world_mut(), &root, std::slice::from_ref(&csv), "Tables");
+    assert!(e.app.world().resource::<EditorState>().importing.has_window(), "the Asset Tray stays up");
+    e.draw(vec![]); // (a window is sized on its first frame)
+    let drawn: Vec<String> = e.draw(vec![]).into_iter().map(|(text, _)| text).collect();
+    for text in ["Import Data Table", "Row Kind", "Enemy", "Made As", "2 rows: Owl, Moth", "LEFT OUT (4)", "Import", "Cancel"] {
+        assert!(drawn.iter().any(|drawn| drawn.ends_with(text)), "{text} in {drawn:?}");
+    }
+    assert!(drawn.iter().any(|text| text.contains("Column \"Wings\" isn't a field of Enemy")), "{drawn:?}");
+    assert!(drawn.iter().any(|text| text.ends_with("Assets/Tables/Foes.table.ron")), "{drawn:?}");
+    e.click("Import");
+    assert!(!e.app.world().resource::<EditorState>().importing.has_window());
+    let made = DataTable::load(&root.join("Tables/Foes.table.ron")).unwrap();
+    assert_eq!((made.kind.as_str(), made.rows.len()), ("Enemy", 2));
+    assert_eq!(made.rows[0].fields["says"], ron::from_str::<Value>(r#"["hoot", "hoot"]"#).unwrap());
+    // From outside assets/: where it is stays in `.editor/`, not in the game's file.
+    assert_eq!(made.source, "");
+    let text = std::fs::read_to_string(root.join("Tables/Foes.table.ron")).unwrap();
+    assert!(!text.contains("source") && !text.contains("outside"), "{text}");
+    let kept = e.app.world().resource::<crate::import::ImportedFrom>().of("Tables/Foes.table.ron").map(std::path::Path::to_path_buf);
+    assert_eq!(kept.map(|file| file.canonicalize().unwrap()), Some(csv.canonicalize().unwrap()));
+    assert!(e.toasts().iter().any(|toast| toast.starts_with("Imported Tables/Foes.table.ron 4 things left out:")), "{:?}", e.toasts());
+    // And Reimport reads it from there.
+    std::fs::write(&csv, "Name,health\nOwl,9\nBat,2\n").unwrap();
+    crate::import::reimport_asset(e.app.world_mut(), "Tables/Foes.table.ron");
+    e.draw(vec![]);
+    let now = e.tables().open[0].now.clone();
+    assert_eq!(now.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Owl", "Bat"]);
+    assert_eq!((now.rows[0].fields["health"].clone(), now.source.as_str()), (Value::Number(9.into()), ""));
+    assert!(e.toasts().iter().any(|toast| toast.contains(&format!("Reimported Foes from {}", csv.display()))), "{:?}", e.toasts());
+    assert!(e.says(&format!("Reimported from {}: 3 things left out.", csv.display())));
+    e.command(MenuCommand::SaveData);
+    let text = std::fs::read_to_string(root.join("Tables/Foes.table.ron")).unwrap();
+    assert!(text.contains("Bat") && !text.contains("outside"), "saved, still no path on this computer: {text}");
+    // Again: beside it, under the next free name. One in Assets is kept by its path
+    // there; Cancel imports nothing.
+    std::fs::write(root.join("Tables/Foes.csv"), "Name\nRat\n").unwrap();
+    crate::import::import_into(e.app.world_mut(), &root, &[csv.clone(), root.join("Tables/Foes.csv")], "Tables");
+    assert!(e.says("Assets/Tables/Foes2.table.ron"));
+    e.click("Import");
+    assert!(e.says("Assets/Tables/Foes3.table.ron"), "the next one asked: {:?}", e.draw(vec![]));
+    e.click("Cancel");
+    assert!(!e.app.world().resource::<EditorState>().importing.has_window());
+    assert_eq!(DataTable::load(&root.join("Tables/Foes2.table.ron")).unwrap().rows[0].name, "Owl");
+    // Made from one in assets/, it's kept by its path there, and nothing in `.editor/`.
+    crate::import::import_into(e.app.world_mut(), &root, &[root.join("Tables/Foes.csv")], "Tables");
+    e.click("Import");
+    assert_eq!(DataTable::load(&root.join("Tables/Foes3.table.ron")).unwrap().source, "Tables/Foes.csv");
+    assert!(e.app.world().resource::<crate::import::ImportedFrom>().of("Tables/Foes3.table.ron").is_none());
+    let _ = std::fs::remove_dir_all(outside);
+}
+
+/// Reimport reads its CSV again: its rows the CSV's, a step to undo, unsaved, and what it
+/// left out said under the bar. Export as CSV writes what it has here.
+#[test]
+fn reimport_reads_its_csv_again_as_a_step_and_export_writes_one() {
+    let mut e = Editor::new("reimport");
+    e.write(&ENEMIES.replace(r#"(kind: "Enemy","#, r#"(kind: "Enemy", source: "Tables/Enemies.csv","#));
+    std::fs::write(e.root.join("Tables/Enemies.csv"), "Name,Health,Legs\nRat,4,4\nOwl,8,2\n").unwrap();
+    e.open();
+    crate::import::reimport_asset(e.app.world_mut(), PATH);
+    e.draw(vec![]);
+    assert_eq!(e.names(), ["Rat", "Owl"]);
+    assert_eq!(e.undo_label().as_deref(), Some("Reimport"));
+    assert!(e.says("Enemies*") && e.says("Reimported from Tables/Enemies.csv: 4 things left out."));
+    assert!(e.says("Column \"Legs\" isn't a field of Enemy: left out"));
+    assert_eq!(e.file().rows.len(), 2, "the file as it was until it's saved");
+    assert_eq!(e.file().rows[1].name, "Bat");
+    // Exported, it's what it has here, read back the same.
+    let out = e.root.join("out/Enemies.csv");
+    assert!(export_to(e.app.world_mut(), PATH, &out));
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.starts_with("Name,flies,health,says,speed\nRat,false,4,,1.5\n"), "{written}");
+    e.command(MenuCommand::Undo);
+    assert_eq!(e.names(), ["Rat", "Bat"]);
+    e.command(MenuCommand::Redo);
+    e.click(icons::X);
+    assert!(!e.says("Reimported from"), "hidden");
+    // One not made from a CSV says so.
+    e.write(ENEMIES);
+    e.tables().open.clear();
+    e.open();
+    crate::import::reimport_asset(e.app.world_mut(), PATH);
+    assert!(e.toasts().iter().any(|toast| toast.starts_with("Couldn't reimport Enemies It wasn't made from a CSV")), "{:?}", e.toasts());
+}
+
+/// While playing, a change here is read by the game at once, its rows where they were;
+/// closed without saving, the game has what's saved again.
+#[test]
+fn while_playing_the_game_reads_each_change_at_once() {
+    let mut e = Editor::new("playing");
+    e.open();
+    e.app.world_mut().resource_mut::<NextState<EngineMode>>().set(EngineMode::Playing);
+    nos_engine::testing::run(&mut e.app, 0.05);
+    assert!(e.says("The game sees changes here as they're made"));
+    e.click(&format!("{}  Row", icons::PLUS));
+    nos_engine::testing::run(&mut e.app, 0.05);
+    let tables = e.app.world().resource::<DataTables>();
+    assert_eq!(tables.row_names(PATH), ["Rat", "New Row", "Bat"], "read again");
+    assert_eq!(tables.row::<Enemy>(PATH, "rat").map(|rat| rat.health), Some(3));
+    run(e.app.world_mut(), Act::Close(PATH.to_owned()));
+    e.draw(vec![]);
+    assert!(e.says("Save the changes to Enemies?"));
+    e.click("Don't save");
+    nos_engine::testing::run(&mut e.app, 0.05);
+    assert!(e.tables().open.is_empty());
+    assert_eq!(e.app.world().resource::<DataTables>().row_names(PATH), ["Rat", "Bat"], "what's saved, again");
+    nos_engine::testing::stop(&mut e.app);
 }

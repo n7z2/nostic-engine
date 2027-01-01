@@ -48,7 +48,7 @@ const LOOK_EVERY: f32 = 1.0;
 
 pub fn build(app: &mut App) {
     app.add_systems(OnExit(EngineMode::Editing), hand_over)
-        .add_systems(Update, (follow_files, show_to_game.run_if(in_state(EngineMode::Playing))).chain());
+        .add_systems(Update, (follow_files, (show_to_game, crate::table_tab::show_to_game).run_if(in_state(EngineMode::Playing)), crate::table_tab::take_chosen_export).chain());
 }
 
 /// A text to go back (or on) to, and what that undoes.
@@ -474,7 +474,7 @@ pub fn undo_or_redo(world: &mut World, redo: bool) {
 fn hand_over(world: &mut World) {
     let Some(mut state) = world.get_resource_mut::<EditorState>() else { return };
     state.data.lose_keys();
-    state.data.tables.finish_all();
+    state.data.tables.hand_over();
     let unsaved = state.data.unsaved_texts();
     for one in &mut state.data.open {
         one.end_edit();

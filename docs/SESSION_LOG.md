@@ -5,6 +5,76 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 239, CSV in and out of data tables, tables read again while playing (item 51 part 2b)
+
+**Done**
+- Part 2 split again (`docs/roadmap/GAME_CODE.md`, ROADMAP line): 2b CSV in and out and changes while playing
+  (done), 2c the table-and-row field (Unreal `FDataTableRowHandle`) with Properties' picker filtered to its kind and
+  the Apartment's Notice moved to it. 2b alone already touched two systems' worth of files (tables and the editor's
+  import), so the field, a C API change of its own, is the next part.
+- Engine (`actor/tables.rs`, `table_csv.rs`; Unreal: `AssetImportData`, `UCSVImportFactory::Reimport`,
+  `GetTableAsCSV`, a table changed in PIE): a table keeps the CSV it was made from when that's in `assets/` (`DataTable::source`,
+  its path there; `set_source`, `source_file`); `reimported` / `reimported_from(file)` make the table the CSV gives
+  now (its kind and source kept, what it leaves out, why not: none, unreadable, not UTF-8), `to_csv` writes one that
+  `from_csv` reads back the same. `read_table_again(world, path, text)`: a table changed while playing is read at once,
+  rows found by name keep their place in memory (a C++ row the same object with its new values, so `const T*` stays
+  good; rows taken out not found but kept until Stop); `.table.ron` files changed outside are watched as data assets
+  are. Export Game leaves a table's CSV out even though the table names it.
+- Editor (`table_import.rs` new, `table_tab.rs`, `import.rs`, `content.rs`): Import of a `.csv` (Assets' Import, drop,
+  the file window's "Data tables (CSV)") opens **Import Data Table**: Row Kind (a dropdown with radio buttons of the
+  game's kinds of data, the one its columns name most chosen first), Made As, its rows and LEFT OUT, Import / Cancel;
+  the table is made beside the others (a number after a taken name), the CSV stays where it is: one from outside
+  `assets/` is kept in `.editor/ImportedFrom.ron` as other imports' files are (review: no path on this computer in
+  the table, so none goes out with the game), and Reimport reads it from there. **Reimport** (Assets'
+  menu on a table, the tab's bar: "Reimport from <CSV>") opens it in the Data Table tab and makes its rows the CSV's as
+  an undo step, unsaved until saved, with "Reimported from ...: N things left out." and the lines under the bar.
+  **Export as CSV...** in the bar (Windows' save window). While playing the tab says the game sees changes as they're
+  made and tells it each (closing without saving gives it the saved table back). Found by eye: the row settings
+  squeezed the grid away when a notice was shown; the grid now keeps room and the row buttons sit over the grid beside
+  Search rows (as in Unreal's Data Table editor's toolbar).
+- The Apartment: `Data/Notices.table.ron` keeps `source: "Data/Notices.csv"`; its test reimports it from there and
+  exports it as CSV and back. `DataProbe` (C++) keeps a row's pointer and sees its new values after the table is read
+  again. The level file is unchanged (no navmesh rebuild).
+- Review round 1 fixed: the outside CSV's path out of the table file (above); lists of blank texts (`["", ""]`,
+  `[" "]`) written as `ron` so they read back the same; the review's notes (docs, Later lines).
+- Docs: four DOCS_TODO lines; EDITOR.md Later: Reimport With New File, Import All, a CSV onto a table of its name,
+  Import as Data Table on a `.csv` in Assets, Export as JSON, Ignore Extra / Missing Fields, import problems in
+  Messages, and three known gaps (the watcher's late read of a save while playing, an outside change with unsaved
+  edits gives the game the file, Row Kind's guess splitting a quoted title).
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code after review round 1) `cargo.exe build`: exit 0, no
+  warnings; `nos_build_tool -- test_level`: exit 0; `cargo.exe test -j 4 --workspace --lib --bins --tests
+  --no-fail-fast`: every binary ok (editor 967 passed, 2 ignored; nos_engine 601; classes 174; export 2; cpp_parity 3;
+  the rest ok) except `editor_speed.rs`: 0 passed, 4 failed, frames of about a second ("frame 16 took 1010.86 ms",
+  "frame 441 took 1009.18 ms while playing"), the same as before the fixes. Windows was in standby through both full
+  runs (Kernel-Power 506 at 13:29:54 and no 507 after it, checked at 15:06, 15:58 and 16:50), so it still needs a run
+  with Windows awake.
+
+**Checked by eye** (`target/s128/i51p2b/`, on the copy `proj`; display scale 1.5)
+- `1_import.png`: `--folder Data --import "...extra/Building Notices.csv"`: Import Data Table over the editor: the
+  file and where it's from, Row Kind NoticeText (guessed), Made As Assets/Data/Building Notices.table.ron, "2 rows:
+  Laundry, Roof", LEFT OUT (1) Column "Colour" isn't a field of NoticeText, Import / Cancel.
+- `3_row_kind.png`: the Row Kind dropdown open: Item and NoticeText with radio buttons, NoticeText chosen.
+- `2_reimport.png`: the copy's `Notices.csv` given a Laundry row and a Colour column, `--reimport
+  "Data/Notices.table.ron"`: the Data Table tab, `Notices*`, "Reimported from Data/Notices.csv: 1 thing left out." and
+  the line, the grid with Storage Room / Lift / Laundry, the row buttons over it, "1 to save". First pictures: the grid
+  was squeezed out, then its row buttons cut in half (fixed as said above).
+- `4_playing.png`: `--play`, the Data Table tab: "The game sees changes here as they're made; they stay after Stop."
+- `5_game_notice.png`: the game at the Storage Notice (`--start-at`): NOTICE, its lines and "- The Management", read
+  from the table that now names its CSV.
+
+**Unverified**
+- By hand: the Windows file windows (Import's "Data tables (CSV)" filter, Export as CSV's save window: tests write the
+  file directly), dropping a CSV on the window, a change seen in the game while playing on screen (tests check the
+  game's rows, the picture only the tab's note), a `.table.ron` changed outside while playing (Bevy's watcher, not in
+  a test).
+
+**Next**
+- Item 51 part 2c: the table-and-row field (Rust, C++, a C field kind, C API bump), Properties' table picker filtered
+  to its kind with a row dropdown, the Apartment's Notice moved to it.
+
+---
+
 ## 2027-01-01: Session 238, the Data Table tab (item 51 part 2a)
 
 **Done**

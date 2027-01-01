@@ -11,10 +11,14 @@
 //! the code doesn't know (a field, the kind) stays in the file and is said in the log.
 //!
 //! - All are read as play starts, after the data assets (a row may name one), before
-//!   any class's `on_begin`, and let go of after the last `on_end`. A table made or
-//!   changed while playing is read at the next Play. One a tool has changed and not
-//!   saved yet is read as the tool has it ([`DataAssets::read_instead`]), as a data
-//!   asset is.
+//!   any class's `on_begin`, and let go of after the last `on_end`. A table made
+//!   while playing is read at the next Play. One a tool has changed and not saved yet
+//!   is read as the tool has it ([`DataAssets::read_instead`]), as a data asset is.
+//! - One changed while playing (in the editor, or its file where files are watched) is
+//!   read again at once ([`read_table_again`]), its rows kept where they are in memory.
+//! - A table keeps the CSV it was made from in `assets/` ([`DataTable::source`]), which the editor
+//!   reads again for Reimport ([`DataTable::reimported`]); [`DataTable::to_csv`] writes
+//!   one for a spreadsheet.
 //! - The game reads them only: nothing writes a file back.
 //! - Row names are found in any case, as Unreal's row names (`FName`s) are.
 
@@ -30,9 +34,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     class_name, cpp,
-    data::{ends_in, fill, files_under, known_fields, name_without, Data},
+    data::{ends_in, fill, files_under, known_fields, name_without, Data, DataFile},
     group::TablesGroup,
-    ActorContext, DataAssets, DataRegistry, GameData,
+    ActorContext, DataAssets, DataKind, DataRegistry, GameData,
 };
 
 /// Files end in `.table.ron`.
@@ -46,6 +50,13 @@ pub struct DataTable {
     /// The kind of data of its rows, by name (a struct the game adds with
     /// [`add_data`](super::DataAppExt::add_data), or lists with `NOS_DATA`).
     pub kind: String,
+    /// The CSV it was made from, for Reimport, where that's in the game's `assets/`: its
+    /// path there ("Data/Enemies.csv"). Empty for one made in the editor, and for one made
+    /// from a CSV elsewhere, as a path on one person's computer means nothing to another
+    /// (the editor keeps that one for Reimport itself). Unreal: the source file a
+    /// `UDataTable`'s `AssetImportData` keeps.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     #[serde(default)]
     pub rows: Vec<TableRow>,
 }
@@ -64,7 +75,47 @@ pub struct TableRow {
 impl DataTable {
     /// One with no rows yet, of the kind of data `kind`.
     pub fn new(kind: impl Into<String>) -> Self {
-        Self { kind: kind.into(), rows: Vec::new() }
+        Self { kind: kind.into(), source: String::new(), rows: Vec::new() }
+    }
+
+    /// Notes `file` as the CSV it's made from ([`source`](Self::source)) if it's in
+    /// `root` (the game's `assets/`), by its path there; else notes none. Gives whether
+    /// it's in there.
+    pub fn set_source(&mut self, root: &Path, file: &Path) -> bool {
+        let inside = match (root.canonicalize(), file.canonicalize()) {
+            (Ok(root), Ok(file)) => file.strip_prefix(root).ok().map(Path::to_path_buf),
+            _ => None,
+        };
+        self.source = inside.map_or_else(String::new, |file| file.to_string_lossy().replace('\\', "/"));
+        !self.source.is_empty()
+    }
+
+    /// Where the CSV it's made from is, its [`source`](Self::source) read from `root`
+    /// (the game's `assets/`); none if it names none.
+    pub fn source_file(&self, root: &Path) -> Option<std::path::PathBuf> {
+        let source = self.source.trim();
+        (!source.is_empty()).then(|| root.join(source))
+    }
+
+    /// The table its CSV ([`source_file`](Self::source_file)) makes now: as
+    /// [`reimported_from`](Self::reimported_from) that file; why not if it names none.
+    /// Unreal: `UCSVImportFactory::Reimport` of a `UDataTable`.
+    pub fn reimported(&self, root: &Path, data: &DataKind) -> Result<(DataTable, Vec<String>), String> {
+        let Some(file) = self.source_file(root) else { return Err("It wasn't made from a CSV: nothing to reimport".into()) };
+        self.reimported_from(&file, data)
+    }
+
+    /// The table the CSV `file` makes now, of its kind (`data`, as [`DataRegistry`] has
+    /// it) and with its source, and what that left out ([`from_csv`](Self::from_csv));
+    /// why not, if that can't be read. For the editor's Reimport, which shows it before
+    /// it's saved, from the file the table names or one the editor kept.
+    pub fn reimported_from(&self, file: &Path, data: &DataKind) -> Result<(DataTable, Vec<String>), String> {
+        let shown = file.file_name().map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let bytes = std::fs::read(file).map_err(|e| format!("{shown} can't be read: {e}"))?;
+        let text = String::from_utf8(bytes).map_err(|_| format!("{shown} isn't UTF-8 text: save it from the spreadsheet as \"CSV UTF-8\""))?;
+        let (mut table, problems) = Self::from_csv(&text, &self.kind, data)?;
+        table.source = self.source.clone();
+        Ok((table, problems))
     }
 
     /// From a file's text. One with anything else in it than a kind and rows (each a
@@ -127,13 +178,59 @@ struct Loaded {
     kind: String,
     /// Its rows in order, by name as the file says it.
     rows: Vec<(String, Data)>,
-    /// Where each row is in `rows`, by [`key`].
+    /// Where each row is in `rows`, by [`row_key`].
     by_name: HashMap<String, usize>,
+    /// Rows a change while playing took out: not found any more, but kept until play
+    /// stops, so what game code holds of them (a C++ pointer) stays good.
+    gone: Vec<Data>,
 }
 
 impl Loaded {
     fn row(&self, name: &str) -> Option<&Data> {
         self.by_name.get(&row_key(name)).map(|&at| &self.rows[at].1)
+    }
+
+    /// The rows of `table` (at `path`, of `kind`), each made anew or, where `before` has
+    /// one of its name, that one given its values now: the same C++ object, a Rust one
+    /// made again. What `before` has that `table` hasn't goes to [`gone`](Self::gone).
+    fn read(path: &str, table: &DataTable, kind: &DataKind, assets: &DataAssets, mut before: Option<Loaded>) -> Self {
+        let mut old: HashMap<String, Data> = before.as_mut().map_or_else(HashMap::new, |before| {
+            before.by_name.clear();
+            before.rows.drain(..).map(|(name, data)| (row_key(&name), data)).collect()
+        });
+        let gone = before.map_or_else(Vec::new, |before| before.gone);
+        let mut loaded = Loaded { kind: table.kind.clone(), rows: Vec::new(), by_name: HashMap::new(), gone };
+        for row in &table.rows {
+            let name = row.name.trim();
+            if let Some(why) = wrong_row_name(name) {
+                warn!("Table {path}: a row {why}; left out");
+                continue;
+            }
+            if loaded.by_name.contains_key(&row_key(name)) {
+                warn!("Table {path}: two rows are called \"{name}\"; only the first is read");
+                continue;
+            }
+            let what = format!("Table {path}, row \"{name}\"");
+            let fields = known_fields(&what, &table.kind, &row.fields, kind);
+            let data = match old.remove(&row_key(name)) {
+                Some(cpp @ Data::Cpp(_)) => Ok(cpp),
+                Some(Data::Rust(was)) => Data::make(kind, &fields).or_else(|why| {
+                    error!("{what} stays as it was: {why}");
+                    Ok(Data::Rust(was))
+                }),
+                None => Data::make(kind, &fields),
+            };
+            match data {
+                Ok(data) => {
+                    fill(&what, &data, kind, &fields, assets);
+                    loaded.by_name.insert(row_key(name), loaded.rows.len());
+                    loaded.rows.push((name.to_owned(), data));
+                }
+                Err(why) => error!("{what} left out: {why}"),
+            }
+        }
+        loaded.gone.extend(old.into_values());
+        loaded
     }
 }
 
@@ -142,6 +239,8 @@ impl Loaded {
 #[derive(Resource, Default)]
 pub struct DataTables {
     loaded: BTreeMap<String, Loaded>,
+    /// Keeps Bevy telling when one of the files changes, where files are watched.
+    watched: Vec<Handle<DataFile>>,
 }
 
 impl DataTables {
@@ -185,36 +284,56 @@ pub(crate) fn read_all(world: &mut World) {
                 warn!("Table {path}: the game has no kind of data \"{}\"; its file stays as it is", table.kind);
                 continue;
             };
-            let mut loaded = Loaded { kind: table.kind.clone(), rows: Vec::new(), by_name: HashMap::new() };
-            for row in &table.rows {
-                let name = row.name.trim();
-                if let Some(why) = wrong_row_name(name) {
-                    warn!("Table {path}: a row {why}; left out");
-                    continue;
-                }
-                if loaded.by_name.contains_key(&row_key(name)) {
-                    warn!("Table {path}: two rows are called \"{name}\"; only the first is read");
-                    continue;
-                }
-                let what = format!("Table {path}, row \"{name}\"");
-                let fields = known_fields(&what, &table.kind, &row.fields, kind);
-                match Data::make(kind, &fields) {
-                    Ok(data) => {
-                        fill(&what, &data, kind, &fields, assets);
-                        loaded.by_name.insert(row_key(name), loaded.rows.len());
-                        loaded.rows.push((name.to_owned(), data));
-                    }
-                    Err(why) => error!("{what} left out: {why}"),
-                }
-            }
+            let loaded = Loaded::read(&path, &table, kind, assets, None);
             tables.loaded.insert(path, loaded);
         }
+        let Some(server) = world.get_resource::<AssetServer>().filter(|server| server.watching_for_changes()) else { return };
+        tables.watched = tables.loaded.keys().filter(|path| folder.join(path).is_file()).map(|path| server.load(std::path::PathBuf::from(path))).collect();
+    });
+}
+
+/// Gives the table at `path` (in `assets/`), changed while playing, the rows its file's
+/// `text` says now; nothing while editing, or for a table play didn't start with (it's
+/// read at the next Play). A row keeps its place in memory, found by its name in any
+/// case: a C++ row the same object with its new values (so a `const T*` game code holds
+/// stays good), a Rust one made again (what game code holds of it keeps the old
+/// values); rows added are read, rows taken out aren't found any more but are kept until
+/// play stops. What it can't be (text that can't be read, another kind of data) leaves
+/// it as it was, said in the log. For tools that change tables while playing, as
+/// [`read_data_again`](super::read_data_again) is for data assets; files changed
+/// outside are read again by themselves where files are watched (the editor). Unreal: a
+/// `UDataTable` changed in the editor during Play, `UDataTable::OnDataTableChanged`.
+pub fn read_table_again(world: &mut World, path: &str, text: &str) {
+    world.resource_scope(|world, mut tables: Mut<DataTables>| {
+        let (Some(assets), Some(registry)) = (world.get_resource::<DataAssets>(), world.get_resource::<DataRegistry>()) else { return };
+        let Some(before) = tables.loaded.remove(path) else { return };
+        let table = match DataTable::from_text(text) {
+            Ok(table) if table.kind == before.kind => table,
+            Ok(table) => {
+                warn!("Table {path} is of {} now: it stays the table of {} it was until play stops", table.kind, before.kind);
+                tables.loaded.insert(path.to_owned(), before);
+                return;
+            }
+            Err(why) => {
+                error!("Table {path} can't be read as it is now, and stays as it was: {why}");
+                tables.loaded.insert(path.to_owned(), before);
+                return;
+            }
+        };
+        let Some(kind) = registry.0.get(&table.kind) else {
+            tables.loaded.insert(path.to_owned(), before);
+            return;
+        };
+        let loaded = Loaded::read(path, &table, kind, assets, Some(before));
+        tables.loaded.insert(path.to_owned(), loaded);
+        info!("Table {path} read again");
     });
 }
 
 /// After the last `on_end`: with them, the last of the game's C++ library may go.
 pub(crate) fn let_go(mut tables: ResMut<DataTables>) {
     tables.loaded.clear();
+    tables.watched.clear();
 }
 
 /// The path of the table `name` says (its path in `assets/`, or its file's name
@@ -513,5 +632,74 @@ mod tests {
         assert_eq!(app.world().resource::<DataTables>().row::<Enemy>("Many.table.ron", "enemy 4999").map(|e| e.health), Some(4999));
         eprintln!("5000 rows read in {took:?}");
         assert!(took.as_secs_f32() < 5.0, "{took:?}");
+    }
+
+    fn enemy_kind() -> DataKind {
+        let mut app = App::new();
+        app.add_data::<Enemy>().add_data::<Loot>();
+        app.world_mut().resource_mut::<DataRegistry>().0.remove("Enemy").unwrap()
+    }
+
+    #[test]
+    fn a_table_keeps_the_csv_its_made_from_and_is_reimported_from_it() {
+        let folder = Folder::new("source");
+        folder.write("Data/Enemies.csv", "Name,health\nRat,3\nBat,x\n");
+        let outside = Folder::new("source_outside");
+        outside.write("Foes.csv", "Name,health\nOwl,8\n");
+        let data = enemy_kind();
+        let mut table = DataTable::new("Enemy");
+        table.set_source(&folder.0, &folder.0.join("Data").join("Enemies.csv"));
+        assert_eq!(table.source, "Data/Enemies.csv", "in assets/, by its path there");
+        let (again, problems) = table.reimported(&folder.0, &data).unwrap();
+        assert_eq!((again.kind.as_str(), again.source.as_str()), ("Enemy", "Data/Enemies.csv"));
+        assert_eq!(again.rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["Rat", "Bat"]);
+        assert_eq!(again.rows[0].fields["health"], Value::Number(3.into()));
+        assert_eq!(problems.last().unwrap(), "Line 3, row \"Bat\": health is \"x\", not a whole number: its default", "what from_csv says");
+        // Saved, it's kept; one made in the editor says none.
+        let text = again.to_text().unwrap();
+        assert!(text.contains("source: \"Data/Enemies.csv\""), "{text}");
+        assert_eq!(DataTable::from_text(&text).unwrap(), again);
+        assert!(!DataTable::new("Enemy").to_text().unwrap().contains("source"));
+        // Outside assets/: none noted (a path on this computer isn't kept in the game),
+        // but it can be reimported from where the editor keeps it.
+        assert!(!table.set_source(&folder.0, &outside.0.join("Foes.csv")));
+        assert_eq!(table.source, "");
+        assert!(!table.to_text().unwrap().contains("source"));
+        assert!(table.reimported(&folder.0, &data).unwrap_err().contains("wasn't made from a CSV"));
+        assert_eq!(table.reimported_from(&outside.0.join("Foes.csv"), &data).unwrap().0.rows[0].name, "Owl");
+        // None, gone, or not UTF-8: why not.
+        assert!(DataTable::new("Enemy").reimported(&folder.0, &data).unwrap_err().contains("wasn't made from a CSV"));
+        std::fs::remove_file(outside.0.join("Foes.csv")).unwrap();
+        assert!(table.reimported_from(&outside.0.join("Foes.csv"), &data).unwrap_err().starts_with("Foes.csv can't be read"));
+        std::fs::write(outside.0.join("Foes.csv"), b"Name\n\xe9t\xe9\n").unwrap();
+        assert!(table.reimported_from(&outside.0.join("Foes.csv"), &data).unwrap_err().contains("CSV UTF-8"));
+    }
+
+    #[test]
+    fn a_table_changed_while_playing_is_read_again_its_rows_kept_where_they_are() {
+        let folder = Folder::new("again");
+        let path = "Tables/Enemies.table.ron";
+        folder.write(path, r#"(kind: "Enemy", rows: [(name: "Rat", fields: {"health": 3}), (name: "Bat"), (name: "Ghost")])"#);
+        let mut app = app(&folder);
+        app.update();
+        let rat = app.world().resource::<DataTables>().row::<Enemy>(path, "rat").unwrap();
+        let now = r#"(kind: "Enemy", rows: [(name: "Bat", fields: {"health": 5}), (name: "RAT", fields: {"health": 4}), (name: "Moth"), (name: "moth")])"#;
+        read_table_again(app.world_mut(), path, now);
+        let tables = app.world().resource::<DataTables>();
+        assert_eq!(tables.row_names(path), ["Bat", "RAT", "Moth"], "in its order now, the second Moth left out");
+        assert_eq!(tables.row::<Enemy>(path, "rat").map(|rat| rat.health), Some(4));
+        assert_eq!(tables.row::<Enemy>(path, "bat").map(|bat| bat.health), Some(5));
+        assert!(tables.row::<Enemy>(path, "ghost").is_none(), "taken out, not found");
+        assert_eq!(tables.loaded[path].gone.len(), 1, "but kept until play stops");
+        assert_eq!(rat.health, 3, "what game code held keeps what it had");
+        // Another kind, text that can't be read, a table play didn't start with: as it was.
+        read_table_again(app.world_mut(), path, r#"(kind: "Loot", rows: [])"#);
+        read_table_again(app.world_mut(), path, "(kind: ");
+        read_table_again(app.world_mut(), "Tables/New.table.ron", now);
+        let tables = app.world().resource::<DataTables>();
+        assert_eq!((tables.row_names(path).len(), tables.loaded.len()), (3, 1));
+        stop(&mut app);
+        read_table_again(app.world_mut(), path, now);
+        assert!(app.world().resource::<DataTables>().loaded.is_empty(), "nothing while editing");
     }
 }

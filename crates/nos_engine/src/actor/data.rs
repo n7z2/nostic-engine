@@ -16,7 +16,7 @@
 //!   after the last `on_end`. A file made while playing is there at the next Play.
 //! - The game reads them only: nothing writes a file back.
 //! - Where files are watched (the editor), one changed while playing is read
-//!   again at once, between two frames: the same C++ object gets the new values,
+//!   again at once (a data table's too), between two frames: the same C++ object gets the new values,
 //!   and [`DataRef::get`] gives them in Rust. One that's deleted, can't be read
 //!   or has become another kind keeps what it had until play stops.
 
@@ -582,9 +582,9 @@ pub fn read_data_again(world: &mut World, path: &str, text: &str) {
     });
 }
 
-/// A data asset's file as Bevy watches it.
+/// A data asset's or a [table](super::DataTable)'s file as Bevy watches it.
 #[derive(Asset, TypePath)]
-struct DataFile(String);
+pub(crate) struct DataFile(String);
 
 #[derive(Default)]
 struct DataFileLoader;
@@ -601,7 +601,7 @@ impl AssetLoader for DataFileLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &[DATA_EXTENSION]
+        &[DATA_EXTENSION, super::TABLE_EXTENSION]
     }
 }
 
@@ -620,7 +620,11 @@ fn read_changed(world: &mut World, mut read: Local<bevy::ecs::event::EventCursor
         read.read(events).filter_map(text).collect()
     };
     for (path, text) in changed {
-        read_data_again(world, &path, &text);
+        if ends_in(&path, super::TABLE_EXTENSION) {
+            super::tables::read_table_again(world, &path, &text);
+        } else {
+            read_data_again(world, &path, &text);
+        }
     }
 }
 

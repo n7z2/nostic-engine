@@ -7,6 +7,7 @@
 //! - A name that's taken is asked about: Keep Both, Replace, Leave It Out. Replacing
 //!   keeps the asset's import settings and all that uses it.
 //! - What the engine can't read isn't copied: it's said what to make of it instead.
+//! - A spreadsheet's `.csv` becomes a data table, asked about first (`table_import`).
 //! - A `.gltf` comes with the files it's made of, in a folder of its own.
 //! - Where each came from is remembered for Reimport, in `.editor/`: a path on this
 //!   person's computer means nothing to another, so it isn't in the project's files.
@@ -140,7 +141,7 @@ fn why_not(name: &str) -> Result<(), String> {
 }
 
 /// `name` without what a name in Assets can't have.
-fn clean_name(name: &str) -> String {
+pub(crate) fn clean_name(name: &str) -> String {
     let allowed = |c: char| if check_name(&format!("a{c}a")).is_ok() { c } else { '_' };
     let (stem, ending) = split_ending(name);
     let stem: String = stem.chars().map(allowed).collect();
@@ -327,7 +328,8 @@ pub struct ImportedFrom {
 }
 
 impl ImportedFrom {
-    fn load(file: PathBuf) -> Self {
+    /// As `file` keeps it (none yet if it isn't there).
+    pub(crate) fn load(file: PathBuf) -> Self {
         let origins = match std::fs::read_to_string(&file) {
             Ok(text) => ron::from_str(&text).unwrap_or_else(|why| {
                 warn!("{} can't be read, so where assets were imported from isn't known: {why}", file.display());
@@ -357,6 +359,18 @@ impl ImportedFrom {
             warn!("Can't keep where assets were imported from: {why}");
         }
     }
+}
+
+/// Notes the asset `path` as imported from the file `from` on this computer, for
+/// Reimport (none: forgets where it was from). For one made from a file kept where it is,
+/// such as a data table's CSV from outside `assets/`.
+pub(crate) fn remember_origin(world: &mut World, path: &str, from: Option<&Path>) {
+    let Some(mut origins) = world.get_resource_mut::<ImportedFrom>() else { return };
+    let origin = from.map(|from| Origin { from: std::path::absolute(from).unwrap_or_else(|_| from.to_owned()), print: print_of(from).unwrap_or_default() });
+    origins.change(|all| match origin {
+        Some(origin) => drop(all.insert(path.to_owned(), origin)),
+        None => drop(all.remove(path)),
+    });
 }
 
 /// After `from` was moved or renamed to `to` in Assets (a file or a folder); `files`:
@@ -432,6 +446,8 @@ pub struct Importing {
     quiet_for: f32,
     /// Read again for a setting changed in its tab, which shows it: not said.
     pub(crate) for_settings: HashSet<String>,
+    /// CSVs being imported as data tables, asked about one after the other.
+    pub(crate) tables: crate::table_import::CsvImports,
 }
 
 /// What's asked about files whose name is taken.
@@ -509,7 +525,7 @@ struct Checking {
 impl Importing {
     /// A window of it is open, so the Asset Tray stays up.
     pub fn has_window(&self) -> bool {
-        !self.questions.is_empty()
+        !self.questions.is_empty() || self.tables.has_window()
     }
 
     /// What's being copied now, in lowercase.
@@ -531,14 +547,17 @@ pub fn import_files(world: &mut World, files: &[PathBuf], folder: &str) {
     import_into(world, &assets_root(), files, folder);
 }
 
-fn import_into(world: &mut World, root: &Path, files: &[PathBuf], folder: &str) {
+pub(crate) fn import_into(world: &mut World, root: &Path, files: &[PathBuf], folder: &str) {
     let why_not = why_not_into(folder, is_playing(world));
-    let state = &mut *world.resource_mut::<EditorState>();
     if let Some(why_not) = why_not {
-        state.toasts.fail(why_not);
+        world.resource_mut::<EditorState>().toasts.fail(why_not);
         return;
     }
-    let (items, refused) = plan(root, files, folder);
+    // A spreadsheet's CSV becomes a data table, its rows' kind asked first.
+    let (tables, files): (Vec<PathBuf>, Vec<PathBuf>) = files.iter().cloned().partition(|file| crate::table_import::is_csv(file) && !file.is_dir());
+    crate::table_import::ask(world, &tables, folder);
+    let state = &mut *world.resource_mut::<EditorState>();
+    let (items, refused) = plan(root, &files, folder);
     if !refused.is_empty() {
         let text = if refused.len() == 1 { "Not imported".to_owned() } else { format!("{} files not imported", refused.len()) };
         state.toasts.push(ToastKind::Fail, text, refused.join("\n"));
@@ -664,6 +683,10 @@ pub fn read_again(world: &mut World, path: &str) -> bool {
 /// there and has changed; else the one in Assets is only read again. Asks first where the
 /// one in Assets was changed itself since.
 pub fn reimport_asset(world: &mut World, path: &str) {
+    if kind_of(path) == ContentKind::DataTable {
+        // From the CSV it keeps, in its tab, to be saved there.
+        return crate::table_tab::reimport(world, path);
+    }
     reimport_in(world, &assets_root(), path);
 }
 
@@ -771,7 +794,7 @@ pub fn choose_files(world: &mut World, folder: &str) {
         // On a thread of its own, so the editor goes on behind it.
         std::thread::spawn(move || {
             use nos_engine::{import, sound::SOUND_EXTENSIONS};
-            let all: Vec<&str> = [&import::MODEL_EXTENSIONS[..], &import::TEXTURE_EXTENSIONS, &SOUND_EXTENSIONS, &VIDEO_EXTENSIONS, &["wgsl"]].concat();
+            let all: Vec<&str> = [&import::MODEL_EXTENSIONS[..], &import::TEXTURE_EXTENSIONS, &SOUND_EXTENSIONS, &VIDEO_EXTENSIONS, &["wgsl", "csv"]].concat();
             let mut window = rfd::FileDialog::new();
             if let Some(editor) = &editor {
                 // SAFETY: on Windows a window can belong to one of another thread, and
@@ -785,6 +808,7 @@ pub fn choose_files(world: &mut World, folder: &str) {
                 .add_filter("Textures", &import::TEXTURE_EXTENSIONS)
                 .add_filter("Sounds", &SOUND_EXTENSIONS)
                 .add_filter("Videos", &VIDEO_EXTENSIONS)
+                .add_filter("Data tables (CSV)", &["csv"])
                 .add_filter("All files", &["*"])
                 .pick_files();
             let _ = send.send(files.unwrap_or_default());
@@ -911,6 +935,7 @@ pub fn ui_import(world: &mut World) {
 }
 
 fn show(ctx: &egui::Context, world: &mut World, root: &Path) {
+    crate::table_import::dialog(ctx, world, root);
     let playing = is_playing(world);
     let mut state = world.resource_mut::<EditorState>();
     if state.importing.over {

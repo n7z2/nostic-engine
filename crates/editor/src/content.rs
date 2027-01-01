@@ -1230,7 +1230,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
-            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem | ContentKind::DataTable => Some((kind.icon(), "Open", Action::Open(own()))),
             ContentKind::Model | ContentKind::Image | ContentKind::Sound if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
@@ -1241,7 +1241,8 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
                 action = Some(then);
             }
         }
-        if matches!(kind, ContentKind::Model | ContentKind::Image | ContentKind::Sound | ContentKind::Video) && entry(ui, icons::DOWNLOAD_SIMPLE, "Reimport", "", true) {
+        // A data table from the CSV it was made from (the Data Table tab says if it wasn't).
+        if matches!(kind, ContentKind::Model | ContentKind::Image | ContentKind::Sound | ContentKind::Video | ContentKind::DataTable) && entry(ui, icons::DOWNLOAD_SIMPLE, "Reimport", "", true) {
             action = Some(Action::Reimport(own()));
         }
         if entry(ui, icons::PENCIL_SIMPLE, "Rename", &rename_keys, movable) {
@@ -2953,6 +2954,16 @@ mod tests {
         for label in ["USE", "Listen", "EDIT", "Open", "Import Settings", "Reimport"] {
             assert!(has(&texts, label), "{label} in a sound's menu: {texts:?}");
         }
+        // A data table opens in its tab, and is reimported from its CSV.
+        std::fs::write(root.join("gltf/Enemies.table.ron"), "(kind: \"Enemy\")").unwrap();
+        content.scan(&root);
+        content.show("gltf");
+        content.open_menu("gltf/Enemies.table.ron");
+        let texts = (0..3).map(|_| frame(&ctx, &mut content, vec![]).1).last().unwrap();
+        for label in ["EDIT", "Open", "Reimport", "Rename"] {
+            assert!(has(&texts, label), "{label} in a data table's menu: {texts:?}");
+        }
+        assert!(!has(&texts, "Import Settings"));
 
         content.show("");
         content.open_menu("Kitchen");

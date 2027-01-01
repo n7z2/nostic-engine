@@ -2504,6 +2504,16 @@ a game needs them:
       `Document`, which are near-copies; `free_name` and `row_key` kept once.
 - [ ] Data Table tab: a note when Search rows hides the chosen row (Delete, Ctrl+D and F2 still act on
       it); undoing a Move Row chooses the moved row again, not the one now in its place.
+- [ ] Data tables and CSV (item 51 part 2b): Reimport With New File (a table's CSV chosen again in a
+      file window), Import All for several CSVs dropped at once (one kind for all), a CSV imported
+      onto a table of its name offering Reimport instead of a second table, Import as Data Table
+      on a `.csv` already in Assets (its menu), Export as JSON, the import window's Ignore Extra
+      Fields / Ignore Missing Fields options, what an import left out in the Messages tab too;
+      while playing, Bevy's debounced watcher can read a table just saved after a newer change
+      in the tab was told to the game (the tab's told again only at its next change); a table
+      changed outside while its tab has unsaved changes gives the game the file's rows, not the
+      tab's; Row Kind's first guess splits the CSV's first line at every comma, so a quoted
+      column title with one in it is miscounted
 - [ ] Properties with several objects chosen (item 50 part 4b): a Particles object's
       Collision is copied as a whole, so a change to its Bounciness also gives the others
       the first one's Collides, On Hit and Friction; Unreal's multi-edit changes only the
