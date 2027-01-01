@@ -5,6 +5,52 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 240, a field choosing a table and one of its rows (item 51 part 2c)
+
+**Done**
+- Engine (`actor/row_ref.rs` new, `class_fields.rs`, `field_list.rs`, `field_info.rs`, `cpp.rs`; Unreal
+  `FDataTableRowHandle` with `RowType` meta): `RowRef<T>` (Rust) / `nos::RowRef<T>` (C++), a table and one of its rows,
+  `T` the kind of its rows (`AnyRow` / `nos::RowRef<>` for any), saved `{"table": path, "row": name}`, `is_none()`;
+  read with `field.get(ctx)` / `tables.row(field)` (none quietly when it names none, the table warnings otherwise);
+  lists of them too. `FieldKind::Row`, `FieldList::rows` (field to row kind), C field kind `NOS_ROW_REF` 7,
+  `NosValue::row`, C API 89 (pinned in `cpp_parity.rs`). Export Game keeps every table, so a row field's too (its
+  test now has one).
+- Editor (`details.rs`, `content.rs`, `asset_picker.rs`, `references.rs`, `table_tab.rs`): a row field in Properties
+  is a table picker offering only tables of its kind ("Not a table of <kind> rows" for another) with the reset arrow,
+  and an indented Row: a dropdown with radio buttons of None and the table's rows (a missing one in the warning
+  colour; another table without it sets None). List elements the same, several objects chosen edited together. Assets
+  moves correct the table inside the field and never take the row's name for a path. Assets keeps each table's kind
+  and rows, read again when the Data Table tab saves.
+- The Apartment: the Notice's `table` and `row` are one `nos::RowRef<NoticeText> words`; the level moved over
+  (Storage Room); the navmesh rebuilt on a copy (only bytes 13-20 differ). `DataProbe` has row fields of a kind, a
+  list, a wrong kind, any kind, and one inside a kind of data.
+- Docs: four DOCS_TODO lines; EDITOR.md Later: a search in the Row dropdown, rows not yet saved, copy / paste and reset
+  on the Row row, Use Selected.
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code) `cargo.exe build`: exit 0, no warnings;
+  `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib --bins --tests
+  --no-fail-fast`: every binary ok (editor 969 passed, 2 ignored; nos_engine 603; classes 174; export 2; cpp_parity 3;
+  the rest ok) except `editor_speed.rs`: 0 passed, 4 failed ("frame 176 took 461.44 ms", "frame 469 took 443.98 ms
+  while playing"). Windows was in standby through the run (Kernel-Power 507 at 17:06:15, then 506 at 17:51:38 and no
+  507 after it, checked at 18:08, 18:40 and 18:45), so editor_speed is still unchecked awake, for 2b and 2c alike.
+
+**Checked by eye** (`target/s128/i51p2c/`, on the copy `proj`, with the intro off)
+- `1_table_picker.png`: the Storage Notice's Words field, its table picker open: Copy / Paste / Clear, "Search data
+  tables", Notices.table.ron only ("1 item"). `1b_table_picker_filtered.png` the same with an `Item List.table.ron` of
+  Item rows added to Data (`4_assets_data.png` shows it there): still only Notices.
+- `2_row_dropdown.png`: the Row dropdown under it open: None, Storage Room (chosen), Lift, with radio buttons.
+- `3_game_notice_270.png`: the game facing the Storage Notice: NOTICE, "Tenants must not enter the storage room
+  after 11 PM. Whatever you hear." (the Storage Room row).
+
+**Unverified**
+- Picking a table and a row with the mouse by hand, and editing several objects' row field at once (the editor test
+  clicks them, not a person). editor_speed with Windows awake.
+
+**Next**
+- Item 51 part 3: curve assets drawn by hand in a Curve tab, read from game code, used by an Apartment class.
+
+---
+
 ## 2027-01-01: Session 239, CSV in and out of data tables, tables read again while playing (item 51 part 2b)
 
 **Done**

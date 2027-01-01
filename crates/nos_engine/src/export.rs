@@ -899,7 +899,8 @@ mod tests {
                         export: (levels: [\"levels/Menu.level.ron\"], always_export: [\"Voice\", \"Gone\", \"Voice/hello.wav\"]))";
         let menu = r#"(name: "Menu", objects: [(name: "Door", kind: Model(path: "Meshes/door.glb#Scene0"),
             actor: Some((class: "Door", fields: {"open_sound": "sounds\\doors", "look": "Materials/Wood.material.ron",
-            "picture": "Textures/gone.png", "next": "levels/Hall.level.ron", "label": "CAM 1", "effect": "Shaders/Look.wgsl"})))])"#;
+            "picture": "Textures/gone.png", "next": "levels/Hall.level.ron", "label": "CAM 1", "effect": "Shaders/Look.wgsl",
+            "words": {"row": "Rat", "table": "Data/Enemies.table.ron"}})))])"#;
         let gltf = r#"{"materials": [{"name": "rug.png"}], "buffers": [{"uri": "table.bin"}],
             "images": [{"uri": "../Textures/Table%20Top.png"}, {"uri": "data:image/png;base64,AAAA"}]}"#;
         let shader = "#import \"Shaders/common.wgsl\"::tint\n#import \"Shaders/gone.wgsl\"::x\n\
@@ -960,7 +961,7 @@ mod tests {
         assert_eq!(
             taken,
             [
-                "Data/Enemies.table.ron",      // every data table: found by name at run time
+                "Data/Enemies.table.ron",      // every data table (found by name at run time), as a row field's
                 "Items/Key.data.ron",          // every data asset: found by name at run time
                 "Materials/Base.material.ron", // the parent of
                 "Materials/Wood.material.ron", // what the level's class field names

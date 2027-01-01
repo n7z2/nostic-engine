@@ -3341,8 +3341,10 @@
             actor: Some((
                 class: "Notice",
                 fields: {
-                    "row": "Storage Room",
-                    "table": "Data/Notices.table.ron",
+                    "words": {
+                        "row": "Storage Room",
+                        "table": "Data/Notices.table.ron",
+                    },
                 },
             )),
         ),

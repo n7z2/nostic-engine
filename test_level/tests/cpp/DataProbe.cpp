@@ -1,7 +1,7 @@
 // Only for tests/classes.rs, not the Apartment's: kinds of data (nos::GameData)
 // and a class that reads them: by its fields, by name, and all of a kind, and rows of
-// a data table of them. As it begins, and a frame later, it tags itself with what it
-// read.
+// a data table of them, also chosen in fields (nos::RowRef). As it begins, and a frame
+// later, it tags itself with what it read.
 #include <nos/actor.hpp>
 
 struct Lock;
@@ -17,6 +17,8 @@ struct Key : nos::GameData {
     std::vector<float> cuts = {1.0f};
     nos::DataRef<Lock> opens;
     std::vector<nos::DataRef<Key>> ring;
+    /// A row of a table of keys (a table's row may name another's).
+    nos::RowRef<Key> next;
 
     static void fields(nos::Fields<Key>& f) {
         f.add("title", &Key::title);
@@ -28,6 +30,7 @@ struct Key : nos::GameData {
         f.add("cuts", &Key::cuts);
         f.add("opens", &Key::opens);
         f.add("ring", &Key::ring);
+        f.add("next", &Key::next);
     }
 };
 
@@ -59,6 +62,10 @@ public:
     nos::DataRef<Key> usual{"Keys/Master.data.ron"};
     std::string look_up;
     std::string table;
+    nos::RowRef<Key> pick;
+    std::vector<nos::RowRef<Key>> picks;
+    nos::RowRef<Lock> wrong_pick;
+    nos::RowRef<> any_pick;
 
     static void fields(nos::Fields<DataProbe>& f) {
         f.add("item", &DataProbe::item);
@@ -66,6 +73,10 @@ public:
         f.add("usual", &DataProbe::usual).tooltip("Where none is chosen.");
         f.add("look_up", &DataProbe::look_up);
         f.add("table", &DataProbe::table).asset(nos::AssetKind::DataTable);
+        f.add("pick", &DataProbe::pick);
+        f.add("picks", &DataProbe::picks);
+        f.add("wrong_pick", &DataProbe::wrong_pick);
+        f.add("any_pick", &DataProbe::any_pick);
     }
 
     void on_begin() override {
@@ -131,6 +142,22 @@ private:
             tags.add(self, std::string(tables.row<Key>(table, "Gold") ? "Gold" : "No gold"));
             tags.add(self, "Has=" + std::to_string(tables.has_row(table, "plain key")) + std::to_string(tables.has_row(table, "Gold")));
         }
+        // Rows chosen in fields: the row, nullptr for one that isn't there, of another
+        // kind, or none chosen; a row's own row field; one of any kind read by its kind.
+        auto picked = [&](const nos::RowRef<Key>& at) {
+            const Key* key = tables.row(at);
+            return key ? key->title : std::string(at.is_none() ? "unset" : "none");
+        };
+        std::string picks_said = "Pick=" + picked(pick);
+        for (const auto& each : picks) picks_said += " " + picked(each);
+        picks_said += tables.row(wrong_pick) ? " lock" : " no lock";
+        const Key* any = tables.row<Key>(any_pick.table, any_pick.row);
+        picks_said += " any " + (any ? any->title : std::string("none"));
+        if (const Key* picked_key = tables.row(pick)) {
+            const Key* next_key = tables.row(picked_key->next);
+            picks_said += " next " + (next_key ? next_key->title + " " + std::to_string(next_key->teeth) : std::string("none"));
+        }
+        tags.add(self, picks_said);
     }
     static std::string said(const nos::DataRef<Key>& key) {
         if (!key) return "none";

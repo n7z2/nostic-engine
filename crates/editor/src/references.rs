@@ -127,8 +127,12 @@ fn ways(file: &str, from: &str, to: &str) -> Vec<(String, String)> {
 pub struct NotPaths {
     /// Of a class: those that name an object of the level.
     classes: BTreeMap<String, BTreeSet<String>>,
-    /// Of a kind of data: all but those said to be an asset and data assets.
+    /// Of a kind of data: all but those said to be an asset, data assets and rows.
     data: BTreeMap<String, BTreeSet<String>>,
+    /// Of a class, then of a kind of data: those that choose a table's row
+    /// (`RowRef`), of which only the table is a path, not the row's name.
+    class_rows: BTreeMap<String, BTreeSet<String>>,
+    data_rows: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl NotPaths {
@@ -137,22 +141,57 @@ impl NotPaths {
         if let Some(classes) = world.get_resource::<ActorRegistry>() {
             let names = |class: &FieldList| class.objects.keys().cloned().collect();
             found.classes = classes.0.iter().map(|(name, class)| (name.clone(), names(&class.fields))).collect();
+            found.class_rows = classes.0.iter().map(|(name, class)| (name.clone(), class.rows.keys().cloned().collect())).collect();
         }
         if let Some(kinds) = world.get_resource::<DataRegistry>() {
             let plain = |list: &FieldList| {
                 let names = list.defaults.iter().map(|(name, _)| name);
-                names.filter(|name| list.info(name).asset.is_none() && !list.data.contains_key(*name)).cloned().collect()
+                let is_plain = |name: &&String| list.info(name).asset.is_none() && !list.data.contains_key(*name) && !list.rows.contains_key(*name);
+                names.filter(is_plain).cloned().collect()
             };
             found.data = kinds.0.iter().map(|(name, kind)| (name.clone(), plain(&kind.fields))).collect();
+            found.data_rows = kinds.0.iter().map(|(name, kind)| (name.clone(), kind.fields.rows.keys().cloned().collect())).collect();
         }
         found
     }
 
+    /// Corrects the tables the row fields (`RowRef`) of `taken`, fields of a class's
+    /// object taken out with [`take_names`](Self::take_names), name where they name
+    /// `from` or what's inside it: not the names of their rows. Gives whether any changed.
+    pub fn follow_tables(&self, class: &str, taken: &mut BTreeMap<String, ron::Value>, from: &str, to: &str) -> bool {
+        let mut any = false;
+        for field in self.class_rows.get(class).into_iter().flatten() {
+            let Some(value) = taken.get_mut(field) else { continue };
+            for table in tables_mut(value) {
+                if let Some(new) = after_move(table, from, to) {
+                    *table = new;
+                    any = true;
+                }
+            }
+        }
+        any
+    }
+
     /// Takes the fields that name objects out of `actor`, to be put back once
     /// its paths are corrected (`actor.fields.extend`).
+    /// Row fields too, whose rows' names are no paths ([`follow_tables`](Self::follow_tables)
+    /// corrects their tables).
     pub fn take_names(&self, actor: &mut ActorData) -> BTreeMap<String, ron::Value> {
         let names = self.classes.get(&actor.class).into_iter().flatten();
-        names.filter_map(|field| actor.fields.remove_entry(field)).collect()
+        let rows = self.class_rows.get(&actor.class).into_iter().flatten();
+        names.chain(rows).filter_map(|field| actor.fields.remove_entry(field)).collect()
+    }
+}
+
+/// The tables a row field's value names: its own, or each of an array's.
+fn tables_mut(value: &mut ron::Value) -> Vec<&mut String> {
+    match value {
+        ron::Value::Map(map) => map.iter_mut().filter(|(key, _)| matches!(key, ron::Value::String(key) if key == "table")).filter_map(|(_, table)| match table {
+            ron::Value::String(table) => Some(table),
+            _ => None,
+        }).collect(),
+        ron::Value::Seq(items) => items.iter_mut().flat_map(tables_mut).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -180,15 +219,20 @@ fn paths_in<'a>(text: &'a str, path: &str, not: &NotPaths) -> Vec<Quoted<'a>> {
                 let said = all.iter().find(|q| !q.is_name && q.place.len() == fields + 1 && q.place.last() == Some(&here));
                 said.map(|said| said.says.as_ref())
             };
-            let plain = match (says("kind"), says("class")) {
-                (Some(kind), _) => not.data.get(kind),
-                (None, Some(class)) => not.classes.get(class),
+            let (plain, rows) = match (says("kind"), says("class")) {
+                (Some(kind), _) => (not.data.get(kind), not.data_rows.get(kind)),
+                (None, Some(class)) => (not.classes.get(class), not.class_rows.get(class)),
                 // A data table's rows: of the kind it says first, outside its rows.
-                _ => all
-                    .iter()
-                    .find(|q| !q.is_name && q.place.len() == 2 && q.place[1].1 == "kind")
-                    .and_then(|kind| not.data.get(kind.says.as_ref())),
+                _ => {
+                    let kind = all.iter().find(|q| !q.is_name && q.place.len() == 2 && q.place[1].1 == "kind");
+                    let kind = kind.map(|kind| kind.says.as_ref());
+                    (kind.and_then(|kind| not.data.get(kind)), kind.and_then(|kind| not.data_rows.get(kind)))
+                }
             };
+            // A table's row: its table is a path, not the row's name.
+            if rows.is_some_and(|rows| rows.contains(field)) {
+                return one.place.last().is_some_and(|(_, name)| name == "table");
+            }
             return !plain.is_some_and(|fields| fields.contains(field));
         }
         let name = one.place.iter().rev().map(|(_, name)| name.as_ref()).find(|name| !name.is_empty());
@@ -296,7 +340,8 @@ fn names(value: &ron::Value, path: &str) -> bool {
         ron::Value::String(text) => is_in(text, path),
         ron::Value::Option(Some(inner)) => names(inner, path),
         ron::Value::Seq(items) => items.iter().any(|item| names(item, path)),
-        ron::Value::Map(map) => map.iter().any(|(_, item)| names(item, path)),
+        // Not a row field's row, nor an event call's object and event.
+        ron::Value::Map(map) => map.iter().filter(|(key, _)| !matches!(key, ron::Value::String(key) if key == "row" || NOT_PATHS.contains(&key.as_str()))).any(|(_, item)| names(item, path)),
         _ => false,
     }
 }
@@ -376,8 +421,11 @@ pub fn retarget_open_level(world: &mut World, from: &str, to: &str) -> usize {
     let not = NotPaths::of(world);
     // Gives whether anything changed.
     let correct = |data: &mut LevelObjectData| {
-        let names = data.actor.as_mut().map(|actor| not.take_names(actor));
+        let mut names = data.actor.as_mut().map(|actor| not.take_names(actor));
         let mut any = false;
+        if let (Some(actor), Some(names)) = (&data.actor, &mut names) {
+            any |= not.follow_tables(&actor.class, names, from, to);
+        }
         for path in data.asset_paths_mut() {
             if let Some(new) = after_move(path, from, to) {
                 *path = new;
@@ -766,6 +814,72 @@ mod tests {
             }
             let now = |at: usize| object_data(app.world().entity(placed[at])).unwrap();
             assert_eq!((now(0), now(1)), (door.clone(), tv.clone()));
+        }
+    }
+
+    /// A class and a kind of data with fields choosing a table's row.
+    #[derive(Component, Default, serde::Serialize, serde::Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Sign {
+        words: RowRef<Words>,
+        more: Vec<RowRef<Words>>,
+    }
+    impl Actor for Sign {}
+
+    #[derive(Default, serde::Serialize, serde::Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Words {
+        see_also: RowRef<Words>,
+    }
+    impl GameData for Words {}
+
+    /// A table moved is followed by the fields choosing its rows, in files and in the
+    /// open level; a folder called as a row leaves the row's name as it is.
+    #[test]
+    fn a_row_field_follows_its_table_not_a_folder_called_as_its_row() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_data::<Words>().add_actor::<Sign>();
+        let not = NotPaths::of(app.world());
+        let at = |table: &str, row: &str| RowRef::<AnyRow>::new(table, row).saved();
+        let mut actor = ActorData::new("Sign");
+        actor.fields.insert("words".into(), at("Lift/Notices.table.ron", "Lift"));
+        actor.fields.insert("more".into(), ron::Value::Seq(vec![at("Lift/Notices.table.ron", "Lift"), at("Other.table.ron", "Lift")]));
+        let sign = LevelObjectData::new("Sign", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor);
+        let mut level = Level::empty("Hall");
+        level.objects = vec![sign.clone()];
+        let text = ron::ser::to_string_pretty(&level, default()).unwrap();
+        assert_eq!(uses_in("a.level.ron", &text, "Lift", &not), 2, "the tables, not the rows: {text}");
+        let mut moved = sign.clone();
+        let fields = &mut moved.actor.as_mut().unwrap().fields;
+        fields.insert("words".into(), at("Lifts/Notices.table.ron", "Lift"));
+        fields.insert("more".into(), ron::Value::Seq(vec![at("Lifts/Notices.table.ron", "Lift"), at("Other.table.ron", "Lift")]));
+        let read: Level = ron::from_str(&retarget("a.level.ron", &text, "Lift", "Lifts", &not)).unwrap();
+        assert_eq!(read.objects, [moved.clone()]);
+        // A table's row naming another's row.
+        let table = r#"(kind: "Words", rows: [(name: "Lift", fields: {"see_also": {"row": "Lift", "table": "Lift/Notices.table.ron"}})])"#;
+        let expected = table.replace(r#""table": "Lift/"#, r#""table": "Lifts/"#);
+        assert_eq!(retarget("Data/Words.table.ron", table, "Lift", "Lifts", &not), expected);
+        // A class's default naming none isn't a use.
+        let classes = app.world().resource::<ActorRegistry>();
+        let defaults = classes.0.iter().map(|(name, class)| (name, class.defaults.as_slice()));
+        assert!(class_defaults_using(defaults, "Lift", &not.classes).is_empty());
+
+        // Open in the editor, both ways.
+        for follow in [true, false] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<Mesh>()
+                .init_asset::<nos_engine::render::NosMaterial>()
+                .add_data::<Words>()
+                .add_actor::<Sign>();
+            let placed = spawn_object(app.world_mut(), &sign);
+            if follow {
+                crate::content::follow_move(app.world_mut(), "Lift", "Lifts");
+            } else {
+                assert_eq!(retarget_open_level(app.world_mut(), "Lift", "Lifts"), 1);
+            }
+            assert_eq!(object_data(app.world().entity(placed)).unwrap(), moved);
         }
     }
 

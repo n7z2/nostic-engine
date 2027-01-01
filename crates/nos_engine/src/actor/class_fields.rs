@@ -50,14 +50,15 @@ pub struct FieldType {
     /// A `Vec` of `kind`.
     pub array: bool,
     /// For [`FieldKind::Object`]: the class the object must have, "" for any;
-    /// for [`FieldKind::Data`]: the kind of data.
+    /// for [`FieldKind::Data`]: the kind of data; for [`FieldKind::Row`]: the kind
+    /// of the table's rows, "" for any.
     pub object_class: String,
 }
 
 /// A type a class field can be, that Details shows with a box of its kind:
 /// `f32` (and `f64`), `i32` (and the other whole numbers: `i8` to `i64`,
 /// `u8` to `u64`, `isize`, `usize`), `bool`, `String`, [`ObjectRef<T>`],
-/// [`DataRef<T>`], [`EventCall`](super::EventCall), and a `Vec` of any of them. Unreal: the property types of a `UPROPERTY`. Other
+/// [`DataRef<T>`], [`EventCall`](super::EventCall), [`RowRef<T>`](super::RowRef), and a `Vec` of any of them. Unreal: the property types of a `UPROPERTY`. Other
 /// types are shown by their default's value.
 pub trait FieldValue {
     fn field_type() -> FieldType;
@@ -145,7 +146,7 @@ impl<T> NotDescribed for &Probe<T> {
 
 /// From what `#[derive(ClassFields)]` read, the fields with these `defaults`:
 /// which are arrays, with their elements' kind, which name an object, with its
-/// class, and which a data asset, with its kind. Warns about a saved field the
+/// class, which a data asset, with its kind, and which a table's row, with its rows' kind. Warns about a saved field the
 /// derive didn't read (renamed by serde in a way it doesn't follow).
 pub(crate) fn kinds(class: &str, defaults: Vec<(String, Value)>, described: &[ClassField]) -> FieldList {
     let mut list = FieldList { defaults, ..Default::default() };
@@ -162,6 +163,7 @@ pub(crate) fn kinds(class: &str, defaults: Vec<(String, Value)>, described: &[Cl
             FieldKind::Object => drop(list.objects.insert(name.clone(), value.object_class.clone())),
             FieldKind::Data => drop(list.data.insert(name.clone(), value.object_class.clone())),
             FieldKind::EventCall => drop(list.calls.insert(name.clone())),
+            FieldKind::Row => drop(list.rows.insert(name.clone(), value.object_class.clone())),
             _ => {}
         }
     }

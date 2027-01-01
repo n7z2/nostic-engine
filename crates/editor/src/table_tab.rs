@@ -597,7 +597,8 @@ fn save(world: &mut World, path: &str) -> bool {
     let Some(one) = state.data.tables.find(path) else { return false };
     let was_gone = one.gone;
     let result = one.save(&root).map(|()| format!("Saved {}", one.name()));
-    if was_gone {
+    // Also for the rows the fields choosing one of them offer.
+    if was_gone || result.is_ok() {
         state.content.look_again();
     }
     let saved = result.is_ok();

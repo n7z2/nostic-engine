@@ -15,14 +15,14 @@
 //! as an Empty with the class.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
-    actor::{DataAsset, DataText, DATA_EXTENSION, TABLE_EXTENSION},
+    actor::{DataAsset, DataTable, DataText, DATA_EXTENSION, TABLE_EXTENSION},
     anim::{
         sequence::{Sequence, SEQUENCE_EXTENSION},
         states::{AnimationStates, STATES_EXTENSION},
@@ -158,8 +158,17 @@ pub struct ContentEntry {
     pub path: String,
     pub kind: ContentKind,
     /// For [`ContentKind::Data`]: the kind of data it says it is; "" for a file
-    /// that can't be read.
+    /// that can't be read. For [`ContentKind::DataTable`], the kind of its rows.
     pub data_kind: String,
+}
+
+/// A data table as Assets last found it, for the fields that choose one of its rows
+/// (`RowRef`): its path, the kind of its rows and their names, in order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableInfo {
+    pub path: String,
+    pub kind: String,
+    pub rows: Vec<String>,
 }
 
 pub struct Content {
@@ -200,6 +209,8 @@ pub struct Content {
     kind_search: String,
     /// The data assets with unsaved changes (`data_assets`): marked with a `*`.
     unsaved: Vec<String>,
+    /// The names of each data table's rows, by its path, as saved.
+    table_rows: BTreeMap<String, Vec<String>>,
 }
 
 /// The Delete from Assets window: what's to go and what uses it.
@@ -236,6 +247,7 @@ impl Default for Content {
             data_kinds: Vec::new(),
             kind_search: String::new(),
             unsaved: Vec::new(),
+            table_rows: BTreeMap::new(),
         }
     }
 }
@@ -493,6 +505,17 @@ impl Content {
         self.files.iter().filter(fits).map(|f| f.path.clone()).collect()
     }
 
+    /// The data tables, each with the kind of its rows and their names ("" and none
+    /// for one that can't be read).
+    pub fn data_tables(&mut self) -> Vec<TableInfo> {
+        if !self.scanned {
+            self.scan(&assets_root());
+        }
+        let tables = self.files.iter().filter(|f| f.kind == ContentKind::DataTable);
+        let rows = |path: &str| self.table_rows.get(path).cloned().unwrap_or_default();
+        tables.map(|f| TableInfo { path: f.path.clone(), kind: f.data_kind.clone(), rows: rows(&f.path) }).collect()
+    }
+
     /// The data assets, each with its kind of data.
     pub fn data_assets(&mut self) -> Vec<(String, String)> {
         if !self.scanned {
@@ -551,6 +574,13 @@ impl Content {
                     let kind = kind_of(&name);
                     let data_kind = match kind {
                         ContentKind::Data => DataAsset::load(&entry.path()).map(|data| data.kind).unwrap_or_default(),
+                        ContentKind::DataTable => match DataTable::load(&entry.path()) {
+                            Ok(table) => {
+                                content.table_rows.insert(path.clone(), table.rows.into_iter().map(|row| row.name).collect());
+                                table.kind
+                            }
+                            Err(_) => String::new(),
+                        },
                         // Its kind (a surface's, a screen effect's or a widget's): once all are found.
                         _ => String::new(),
                     };
@@ -560,6 +590,7 @@ impl Content {
         }
         self.files.clear();
         self.folders.clear();
+        self.table_rows.clear();
         walk(root, "", self);
         for file in self.files.iter_mut().filter(|f| f.kind == ContentKind::Material) {
             file.data_kind = material_kind(root, &file.path).map(|kind| kind.name().to_owned()).unwrap_or_default();
@@ -974,9 +1005,10 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
         }
     };
     let not = NotPaths::of(world);
-    // The names of objects in a class's fields aren't paths.
+    // The names of objects in a class's fields aren't paths, nor those of a table's rows.
     let follow_actor = |actor: &mut ActorData| {
-        let names = not.take_names(actor);
+        let mut names = not.take_names(actor);
+        not.follow_tables(&actor.class, &mut names, from, to);
         actor.texts_mut().for_each(correct);
         actor.fields.extend(names);
     };

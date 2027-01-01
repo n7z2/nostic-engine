@@ -35,6 +35,12 @@ pub struct FieldList {
     /// one of its events, saved as `{"object": name, "event": name}`. Unity: a
     /// `UnityEvent`. A kind of data has none.
     pub calls: BTreeSet<String>,
+    /// The fields that choose a data table and one of its rows
+    /// ([`RowRef`](super::RowRef), `nos::RowRef<T>` in C++), or arrays of them, with
+    /// the kind of data the table's rows must be ("" for any). Saved as
+    /// `{"table": path, "row": name}`. Unreal: an `FDataTableRowHandle` property and
+    /// its `RowType` meta.
+    pub rows: BTreeMap<String, String>,
     /// What the code says about its fields besides their values (a tooltip,
     /// a unit, limits, an edit condition, an asset kind), by name; fields it
     /// says nothing about aren't here. Unreal: each `UPROPERTY`'s `meta`.
@@ -115,7 +121,7 @@ impl FieldList {
             FieldKind::Text | FieldKind::Data => matches!(value, Value::String(_)),
             // A name, or the object found for it.
             FieldKind::Object => matches!(value, Value::String(_) | Value::Map(_)),
-            FieldKind::EventCall => matches!(value, Value::Map(_)),
+            FieldKind::EventCall | FieldKind::Row => matches!(value, Value::Map(_)),
         };
         if let Some(kind) = self.arrays.get(name) {
             return matches!(value, Value::Seq(items) if items.iter().all(|item| one(*kind, item)));
@@ -125,6 +131,9 @@ impl FieldList {
         }
         if self.calls.contains(name) {
             return one(FieldKind::EventCall, value);
+        }
+        if self.rows.contains_key(name) {
+            return one(FieldKind::Row, value);
         }
         std::mem::discriminant(default) == std::mem::discriminant(value)
     }

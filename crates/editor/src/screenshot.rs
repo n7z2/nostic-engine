@@ -46,7 +46,8 @@
 //!   asset picker's dropdown (`texture`, `model`, `video`, `sky_picture`,
 //!   `particle_picture`, `sound placed`, `sound hit`, `sound footsteps`; an
 //!   object picker's: `tv_camera`; an event call's event: `event class.<field>`, or
-//!   `event class.<field>,0` for one of a list), `--properties-eyedropper "tv_camera"` turns
+//!   `event class.<field>,0` for one of a list; a row field's table: `table class.<field>`,
+//!   its row: `row class.<field>`, or `row class.<field>,0`), `--properties-eyedropper "tv_camera"` turns
 //!   on that object picker's Pick in the viewport; `--properties-colour
 //!   "light_colour"` opens that colour row's picker (`material_colour`,
 //!   `sky_above`, `particles_first`, `fog_colour`..., the ids in `details`);

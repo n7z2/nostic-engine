@@ -307,6 +307,35 @@ struct EventCall {
     std::string event;
 };
 
+/// For RowRef: rows of any kind, from any table (Unreal: an FDataTableRowHandle
+/// without RowType). Read its row with tables.row<T>(field.table, field.row).
+struct AnyRow {};
+
+/// A class field (or a field of a kind of data) choosing a data table whose rows are
+/// of the kind T (a nos::GameData listed with NOS_DATA, or AnyRow for any) and one of
+/// its rows: in Properties, a picker of only the tables of that kind, and a dropdown
+/// of the chosen table's rows. Saved as {"table": path, "row": name}; a table moved in
+/// Assets is followed. Read it with tables.row(field), nullptr if it's none or the
+/// row isn't there (the log says which). Unreal: a UPROPERTY(meta = (RowType =
+/// "EnemyRow")) FDataTableRowHandle and its GetRow<T>.
+template <class T = AnyRow>
+struct RowRef {
+    /// The table: its path in assets/ ("Data/Enemies.table.ron"), as Properties
+    /// chooses it, or only its name ("Enemies"); empty for none.
+    std::string table;
+    /// The row's name, found in any case; empty for none.
+    std::string row;
+
+    /// Whether it names no row: no table, or no row of it, is chosen. Unreal:
+    /// FDataTableRowHandle::IsNull.
+    bool is_none() const {
+        auto blank = [](const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; };
+        return blank(table) || blank(row);
+    }
+    bool operator==(const RowRef& o) const { return table == o.table && row == o.row; }
+    bool operator!=(const RowRef& o) const { return !(*this == o); }
+};
+
 /// The events a class's on_event answers, said in its
 ///     static void answers(nos::EventList& e) { e.add("open", "Opens it, unless it's locked"); }
 /// (named `answers`, not `events`, which is the member that sends them)
@@ -2381,6 +2410,13 @@ public:
         const NosClass* kind = detail::listed_kind<T>("tables");
         return static_cast<const T*>(api().tables_row(ctx(), table.c_str(), kind, row.c_str()));
     }
+    /// The row a RowRef field names, as above; nullptr, without a warning, if it
+    /// names none (is_none). Unreal: FDataTableRowHandle::GetRow<T>.
+    template <class T>
+    const T* row(const RowRef<T>& at) const {
+        static_assert(!std::is_same_v<T, AnyRow>, "a RowRef<AnyRow> says no kind: use tables.row<T>(field.table, field.row)");
+        return at.is_none() ? nullptr : row<T>(at.table, at.row);
+    }
     /// Whether the table has a row called `row`, of whatever kind: no warning for one
     /// that isn't there (one for a table that isn't). Unreal:
     /// UDataTableFunctionLibrary::DoesDataTableRowExist.
@@ -4129,6 +4165,38 @@ public:
         return member.info;
     }
 
+    /// A data table whose rows are of the kind D (AnyRow: any) and one of its rows,
+    /// chosen in Details: a picker of the tables of that kind, then a dropdown of the
+    /// chosen table's rows. B is T, or a class it derives from that has the member.
+    /// Unreal: a UPROPERTY(meta = (RowType = "D")) FDataTableRowHandle.
+    template <class D, class B>
+    FieldInfo& add(const char* name, RowRef<D> B::*m) {
+        static_assert(std::is_base_of_v<B, T>, "the member isn't one of this class");
+        Member& member = push(name, NOS_ROW_REF);
+        member.info.c_.data_kind = row_kind<D>();
+        member.get_data = [m](const T& t, NosValue* out, std::vector<NosValue>&) { give_row(t.*m, *out); };
+        member.set_data = [m](T& t, const NosValue* v) { t.*m = take_row<D>(*v); };
+        return member.info;
+    }
+    /// An array of them.
+    template <class D, class B>
+    FieldInfo& add(const char* name, std::vector<RowRef<D>> B::*m) {
+        static_assert(std::is_base_of_v<B, T>, "the member isn't one of this class");
+        Member& member = push(name, NOS_ARRAY | NOS_ROW_REF);
+        member.info.c_.data_kind = row_kind<D>();
+        member.get_data = [m](const T& t, NosValue* out, std::vector<NosValue>& items) {
+            items.assign((t.*m).size(), NosValue{});
+            for (size_t n = 0; n < items.size(); ++n) give_row((t.*m)[n], items[n]);
+            out->items = items.data();
+            out->count = static_cast<uint32_t>(items.size());
+        };
+        member.set_data = [m](T& t, const NosValue* v) {
+            (t.*m).clear();
+            for (uint32_t n = 0; v->items && n < v->count; ++n) (t.*m).push_back(take_row<D>(v->items[n]));
+        };
+        return member.info;
+    }
+
     struct Member {
         /// Its name, kind and what Details shows about it, as the engine reads them.
         FieldInfo info;
@@ -4144,7 +4212,7 @@ public:
         std::vector<Entity> T::*es = nullptr;
         EventCall T::*c = nullptr;
         std::vector<EventCall> T::*cs = nullptr;
-        /// A DataRef of any kind, or an array of them.
+        /// A DataRef or a RowRef of any kind, or an array of them.
         std::function<void(const T&, NosValue*, std::vector<NosValue>&)> get_data;
         std::function<void(T&, const NosValue*)> set_data;
         uint32_t kind() const { return info.c().kind; }
@@ -4156,6 +4224,25 @@ private:
     template <class D>
     static DataRef<D> from(const NosValue& v) {
         return DataRef<D>(std::string(v.text ? v.text : ""), v.data);
+    }
+    /// Where the kind of a RowRef's rows is: null for any.
+    template <class D>
+    static const NosClass* const* row_kind() {
+        if constexpr (std::is_same_v<D, AnyRow>) {
+            return nullptr;
+        } else {
+            static_assert(std::is_base_of_v<GameData, D>, "a RowRef's rows are of a kind of data (nos::GameData), or AnyRow");
+            return &detail::data_kind<D>;
+        }
+    }
+    template <class D>
+    static void give_row(const RowRef<D>& at, NosValue& out) {
+        out.text = at.table.c_str();
+        out.row = at.row.c_str();
+    }
+    template <class D>
+    static RowRef<D> take_row(const NosValue& v) {
+        return RowRef<D>{std::string(v.text ? v.text : ""), std::string(v.row ? v.row : "")};
     }
     Member& push(const char* name, uint32_t kind) {
         list_.emplace_back();
@@ -4302,7 +4389,9 @@ struct Values {
                 });
                 break;
             case NOS_DATA_REF:
-            case NOS_ARRAY | NOS_DATA_REF: m.get_data(t, out, items()); break;
+            case NOS_ARRAY | NOS_DATA_REF:
+            case NOS_ROW_REF:
+            case NOS_ARRAY | NOS_ROW_REF: m.get_data(t, out, items()); break;
             default: break;
         }
     }
@@ -4329,7 +4418,9 @@ struct Values {
             case NOS_EVENT_CALL: t.*m.c = call(*v); break;
             case NOS_ARRAY | NOS_EVENT_CALL: take(t.*m.cs, v, call); break;
             case NOS_DATA_REF:
-            case NOS_ARRAY | NOS_DATA_REF: m.set_data(t, v); break;
+            case NOS_ARRAY | NOS_DATA_REF:
+            case NOS_ROW_REF:
+            case NOS_ARRAY | NOS_ROW_REF: m.set_data(t, v); break;
             default: break;
         }
     }

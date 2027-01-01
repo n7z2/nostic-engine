@@ -14,8 +14,8 @@ use bevy::{ecs::world::CommandQueue, prelude::*};
 use bevy_egui::egui;
 use nos_engine::{
     actor::{
-        answered_by, attach_points_of, component_place_kept, display_name, mobility_warning, place_kept_attached, set_part_transform, EventCall, EventInfo,
-        FieldKind, FieldList, StopSet,
+        answered_by, attach_points_of, component_place_kept, display_name, mobility_warning, place_kept_attached, set_part_transform, AnyRow, EventCall,
+        EventInfo, FieldKind, FieldList, RowRef, StopSet, TABLE_EXTENSION,
     },
     anim::{sequence::PlacedSequence, states::StatesPlay, SkeletonBakeJob},
     level::{apply_object, clean_tag, components::component_entities, object_data, BlobShadowData, EnvironmentData, LevelAttach, ObjectComponent, TransformData},
@@ -53,7 +53,7 @@ use crate::{
     asset_picker::{asset_picker, asset_picker_text, dropdown_button, dropdown_menu, open_if_asked, Choice, Library, MISSING},
     colour_picker,
     object_picker::{object_picker, Candidate, ObjectChoice, PickerScene},
-    content::{shown_name, Content, ContentKind},
+    content::{shown_name, Content, ContentKind, TableInfo},
     details_view,
     history::rebuild_object,
     live_move,
@@ -95,6 +95,8 @@ pub(crate) struct Files<'w> {
     particle_systems: Vec<String>,
     /// Data tables (`.table.ron`), for class fields that name one.
     data_tables: Vec<String>,
+    /// The same with the kind and names of their rows, for fields choosing a row.
+    tables: Vec<TableInfo>,
     /// The user parameters of the particle systems the object shown and its components
     /// play, by file, as the engine plays them (`particles::read_system`): their rows in
     /// Properties > Particles.
@@ -178,6 +180,7 @@ impl Files<'_> {
             levels: content.files_of(ContentKind::Level),
             particle_systems: content.files_of(ContentKind::ParticleSystem),
             data_tables: content.files_of(ContentKind::DataTable),
+            tables: content.data_tables(),
             data: content.data_assets(),
             ..default()
         }
@@ -251,6 +254,26 @@ impl Files<'_> {
         let files: Vec<String> = self.data.iter().filter(|(_, of)| !kind.is_empty() && of == kind).map(|(path, _)| path.clone()).collect();
         let choice = Choice { kind: ContentKind::Data, none: "None", files: &files, required: false, data_kind: kind };
         asset_picker_text(ui, &format!("data {id}"), path, choice, &self.library, commands)
+    }
+
+    /// A picker for a field choosing a data table whose rows are of `kind` and one of
+    /// its rows (Unreal's `FDataTableRowHandle` with its `RowType` meta): only the
+    /// tables of that kind to choose, all for a `kind` of "" (`AnyRow`). Gives true if it
+    /// changed.
+    fn class_table_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, kind: &str, commands: &mut Commands) -> bool {
+        let files: Vec<String> = self.tables.iter().filter(|t| kind.is_empty() || t.kind == kind).map(|t| t.path.clone()).collect();
+        let choice = Choice { kind: ContentKind::DataTable, none: "None", files: &files, required: false, data_kind: kind };
+        asset_picker_text(ui, &format!("table {id}"), path, choice, &self.library, commands)
+    }
+
+    /// The names of the rows of the table `table` (its path in `assets/`, or its name
+    /// as game code finds one); none if there's no such table.
+    fn rows_of(&self, table: &str) -> Option<&[String]> {
+        let table = table.trim();
+        let ending = format!(".{TABLE_EXTENSION}");
+        let named = |t: &&TableInfo| t.path.rsplit('/').next().and_then(|file| file.strip_suffix(&ending)) == Some(table);
+        let found = self.tables.iter().find(|t| t.path == table).or_else(|| self.tables.iter().find(named));
+        found.map(|t| t.rows.as_slice())
     }
 
     /// An object picker (`object_picker`) choosing out of `objects`, of `kind`.
@@ -3971,7 +3994,7 @@ fn field_rows(
             }
             let label = ClassLabel { of, name, text: &shown_name, info, enabled };
             if let Some(kind) = class.arrays.get(name) {
-                let object_class = class.objects.get(name).or_else(|| class.data.get(name)).map_or("", String::as_str);
+                let object_class = class.objects.get(name).or_else(|| class.data.get(name)).or_else(|| class.rows.get(name)).map_or("", String::as_str);
                 let field = ClassArray { label, kind: *kind, object_class };
                 match class_array(ui, field, &value, default, files, commands) {
                     // Only what differs from the default is stored.
@@ -3987,6 +4010,10 @@ fn field_rows(
             }
             if class.calls.contains(name) {
                 class_event_call(ui, label, values, default, files, commands);
+                continue;
+            }
+            if let Some(kind) = class.rows.get(name) {
+                class_row(ui, label, kind, values, default, files, commands);
                 continue;
             }
             let label = label.show(ui);
@@ -4269,7 +4296,8 @@ struct ClassArray<'a> {
     /// Its elements' kind.
     kind: FieldKind,
     /// For an array of objects, the class they must have ("" for any); for one of
-    /// data assets, their kind of data.
+    /// data assets, their kind of data; for one of rows, the kind of their tables'
+    /// rows ("" for any).
     object_class: &'a str,
 }
 
@@ -4353,6 +4381,150 @@ fn class_array(ui: &mut egui::Ui, field: ClassArray, value: &Value, default: &Va
                 },
             );
             changed.then(|| Value::Seq(items.into_iter().map(CallValue::value).collect()))
+        }
+        // Each element a table picker, and under it the dropdown of that table's rows.
+        FieldKind::Row => {
+            let mut items = RowValue::list(value);
+            let defaults = RowValue::list(default);
+            let enabled = field.label.enabled;
+            let array = Array { default: &defaults, ..row(&id, field.label, RowValue::default()) };
+            // The elements' rows by their place (`--properties-picker "row class.rows,0"`).
+            let mut index = 0;
+            let changed = array_field::array_with_children(
+                ui,
+                array,
+                &mut items,
+                |ui, id, at| {
+                    ui.push_id(id, |ui| beside_resets(ui, |ui| table_picker(ui, &format!("{} {id:?}", class_array_id(name)), at, field.object_class, files, commands)));
+                },
+                |ui, id, at| {
+                    row_row(ui, id, &format!("row {},{index}", class_array_id(name)), at, files, enabled);
+                    index += 1;
+                },
+            );
+            changed.then(|| Value::Seq(items.into_iter().map(RowValue::value).collect()))
+        }
+    }
+}
+
+/// A row field as Properties edits it (Unreal's `FDataTableRowHandle`): the table's
+/// path, "" for none, and the row's name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct RowValue {
+    table: String,
+    row: String,
+}
+
+impl ElementValue for RowValue {
+    fn from_value(value: &Value) -> Option<Self> {
+        let at: RowRef = RowRef::read(value)?;
+        Some(RowValue { table: at.table, row: at.row })
+    }
+    fn value(self) -> Value {
+        RowRef::<AnyRow>::new(self.table, self.row).saved()
+    }
+}
+
+/// What the Row row says.
+const ROW_HINT: &str = "Which row of the table: the names of its rows, in its order";
+
+/// A row field's table picker (over the tables whose rows are of `kind`, all for "").
+/// Choosing another table that hasn't the row chosen leaves none chosen, as
+/// Unreal's row name goes back to None. Gives true if it changed.
+fn table_picker(ui: &mut egui::Ui, id: &str, at: &mut RowValue, kind: &str, files: &Files, commands: &mut Commands) -> bool {
+    let changed = files.class_table_picker(ui, id, &mut at.table, kind, commands);
+    let has = |rows: &[String]| rows.iter().any(|row| row.eq_ignore_ascii_case(at.row.trim()));
+    if changed && !files.rows_of(&at.table).is_some_and(has) {
+        at.row.clear();
+    }
+    changed
+}
+
+/// The row under a row field's table: **Row**, indented, and a dropdown with a radio
+/// button for None and each of that table's rows. One it hasn't (written in the level,
+/// or taken out of the table) is shown in the warning colour until another is chosen.
+/// `picker` names the dropdown for `--properties-picker`. Gives true if it changed.
+fn row_row(ui: &mut egui::Ui, id: egui::Id, picker: &str, at: &mut RowValue, files: &Files, enabled: bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_space(SETTING_INDENT);
+        ui.add_enabled(enabled, egui::Label::new("Row")).on_hover_text(ROW_HINT).on_disabled_hover_text(ROW_HINT);
+    });
+    let rows = files.rows_of(&at.table);
+    let open = enabled && !at.table.trim().is_empty();
+    let popup = id.with("row");
+    if open {
+        open_if_asked(ui, picker, popup);
+    }
+    let changed = greyed_unless(ui, open, |ui| row_dropdown(ui, popup, &mut at.row, rows));
+    ui.end_row();
+    changed
+}
+
+/// The dropdown of a row field's row: None and `rows` (none if the table can't be
+/// read) with a radio button each, a row found in any case as game code finds it.
+fn row_dropdown(ui: &mut egui::Ui, popup: egui::Id, row: &mut String, rows: Option<&[String]>) -> bool {
+    let chosen = rows.unwrap_or_default().iter().find(|r| r.eq_ignore_ascii_case(row.trim()));
+    let (text, colour) = match chosen {
+        _ if row.trim().is_empty() => ("None".to_owned(), theme::TEXT_DIM),
+        Some(found) => (found.clone(), theme::TEXT),
+        None => (row.clone(), MISSING),
+    };
+    let button = dropdown_button(ui, popup, &text, colour, CLASS_TEXT_WIDTH);
+    let button = match (chosen, rows) {
+        (None, Some(_)) if !row.trim().is_empty() => button.on_hover_text(format!("{row}: the table has no row of this name")),
+        (_, None) => button.on_hover_text("The table can't be read, or isn't there"),
+        _ => button,
+    };
+    let mut changed = false;
+    dropdown_menu(ui, popup, &button, |ui| {
+        ui.set_min_width(CLASS_TEXT_WIDTH);
+        // A long table scrolls (as Unreal's row list does).
+        egui::ScrollArea::vertical().max_height(ROWS_HEIGHT).show(ui, |ui| {
+            let mut choose = |ui: &mut egui::Ui, name: &str, shown: &str| {
+                let is = if name.is_empty() { row.trim().is_empty() } else { chosen.is_some_and(|c| c == name) };
+                if ui.radio(is, shown).clicked() {
+                    changed = !is;
+                    *row = name.to_owned();
+                    ui.memory_mut(|m| m.close_popup());
+                }
+            };
+            choose(ui, "", "None");
+            for name in rows.unwrap_or_default() {
+                choose(ui, name, name);
+            }
+            if rows.is_some_and(<[String]>::is_empty) {
+                ui.weak("It has no rows");
+            }
+        });
+    });
+    changed
+}
+
+/// How tall a row dropdown's list is before it scrolls.
+const ROWS_HEIGHT: f32 = 320.0;
+
+/// A class field that's one row of a table (`RowRef<T>` in Rust, `nos::RowRef<T>` in
+/// C++; Unreal's `FDataTableRowHandle`): a table picker of the tables whose rows are of
+/// `kind` ("" for any) on its row, its reset arrow, and the **Row** row under it. Kept
+/// in `values` only where it differs from the default.
+fn class_row(ui: &mut egui::Ui, label: ClassLabel, kind: &str, values: &mut BTreeMap<String, Value>, default: &Value, files: &Files, commands: &mut Commands) {
+    let ClassLabel { of, name, enabled, .. } = label;
+    let default_at = RowValue::from_value(default).unwrap_or_default();
+    let mut at = values.get(name).and_then(RowValue::from_value).unwrap_or_else(|| default_at.clone());
+    let before = at.clone();
+    label.show(ui);
+    let id = class_array_id(name);
+    greyed_unless(ui, enabled, |ui| ui.push_id(of.with(name), |ui| table_picker(ui, &id, &mut at, kind, files, commands)));
+    if enabled && at != default_at && ui.small_button(icons::ARROW_COUNTER_CLOCKWISE).on_hover_text("Reset to Default").clicked() {
+        at = default_at.clone();
+    }
+    ui.end_row();
+    row_row(ui, of.with((name, "row")), &format!("row {id}"), &mut at, files, enabled);
+    if at != before {
+        if at == default_at {
+            values.remove(name);
+        } else {
+            values.insert(name.to_owned(), at.value());
         }
     }
 }
@@ -6609,6 +6781,88 @@ mod tests {
         let element = array_field::array_id("class.spares", egui::Id::new(Entity::PLACEHOLDER)).with(("element", 0usize));
         let texts = open(&format!("data spares {element:?}"));
         assert!(has(&texts, "Tape.data.ron") && !has(&texts, "Hall.data.ron"), "{texts:?}");
+    }
+
+    /// A class with fields choosing a table's row (Unreal's `FDataTableRowHandle`).
+    #[derive(Component, Default, Serialize, serde::Deserialize, ClassFields)]
+    #[serde(default)]
+    struct Shelf {
+        /// What's on it.
+        item: RowRef<Item>,
+        more: Vec<RowRef<Item>>,
+        any: RowRef,
+    }
+    impl Actor for Shelf {}
+
+    #[test]
+    fn row_fields_pick_tables_of_their_kind_then_one_of_its_rows() {
+        use std::cell::RefCell;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_data::<Item>().add_data::<Lock>().add_actor::<Shelf>();
+        let classes = app.world().resource::<ActorRegistry>();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let table = |path: &str, kind: &str, rows: &[&str]| TableInfo { path: path.into(), kind: kind.into(), rows: rows.iter().map(|r| r.to_string()).collect() };
+        let tables = vec![
+            table("Data/Items.table.ron", "Item", &["Key", "Tape"]),
+            table("Data/More Items.table.ron", "Item", &["Lamp"]),
+            table("Data/Locks.table.ron", "Lock", &["Hall"]),
+        ];
+        let data_tables = tables.iter().map(|t| t.path.clone()).collect();
+        let files = Files { tables, data_tables, ..default() };
+        let mut actor = ActorData::new("Shelf");
+        actor.set("more", r#"[{"table": "Data/Items.table.ron", "row": "Gone"}]"#).unwrap();
+        let object = RefCell::new(cube().with_actor(actor));
+        let class = |panel: &mut Panel, commands: &mut Commands| panel.class(&mut object.borrow_mut(), Entity::PLACEHOLDER, classes, commands);
+        let open = |id: &str| {
+            crate::asset_picker::open_picker_of(&ctx, id);
+            panel_frame_input(&ctx, "", default(), &files, class);
+            panel_frame_input(&ctx, "", default(), &files, class).2
+        };
+        let has = |texts: &[(String, egui::Rect)], text: &str| texts.iter().any(|(t, _)| t == text);
+        // The last one, in the dropdown open over the rows.
+        let click = |texts: &[(String, egui::Rect)], text: &str| {
+            let at = texts.iter().rev().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text}: {texts:?}")).1.center();
+            click_in_panel(&ctx, &files, "", at, class);
+        };
+        let field = |name: &str| object.borrow().actor.as_ref().unwrap().fields.get(name).cloned();
+        let saved = |table: &str, row: &str| RowRef::<AnyRow>::new(table, row).saved();
+
+        // Each on its row, a Row row under it (and under each of the list's).
+        let shown = panel_frame_input(&ctx, "", default(), &files, class).2;
+        assert!(has(&shown, "Item") && has(&shown, "More") && has(&shown, "Gone"), "{shown:?}");
+        assert_eq!(shown.iter().filter(|(t, _)| t == "Row").count(), 3, "{shown:?}");
+        // Only the tables of its rows' kind (Unreal's RowType meta).
+        let texts = open("table class.item");
+        assert!(has(&texts, "Items.table.ron") && has(&texts, "More Items.table.ron") && !has(&texts, "Locks.table.ron"), "{texts:?}");
+        click(&texts, "Items.table.ron");
+        assert_eq!(field("item"), Some(saved("Data/Items.table.ron", "")), "no row yet");
+        // Its rows, with None, as radio buttons; the one chosen kept by its name.
+        let texts = open("row class.item");
+        assert!(has(&texts, "None") && has(&texts, "Key") && has(&texts, "Tape") && !has(&texts, "Lamp"), "{texts:?}");
+        click(&texts, "Tape");
+        assert_eq!(field("item"), Some(saved("Data/Items.table.ron", "Tape")));
+        // Another table without that row: the row goes back to none.
+        let texts = open("table class.item");
+        click(&texts, "More Items.table.ron");
+        assert_eq!(field("item"), Some(saved("Data/More Items.table.ron", "")));
+        // Rows of any kind: every table.
+        let texts = open("table class.any");
+        assert!(has(&texts, "Locks.table.ron") && has(&texts, "Items.table.ron"), "{texts:?}");
+
+        // An element of the list: a row the table hasn't is kept until another is chosen.
+        let texts = open("row class.more,0");
+        assert!(has(&texts, "Key") && has(&texts, "Tape"), "{texts:?}");
+        click(&texts, "Key");
+        assert_eq!(field("more"), Some(Value::Seq(vec![saved("Data/Items.table.ron", "Key")])));
+
+        // Reset to Default: the table and the row together, nothing kept.
+        let reset = panel_frame_input(&ctx, "", default(), &files, class).2;
+        let arrows: Vec<_> = reset.iter().filter(|(t, _)| t == icons::ARROW_COUNTER_CLOCKWISE).map(|(_, rect)| *rect).collect();
+        let item_row = reset.iter().find(|(t, _)| t == "Item").unwrap().1;
+        let arrow = arrows.iter().find(|rect| (rect.center().y - item_row.center().y).abs() < 4.0).expect("Item's reset arrow");
+        click_in_panel(&ctx, &files, "", arrow.center(), class);
+        assert_eq!(field("item"), None);
     }
 
     /// A class with event calls (Unity's `UnityEvent`): one, and a list.

@@ -2518,3 +2518,8 @@ a game needs them:
       Collision is copied as a whole, so a change to its Bounciness also gives the others
       the first one's Collides, On Hit and Friction; Unreal's multi-edit changes only the
       field edited
+- [ ] Row fields (item 51 part 2c): a search box in the Row dropdown for long tables (Unreal's
+      row picker has one; the list scrolls for now), the Row dropdown offering rows not yet
+      saved in an open Data Table tab (it shows the table as saved), copy / paste on the Row
+      row (the table picker's row has its own), an eyedropper-style "Use Selected" for a row
+      chosen in the Data Table tab, a row field's reset arrow on the Row row too

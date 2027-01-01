@@ -90,7 +90,7 @@ pub struct Choice<'a> {
     /// It always has an asset (a model's file): no Clear, nothing pasted as none.
     pub required: bool,
     /// For a data asset: the kind of data it must be ("" where the game doesn't say,
-    /// and for other assets).
+    /// and for other assets); for a data table, the kind of its rows ("" for any).
     pub data_kind: &'a str,
 }
 
@@ -102,6 +102,8 @@ impl Choice<'_> {
             _ if self.has(path) => return None,
             (ContentKind::Data, "") => return Some("The game doesn't say which kind of data goes here".into()),
             (ContentKind::Data, kind) => kind,
+            // A table of another kind of rows.
+            (ContentKind::DataTable, kind) if !kind.is_empty() => return Some(format!("Not a table of {kind} rows")),
             (kind, _) => kind.label(),
         };
         Some(if what == wanted {

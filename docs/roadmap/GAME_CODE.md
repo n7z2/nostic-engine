@@ -518,7 +518,7 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
   in Properties; Assets shows Data Table; exports take every table; moves correct what
   rows name. The Apartment: `Data/Notices.csv` made into `Notices.table.ron`
   (`NoticeText` rows), the Storage Notice reading its row
-- [ ] 2. The Data Table tab, in three parts:
+- [x] 2. The Data Table tab, in three parts:
   - [x] 2a. The tab: Assets' double click opens a table; its rows as a grid (the row's
     number and name first, a column a field of its kind, defaults dimmed), Search rows;
     rows added, duplicated (Ctrl+D), renamed (F2, a double click), deleted (Delete) and
@@ -540,12 +540,12 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     C++ pointers stay good; files changed outside watched too); exports leave a table's
     CSV out. The Apartment: `Notices.table.ron` keeps `Data/Notices.csv` and reimports
     from it
-  - [ ] 2c. A field choosing a table and one of its rows from a dropdown (Unreal:
-    `FDataTableRowHandle`; in Rust and C++ and as a C field kind, resolved from game
-    code; not called `TableRow`, the file's row struct has that name), and Properties'
-    table picker offering only tables of the kind a field asks for (Unreal: `RowType`
-    meta). The Apartment: the Notice's `table` and `row` become one such field, the level
-    read as it is or moved over
+  - [x] 2c. A field choosing a table and one of its rows (Unreal: `FDataTableRowHandle`
+    with `RowType`): `RowRef<T>` / `nos::RowRef<T>` (`AnyRow` for any kind), C field kind
+    `NOS_ROW_REF` (C API 89), saved `{"table", "row"}`, read with `get(ctx)` /
+    `tables.row(field)`; Properties' table picker offers only tables of its kind, a Row
+    dropdown with radio buttons under it; moves fix the table, not the row. The Apartment:
+    the Notice's `table` and `row` are one `words` field, the level moved over
 - [ ] 3. Curve assets: `Name.curve.ron`, keys with their interpolation (constant, linear,
   smooth with tangents), before and after the ends (hold, repeat); a number curve and a
   colour curve; `curves.value(curve, time)` / `colour(curve, time)` in Rust and C++

@@ -1014,16 +1014,22 @@ fn notice_writes_itself_on_its_panel() {
     assert!(element(&mut app, "Title").is_none(), "gone on stop");
 }
 
-/// A Notice given the Apartment's table of notices and a row shows that row's words
-/// (the storage room's, as the level's Storage Notice does); with a row the table
-/// hasn't, its own.
+/// A Notice given a row of the Apartment's table of notices (a `nos::RowRef` field,
+/// Properties offering only tables of NoticeText rows) shows that row's words (the
+/// storage room's, as the level's Storage Notice does); with a row the table hasn't,
+/// its own.
 #[test]
 fn notice_shows_its_row_of_the_notices_table() {
     use nos_engine::widget::WidgetPlugin;
     let level = Level::load(&level_path("Apartment")).unwrap();
     let storage = level.objects.iter().find(|o| o.name == "Storage Notice").and_then(|o| o.actor.clone()).expect("the Storage Notice");
     assert_eq!(storage.class, "Notice");
+    let words = nos_engine::actor::RowRef::<nos_engine::actor::AnyRow>::read(&storage.fields["words"]).expect("a row of a table");
+    assert_eq!((words.table.as_str(), words.row.as_str()), ("Data/Notices.table.ron", "Storage Room"));
     let mut app = game_app((GamePlugin, WidgetPlugin));
+    let notice = &app.world().resource::<ActorRegistry>().0["Notice"];
+    assert_eq!(notice.rows.get("words").map(String::as_str), Some("NoticeText"), "only tables of its rows' kind");
+    assert!(!notice.has("table") && !notice.has("row"), "the two fields it had before are one");
     let settings = PlacedWidget { glow: false, ..default() };
     spawn_object(app.world_mut(), &LevelObjectData::new("Storage Notice", Transform::IDENTITY, ObjectKind::Panel(settings.clone())).with_actor(storage));
     run(&mut app, 0.2);
@@ -1032,7 +1038,7 @@ fn notice_shows_its_row_of_the_notices_table() {
     assert_eq!(text_of(&mut app, "Signed"), "- The Management");
 
     let mut app = game_app((GamePlugin, WidgetPlugin));
-    let fields = [("table", "\"Notices\""), ("row", "\"Laundry\""), ("title", "\"OWN\"")];
+    let fields = [("words", r#"{"table": "Notices", "row": "Laundry"}"#), ("title", "\"OWN\"")];
     spawn_object(app.world_mut(), &LevelObjectData::new("Other", Transform::IDENTITY, ObjectKind::Panel(settings)).with_actor(actor("Notice", &fields)));
     run(&mut app, 0.2);
     assert_eq!(text_of(&mut app, "Title"), "OWN", "a row that isn't there: its own words");
@@ -3905,7 +3911,7 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
     write("Keys/Hall.data.ron", hall);
     write("Hall.data.ron", r#"(kind: "Lock", fields: {"room": "The Hall", "key": "Keys/Hall.data.ron"})"#);
     write(&long, r#"(kind: "Key")"#);
-    let ring = r#"(kind: "Key", rows: [(name: "Brass", fields: {"title": "Brass", "teeth": 9, "opens": "Hall.data.ron"}), (name: "Plain Key")])"#;
+    let ring = r#"(kind: "Key", rows: [(name: "Brass", fields: {"title": "Brass", "teeth": 9, "opens": "Hall.data.ron", "next": {"table": "Ring", "row": "plain key"}}), (name: "Plain Key")])"#;
     write("Keys/Ring.table.ron", ring);
 
     let mut app = test_app_with(60.0, GamePlugin);
@@ -3921,10 +3927,24 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
     let key = &app.world().resource::<DataRegistry>().0["Key"].fields;
     assert_eq!((key.data["opens"].as_str(), key.data["ring"].as_str()), ("Lock", "Key"));
     assert_eq!((key.info("weight").units, key.arrays["cuts"]), (Some(nos_engine::actor::Unit::Kilograms), FieldKind::Float));
+    // Fields choosing a table's row (nos::RowRef), with the kind its rows must be ("" for any).
+    let rows: Vec<_> = class.rows.iter().map(|(field, kind)| (field.as_str(), kind.as_str())).collect();
+    assert_eq!(rows, [("any_pick", ""), ("pick", "Key"), ("picks", "Key"), ("wrong_pick", "Lock")]);
+    assert_eq!((class.arrays["picks"], key.rows["next"].as_str()), (FieldKind::Row, "Key"));
 
     let tags_of = |app: &App, e: Entity| app.world().get::<nos_engine::level::Tags>(e).map(|t| t.0.clone()).unwrap_or_default();
     let spares = format!(r#"["Keys/Hall.data.ron", "Gone.data.ron", "Hall.data.ron", "{long}"]"#);
-    let fields = [("item", r#""Keys/Hall.data.ron""#), ("spares", spares.as_str()), ("look_up", r#""Hall""#), ("table", r#""Ring""#)];
+    let picks = r#"[{"table": "Ring", "row": "Plain Key"}, {"table": "Keys/Ring.table.ron", "row": "Gold"}, {"table": "", "row": ""}]"#;
+    let fields = [
+        ("item", r#""Keys/Hall.data.ron""#),
+        ("spares", spares.as_str()),
+        ("look_up", r#""Hall""#),
+        ("table", r#""Ring""#),
+        ("pick", r#"{"table": "Keys/Ring.table.ron", "row": "BRASS"}"#),
+        ("picks", picks),
+        ("wrong_pick", r#"{"table": "Ring", "row": "Brass"}"#),
+        ("any_pick", r#"{"table": "Ring", "row": "Plain Key"}"#),
+    ];
     let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("DataProbe", &fields));
     let probe = spawn_object(app.world_mut(), &probe);
     // A value of the wrong kind (a field that was a number before): the default,
@@ -3955,6 +3975,8 @@ fn cpp_data_assets_are_read_by_field_name_and_kind() {
         "No lock row",
         "No gold",
         "Has=10",
+        // Rows chosen in fields: Plain Key's title is its kind's default.
+        "Pick=Brass Key none unset no lock any Key next Key 4",
         "Same",
     ];
     assert_eq!(tags_of(&app, probe), read);

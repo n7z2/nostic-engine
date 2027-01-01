@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 88
+#define NOS_API_VERSION 89
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -318,10 +318,11 @@ typedef struct NosColour {
    a TObjectPtr<AActor> property). NOS_DATA_REF is a data asset of a kind the game
    declares (Unreal: a TObjectPtr<UItemData> property). NOS_EVENT_CALL is another object
    of the level and one of its events, a nos::EventCall (Unity: a UnityEvent's persistent
-   call). NOS_ARRAY added to one of the others is an
+   call). NOS_ROW_REF is a data table and one of its rows, a nos::RowRef<T> (Unreal: an
+   FDataTableRowHandle property). NOS_ARRAY added to one of the others is an
    array of it: NOS_ARRAY | NOS_FLOAT is a std::vector<float> (Unreal: a TArray<T>
    property). */
-enum { NOS_FLOAT = 0, NOS_INT = 1, NOS_BOOL = 2, NOS_TEXT = 3, NOS_OBJECT = 4, NOS_DATA_REF = 5, NOS_EVENT_CALL = 6, NOS_ARRAY = 16 };
+enum { NOS_FLOAT = 0, NOS_INT = 1, NOS_BOOL = 2, NOS_TEXT = 3, NOS_OBJECT = 4, NOS_DATA_REF = 5, NOS_EVENT_CALL = 6, NOS_ROW_REF = 7, NOS_ARRAY = 16 };
 
 /* NosField::units: the unit of a number, shown after it in Details (Unreal: the
    Units metadata, EUnit). */
@@ -356,7 +357,8 @@ typedef struct NosField {
     const char* object_class;
     /* For NOS_DATA_REF (or an array of it): where the table of the kind of data it
        takes is, there once nos_game_classes has run; NULL there for a kind it
-       doesn't list. */
+       doesn't list. For NOS_ROW_REF the same for the kind of the table's rows, or
+       NULL itself for rows of any kind (Unreal: the RowType meta). */
     const struct NosClass* const* data_kind;
     /* Shown when the mouse is over its name, or NULL. Unreal: ToolTip. */
     const char* tooltip;
@@ -382,8 +384,10 @@ typedef struct NosField {
    NOS_OBJECT `entity` (0 for none; set_field also gives the object's name in
    `text`), or for NOS_DATA_REF `text`, its path in assets/, and for set_field
    `data`, its values (NULL for none), alive until play stops, or for NOS_EVENT_CALL
-   `entity`, the object (0 for none), and `text`, the event; for an array, its `count` elements at `items`, each a value of the
-   element's kind (what get_field gives stays valid until the class's next call). */
+   `entity`, the object (0 for none), and `text`, the event, or for NOS_ROW_REF `text`,
+   the table's path in assets/ (or its name), and `row`, the row's name; for an array,
+   its `count` elements at `items`, each a value of the element's kind (what get_field
+   gives stays valid until the class's next call). */
 typedef struct NosValue {
     double number;
     bool boolean;
@@ -392,6 +396,7 @@ typedef struct NosValue {
     uint32_t count;
     NosEntity entity;
     const void* data;
+    const char* row;
 } NosValue;
 
 typedef struct NosApi NosApi;

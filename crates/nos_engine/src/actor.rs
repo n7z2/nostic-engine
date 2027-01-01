@@ -46,6 +46,7 @@ mod object_ref;
 mod overlaps;
 mod perception;
 mod routines;
+mod row_ref;
 mod senses;
 mod sequences;
 pub(crate) mod sky;
@@ -78,6 +79,7 @@ pub use attach::{
 pub(crate) use attach::{attach_component, attach_waiting, component_parent, detach_component, promote_components_on, detach_from, level_place, parts_of_model, set_attached_place, set_level_attach, wait_to_attach, Attached};
 pub(crate) use looking::{cast, world_transform};
 pub use routines::{ConditionFunction, Routine, RoutineHandle};
+pub use row_ref::{AnyRow, RowRef};
 pub use subtitles::Subtitle;
 pub use timers::{TimerFunction, TimerHandle};
 
@@ -443,6 +445,9 @@ pub enum FieldKind {
     /// `{"object": name, "event": name}`: [`EventCall`] in Rust, `nos::EventCall`
     /// in C++ (Unity: a `UnityEvent`'s persistent call).
     EventCall,
+    /// A data table and one of its rows, saved as `{"table": path, "row": name}`:
+    /// [`RowRef`] in Rust, `nos::RowRef<T>` in C++ (Unreal: `FDataTableRowHandle`).
+    Row,
 }
 
 /// An actor class: its fields ([`FieldList`], also reached as the class's own:

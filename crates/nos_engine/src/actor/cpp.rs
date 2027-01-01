@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 88;
+pub const NOS_API_VERSION: u32 = 89;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -598,6 +598,10 @@ pub const NOS_DATA_REF: u32 = 5;
 /// `NosValue`, `entity` and the event in `text`. Unity: a `UnityEvent`'s
 /// persistent call.
 pub const NOS_EVENT_CALL: u32 = 6;
+/// A data table and one of its rows, a `nos::RowRef<T>`: in a `NosValue`, the
+/// table's path in `text` and the row's name in `row`. Unreal: an
+/// `FDataTableRowHandle` property.
+pub const NOS_ROW_REF: u32 = 7;
 /// Added to one of the kinds above, an array of it: `NOS_ARRAY | NOS_FLOAT` is a
 /// `std::vector<float>`. Unreal: a `TArray<T>` property.
 pub const NOS_ARRAY: u32 = 16;
@@ -626,7 +630,8 @@ pub struct NosField {
     pub object_class: *const c_char,
     /// For `NOS_DATA_REF` (or an array of it): where the table of the kind of data
     /// it takes is, set once the game has listed its classes; null there for a
-    /// kind it didn't list (`NOS_DATA`).
+    /// kind it didn't list (`NOS_DATA`). For `NOS_ROW_REF` the same for the kind of
+    /// the table's rows, or null itself for rows of any kind (`nos::RowRef<>`).
     pub data_kind: *const *const NosClass,
     /// Shown when the mouse is over its name, or null. Unreal: `ToolTip`.
     pub tooltip: *const c_char,
@@ -704,8 +709,9 @@ impl NosField {
 /// `NOS_OBJECT` `entity` (0 for none; the engine also gives the object's name in
 /// `text`), or for `NOS_DATA_REF` `text`, its path, and `data`, its values (null
 /// for none; the engine gives them), or for `NOS_EVENT_CALL` `entity`, the object (0
-/// for none), and `text`, the event; for an array, its `count` elements at `items`, each a value of the
-/// element's kind.
+/// for none), and `text`, the event, or for `NOS_ROW_REF` `text`, the table's path
+/// (or name), and `row`, the row's name; for an array, its `count` elements at
+/// `items`, each a value of the element's kind.
 #[repr(C)]
 pub struct NosValue {
     pub number: f64,
@@ -715,6 +721,7 @@ pub struct NosValue {
     pub count: u32,
     pub entity: u64,
     pub data: *const c_void,
+    pub row: *const c_char,
 }
 
 impl NosValue {
@@ -726,6 +733,7 @@ impl NosValue {
         count: 0,
         entity: 0,
         data: std::ptr::null(),
+        row: std::ptr::null(),
     };
 }
 
@@ -3745,6 +3753,7 @@ fn value_of(kind: u32, value: &NosValue) -> Value {
         NOS_OBJECT => Value::String(String::new()),
         // The same: no object's name, but the event.
         NOS_EVENT_CALL => super::event_call::saved("", text(value.text)),
+        NOS_ROW_REF => super::row_ref::saved(text(value.text), text(value.row)),
         _ => Value::String(text(value.text).to_owned()),
     }
 }
@@ -3760,6 +3769,7 @@ fn array_kind(kind: u32) -> Option<super::FieldKind> {
         k if k == NOS_ARRAY | NOS_OBJECT => Some(FieldKind::Object),
         k if k == NOS_ARRAY | NOS_DATA_REF => Some(FieldKind::Data),
         k if k == NOS_ARRAY | NOS_EVENT_CALL => Some(FieldKind::EventCall),
+        k if k == NOS_ARRAY | NOS_ROW_REF => Some(FieldKind::Row),
         _ => None,
     }
 }
@@ -3831,6 +3841,14 @@ fn value_for(
             held.push(CString::new(call.event).ok()?);
             out.text = held.last()?.as_ptr();
             out.entity = call.object.get().map_or(0, Entity::to_bits);
+        }
+        // The table's path and the row's name, C++ reading the row with `tables.row`.
+        (NOS_ROW_REF, Value::Map(_)) => {
+            let at: super::RowRef = super::RowRef::read(value)?;
+            held.push(CString::new(at.table).ok()?);
+            out.text = held.last()?.as_ptr();
+            held.push(CString::new(at.row).ok()?);
+            out.row = held.last()?.as_ptr();
         }
         _ => return None,
     }
@@ -3986,13 +4004,22 @@ fn add_class(world: &mut World, class: ClassRef) -> Result<String, String> {
         }
         data.insert(field_name.to_owned(), kind.to_owned());
     }
+    let mut rows = std::collections::BTreeMap::new();
+    for field in fields(table).iter().filter(|field| field.kind & !NOS_ARRAY == NOS_ROW_REF) {
+        // Null itself: rows of any kind; null in it: a kind the game didn't list.
+        let (field_name, kind) = (text(field.name), field.data_kind().map_or("", |kind| text(kind.name)));
+        if kind.is_empty() && !field.data_kind.is_null() {
+            error!("C++ class {name}: \"{field_name}\" takes rows of a kind of data the game doesn't list: add its NOS_DATA(...) to NOS_GAME_CLASSES");
+        }
+        rows.insert(field_name.to_owned(), kind.to_owned());
+    }
     // Only fields something is said about.
     let info = fields(table)
         .iter()
         .map(|field| (text(field.name).to_owned(), field.info(&name)))
         .filter(|(_, info)| *info != FieldInfo::NONE)
         .collect();
-    let mut list = super::FieldList { defaults, arrays, objects, data, calls, info };
+    let mut list = super::FieldList { defaults, arrays, objects, data, calls, rows, info };
     super::field_info::check(&name, &mut list);
     if table.data {
         super::data::leave_out_objects(&name, &mut list);
