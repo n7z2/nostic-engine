@@ -60,8 +60,6 @@ const LEAST_ROOM: u32 = 256;
 /// Particles each of the compute shader's work groups moves (`@workgroup_size`).
 const GROUP: u32 = 64;
 
-/// Frames a step waits for the shader or its buffer to be ready before it's let go.
-const MOST_FRAMES_WAITED: u32 = 120;
 
 const SIMULATE_SHADER: Handle<Shader> = weak_handle!("8d2f61c4-3b7e-4a95-9e08-c51f7a2d64b3");
 
@@ -125,8 +123,9 @@ mod shader_types {
 
 /// The room an emitter needs on the graphics card for what it has out at once at most:
 /// its rate times its longest life and its burst, with some to spare, in steps of powers
-/// of two, at most [`MOST_ON_GRAPHICS_CARD`]. A change that needs another room (a rate,
-/// a parameter) makes the ring again, those out gone; a small one doesn't.
+/// of two, at most [`MOST_ON_GRAPHICS_CARD`]. Its ring only grows while it plays (a rate
+/// or a parameter raised past it: [`OnCard::grown`], those out kept); one lowered keeps
+/// the room it had, so a value going up and down doesn't make it again each time.
 pub(crate) fn room_for(settings: &Particles) -> u32 {
     let life = settings.life[0].max(settings.life[1]).max(0.02);
     let most = settings.rate.max(0.0) * life + settings.burst as f32;
@@ -148,20 +147,36 @@ pub(crate) fn quads(room: u32) -> Mesh {
         indices.extend([start, start + 1, start + 2, start, start + 2, start + 3]);
     }
     let colors = vec![[1.0f32; 4]; positions.len()];
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    // (Only the graphics card's: no copy kept here, 18 MB at the most room.)
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices))
 }
 
-/// The quad meshes made, by their room, shared by every emitter with that much.
+/// The quad meshes made, by their room, shared by every emitter with that much; one no
+/// emitter uses any more is let go of ([`keep_only`](Self::keep_only)).
 #[derive(Resource, Default)]
-pub(crate) struct CardQuads(HashMap<u32, Handle<Mesh>>);
+pub(crate) struct CardQuads(pub(crate) HashMap<u32, Handle<Mesh>>);
 
 impl CardQuads {
     pub(crate) fn of(&mut self, room: u32, meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
         self.0.entry(room).or_insert_with(|| meshes.add(quads(room))).clone()
     }
+
+    /// Lets go of the quads of every room but those `used`: gone once no emitter draws
+    /// with them.
+    pub(crate) fn keep_only(&mut self, used: &[u32]) {
+        self.0.retain(|room, _| used.contains(room));
+    }
+}
+
+/// A ring of `room` particles on the graphics card, all out (nothing in it yet), which a
+/// larger one it grows into can be copied from.
+pub(crate) fn ring(room: u32) -> ShaderStorageBuffer {
+    let mut ring = ShaderStorageBuffer::with_size(room as usize * CardParticle::min_size().get() as usize, RenderAssetUsages::default());
+    ring.buffer_description.usage |= BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
+    ring
 }
 
 /// One emitter's particles on the graphics card, as the processor keeps track of them.
@@ -180,11 +195,23 @@ pub(crate) struct OnCard {
     clear: bool,
     /// This frame's steps.
     pub(crate) steps: Vec<CardStep>,
+    /// The smaller ring it has grown from, to be copied into the start of this one first:
+    /// its buffer and room, until told to the graphics card.
+    pub(crate) grown_from: Option<(AssetId<ShaderStorageBuffer>, u32)>,
 }
 
 impl OnCard {
     pub(crate) fn new(buffer: Handle<ShaderStorageBuffer>, room: u32) -> Self {
-        Self { buffer, room, next: 0, lived: 0.0, given: VecDeque::new(), clear: false, steps: Vec::new() }
+        Self { buffer, room, next: 0, lived: 0.0, given: VecDeque::new(), clear: false, steps: Vec::new(), grown_from: None }
+    }
+
+    /// The same particles in a larger ring (`buffer`, of `room`): those out are copied
+    /// into its start on the graphics card and live on, counted as they were; new ones
+    /// are given off after them. (Unity's VFX Graph and Godot make theirs again, those out
+    /// gone; Niagara grows its GPU buffers as needed.)
+    pub(crate) fn grown(self, buffer: Handle<ShaderStorageBuffer>, room: u32) -> Self {
+        let grown_from = Some((self.buffer.id(), self.room));
+        Self { next: self.room % room.max(1), buffer, room, grown_from, ..self }
     }
 
     /// How many may be out: those given off no longer ago than the longest life, at most
@@ -270,8 +297,34 @@ pub(crate) struct CardSteps(pub(crate) Vec<CardRun>);
 #[derive(Clone, Debug)]
 pub(crate) struct CardRun {
     pub(crate) buffer: AssetId<ShaderStorageBuffer>,
-    pub(crate) room: u32,
     pub(crate) steps: Vec<CardStep>,
+    /// The smaller ring it grew from this frame ([`OnCard::grown_from`]).
+    pub(crate) grown_from: Option<(AssetId<ShaderStorageBuffer>, u32)>,
+}
+
+/// Leaves out the first of `steps` waiting to be run whose particles are all gone by the
+/// end of those after them (older than the longest life a step gives), so steps waiting for
+/// the compute shader don't pile up: they're run in one frame, so nothing they leave out
+/// would have been seen. A clear among those left out is kept, by the first that's run.
+fn trim(steps: &mut Vec<CardStep>) {
+    let mut after: f32 = steps.iter().map(|step| step.size_streak_dt.w).sum();
+    let mut gone = 0;
+    while gone + 1 < steps.len() {
+        let step = &steps[gone];
+        after -= step.size_streak_dt.w;
+        if after < step.drag_wander_life.z.max(step.drag_wander_life.w) {
+            break;
+        }
+        gone += 1;
+    }
+    if gone == 0 {
+        return;
+    }
+    let clear = steps[..gone].iter().any(|step| step.counts.w != 0);
+    steps.drain(..gone);
+    if clear {
+        steps[0].counts.w = 1;
+    }
 }
 
 /// The graphics card's part: the compute shader, run once a frame before the views.
@@ -304,27 +357,69 @@ impl Plugin for OnCardPlugin {
 /// The steps waiting to be run, and those ready this frame.
 #[derive(Resource, Default)]
 struct Runs {
-    /// With the frames each has waited.
-    waiting: Vec<(CardRun, u32)>,
+    waiting: Vec<Waiting>,
     ready: Vec<ReadyRun>,
     steps: DynamicUniformBuffer<CardStep>,
+    /// The compute shader couldn't be made: said once.
+    failed: bool,
 }
 
-/// One emitter's steps, ready to run: its bind group and each step's place among the
-/// steps.
+/// One emitter's steps waiting to be run, as long as the compute shader or its buffer
+/// isn't ready (a cold driver cache can take seconds), while its buffer is there.
+#[derive(Default)]
+struct Waiting {
+    buffer: Option<AssetId<ShaderStorageBuffer>>,
+    steps: Vec<CardStep>,
+    /// The ring it grew from, held until copied into its start: that buffer, and how
+    /// many bytes.
+    copy: Option<(Buffer, u64)>,
+}
+
+/// One emitter's steps, ready to run: what's copied into its buffer first, its bind group
+/// and each step's place among the steps.
 struct ReadyRun {
+    copy: Option<(Buffer, Buffer, u64)>,
     bind_group: BindGroup,
     offsets: Vec<u32>,
     groups: u32,
 }
 
-/// This frame's steps join those waiting (as the shader is made, a buffer sent).
-fn extract(steps: Extract<Res<CardSteps>>, mut runs: ResMut<Runs>) {
+/// This frame's steps join those waiting; a ring grown takes what its smaller one had
+/// waiting (never run, so not in the copy) or else a copy of it, held as it's let go of.
+/// Those whose buffer is gone (its emitter gone, moved to the processor, grown) go.
+fn extract(
+    steps: Extract<Res<CardSteps>>,
+    stored: Extract<Option<Res<Assets<ShaderStorageBuffer>>>>,
+    buffers: Res<RenderAssets<GpuShaderStorageBuffer>>,
+    mut runs: ResMut<Runs>,
+) {
     for run in &steps.0 {
-        match runs.waiting.iter_mut().find(|(waiting, _)| waiting.buffer == run.buffer && waiting.room == run.room) {
-            Some((waiting, _)) => waiting.steps.extend_from_slice(&run.steps),
-            None => runs.waiting.push((run.clone(), 0)),
+        let mut joined = Waiting { buffer: Some(run.buffer), ..default() };
+        if let Some((from, room)) = run.grown_from {
+            if let Some(nth) = runs.waiting.iter().position(|waiting| waiting.buffer == Some(from)) {
+                joined = Waiting { buffer: Some(run.buffer), ..runs.waiting.remove(nth) };
+            } else if let Some(from) = buffers.get(from) {
+                joined.copy = Some((from.buffer.clone(), room as u64 * crate::render::GPU_PARTICLE_BYTES as u64));
+            }
         }
+        joined.steps.extend_from_slice(&run.steps);
+        join(&mut runs.waiting, joined);
+    }
+    let there = |id: AssetId<ShaderStorageBuffer>| stored.as_ref().is_none_or(|stored| stored.contains(id));
+    runs.waiting.retain(|waiting| waiting.buffer.is_some_and(there));
+    for waiting in &mut runs.waiting {
+        trim(&mut waiting.steps);
+    }
+}
+
+/// `run` joins what's waiting for its buffer, or waits by itself.
+fn join(waiting: &mut Vec<Waiting>, run: Waiting) {
+    match waiting.iter_mut().find(|other| other.buffer == run.buffer) {
+        Some(other) => {
+            other.steps.extend(run.steps);
+            other.copy = other.copy.take().or(run.copy);
+        }
+        None => waiting.push(run),
     }
 }
 
@@ -338,31 +433,42 @@ fn prepare(
 ) {
     let runs = &mut *runs;
     runs.ready.clear();
-    let ready = cache.get_compute_pipeline(pipeline.id).is_some();
-    let mut taken = Vec::new();
-    runs.waiting.retain_mut(|(run, waited)| {
-        if ready && buffers.get(run.buffer).is_some() {
-            taken.push(std::mem::replace(run, CardRun { buffer: run.buffer, room: run.room, steps: Vec::new() }));
-            return false;
+    if let CachedPipelineState::Err(error) = cache.get_compute_pipeline_state(pipeline.id) {
+        if !runs.failed {
+            error!("Particles on the graphics card can't be worked out there, the compute shader couldn't be made: {error}");
+            runs.failed = true;
         }
-        *waited += 1;
-        *waited < MOST_FRAMES_WAITED
+        runs.waiting.clear();
+        return;
+    }
+    // Until the shader is made, all wait; then each as its buffer is sent.
+    if cache.get_compute_pipeline(pipeline.id).is_none() {
+        return;
+    }
+    let mut taken = Vec::new();
+    runs.waiting.retain_mut(|waiting| match waiting.buffer.and_then(|id| buffers.get(id)) {
+        Some(buffer) => {
+            taken.push((buffer.buffer.clone(), std::mem::take(waiting)));
+            false
+        }
+        None => true,
     });
     if taken.is_empty() {
         return;
     }
     runs.steps.clear();
-    let offsets: Vec<Vec<u32>> = taken.iter().map(|run| run.steps.iter().map(|step| runs.steps.push(step)).collect()).collect();
+    let offsets: Vec<Vec<u32>> = taken.iter().map(|(_, run)| run.steps.iter().map(|step| runs.steps.push(step)).collect()).collect();
     runs.steps.write_buffer(&device, &queue);
     let Some(steps) = runs.steps.binding() else { return };
-    for (run, offsets) in taken.iter().zip(offsets) {
-        let Some(buffer) = buffers.get(run.buffer) else { continue };
-        let bind_group = device.create_bind_group(
-            "nos_gpu_particles",
-            &pipeline.layout,
-            &BindGroupEntries::sequential((buffer.buffer.as_entire_binding(), steps.clone())),
-        );
-        runs.ready.push(ReadyRun { bind_group, offsets, groups: run.room.div_ceil(GROUP) });
+    for ((buffer, run), offsets) in taken.into_iter().zip(offsets) {
+        let bind_group = device.create_bind_group("nos_gpu_particles", &pipeline.layout, &BindGroupEntries::sequential((buffer.as_entire_binding(), steps.clone())));
+        // (Its room, as the buffer's size says.)
+        let room = (buffer.size() / crate::render::GPU_PARTICLE_BYTES as u64) as u32;
+        let copy = run.copy.map(|(from, bytes)| {
+            let bytes = bytes.min(buffer.size()).min(from.size());
+            (from, buffer.clone(), bytes)
+        });
+        runs.ready.push(ReadyRun { copy, bind_group, offsets, groups: room.div_ceil(GROUP) });
     }
 }
 
@@ -380,8 +486,12 @@ impl render_graph::Node for SimulateNode {
         }
         let (cache, pipeline) = (world.resource::<PipelineCache>(), world.resource::<SimulatePipeline>());
         let Some(simulate) = cache.get_compute_pipeline(pipeline.id) else { return Ok(()) };
-        let mut pass = render_context
-            .command_encoder()
+        let encoder = render_context.command_encoder();
+        // A grown ring's particles first, from the smaller one (stepped no more).
+        for (from, to, bytes) in runs.ready.iter().filter_map(|run| run.copy.as_ref()) {
+            encoder.copy_buffer_to_buffer(from, 0, to, 0, *bytes);
+        }
+        let mut pass = encoder
             .begin_compute_pass(&ComputePassDescriptor { label: Some("nos_gpu_particles_pass"), timestamp_writes: None });
         pass.set_pipeline(simulate);
         for run in &runs.ready {
@@ -441,6 +551,7 @@ mod tests {
     fn quads_have_four_corners_each_with_its_place_in_the_ring() {
         let mesh = quads(256);
         assert_eq!(mesh.count_vertices(), 1024);
+        assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD, "no copy kept on the processor's side");
         assert_eq!(mesh.indices().unwrap().len(), 256 * 6);
         let Some(bevy::render::mesh::VertexAttributeValues::Float32x3(at)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert_eq!(at[4 * 7 + 2], [1.0, 1.0, 7.0]);
@@ -473,6 +584,49 @@ mod tests {
         let last: Vec<u32> = card.steps.iter().rev().take(2).map(|step| step.counts.w).collect();
         assert_eq!(last, [1, 0], "cleared once");
         assert_eq!(card.steps.len(), 11, "a still step with nothing new isn't sent");
+    }
+
+    /// A larger ring keeps what's out and how it's counted, says once what it grew from,
+    /// and gives off its new ones after the smaller one's room.
+    #[test]
+    fn a_grown_ring_keeps_what_is_out() {
+        let settings = Particles { life: [0.5, 1.0], ..rain() };
+        let at = GlobalTransform::IDENTITY;
+        let weak = |n: u128| Handle::<ShaderStorageBuffer>::Weak(AssetId::Uuid { uuid: bevy::asset::uuid::Uuid::from_u128(n) });
+        let (smaller, larger) = (weak(1), weak(2));
+        let mut card = OnCard::new(smaller.clone(), 256);
+        card.step(&settings, &at, 0.125, 200, 1);
+        card.steps.clear();
+        let mut card = card.grown(larger.clone(), 1024);
+        assert_eq!((card.buffer.id(), card.room, card.out()), (larger.id(), 1024, 200));
+        assert_eq!(card.grown_from, Some((smaller.id(), 256)));
+        card.step(&settings, &at, 0.125, 10, 2);
+        assert_eq!(card.steps[0].counts, UVec4::new(256, 10, 1024, 0), "after the smaller one's");
+        assert_eq!(card.out(), 210);
+    }
+
+    /// Steps waiting long for the compute shader are kept, but for those whose particles
+    /// are all gone by the end of the rest; a clear among those is kept. Steps for one
+    /// buffer wait together, the first copy kept.
+    #[test]
+    fn steps_wait_for_the_shader_and_only_unseen_ones_are_left_out() {
+        let settings = Particles { life: [0.5, 1.0], ..rain() };
+        let at = GlobalTransform::IDENTITY;
+        let step = |nth: u32| step_of(&settings, &at, 0.125, [nth % 256, 1, 256, (nth == 0) as u32], nth);
+        // 40 frames of 1/8 s: the last second's 8 kept.
+        let mut steps: Vec<CardStep> = (0..40).map(step).collect();
+        trim(&mut steps);
+        assert_eq!(steps.iter().map(|step| step.keys.w).collect::<Vec<_>>(), (32..40).collect::<Vec<_>>());
+        assert_eq!(steps[0].counts.w, 1, "the clear kept");
+        let mut few: Vec<CardStep> = (1..6).map(step).collect();
+        trim(&mut few);
+        assert_eq!((few.len(), few[0].counts.w), (5, 0), "all seen");
+        let mut waiting = Vec::new();
+        let buffer = Some(AssetId::<ShaderStorageBuffer>::default());
+        join(&mut waiting, Waiting { buffer, steps: vec![step(1)], copy: None });
+        join(&mut waiting, Waiting { buffer, steps: vec![step(2), step(3)], copy: None });
+        join(&mut waiting, Waiting { buffer: None, steps: vec![step(4)], copy: None });
+        assert_eq!(waiting.iter().map(|waiting| waiting.steps.len()).collect::<Vec<_>>(), [3, 1]);
     }
 
     /// The step's numbers: the emitter's settings, its colours made linear, its keys.

@@ -142,9 +142,9 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
        bug). The Apartment: Dust Motes (faint specks drifting in the living room's
        moonlight, by the window; a number Amount on its rate and a colour Tint), its
        Particles object giving Amount 0.5 and a moonlit Tint of its own.
-4. [ ] Many particles drawn by the graphics card (split in two, 2026-12-31: the engine's
+4. [x] Many particles drawn by the graphics card (split in two, 2026-12-31: the engine's
    part, about 10 files, stands on its own, written in the file; the editor and the
-   Apartment come after):
+   Apartment come after; both done):
    - 4a. [x] In the engine (done 2026-12-31): an emitter's **Simulate On** (`simulate_on`:
      Processor, Graphics Card; Unreal: an emitter's Sim Target CPU Sim / GPU Compute Sim,
      Unity: the VFX Graph, Godot: GPUParticles3D). On the graphics card the processor still
@@ -157,10 +157,20 @@ on the processor, nearest-filtered pictures) and our own names: the asset is a
      blending as the processor's), unsorted and casting no shadow. Collision, Starts (its own
      and others' of it) stay the processor's: the file's problems say so. What's out is
      counted by when they were given off.
-   - 4b. [ ] The Particle System tab's Simulate On (and Properties' for a Particles
-     object's own settings) with a plain note of what's left out there, the preview checked
-     with it; the Apartment's rain on the graphics card if it holds up, frame times before
-     and after (`--frame-times`), and pushed to tens of thousands on a copy.
+   - 4b. [x] The editor and the Apartment (done 2026-12-31): **Simulate On** in the
+     Particle System tab's Emitter section and in Properties > Particles (a dropdown with
+     radio buttons, Processor / Graphics Card), a note of what's left out there; the
+     preview checked with it. 4a's review: a ring only grows (those out copied into the
+     larger one on the graphics card), steps wait as long as the compute shader is being
+     made (only those nobody would see left out), quads of a room no one uses let go of
+     and kept only on the graphics card. The Apartment's rain on the graphics card, frame
+     times before and after in the log.
+
+Later (part 4b):
+- [ ] A fixed room per emitter on the graphics card, **Most Out** (Unity VFX Graph's
+      Capacity, Godot's `amount`, Niagara's Allocation Mode: Manual Estimate), for one
+      whose rate game code sets far up and down: its ring then never grows while playing
+      (it grows as needed now, those out copied over)
 
 Later (part 4a):
 - [ ] Particles on the graphics card hitting the level by the view's depth (Niagara's GPU

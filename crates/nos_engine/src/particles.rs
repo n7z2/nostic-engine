@@ -21,7 +21,7 @@ use bevy::{
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology},
-        render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat},
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
         storage::ShaderStorageBuffer,
         view::{NoFrustumCulling, RenderLayers},
     },
@@ -1016,17 +1016,21 @@ fn simulate(
             None => Cow::Borrowed(raw),
         };
         let settings = &*bound;
-        // On the graphics card: kept room for as many as it may have out, its quads
-        // shared, it casts no shadow; back on the processor, a mesh of its own again.
-        let room = (settings.simulate_on == SimulateOn::GraphicsCard).then(|| gpu::room_for(settings));
+        // On the graphics card: kept room for as many as it may have out (grown as it needs
+        // more, those out kept, never made smaller), its quads shared, it casts no shadow;
+        // back on the processor, a mesh of its own again.
+        let wanted = (settings.simulate_on == SimulateOn::GraphicsCard).then(|| gpu::room_for(settings));
+        let room = wanted.map(|wanted| cloud.card.as_ref().map_or(wanted, |card| card.room.max(wanted)));
         let moved = cloud.card.as_ref().map(|card| card.room) != room;
         if moved {
             cloud.particles.clear();
             match room {
                 Some(room) => {
-                    let bytes = room as usize * gpu::CardParticle::min_size().get() as usize;
-                    let buffer = buffers.as_mut().map_or_else(Handle::default, |buffers| buffers.add(ShaderStorageBuffer::with_size(bytes, RenderAssetUsages::default())));
-                    cloud.card = Some(gpu::OnCard::new(buffer, room));
+                    let buffer = buffers.as_mut().map_or_else(Handle::default, |buffers| buffers.add(gpu::ring(room)));
+                    cloud.card = Some(match cloud.card.take() {
+                        Some(smaller) => smaller.grown(buffer, room),
+                        None => gpu::OnCard::new(buffer, room),
+                    });
                     commands.entity(entity).insert((Mesh3d(quads.of(room, &mut meshes)), NotShadowCaster));
                 }
                 None => {
@@ -1101,8 +1105,9 @@ fn simulate(
             (false, true) => cloud.step_hitting(settings, at, time.delta_secs().min(0.1), on, share, &mut hit),
             (false, false) => cloud.step(settings, at, time.delta_secs().min(0.1), on),
         }
-        if let Some(card) = cloud.card.as_mut().filter(|card| !card.steps.is_empty()) {
-            card_steps.0.push(gpu::CardRun { buffer: card.buffer.id(), room: card.room, steps: std::mem::take(&mut card.steps) });
+        if let Some(card) = cloud.card.as_mut().filter(|card| !card.steps.is_empty() || card.grown_from.is_some()) {
+            let (steps, grown_from) = (std::mem::take(&mut card.steps), card.grown_from.take());
+            card_steps.0.push(gpu::CardRun { buffer: card.buffer.id(), steps, grown_from });
         }
         let finished = cloud.is_done(settings, on);
         *done.0.entry(cloud.source).or_insert(true) &= finished;
@@ -1151,6 +1156,9 @@ fn simulate(
             }
         }
     }
+    // The quads no emitter on the graphics card draws with any more go.
+    let used: Vec<u32> = clouds.iter().filter_map(|(_, cloud, ..)| cloud.card.as_ref().map(|card| card.room)).collect();
+    quads.keep_only(&used);
     // What was started gives off now, shown from the next frame; its source isn't done.
     for Started { cloud, source, settings, at, count } in started {
         // (What's on the graphics card isn't started.)
@@ -1725,7 +1733,7 @@ mod tests {
         }
         let first = app.world().resource::<gpu::CardSteps>().0.clone();
         assert_eq!(first.len(), 1);
-        assert_eq!((first[0].room, first[0].steps.len()), (1024, 61), "as if there a while, then this frame's");
+        assert_eq!((first[0].steps[0].counts.z, first[0].steps.len()), (1024, 61), "as if there a while, then this frame's");
         run(&mut app, 0.5);
         let out = particles_out(app.world(), object);
         assert!((430..=520).contains(&out), "500 a second for up to a second: {out}");
@@ -1760,6 +1768,38 @@ mod tests {
         assert_eq!(app.world().resource::<Assets<Mesh>>().get(&mesh.0).unwrap().count_vertices(), cloud.particles.len() * 4, "its own mesh again");
         assert_eq!(app.world().resource::<Assets<NosMaterial>>().get(&material.0).unwrap().particles, crate::render::NO_PARTICLES);
         assert!(app.world().resource::<gpu::CardSteps>().0.is_empty());
+        assert!(app.world().resource::<gpu::CardQuads>().0.is_empty(), "the quads no one draws with let go of");
+    }
+
+    /// A rate raised past its room grows its ring, those out kept and the graphics card
+    /// told once what it grew from; lowered, and raised again within it, the ring stays.
+    #[test]
+    fn the_room_on_the_graphics_card_only_grows() {
+        let mut app = crate::testing::test_app_with(60.0, ParticlesPlugin);
+        crate::testing::stop(&mut app);
+        let rain = Particles { simulate_on: SimulateOn::GraphicsCard, ..Particles::rain() };
+        let object = spawn_object(app.world_mut(), &LevelObjectData::new("Rain", Transform::IDENTITY, ObjectKind::Particles(rain.clone())));
+        run(&mut app, 0.5);
+        let set_rate = |app: &mut App, rate: f32| {
+            let mut data = crate::level::object_data(app.world().entity(object)).unwrap();
+            data.kind = ObjectKind::Particles(Particles { rate, ..rain.clone() });
+            crate::level::apply_object(app.world_mut(), object, &data);
+            app.update();
+            app.world().resource::<gpu::CardSteps>().0[0].clone()
+        };
+        let room = |app: &mut App| app.world_mut().query::<&Cloud>().single(app.world()).unwrap().card.as_ref().unwrap().room;
+        let (before, buffer) = (particles_out(app.world(), object), app.world_mut().query::<&Cloud>().single(app.world()).unwrap().card.as_ref().unwrap().buffer.id());
+        let grown = set_rate(&mut app, 5000.0);
+        assert_eq!((room(&mut app), grown.steps[0].counts.z, grown.grown_from), (8192, 8192, Some((buffer, 1024))), "grown, from the ring it had");
+        assert_eq!(grown.steps[0].counts.x, 1024, "new ones after those it had");
+        assert!(particles_out(app.world(), object) >= before, "those out kept: {before} then {}", particles_out(app.world(), object));
+        assert_eq!(app.world().resource::<gpu::CardQuads>().0.keys().collect::<Vec<_>>(), [&8192], "the smaller quads let go of");
+        app.update();
+        assert!(app.world().resource::<gpu::CardSteps>().0[0].grown_from.is_none(), "told once");
+        for rate in [100.0, 4000.0, 100.0] {
+            let steps = set_rate(&mut app, rate);
+            assert_eq!((steps.steps[0].counts.z, steps.grown_from, room(&mut app)), (8192, None, 8192), "at {rate} a second");
+        }
     }
 
     /// A burst on the graphics card: done once its longest life is over, a spawned one

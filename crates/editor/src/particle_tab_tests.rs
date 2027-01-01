@@ -645,3 +645,21 @@ fn undo_says_which_parameter_change_it_takes_back() {
     changed.parameters[0].value = ParameterValue::Number(2.0);
     assert_eq!(what_changed(&other, &changed), "Change Parameter Default");
 }
+
+/// Simulate On in the Emitter section: Graphics Card chosen in its dropdown of radio
+/// buttons, written to the file as one undo step, a note saying what's left out there.
+#[test]
+fn simulate_on_is_chosen_in_the_emitter_section_with_a_note() {
+    let mut desk = desk("particles_simulate_on");
+    set_up(desk.app.world_mut(), None, Some("simulate"));
+    desk.draw(vec![], draw);
+    assert!(says(&mut desk, "Simulate On") && says(&mut desk, "Processor"));
+    assert!(!says(&mut desk, "On the graphics card"), "no note on the processor");
+    desk.click("Processor", draw);
+    desk.click("Graphics Card", draw);
+    assert_eq!(file(&desk).emitters[0].particles.simulate_on, SimulateOn::GraphicsCard, "chosen, written");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Emitter Settings"));
+    assert!(says(&mut desk, "On the graphics card: up to 131072 out at once"), "what's left out there said");
+    assert!(says(&mut desk, "Collision and Starts (its own, and others' of it) are left out there"));
+    assert_eq!(file(&desk).emitters[1].particles.simulate_on, SimulateOn::Processor, "the other's own");
+}

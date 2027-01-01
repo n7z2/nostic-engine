@@ -1070,6 +1070,35 @@ pub(crate) fn particle_collision_rows(ui: &mut egui::Ui, p: &mut Particles) {
     });
 }
 
+/// Where they're worked out (a row of a [`grid`]): Simulate On, a dropdown of Processor
+/// and Graphics Card. Unreal: an emitter's Sim Target (CPU Sim / GPU Compute Sim).
+pub(crate) fn particle_simulation_row(ui: &mut egui::Ui, p: &mut Particles) {
+    use nos_engine::particles::SimulateOn;
+    let name = |on: SimulateOn| match on {
+        SimulateOn::Processor => ("Processor", "Each one worked out on the processor: everything an emitter can do, for up to a few thousand out at once"),
+        SimulateOn::GraphicsCard => ("Graphics Card", "Worked out and drawn by the graphics card, for tens of thousands (rain, snow, dust): no Collision or Starts there"),
+    };
+    let hint = "Where its particles are worked out: the processor does everything, the graphics card many more";
+    field(ui, "Simulate On", hint, &mut p.simulate_on, &SimulateOn::Processor, |ui, v| {
+        egui::ComboBox::from_id_salt("particle_simulate_on").selected_text(name(*v).0).show_ui(ui, |ui| {
+            for on in [SimulateOn::Processor, SimulateOn::GraphicsCard] {
+                let (shown, hint) = name(on);
+                if ui.radio(*v == on, shown).on_hover_text(hint).clicked() {
+                    *v = on;
+                }
+            }
+        });
+    });
+}
+
+/// What's left out where particles are worked out on the graphics card, in plain words
+/// for a note under Simulate On; `starts` for an emitter of a system, which can have them.
+pub(crate) fn graphics_card_note(starts: bool) -> String {
+    let most = nos_engine::particles::gpu::MOST_ON_GRAPHICS_CARD;
+    let left_out = if starts { "Collision and Starts (its own, and others' of it) are left out there" } else { "Collision is left out there" };
+    format!("On the graphics card: up to {most} out at once, not sorted from far to near, casting no shadow. {left_out}.")
+}
+
 /// How they look (rows of a [`grid`]); `colours` tells its two colour rows' pickers apart
 /// from others'. Size and the colours are greyed out where keys over their life set them.
 pub(crate) fn particle_look_rows(ui: &mut egui::Ui, p: &mut Particles, files: &Files, commands: &mut Commands, colours: [&str; 2]) {
@@ -2565,7 +2594,7 @@ impl Panel<'_, '_> {
         let declared = p.system.as_ref().and_then(|file| self.files.particle_parameters.get(file)).cloned().unwrap_or_default();
         let names: Vec<String> = declared.iter().map(|parameter| parameter.name.to_lowercase()).collect();
         let words = format!(
-            "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist collides collision hit bounce bounciness friction user parameters\n{}",
+            "particle system emitters rate burst duration repeat delay life area speed spread gravity wind size colour color texture glow smoke fire rain dust sparks snow mist collides collision hit bounce bounciness friction user parameters simulate on processor graphics card gpu\n{}",
             names.join("\n")
         );
         self.section("Particles", &words, |ui, files| {
@@ -2588,6 +2617,12 @@ impl Panel<'_, '_> {
                 return;
             }
             presets(ui, p, &PARTICLE_PRESETS);
+            // Simulate On with its note straight under it, then the rest (the grids'
+            // name columns are as wide, so the rows line up).
+            grid(ui, "particles_simulate_on", |ui| particle_simulation_row(ui, p));
+            if p.simulate_on == nos_engine::particles::SimulateOn::GraphicsCard {
+                note(ui, &graphics_card_note(false));
+            }
             grid(ui, "particles", |ui| {
                 particle_timing_rows(ui, p);
                 particle_spawn_rows(ui, p);
@@ -3753,6 +3788,7 @@ fn copy_kind_changes(to: &mut ObjectKind, before: &ObjectKind, after: &ObjectKin
         (Particles(to), Particles(before), Particles(after)) => copy_changes!(
             to, before, after,
             system rate burst duration repeat delay life area speed spread gravity drag wander size color end_color size_over_life color_over_life speed_over_life texture glow add streak
+            collision simulate_on
         ),
         (Tv { video: v, camera: c }, Tv { video: v0, camera: c0 }, Tv { video: v1, camera: c1 }) => {
             copy!(v v0 v1, c c0 c1)
@@ -5531,6 +5567,33 @@ mod tests {
         }
         on_menu(&ctx, &files, ("Particle System", false), property_menu::Action::Paste, &file, draw);
         assert!(values(&object).is_empty());
+    }
+
+    /// Properties > Particles, its own settings: Simulate On (Processor), Graphics Card
+    /// pasted onto it and kept, a note then saying what's left out there.
+    #[test]
+    fn a_particles_objects_simulate_on_is_set_in_properties() {
+        use nos_engine::particles::{Particles, SimulateOn};
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let files = Files::default();
+        let object = RefCell::new(LevelObjectData::new("Rain", Transform::IDENTITY, ObjectKind::Particles(Particles::rain())));
+        let draw = |panel: &mut Panel, commands: &mut Commands| panel.particles(&mut object.borrow_mut(), commands);
+        let shown = || panel_frame_input(&ctx, "", default(), &files, draw).2.into_iter().map(|(text, _)| text).collect::<Vec<_>>();
+        shown();
+        let texts = shown();
+        assert!(texts.iter().any(|t| t == "Simulate On") && texts.iter().any(|t| t == "Processor"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("On the graphics card")));
+        on_menu(&ctx, &files, ("Simulate On", false), property_menu::Action::Paste, "GraphicsCard", draw);
+        let on = match &object.borrow().kind {
+            ObjectKind::Particles(p) => p.simulate_on,
+            _ => unreachable!(),
+        };
+        assert_eq!(on, SimulateOn::GraphicsCard);
+        let texts = shown();
+        assert!(texts.iter().any(|t| t == "Graphics Card"), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("On the graphics card: up to 131072") && t.contains("Collision is left out there")), "{texts:?}");
     }
 
     /// Properties > Collision: Default and its filter's responses in a line;

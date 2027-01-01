@@ -171,6 +171,12 @@ fn the_window_shows_ground_below_the_horizon_and_rain_falls_on_it() {
     let lowest = from.y - rain.area[1] / 2.0 + rain.speed[1] * rain.life[0];
     assert!(lowest < top - 0.5, "the rain stops in the air at {lowest}");
     assert!(under(from.x, from.z + rain.area[2] / 2.0) && from.z - rain.area[2] / 2.0 < middle.z + 1.0, "over the grass");
+    // Worked out on the graphics card, where nothing it does is left out (no Collision,
+    // no Starts), with room for what it has out.
+    assert_eq!(rain.simulate_on, nos_engine::particles::SimulateOn::GraphicsCard);
+    assert!(!rain.collision.on, "particles on the graphics card don't hit the level");
+    let most = rain.rate * rain.life[0].max(rain.life[1]) + rain.burst as f32;
+    assert!(most < nos_engine::particles::gpu::MOST_ON_GRAPHICS_CARD as f32, "{most} out at once");
 }
 
 #[test]

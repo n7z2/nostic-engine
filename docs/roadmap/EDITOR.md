@@ -2490,3 +2490,11 @@ a game needs them:
 - [ ] Properties > Particles (item 50 part 3c2): a value stored on an object that later
       equals the system's default (the default changed to it in the tab) stays stored,
       so it no longer follows the default; only an edit in Properties drops it now
+- [ ] Particle System tab and Properties > Particles (item 50 part 4b): the Collision and
+      Starts rows greyed out, each with why, while Simulate On is Graphics Card (Niagara
+      marks the modules a GPU emitter can't run); the note under Simulate On and the
+      file's problems say it now
+- [ ] Properties with several objects chosen (item 50 part 4b): a Particles object's
+      Collision is copied as a whole, so a change to its Bounciness also gives the others
+      the first one's Collides, On Hit and Friction; Unreal's multi-edit changes only the
+      field edited

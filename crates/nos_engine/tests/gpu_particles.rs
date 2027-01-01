@@ -112,7 +112,30 @@ fn particles_on_the_graphics_card_move_and_are_streaked() {
     let (top, bottom) = lit_box(&view.draw());
     let size = bottom.saturating_sub(top) + UVec2::ONE;
     assert!(size.y > 8 && size.y > size.x * 3, "a line down, not a dot: {size} pixels ({top} to {bottom})");
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // A few frames of a tenth of a second each (the most a frame steps), so it's at least
+    // 0.3 s on however fast the frames come.
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(110));
+        view.app.update();
+    }
     let (later, _) = lit_box(&view.draw());
-    assert!(later.y > top.y + 3, "gone down: from {top} to {later}");
+    assert!(later.y > top.y + 5, "gone down: from {top} to {later}");
+}
+
+/// A ring grown as its emitter needs more room keeps what it had out: the squares of a
+/// burst still drawn after a larger burst is asked for (more room, nothing new given off
+/// until it starts again), as many and where they were.
+#[test]
+fn particles_on_the_graphics_card_stay_as_their_room_grows() {
+    let mut view = view();
+    let made = place(&mut view, squares(SimulateOn::GraphicsCard), Vec3::new(0.0, 0.0, -4.0));
+    let (before, its_middle) = bright(&view.draw(), 0.8);
+    assert!(before > 400, "drawn: {before} pixels");
+    let mut object = view.app.world_mut().get_mut::<LevelObject>(made).unwrap();
+    let ObjectKind::Particles(settings) = &mut object.0 else { unreachable!() };
+    settings.burst = 3000;
+    let (after, middle) = bright(&view.draw(), 0.8);
+    let share = after as f32 / before as f32;
+    assert!((0.9..1.1).contains(&share), "as many drawn in the larger ring: {after} of {before}");
+    assert!(middle.distance(its_middle) < 0.02, "where they were: {middle} {its_middle}");
 }

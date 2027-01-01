@@ -734,9 +734,6 @@ mod tests {
         }
     }
 
-    /// Parameters read back; bound settings are scaled by the value set (of its kind) or
-    /// the default; unbound ones and a system without bindings stay as they are; what
-    /// can't work is said.
     /// What an emitter on the graphics card can't do there is said, and a start of it.
     #[test]
     fn what_the_graphics_card_leaves_out_is_said() {
@@ -763,6 +760,9 @@ mod tests {
         assert!(!ParticleSystem { emitters: vec![on_processor], ..default() }.to_text().contains("simulate_on"));
     }
 
+    /// Parameters read back; bound settings are scaled by the value set (of its kind) or
+    /// the default; unbound ones and a system without bindings stay as they are; what
+    /// can't work is said.
     #[test]
     fn user_parameters_scale_the_settings_bound_to_them() {
         let text = r#"(

@@ -36,7 +36,7 @@ use nos_engine::{
     level::write_safely,
     particles::{
         system::{color_at, number_at},
-        ColorKey, Emitter, EmitterSetting, EmitterStart, LifeKey, ParameterBinding, ParameterValue, ParticleEvent, ParticleSystem, Particles, ParticlesLook, UserParameter,
+        ColorKey, Emitter, EmitterSetting, EmitterStart, LifeKey, ParameterBinding, ParameterValue, ParticleEvent, ParticleSystem, Particles, ParticlesLook, SimulateOn, UserParameter,
         PARTICLE_SYSTEM_EXTENSION,
     },
     widget::{
@@ -1003,13 +1003,17 @@ fn colour_owner(path: &str, listing: u32, nth: usize) -> egui::Id {
 /// in `naming` ([`OpenSystem::naming`]), `typing` saying whether its box still has the
 /// keys.
 fn settings(panel: &mut Panel, emitter: &mut Emitter, (names, declared): (&[String], &[UserParameter]), naming: &mut Option<(String, String)>, typing: &mut bool, commands: &mut Commands) {
-    panel.section("Emitter", "emitter name on enabled", |ui, _| {
+    panel.section("Emitter", "emitter name on enabled simulate on processor graphics card gpu", |ui, _| {
         details::grid(ui, "emitter rows", |ui| {
             ui.label("Name").on_hover_text("What it's called in the system, given a number if another has it; F2 or a double click on the list renames it too");
             *typing = name_row(ui, &emitter.name, naming);
             ui.end_row();
             details::field(ui, "On", "Off, it's kept but gives off nothing", &mut emitter.on, &true, |ui, on| drop(ui.checkbox(on, "")));
+            details::particle_simulation_row(ui, &mut emitter.particles);
         });
+        if emitter.particles.simulate_on == SimulateOn::GraphicsCard {
+            ui.small(details::graphics_card_note(true));
+        }
     });
     let p = &mut emitter.particles;
     panel.section("Timing", "timing wait delay duration gives off for repeat loop", |ui, _| details::grid(ui, "emitter timing", |ui| details::particle_timing_rows(ui, p)));

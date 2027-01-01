@@ -5,6 +5,106 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2026-12-31: Session 236, Simulate On in the editor, the Apartment's rain on the graphics card (item 50 part 4b; item 50 done)
+
+**Done**
+- Editor: **Simulate On** in the Particle System tab's Emitter section (under On) and in Properties > Particles (a
+  Particles object's own settings, the first row under the presets): a dropdown with radio buttons, Processor /
+  Graphics Card, a reset arrow (`details::particle_simulation_row`; Unreal: Emitter Properties > Sim Target). On the
+  graphics card a plain note under it (`details::graphics_card_note`): up to 131072 out at once, unsorted, no shadow;
+  Collision (and in the tab Starts, its own and others' of it) left out there. Search finds it ("simulate",
+  "processor", "graphics card", "gpu"); several objects chosen take it, and Collision, which they didn't before.
+- From 4a's review (`particles.rs`, `particles/gpu.rs`): a ring on the graphics card **only grows** (`room_for` against
+  the room it has): a rate, burst, life or parameter raised past it makes a larger ring into which those out are copied
+  on the graphics card (`OnCard::grown`, `copy_buffer_to_buffer` before the compute pass, its new ones given off after
+  the smaller one's room), counted on as they were; lowered, it keeps its room, so nothing thrashes. A fixed room
+  ("Most Out") is a WORLD.md Later line. Steps now **wait as long as the compute shader is being made** (no 120-frame
+  limit): those whose particles nobody would see are left out (`trim`, a clear kept), what a grown ring's smaller one
+  had waiting moves to it, and they go only when their buffer does (gone from the main world's assets) or the shader
+  fails (said once). The quads: **only on the graphics card** (`RenderAssetUsages::RENDER_WORLD`, no 18 MB copy
+  kept), and a room no emitter uses is let go of (`CardQuads::keep_only`). `system.rs`: each test its own `///` again.
+- The Apartment: its Rain (Outside) has Simulate On Graphics Card (`Apartment.level.ron`); nothing it does is left
+  out there. `woods.rs` checks it. `Apartment.navmesh` built again on a copy (the game's `--build-navigation`): the
+  same 30 polygons, only its fingerprint (bytes 13 to 20) changed.
+- A flaky 4a test made steady: `particles_on_the_graphics_card_move_and_are_streaked` slept 300 ms and drew, but a frame
+  steps at most 0.1 s, so the drop had gone down 3 pixels or a little more by how fast the next frames came (failed 2
+  of 3 alone, "from 34 to 37"); now three frames of a tenth each, at least 5 pixels (passed 3 of 3 alone).
+- Docs: three DOCS_TODO lines; WORLD.md 4b, part 4 ticked, a Later line (Most Out); EDITOR.md two Later lines (Collision
+  and Starts rows greyed out on the graphics card; several objects chosen copying a Particles object's Collision as a
+  whole, not the one field edited as Unreal does); ROADMAP item 50 ticked.
+
+**Tests** (Windows `cargo.exe`, target `target/s128/t`; after review, logs in `target/s128/i50p4b/r3/`): `cargo.exe
+test -j 4 -p editor` exit 0 (its lib 588 passed); `cargo.exe build` exit 0 (no warnings); the Apartment's C++
+(`nos_build_tool -- test_level`) exit 0; `cargo.exe test -j 4 --workspace --lib --bins --tests --no-fail-fast` exit 0:
+38 test results, 1872 passed, 0 failed, 2 ignored (`editor_speed` passed in it, the user's Unreal Editor open). The
+same before review (`r2/`). Engine lib 956 passed. The run before (`target/s128/i50p4b/final_test.log`) had
+2 failures, both fixed above: the Apartment's navigation mesh test (the level changed; the mesh built again) and the
+streak test. New: engine `the_room_on_the_graphics_card_only_grows`, in `particles/gpu.rs`
+`a_grown_ring_keeps_what_is_out` and `steps_wait_for_the_shader_and_only_unseen_ones_are_left_out` (the quads test now
+checks they're kept only on the graphics card, the counted test that no quads are kept once none is on the card);
+drawn for real `particles_on_the_graphics_card_stay_as_their_room_grows` (a burst's squares still drawn, as many and
+where they were, after its ring grows 256 to 4096); editor `simulate_on_is_chosen_in_the_emitter_section_with_a_note`
+and `a_particles_objects_simulate_on_is_set_in_properties`; `woods.rs` checks the rain is on the graphics card.
+A trap met, for next time: the old commit's build in a worktree with the same target folder overwrote this tree's
+workspace crates there (their hashes don't depend on the folder), and cargo then took them as fresh, so this tree's
+binaries were the old code from that build (22:31) until `cargo clean -p` of the workspace crates (22:56). Nothing
+recorded here comes from that window: this change's build was at 22:05 and its pictures and frame times from 22:06 to
+22:14; the old `editor_speed` rounds ran the worktree's own binaries; this change's tests and `editor_speed` rounds
+came after the clean and a fresh build. Since the 22:05 build, `particles/gpu.rs` changed only in a test (the grown
+ring test's handles made without Bevy's deprecated `weak_from_u128`); after review, Properties' Simulate On note moved
+(below), pictured on the current build with the game's rain again (`r3/`).
+
+**Measured** (`target/s128/i50p4b/`, the game hidden, 1280x720, 600 frames, medians of frames 150 to 600, ms, a copy of
+the project with the user's project settings (per pixel, High) and the intro's Play On Start off, `--level` the
+Apartment, `--start-at=-3.2,0,4.1,160` by the living room's window; rounds taken in turn, processor and card)
+
+| rain | on | total, each round | Update | render | gpu |
+|---|---|---|---|---|---|
+| 450/s (the Apartment's) | processor | 23.5, 22.5, 19.7 (median 22.5) | 3.03, 2.99, 2.81 | 17.7, 18.3, 16.6 | 4.7, 4.8, 4.6 |
+| 450/s | graphics card | 22.0, 23.9, 20.0 (median 22.0) | 3.03, 2.99, 2.78 | 17.9, 18.6, 17.1 | 4.5, 5.2, 4.9 |
+| 3000/s (the processor's most) | processor | 23.1, 18.7 | 3.68, 3.23 | 17.9, 15.9 | 4.8, 4.4 |
+| 3000/s | graphics card | 19.4, 22.6 | 2.72, 3.07 | 16.9, 18.5 | 5.5, 4.7 |
+| 40000/s | graphics card | 18.6, 27.0 | 2.54, 3.28 | 15.9, 20.4 | 5.7, 4.7 |
+
+At the Apartment's 450 a second nothing to tell apart beyond the noise (the rounds swing 4 ms either way); at 3000
+the processor's Update is about 0.5 ms more; 40000 on the graphics card costs no more than 450 (its downpour by eye,
+`ft_card40000_1.png`). `editor_speed` alone at 5fa87a3 (before 4a, in a `git worktree` under `target/`, removed after;
+the user's `project.ron` copied in; Unreal Editor not running as it started, running again at 22:43), three rounds:
+per-vertex Play in the editor 17.3 (failed, over 16.7), 12.9, 12.3 ms; per pixel -, 17.4, 19.3; the game per vertex
+5.9, 4.8, 5.6, per pixel 6.1, 5.4, 5.3: the first round's slow middle frame happened before 4a too. `editor_speed` alone on this change (HEAD with 4b, the user's Unreal
+Editor open, Windows awake: last Kernel-Power 506/507 at 17:21 / 17:23), three rounds: per-vertex Play in the editor
+17.0 (failed: frame 304 took 129 ms), 14.3, 14.8 ms; per pixel -, 20.3, 20.2; the game per vertex 4.9, 5.2, 5.8, per
+pixel 5.8, 6.3, 5.7. Both trees fail their first round and pass the next two; this one's editor frames are about 2 ms
+slower, but with Unreal open against not, so that can't be told apart from it (the Apartment's Play in the editor has
+only the rain's step more, a compute pass over 1024 particles).
+
+**Checked by eye** (`target/s128/i50p4b/`, the copy `proj`)
+- `1_tab_simulate_on.png`: the tab's Emitter section (search "simulate") with Simulate On: Graphics Card, its reset
+  arrow and the note; the preview playing Card Motes (a test system on the copy: 1500 motes a second on the graphics
+  card and 20 sparks on the processor), 3887 out, motes drawn rising over the floor: the preview shows graphics-card
+  emitters.
+- `2_tab_simulate_on_open.png`: its dropdown open, Processor / Graphics Card as radio buttons, Graphics Card chosen.
+- `3_properties_rain.png`: the Apartment's Rain chosen, Properties > Particles: Simulate On Graphics Card under the
+  presets, above Waits; the rain's streaks drawn in the viewport. Its note was then under all the rows, out of sight;
+  after review (`r3/3_properties_rain_note.png`, current build) the note is straight under Simulate On (the row in a
+  grid of its own, as wide a name column), the rows below lining up with it. The Simulate On hover no longer says
+  3000 (the processor's most, kept in the engine) but "up to a few thousand".
+- `r3/4_game_rain_card.png`: the game's rain on the graphics card again on the current build, as before.
+- `4_game_rain_card.png`, `4b_card_360.png`, `4c_card_420.png` against `5_game_rain_processor.png`,
+  `5b_processor_360.png`: the same view by the window, thin moonlit streaks over the trees and grass alike (streak pixels
+  counted in the window: 3175 to 3762 on the card, 3530 to 3658 on the processor, as the rain falls).
+
+**Unverified**
+- By hand: choosing Simulate On with the mouse in the editor (tests click it; the screenshot opened the dropdown).
+- A ring grown by eye in the game (the drawing test `particles_on_the_graphics_card_stay_as_their_room_grows` checks
+  a burst's squares still drawn, as many, where they were, after a larger burst is asked for); a slow shader compile
+  (the steps kept are checked by `steps_wait_for_the_shader_and_only_unseen_ones_are_left_out`, not on a cold cache).
+
+**Next**
+- Item 50 is done. The next unticked roadmap item (51, data tables and curves).
+
+---
+
 ## 2026-12-31: Session 235, particles on the graphics card in the engine (item 50 part 4a)
 
 **Done**

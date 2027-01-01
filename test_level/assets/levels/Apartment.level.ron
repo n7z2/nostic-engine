@@ -3115,6 +3115,7 @@
                 glow: true,
                 add: false,
                 streak: 0.05,
+                simulate_on: GraphicsCard,
             )),
             static_geometry: false,
             blob_shadow: None,
