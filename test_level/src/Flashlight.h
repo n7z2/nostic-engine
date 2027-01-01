@@ -11,11 +11,15 @@
 /// F is the action "Flashlight", its key the project's (Project Settings >
 /// Input, the mapping context "Flashlight").
 ///
+/// Switched on, it can flicker before it shines steadily, as a cheap flashlight
+/// does: its Switch On curve says how bright it is, a share of its intensity,
+/// over the seconds since it was switched on.
+///
 /// Written from general engine functions (input actions, light.add_spot_light,
 /// light.set_intensity / set_colour / set_range / set_cone_angle /
 /// set_fades_evenly / set_fog_glow / set_visible, camera.arm_object,
-/// transform.attach, transform.set_attach_lag): the engine has no flashlight and
-/// reads no F itself.
+/// transform.attach, transform.set_attach_lag, curves.value / time_range): the
+/// engine has no flashlight and reads no F itself.
 class Flashlight : public nos::Actor {
 public:
     /// On as play starts.
@@ -44,6 +48,11 @@ public:
     float hand_right = 0.2f;
     /// How far below the eyes it's held.
     float hand_below = 0.25f;
+    /// How bright it is as it's switched on, as a share of its intensity (1 as
+    /// bright), over the seconds since: a number curve. After the curve's last key,
+    /// as the curve says (held, or repeated for one that never stops flickering).
+    /// None shines steadily at once.
+    std::string switch_on;
 
     static void fields(nos::Fields<Flashlight>& f) {
         f.add("starts_on", &Flashlight::starts_on);
@@ -58,6 +67,7 @@ public:
         f.add("follow_speed", &Flashlight::follow_speed).clamp_min(0);
         f.add("hand_right", &Flashlight::hand_right).units(nos::Unit::Metres);
         f.add("hand_below", &Flashlight::hand_below).units(nos::Unit::Metres);
+        f.add("switch_on", &Flashlight::switch_on).asset(nos::AssetKind::Curve);
     }
 
     void on_begin() override;
@@ -67,7 +77,15 @@ private:
     bool on = false;
     /// The root of the view's arm it's attached to.
     nos::Entity arm;
+    /// Seconds since it was switched on, and whether its switch_on curve is there
+    /// to follow.
+    float since_on = 0.0f;
+    bool follows_curve = false;
 
     /// Attaches it to the root of the player's view arm, at the eyes.
     void hold();
+    /// Switches it on or off, from the start of its switch_on curve.
+    void set_on(bool now);
+    /// How bright it is now, from its switch_on curve.
+    void shine();
 };

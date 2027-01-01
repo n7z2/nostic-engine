@@ -2440,6 +2440,49 @@ public:
     }
 };
 
+/// `curves`: the game's curves, files of assets/ (Name.curve.ron) of keys drawn by
+/// hand, read at any time along them: a lamp's flicker, a fade, the night's light over
+/// the hours. A number, a vector or a colour curve, each part its own keys, holding,
+/// going straight or bending smoothly between them, and before the first and after the
+/// last as it says (held, straight on, repeated). Given by its path in assets/
+/// ("Data/Flicker.curve.ron", best a field of AssetKind::Curve) or only its name
+/// ("Flicker"); its time is what it's drawn in (seconds, hours, a share from 0 to 1).
+/// Read as play starts. Unreal: UCurveFloat, UCurveLinearColor, UCurveVector.
+class CurvesGroup : public detail::Group {
+public:
+    using Group::Group;
+    /// The number curve's value at `time`; none, and a warning in the log, if there's no
+    /// such curve or it isn't a number curve (of several of one name, the first by path,
+    /// and a warning). Unreal: UCurveFloat::GetFloatValue.
+    std::optional<float> value(const std::string& curve, float time) const {
+        float out = 0.0f;
+        if (!api().curves_value(ctx(), curve.c_str(), time, &out)) return std::nullopt;
+        return out;
+    }
+    /// The colour curve's colour at `time`, as a colour picker shows it; none, as value.
+    /// Unreal: UCurveLinearColor::GetLinearColorValue.
+    std::optional<Colour> colour(const std::string& curve, float time) const {
+        NosColour out{0.0f, 0.0f, 0.0f, 0.0f};
+        if (!api().curves_colour(ctx(), curve.c_str(), time, &out)) return std::nullopt;
+        return Colour{out.r, out.g, out.b, out.a};
+    }
+    /// The vector curve's vector at `time`; none, as value. Unreal:
+    /// UCurveVector::GetVectorValue.
+    std::optional<Vec3> vector(const std::string& curve, float time) const {
+        NosVec3 out{0.0f, 0.0f, 0.0f};
+        if (!api().curves_vector(ctx(), curve.c_str(), time, &out)) return std::nullopt;
+        return detail::cpp(out);
+    }
+    /// The time of the curve's first key and of its last (any kind of curve, all its
+    /// parts): how long it takes to play through once. None if it has no keys; none,
+    /// and a warning, if there's no such curve. Unreal: UCurveBase::GetTimeRange.
+    std::optional<std::pair<float, float>> time_range(const std::string& curve) const {
+        float first = 0.0f, last = 0.0f;
+        if (!api().curves_time_range(ctx(), curve.c_str(), &first, &last)) return std::nullopt;
+        return std::make_pair(first, last);
+    }
+};
+
 /// `light`: a spot light added to an object, and any light's settings, placed
 /// in the level or added, until play stops. The setters give false if `of`
 /// isn't a light. The level's Directional Light and Ambient Light are lights
@@ -3875,6 +3918,7 @@ protected:
     CameraGroup camera{link_};
     DataGroup data{link_};
     TablesGroup tables{link_};
+    CurvesGroup curves{link_};
     ComponentsGroup components{link_};
     LightGroup light{link_};
     SkyGroup sky{link_};
@@ -3992,6 +4036,9 @@ enum class AssetKind : uint32_t {
     ParticleSystem = NOS_ASSET_PARTICLE_SYSTEM,
     /// A data table (.table.ron), for tables.row. Unreal: a TObjectPtr<UDataTable>.
     DataTable = NOS_ASSET_DATA_TABLE,
+    /// A curve (.curve.ron), for curves.value. Unreal: a TObjectPtr<UCurveFloat> (or
+    /// UCurveLinearColor, UCurveVector).
+    Curve = NOS_ASSET_CURVE,
 };
 
 /// The /// comment above a field in a game's header, as nos_header_tool reads

@@ -933,6 +933,7 @@ mod tests {
             // It names the CSV it's made from, which stays out all the same.
             ("assets/Data/Enemies.table.ron", "(kind: \"Enemy\", source: \"Data/Enemies.csv\", rows: [(name: \"Rat\", fields: {\"picture\": \"Textures/rat.png\"})])"),
             ("assets/Data/Enemies.csv", "Name,picture\nRat,Textures/rat.png"),
+            ("assets/Data/Flicker.curve.ron", "(kind: Number, channels: [(keys: [(time: 0.0, value: 1.0)])])"),
             ("assets/Textures/rat.png", "picture"),
             ("assets/Voice/hello.wav", "sound"),
             ("assets/Voice/Takes/take_1.wav", "sound"),
@@ -962,6 +963,7 @@ mod tests {
             taken,
             [
                 "Data/Enemies.table.ron",      // every data table (found by name at run time), as a row field's
+                "Data/Flicker.curve.ron",      // every curve, found by name too
                 "Items/Key.data.ron",          // every data asset: found by name at run time
                 "Materials/Base.material.ron", // the parent of
                 "Materials/Wood.material.ron", // what the level's class field names

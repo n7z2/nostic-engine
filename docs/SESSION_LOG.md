@@ -5,6 +5,57 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-01: Session 241, curve assets in the engine, read from Rust and C++ (item 51 part 3a)
+
+**Done** (part 3 split: 3a the curves in the engine and the Apartment, 3b the Curve tab)
+- Engine (`curve.rs` new; Unreal `UCurveFloat` / `UCurveVector` / `UCurveLinearColor` of `FRichCurve`s, Unity
+  `AnimationCurve`, Godot `Curve`): `Name.curve.ron` files (`Curve`), a number, vector or colour curve (sRGB), a
+  channel of keys a part, keys in any order; `CurveInterpolation` Constant / Linear / Smooth (cubic by tangents),
+  `CurveTangents` Auto (clamped: flat at a peak, never overshooting) / Manual / Split, `CurveExtrapolation` Hold /
+  Extend / Repeat / RepeatOffset / PingPong before the first key and after the last; `values_at`, `time_range`,
+  `load` / `save` (a key a line, `\n` ends), unknown text refused. The particle systems' over-life keys stay straight
+  lines (the graphics card takes them so) but now share the key finding (`curve::straight_line_at`, was
+  `particles::system::curve_at`).
+- Game code (`actor/curves.rs` new, `group.rs`, `data.rs`, `cpp.rs`, `engine.h`, `actor.hpp`): `curves.value` /
+  `colour` / `vector` / `time_range` in Rust and C++ (C API 90: `curves_value`, `curves_colour`, `curves_vector`,
+  `curves_time_range`, pinned in `cpp_parity.rs`), a curve by path or name, none and a warning for one that isn't
+  there or of another kind ("read it with curves.colour"); every curve read as play starts (or as
+  `DataAssets::read_instead` gives it), read again when changed (`read_curve_again`, files watched), let go at Stop.
+  `AssetKind::Curve` / `NOS_ASSET_CURVE` 13.
+- Editor (`content.rs`, `details.rs`): Assets' Curve kind (a curve icon, shown without its ending, moves correct what
+  names it); Properties' picker for a curve field ("Search curves"). Export Game takes every curve.
+- The Apartment: the Flashlight's new `switch_on` curve field, `Data/Flashlight Switch On.curve.ron` (constant,
+  straight and smooth keys over 0.7 s): switched on, its intensity follows the curve (dark, a flash, nearly dark, on,
+  a dip, up smoothly), held after. The level sets it; the navmesh rebuilt on a copy (only bytes 13-20 differ).
+  `CurveProbe.cpp` reads each kind from C++.
+- Docs: five DOCS_TODO lines; EDITOR.md Later: renaming a row doesn't update the row fields naming it (2c's review),
+  a curve thumbnail and a curve drawn inside a field (Unreal `FRuntimeFloatCurve`).
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code) `cargo.exe build`: exit 0, no warnings;
+  `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib --bins --tests
+  --no-fail-fast`: every binary ok (nos_engine 976 passed, 2 ignored; editor 604; classes 176; cpp_parity 3; export 2;
+  game_library 11; the rest ok) except `editor_speed.rs`: 0 passed, 4 failed ("frame 219 took 512.51 ms while
+  playing", "frame 21 took 462.47 ms"). Windows was in standby through the run: Kernel-Power 506 at 17:51:38 UTC and
+  no 507 after it, checked at 19:27, 19:58 and 20:31 UTC, so editor_speed is still unchecked awake (2b, 2c and 3a).
+  (Session 240's line swapped the editor's and nos_engine's counts.)
+
+**Checked by eye** (`target/s128/i51p3/`, on the copy `proj`, the intro off)
+- `game_151.png` / `game_153.png`: the game by the living room window, the Flashlight on from the start (on the copy,
+  its curve set to Repeat so any frame lands in the flicker): the beam full on the wallpaper, then in the 0.1 dip
+  (beam brightness 130.6 and 45.9 of 255, measured over the beam; frames 150 to 162 all either).
+- `1_switch_on_picker.png`: Properties of the Flashlight searched "switch": Switch On with a curve thumbnail and
+  "Flashlight Swit..."; the Asset Tray's Data folder with Flashlight Switch On (the curve icon) beside the Notices
+  table and CSV. `2_switch_on_picker_open.png`: its picker open, "Search curves", the one curve ("1 item").
+
+**Unverified**
+- Switching the flashlight on by hand with F in the game and watching the flicker move (the tests press F; the
+  pictures are single frames of a repeating copy). editor_speed with Windows awake: Windows stayed in standby.
+
+**Next**
+- Item 51 part 3b: the Curve tab (draw curves by hand, tangents, zoom and pan, undo, save, changes while playing).
+
+---
+
 ## 2027-01-01: Session 240, a field choosing a table and one of its rows (item 51 part 2c)
 
 **Done**

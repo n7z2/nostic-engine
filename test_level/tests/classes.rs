@@ -2024,6 +2024,8 @@ extern "C" {
     fn array_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ObjectProbe.cpp.
     fn object_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/CurveProbe.cpp.
+    fn curve_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/DataProbe.cpp.
     fn data_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// `NosValue`'s and `NosClass`'s sizes and some members' places, as C++ has them.
@@ -3586,6 +3588,78 @@ fn the_flashlight_switches_with_f_and_follows_the_view() {
     tap(&mut app, KeyCode::KeyF);
     stop(&mut app);
     assert!(beam(&mut app).is_none(), "no light after Stop");
+}
+
+/// The Apartment's Flashlight flickers as it's switched on, as its Switch On curve
+/// (the level's, a number curve of constant, straight and smooth keys) says: dark at
+/// once, a flash, nearly dark, then on, dipping and coming up smoothly to its whole
+/// intensity, where it stays; again from the start each time it's switched on.
+#[test]
+fn the_flashlight_flickers_on_by_its_curve() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let placed = level.objects.iter().find(|o| o.name == "Flashlight").and_then(|o| o.actor.clone()).expect("the Flashlight");
+    let path = placed.fields["switch_on"].clone().into_rust::<String>().unwrap();
+    assert_eq!(path, "Data/Flashlight Switch On.curve.ron");
+    let curve = nos_engine::curve::Curve::load(&asset_root().join(&path)).unwrap();
+    assert_eq!(curve.kind, nos_engine::curve::CurveKind::Number);
+    let text = std::fs::read_to_string(asset_root().join(&path)).unwrap();
+    assert_eq!(curve.to_text().unwrap(), text, "written as saving it writes it");
+    let classes = game_app(GamePlugin);
+    let flashlight = &classes.world().resource::<ActorRegistry>().0["Flashlight"];
+    assert_eq!(flashlight.info("switch_on").asset, Some(AssetKind::Curve), "Properties offers curves");
+
+    let light = LevelObjectData::new("Flashlight", Transform::IDENTITY, ObjectKind::Empty).with_actor(placed);
+    let mut app = app(&[floor(), player(Vec3::ZERO), light]);
+    let intensity = |app: &mut App| {
+        let mut query = app.world_mut().query_filtered::<&NosSpotLight, With<LevelObject>>();
+        query.single(app.world()).unwrap().intensity
+    };
+    let frames = |app: &mut App, n: usize| (0..n).for_each(|_| app.update());
+    for again in [false, true] {
+        key(&mut app, KeyCode::KeyF, ButtonState::Pressed);
+        app.update();
+        assert_eq!(intensity(&mut app), 0.0, "dark as it's switched on (again: {again})");
+        key(&mut app, KeyCode::KeyF, ButtonState::Released);
+        frames(&mut app, 4); // 4/60 s
+        assert!((intensity(&mut app) - 1.8 * 0.8).abs() < 1e-4, "a flash: {}", intensity(&mut app));
+        frames(&mut app, 4); // 8/60
+        assert!((intensity(&mut app) - 1.8 * 0.1).abs() < 1e-4, "nearly dark: {}", intensity(&mut app));
+        frames(&mut app, 5); // 13/60
+        assert!((intensity(&mut app) - 1.8).abs() < 1e-4, "on: {}", intensity(&mut app));
+        frames(&mut app, 7); // 20/60: between the dip and the top, as the curve says
+        let expected = 1.8 * curve.values_at(20.0 / 60.0)[0];
+        assert!(expected < 1.2 && (intensity(&mut app) - expected).abs() < 1e-3, "{} {expected}", intensity(&mut app));
+        run(&mut app, 1.0);
+        assert!((intensity(&mut app) - 1.8).abs() < 1e-5, "and then steady: {}", intensity(&mut app));
+        tap(&mut app, KeyCode::KeyF);
+    }
+}
+
+/// Curves read from C++ (CurveProbe.cpp): a number curve given in a field of
+/// AssetKind::Curve, a colour and a vector curve by name and by path, the time range;
+/// none for one of another kind, or one that isn't there.
+#[test]
+fn cpp_reads_curves_of_each_kind() {
+    let folder = std::env::temp_dir().join(format!("nos_curve_probe_{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let file = folder.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("Data/Fade.curve.ron", "(kind: Number, channels: [(keys: [(time: 0.0, value: 1.0, interpolation: Linear), (time: 2.0, value: 0.0)])])");
+    write("Tint.curve.ron", "(kind: Colour, channels: [(keys: [(time: 0.0, value: 0.0, interpolation: Linear), (time: 4.0, value: 1.0)], after: PingPong)])");
+    write("Data/Path.curve.ron", "(kind: Vector, channels: [(), (), (keys: [(time: 0.0, value: 3.0, interpolation: Linear), (time: 0.5, value: 4.0)], after: Extend)])");
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(curve_probe_test_classes);
+    app.world_mut().resource_mut::<nos_engine::actor::DataAssets>().read_from(&folder);
+    assert_eq!(app.world().resource::<ActorRegistry>().0["CurveProbe"].info("curve").asset, Some(AssetKind::Curve));
+    let probe = LevelObjectData::new("Probe", Transform::IDENTITY, ObjectKind::Empty).with_actor(actor("CurveProbe", &[("curve", r#""Data/Fade.curve.ron""#)]));
+    let probe = spawn_object(app.world_mut(), &probe);
+    run(&mut app, 0.1);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    assert_eq!(tags, ["Alpha=1.00", "From=0.00", "None of another kind", "Red=0.50", "To=2.00", "Value=0.75", "Z=5.00"]);
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// Perception from C++ (PerceptionProbe.cpp): its sight as placed in Properties >

@@ -37,6 +37,7 @@ pub mod collision;
 pub mod console;
 pub mod copies;
 pub mod crash;
+pub mod curve;
 pub mod demo;
 pub mod detached_view;
 pub mod export;

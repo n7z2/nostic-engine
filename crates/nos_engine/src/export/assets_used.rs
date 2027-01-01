@@ -8,8 +8,8 @@
 //! - `project.ron`: the texts in quotes of its settings (the game's icon among them);
 //! - every data asset (`.data.ron`), which game code finds by its name or kind at run
 //!   time (`data.get`, `data.all`), as Unreal's Asset Manager cooks every primary
-//!   asset it's told to scan for, and every data table (`.table.ron`), found by its
-//!   name too (`tables.row`);
+//!   asset it's told to scan for, and every data table (`.table.ron`) and curve
+//!   (`.curve.ron`), found by their names too (`tables.row`, `curves.value`);
 //! - the texts the game's classes and kinds of data hold by default, written in
 //!   their code ([`super::class_defaults`]; Unreal: what a class's default object
 //!   references);
@@ -38,6 +38,7 @@ use std::{
 
 use crate::{
     actor::{DATA_EXTENSION, TABLE_EXTENSION},
+    curve::CURVE_EXTENSION,
     asset_names::{may_be_path, quoted, Quoted},
     import::{files_a_model_names, MODEL_EXTENSIONS, SETTINGS_ENDING, TEXTURE_EXTENSIONS},
     level::LEVEL_EXTENSION,
@@ -109,7 +110,7 @@ pub(crate) fn assets_used(files: &[(PathBuf, String)], roots: &Roots) -> AssetsU
             Some(level) => (roots.is_exported_level)(&level),
             None => is_level(place) && (roots.is_exported_level)(place),
         };
-        let found_by_name = [DATA_EXTENSION, TABLE_EXTENSION].iter().any(|ending| lower(place).ends_with(&format!(".{ending}")));
+        let found_by_name = [DATA_EXTENSION, TABLE_EXTENSION, CURVE_EXTENSION].iter().any(|ending| lower(place).ends_with(&format!(".{ending}")));
         if exported || found_by_name {
             finder.take(i, "");
         }

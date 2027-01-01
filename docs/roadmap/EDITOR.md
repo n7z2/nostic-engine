@@ -2523,3 +2523,10 @@ a game needs them:
       saved in an open Data Table tab (it shows the table as saved), copy / paste on the Row
       row (the table picker's row has its own), an eyedropper-style "Use Selected" for a row
       chosen in the Data Table tab, a row field's reset arrow on the Row row too
+- [ ] Renaming a row (item 51 part 2c's review): renaming a row in the Data Table tab leaves the
+      row fields that name it (in levels, prefabs, data assets and other tables) naming the old
+      name, which Properties and Play then warn is missing; Unreal can redirect a renamed row's
+      handles
+- [ ] Curves in Properties (item 51 part 3a): a curve field's small picture of its curve in
+      the picker and the row (Unreal's curve thumbnail), a curve drawn inside a class's field
+      instead of a file (Unreal's `FRuntimeFloatCurve` with its inline curve editor)

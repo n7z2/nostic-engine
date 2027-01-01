@@ -785,7 +785,7 @@ impl Cloud {
             let part = p.age / p.life;
             let size = number_at(&settings.size_over_life, part).unwrap_or(settings.size[0] + (settings.size[1] - settings.size[0]) * part);
             let half = size.max(0.0) / 2.0;
-            let color = match system::curve_at(keys.iter().copied(), part, |a, b, s| a.lerp(b, s)) {
+            let color = match crate::curve::straight_line_at(keys.iter().copied(), part, |a, b, s| a.lerp(b, s)) {
                 Some(color) => color,
                 // They appear softly.
                 None => first.lerp(last, part) * Vec4::new(1.0, 1.0, 1.0, (p.age / (p.life * 0.15)).min(1.0)),

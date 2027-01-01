@@ -95,6 +95,8 @@ pub(crate) struct Files<'w> {
     particle_systems: Vec<String>,
     /// Data tables (`.table.ron`), for class fields that name one.
     data_tables: Vec<String>,
+    /// Curves (`.curve.ron`), for class fields that name one.
+    curves: Vec<String>,
     /// The same with the kind and names of their rows, for fields choosing a row.
     tables: Vec<TableInfo>,
     /// The user parameters of the particle systems the object shown and its components
@@ -160,6 +162,7 @@ fn content_kind_of(kind: AssetKind) -> Option<ContentKind> {
         AssetKind::Level => ContentKind::Level,
         AssetKind::ParticleSystem => ContentKind::ParticleSystem,
         AssetKind::DataTable => ContentKind::DataTable,
+        AssetKind::Curve => ContentKind::Curve,
     })
 }
 
@@ -180,6 +183,7 @@ impl Files<'_> {
             levels: content.files_of(ContentKind::Level),
             particle_systems: content.files_of(ContentKind::ParticleSystem),
             data_tables: content.files_of(ContentKind::DataTable),
+            curves: content.files_of(ContentKind::Curve),
             tables: content.data_tables(),
             data: content.data_assets(),
             ..default()
@@ -201,6 +205,7 @@ impl Files<'_> {
             ContentKind::Level => &self.levels,
             ContentKind::ParticleSystem => &self.particle_systems,
             ContentKind::DataTable => &self.data_tables,
+            ContentKind::Curve => &self.curves,
             _ => &self.sounds,
         }
     }
@@ -5263,11 +5268,12 @@ mod tests {
             levels: one("level"),
             particle_systems: one("particle system"),
             data_tables: one("data table"),
+            curves: one("curve"),
             ..default()
         };
         let mut offered: Vec<&str> = AssetKind::ALL.iter().filter_map(|&kind| content_kind_of(kind)).map(|kind| files.of_kind(kind)[0].as_str()).collect();
         offered.sort_unstable();
-        assert_eq!(offered, ["data table", "level", "material", "model", "particle system", "prefab", "sequence", "shader", "states", "texture", "video"]);
+        assert_eq!(offered, ["curve", "data table", "level", "material", "model", "particle system", "prefab", "sequence", "shader", "states", "texture", "video"]);
         assert_eq!(content_kind_of(AssetKind::Sound), None, "a sound has a picker of its own");
     }
 

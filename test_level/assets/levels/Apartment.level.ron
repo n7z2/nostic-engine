@@ -2371,7 +2371,9 @@
             footsteps: "",
             actor: Some((
                 class: "Flashlight",
-                fields: {},
+                fields: {
+                    "switch_on": "Data/Flashlight Switch On.curve.ron",
+                },
             )),
         ),
         (

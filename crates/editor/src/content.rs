@@ -23,6 +23,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     actor::{DataAsset, DataTable, DataText, DATA_EXTENSION, TABLE_EXTENSION},
+    curve::CURVE_EXTENSION,
     anim::{
         sequence::{Sequence, SEQUENCE_EXTENSION},
         states::{AnimationStates, STATES_EXTENSION},
@@ -84,6 +85,9 @@ pub enum ContentKind {
     /// Named rows of one of the game's kinds of data (`.table.ron`), read by game code.
     /// Unreal: a Data Table.
     DataTable,
+    /// Keys of a number, vector or colour over time (`.curve.ron`), read by game code.
+    /// Unreal: a Curve (Float, Vector, Linear Color).
+    Curve,
     /// One of the game's C++ classes, in C++ Classes (not a file of `assets/`).
     CppClass,
     Other,
@@ -106,6 +110,7 @@ impl ContentKind {
             Self::BlockGroup => icons::GRAPH,
             Self::ParticleSystem => icons::SPARKLE,
             Self::DataTable => icons::TABLE,
+            Self::Curve => icons::BEZIER_CURVE,
             Self::CppClass => icons::CODE,
             Self::Other => icons::FILE,
         }
@@ -120,7 +125,7 @@ impl ContentKind {
             Self::Image | Self::Material | Self::BlockGroup => theme::kind::IMAGE,
             Self::ParticleSystem => theme::kind::EFFECT,
             Self::Shader => theme::kind::SHADER,
-            Self::Data | Self::DataTable => theme::kind::DATA,
+            Self::Data | Self::DataTable | Self::Curve => theme::kind::DATA,
             Self::CppClass => theme::kind::EVENT,
             Self::Other => theme::TEXT_DIM,
         }
@@ -142,6 +147,7 @@ impl ContentKind {
             Self::BlockGroup => "Block Group",
             Self::ParticleSystem => "Particle System",
             Self::DataTable => "Data Table",
+            Self::Curve => "Curve",
             Self::CppClass => "C++ Class",
             Self::Other => "File",
         }
@@ -379,6 +385,9 @@ pub fn kind_of(name: &str) -> ContentKind {
     }
     if name.ends_with(&format!(".{TABLE_EXTENSION}")) {
         return ContentKind::DataTable;
+    }
+    if name.ends_with(&format!(".{CURVE_EXTENSION}")) {
+        return ContentKind::Curve;
     }
     if asset_of_settings(&name).is_some() {
         return ContentKind::Other; // import settings whose asset is gone
@@ -762,7 +771,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
 pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION, TABLE_EXTENSION] {
+    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION, TABLE_EXTENSION, CURVE_EXTENSION] {
         let ending = format!(".{ending}");
         if lower.ends_with(&ending) && lower.len() > ending.len() {
             return name.split_at(name.len() - ending.len());
@@ -1142,6 +1151,7 @@ pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
         Some(ContentKind::BlockGroup) => name.strip_suffix(&format!(".{BLOCK_GROUP_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::ParticleSystem) => name.strip_suffix(&format!(".{PARTICLE_SYSTEM_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::DataTable) => name.strip_suffix(&format!(".{TABLE_EXTENSION}")).unwrap_or(name),
+        Some(ContentKind::Curve) => name.strip_suffix(&format!(".{CURVE_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Level) => name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name),
         Some(_) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         None => name,
@@ -2704,6 +2714,25 @@ mod tests {
         assert_eq!(move_asset(&root, "models/sofa2.glb", "Kitchen/spark.png", &default()), corrected(2));
         let moved = nos_engine::particles::ParticleSystem::from_text(&std::fs::read_to_string(root.join("Kitchen/Sparks.particles.ron")).unwrap()).unwrap();
         assert_eq!(moved.emitters[0].particles.texture.as_deref(), Some("Kitchen/spark.png"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A curve is a kind of its own, shown without its ending; a level naming one is
+    /// corrected when it moves, and its keys' names (Linear, Hold) are never paths.
+    #[test]
+    fn a_curve_is_its_own_kind_and_what_names_it_follows_it() {
+        assert_eq!(kind_of("Data/Flicker.curve.ron"), ContentKind::Curve);
+        assert_eq!(kind_of("Data/FLICKER.CURVE.RON"), ContentKind::Curve);
+        assert_eq!(shown_name("Data/Flicker.curve.ron", Some(ContentKind::Curve)), "Flicker");
+        assert_eq!(split_ending("Flicker.curve.ron"), ("Flicker", ".curve.ron"));
+        assert_eq!(ContentKind::Curve.label(), "Curve");
+        let root = assets("curve");
+        let curve = nos_engine::curve::Curve::number(&[(0.0, 1.0), (1.0, 0.0)], nos_engine::curve::CurveInterpolation::Linear);
+        curve.save(&root.join("Kitchen/Flicker.curve.ron")).unwrap();
+        std::fs::write(root.join("levels/A.level.ron"), r#"fields: {"switch_on": "Kitchen/Flicker.curve.ron"}"#).unwrap();
+        assert_eq!(move_asset(&root, "Kitchen/Flicker.curve.ron", "models/Lamp.curve.ron", &default()), corrected(1));
+        assert_eq!(level(&root), r#"fields: {"switch_on": "models/Lamp.curve.ron"}"#);
+        assert_eq!(nos_engine::curve::Curve::load(&root.join("models/Lamp.curve.ron")).unwrap(), curve, "as it was");
         std::fs::remove_dir_all(root).unwrap();
     }
 

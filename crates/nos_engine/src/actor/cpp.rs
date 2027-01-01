@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 89;
+pub const NOS_API_VERSION: u32 = 90;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -1451,6 +1451,16 @@ pub struct NosApi {
     pub tables_has_row: extern "C" fn(Ctx, Text, Text) -> bool,
     /// Table: its rows' names, one a line, into `out`; the whole length.
     pub tables_row_names: extern "C" fn(Ctx, Text, *mut c_char, u32) -> u32,
+    /// Curve (its path in `assets/` or its name), time: its value into `out`; false if
+    /// there's no number curve of that name.
+    pub curves_value: extern "C" fn(Ctx, Text, f32, *mut f32) -> bool,
+    /// Curve, time: its colour (sRGB) into `out`; false if there's no colour curve.
+    pub curves_colour: extern "C" fn(Ctx, Text, f32, *mut NosColour) -> bool,
+    /// Curve, time: its vector into `out`; false if there's no vector curve.
+    pub curves_vector: extern "C" fn(Ctx, Text, f32, *mut NosVec3) -> bool,
+    /// Curve: its first key's time and its last's into `first` and `last`; false if
+    /// there's no such curve or it has no keys.
+    pub curves_time_range: extern "C" fn(Ctx, Text, *mut f32, *mut f32) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -1956,6 +1966,34 @@ extern "C" fn api_tables_has_row(ctx: Ctx, table: Text, row: Text) -> bool {
 extern "C" fn api_tables_row_names(ctx: Ctx, table: Text, out: *mut c_char, size: u32) -> u32 {
     let Some(table) = text_or_none(table) else { return put_text("", out, size) };
     put_text(&with(ctx, |ctx| ctx.tables().row_names(table)).join("\n"), out, size)
+}
+
+// curves
+/// Writes `found` to `out` (when C++ gave one), and gives whether there was one.
+fn put<T: Copy>(found: Option<T>, out: *mut T) -> bool {
+    let Some(found) = found else { return false };
+    if !out.is_null() {
+        // SAFETY: C++ gives a writable value of the type, or null.
+        unsafe { *out = found };
+    }
+    true
+}
+extern "C" fn api_curves_value(ctx: Ctx, curve: Text, time: f32, out: *mut f32) -> bool {
+    let Some(curve) = text_or_none(curve) else { return false };
+    put(with(ctx, |ctx| ctx.curves().value(curve, time)), out)
+}
+extern "C" fn api_curves_colour(ctx: Ctx, curve: Text, time: f32, out: *mut NosColour) -> bool {
+    let Some(curve) = text_or_none(curve) else { return false };
+    put(with(ctx, |ctx| ctx.curves().colour(curve, time)).map(NosColour::from), out)
+}
+extern "C" fn api_curves_vector(ctx: Ctx, curve: Text, time: f32, out: *mut NosVec3) -> bool {
+    let Some(curve) = text_or_none(curve) else { return false };
+    put(with(ctx, |ctx| ctx.curves().vector(curve, time)).map(NosVec3::from), out)
+}
+extern "C" fn api_curves_time_range(ctx: Ctx, curve: Text, first: *mut f32, last: *mut f32) -> bool {
+    let Some(curve) = text_or_none(curve) else { return false };
+    let Some((from, to)) = with(ctx, |ctx| ctx.curves().time_range(curve)) else { return false };
+    put(Some(from), first) && put(Some(to), last)
 }
 
 // widgets
@@ -3518,6 +3556,10 @@ static API: NosApi = NosApi {
     tables_row: api_tables_row,
     tables_has_row: api_tables_has_row,
     tables_row_names: api_tables_row_names,
+    curves_value: api_curves_value,
+    curves_colour: api_curves_colour,
+    curves_vector: api_curves_vector,
+    curves_time_range: api_curves_time_range,
 };
 
 // --- C++ objects in the world ---
@@ -5198,6 +5240,50 @@ mod tests {
         assert!((API.tables_row)(ctx, c"Lines".as_ptr(), std::ptr::null(), c"Hello".as_ptr()).is_null(), "a Rust kind's rows aren't C++ objects");
         assert!((API.tables_row)(ctx, not_utf8.as_ptr(), std::ptr::null(), c"Hello".as_ptr()).is_null());
         assert!((API.tables_row)(ctx, c"Lines".as_ptr(), std::ptr::null(), not_utf8.as_ptr()).is_null());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The curves group through the C table: a number, a colour (sRGB, as set) and a
+    /// vector at a time, and a curve's time range, each written where C++ says (or
+    /// only answered, given nowhere); false, and nothing written, for a curve that isn't
+    /// there, is of another kind, or text that isn't UTF-8.
+    #[test]
+    fn curves_through_the_c_table_give_values_and_nothing_for_what_isnt_there() {
+        use crate::actor::DataAssets;
+        let folder = std::env::temp_dir().join(format!("nos_c_curves_{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        let lamp = "(kind: Number, channels: [(keys: [(time: 1.0, value: 0.0, interpolation: Linear), (time: 3.0, value: 2.0)])])";
+        std::fs::write(folder.join("Data/Lamp.curve.ron"), lamp).unwrap();
+        let tint = "(kind: Colour, channels: [(keys: [(time: 0.0, value: 0.5)]), (keys: [(time: 0.0, value: 0.25)]), (), (keys: [(time: 0.0, value: 0.75)])])";
+        std::fs::write(folder.join("Data/Tint.curve.ron"), tint).unwrap();
+        std::fs::write(folder.join("Data/Path.curve.ron"), "(kind: Vector, channels: [(), (), (keys: [(time: 0.0, value: -2.0)])])").unwrap();
+        let mut app = test_app(60.0);
+        app.world_mut().resource_mut::<DataAssets>().read_from(&folder);
+        let someone = LevelObjectData::new("Someone", Transform::IDENTITY, ObjectKind::Empty);
+        let someone = spawn_object(app.world_mut(), &someone);
+        run(&mut app, 0.1);
+        let mut actx = ActorContext { ecs: app.world_mut(), entity: someone };
+        let ctx = &mut actx as *mut ActorContext as Ctx;
+        let not_utf8 = [0xff_u8 as c_char, 0x41, 0];
+
+        let mut value = -1.0;
+        assert!((API.curves_value)(ctx, c"Lamp".as_ptr(), 2.0, &mut value) && value == 1.0, "{value}");
+        assert!((API.curves_value)(ctx, c"Data/Lamp.curve.ron".as_ptr(), 0.0, std::ptr::null_mut()), "answered, written nowhere");
+        let mut colour = NosColour::default();
+        assert!((API.curves_colour)(ctx, c"Tint".as_ptr(), 5.0, &mut colour));
+        assert_eq!(colour, NosColour { r: 0.5, g: 0.25, b: 0.0, a: 0.75 });
+        let mut point = NosVec3::default();
+        assert!((API.curves_vector)(ctx, c"Path".as_ptr(), 0.0, &mut point) && point == NosVec3 { x: 0.0, y: 0.0, z: -2.0 });
+        let (mut first, mut last) = (-1.0, -1.0);
+        assert!((API.curves_time_range)(ctx, c"Lamp".as_ptr(), &mut first, &mut last) && (first, last) == (1.0, 3.0));
+        assert!((API.curves_time_range)(ctx, c"Tint".as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()));
+
+        for none in [std::ptr::null(), not_utf8.as_ptr(), c"Nowhere".as_ptr(), c"Tint".as_ptr()] {
+            let mut value = 9.0;
+            assert!(!(API.curves_value)(ctx, none, 0.0, &mut value) && value == 9.0, "nothing written");
+        }
+        assert!(!(API.curves_colour)(ctx, c"Lamp".as_ptr(), 0.0, &mut colour) && !(API.curves_vector)(ctx, c"Tint".as_ptr(), 0.0, &mut point), "another kind");
+        assert!(!(API.curves_time_range)(ctx, not_utf8.as_ptr(), &mut first, &mut last) && !(API.curves_time_range)(ctx, c"Nowhere".as_ptr(), &mut first, &mut last));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

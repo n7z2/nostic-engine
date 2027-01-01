@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 89
+#define NOS_API_VERSION 90
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -341,7 +341,7 @@ enum {
 
 /* NosField::asset: the kind of file of assets/ a text names, so Details shows an
    asset picker (Unreal: a TSoftObjectPtr<USoundBase> property). */
-enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10, NOS_ASSET_PARTICLE_SYSTEM = 11, NOS_ASSET_DATA_TABLE = 12 };
+enum { NOS_ASSET_NONE = 0, NOS_ASSET_SOUND = 1, NOS_ASSET_TEXTURE = 2, NOS_ASSET_VIDEO = 3, NOS_ASSET_MODEL = 4, NOS_ASSET_SHADER = 5, NOS_ASSET_PREFAB = 6, NOS_ASSET_ANIMATION_STATES = 7, NOS_ASSET_SEQUENCE = 8, NOS_ASSET_MATERIAL = 9, NOS_ASSET_LEVEL = 10, NOS_ASSET_PARTICLE_SYSTEM = 11, NOS_ASSET_DATA_TABLE = 12, NOS_ASSET_CURVE = 13 };
 
 /* NosField::flags, together: clamp_min is set, clamp_max is set, hidden (not
    greyed out) while its edit condition isn't met. */
@@ -1495,6 +1495,23 @@ struct NosApi {
        into `out` (cut to `size`, ended with a 0), giving the whole length. Unreal:
        UDataTable::GetRowNames. */
     uint32_t (*tables_row_names)(void*, const char* table, char* out, uint32_t size);
+
+    /* The value at `time` of the number curve `curve` (a .curve.ron of assets/: its
+       path there, or only its name), as its keys say, and before the first and after
+       the last as it says (held, straight on, repeated), into `out` (if not NULL);
+       false, and a warning in the log, if there's no such curve or it isn't a number
+       curve. Unreal: UCurveFloat::GetFloatValue. */
+    bool (*curves_value)(void*, const char* curve, float time, float* out);
+    /* The same for a colour curve, its R, G, B and A each its own keys (sRGB, A 1
+       where it has none). Unreal: UCurveLinearColor::GetLinearColorValue. */
+    bool (*curves_colour)(void*, const char* curve, float time, NosColour* out);
+    /* The same for a vector curve, its X, Y and Z each its own keys. Unreal:
+       UCurveVector::GetVectorValue. */
+    bool (*curves_vector)(void*, const char* curve, float time, NosVec3* out);
+    /* The time of the curve's first key and of its last, of all its parts, into
+       `first` and `last` (each if not NULL); false if it has no keys, and with a
+       warning if there's no such curve. Unreal: UCurveBase::GetTimeRange. */
+    bool (*curves_time_range)(void*, const char* curve, float* first, float* last);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

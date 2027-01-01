@@ -344,8 +344,8 @@ impl DataAssets {
         self.root = Some(folder.into());
     }
 
-    /// From the next play on, reads each data asset and [data table](super::DataTable)
-    /// of `texts` (by its path in `assets/`) from the text given, not from its file:
+    /// From the next play on, reads each data asset, [data table](super::DataTable) and
+    /// [curve](crate::curve::Curve) of `texts` (by its path in `assets/`) from the text given, not from its file:
     /// what a tool has changed and not saved yet. Empty: all from their files again.
     pub fn read_instead(&mut self, texts: BTreeMap<String, String>) {
         self.instead = texts;
@@ -421,9 +421,10 @@ impl Plugin for DataPlugin {
         app.init_resource::<DataRegistry>()
             .init_resource::<DataAssets>()
             .init_resource::<super::tables::DataTables>()
+            .init_resource::<super::curves::Curves>()
             // Tables after the data assets, which their rows may name.
-            .add_systems(OnEnter(EngineMode::Playing), (read_all, super::tables::read_all).chain())
-            .add_systems(OnExit(EngineMode::Playing), (let_go, super::tables::let_go).in_set(StopSet::Restore));
+            .add_systems(OnEnter(EngineMode::Playing), ((read_all, super::tables::read_all).chain(), super::curves::read_all))
+            .add_systems(OnExit(EngineMode::Playing), (let_go, super::tables::let_go, super::curves::let_go).in_set(StopSet::Restore));
         if app.world().contains_resource::<AssetServer>() {
             app.init_asset::<DataFile>()
                 .register_asset_loader(DataFileLoader)
@@ -438,7 +439,7 @@ pub(crate) fn ends_in(path: &str, ending: &str) -> bool {
 }
 
 /// Every file under `folder` whose name ends in `.` and `ending` (in any case), by its
-/// path there with `/`s: the data assets, the tables.
+/// path there with `/`s: the data assets, the tables, the curves.
 pub(crate) fn files_under(folder: &Path, ending: &str) -> Vec<String> {
     let mut files = Vec::new();
     let mut folders = vec![(folder.to_path_buf(), String::new())];
@@ -601,7 +602,7 @@ impl AssetLoader for DataFileLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &[DATA_EXTENSION, super::TABLE_EXTENSION]
+        &[DATA_EXTENSION, super::TABLE_EXTENSION, crate::curve::CURVE_EXTENSION]
     }
 }
 
@@ -622,6 +623,8 @@ fn read_changed(world: &mut World, mut read: Local<bevy::ecs::event::EventCursor
     for (path, text) in changed {
         if ends_in(&path, super::TABLE_EXTENSION) {
             super::tables::read_table_again(world, &path, &text);
+        } else if ends_in(&path, crate::curve::CURVE_EXTENSION) {
+            super::curves::read_curve_again(world, &path, &text);
         } else {
             read_data_again(world, &path, &text);
         }

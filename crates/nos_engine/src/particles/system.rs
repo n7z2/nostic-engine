@@ -462,35 +462,13 @@ impl ParticleSystem {
 /// The value of `keys` at `t` of a life (0 to 1), as [`LifeKey`] says; none without
 /// keys. They needn't be in order.
 pub fn number_at(keys: &[LifeKey], t: f32) -> Option<f32> {
-    curve_at(keys.iter().map(|key| (key.at, key.value)), t, |a, b, s| a + (b - a) * s)
+    crate::curve::straight_line_at(keys.iter().map(|key| (key.at, key.value)), t, |a, b, s| a + (b - a) * s)
 }
 
 /// The colour of `keys` at `t`, as [`number_at`]; each of R, G, B and A in a straight
 /// line between two keys. (The engine draws them in linear colours: see `particles`.)
 pub fn color_at(keys: &[ColorKey], t: f32) -> Option<[f32; 4]> {
-    curve_at(keys.iter().map(|key| (key.at, key.color)), t, |a, b, s| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * s))
-}
-
-/// The last key at or before `t` and the first after it, and the value between them.
-pub(crate) fn curve_at<T: Copy>(keys: impl Iterator<Item = (f32, T)>, t: f32, between: impl Fn(T, T, f32) -> T) -> Option<T> {
-    let (mut before, mut after): (Option<(f32, T)>, Option<(f32, T)>) = (None, None);
-    for (at, value) in keys {
-        if !at.is_finite() {
-            continue;
-        }
-        if at <= t {
-            if before.is_none_or(|(was, _)| at >= was) {
-                before = Some((at, value));
-            }
-        } else if after.is_none_or(|(was, _)| at < was) {
-            after = Some((at, value));
-        }
-    }
-    match (before, after) {
-        (Some((from, a)), Some((to, b))) => Some(between(a, b, ((t - from) / (to - from)).clamp(0.0, 1.0))),
-        (Some((_, a)), None) | (None, Some((_, a))) => Some(a),
-        (None, None) => None,
-    }
+    crate::curve::straight_line_at(keys.iter().map(|key| (key.at, key.color)), t, |a, b, s| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * s))
 }
 
 /// The particle system files read, by the path they were asked for by, with when each

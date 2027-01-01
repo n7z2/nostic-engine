@@ -25,6 +25,7 @@ mod attach;
 pub mod class_fields;
 pub mod cpp;
 pub(crate) mod cpp_game;
+mod curves;
 pub mod data;
 mod data_text;
 mod event_call;
@@ -62,6 +63,7 @@ pub use class_fields::{ClassField, ClassFields, FieldType, FieldValue};
 pub use nos_derive::ClassFields;
 pub use data::{read_data_again, DataAppExt, DataAsset, DataAssets, DataKind, DataPlugin, DataRef, DataRegistry, GameData, DATA_EXTENSION};
 pub use tables::{read_table_again, DataTable, DataTables, TableRow, TABLE_EXTENSION};
+pub use curves::{read_curve_again, Curves};
 pub use data_text::DataText;
 pub use event_call::{answered_by, EventCall, EventInfo, EventList};
 pub(crate) use event_call::engine_answers;
@@ -1842,7 +1844,8 @@ mod tests {
         assert_eq!(AssetKind::from_c(10), Some(AssetKind::Level));
         assert_eq!(AssetKind::from_c(11), Some(AssetKind::ParticleSystem));
         assert_eq!(AssetKind::from_c(12), Some(AssetKind::DataTable));
-        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(13)), (None, None));
+        assert_eq!(AssetKind::from_c(13), Some(AssetKind::Curve));
+        assert_eq!((AssetKind::from_c(0), AssetKind::from_c(14)), (None, None));
     }
 
     #[test]

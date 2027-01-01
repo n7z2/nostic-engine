@@ -75,6 +75,9 @@ groups! {
     /// The game's data tables: files of `assets/` of named rows, each of a kind of
     /// data the game declares, like Unreal's `UDataTable`.
     tables -> TablesGroup;
+    /// The game's curves: files of `assets/` of keys drawn by hand, read at any time
+    /// along them, like Unreal's `UCurveFloat`, `UCurveLinearColor` and `UCurveVector`.
+    curves -> CurvesGroup;
     /// The level as a whole: time, finding, adding and removing objects, like
     /// Unreal's `UWorld` and `UGameplayStatics`.
     world -> WorldGroup;

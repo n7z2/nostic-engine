@@ -110,11 +110,14 @@ pub enum AssetKind {
     /// A data table (`.table.ron`), for `tables.row`. Unreal: a
     /// `TObjectPtr<UDataTable>` property.
     DataTable,
+    /// A curve (`.curve.ron`), for `curves.value`. Unreal: a `TObjectPtr<UCurveFloat>`
+    /// (or `UCurveLinearColor`, `UCurveVector`) property.
+    Curve,
 }
 
 impl AssetKind {
     /// Every kind, in the order of their C numbers (`NOS_ASSET_SOUND` is 1).
-    pub const ALL: [AssetKind; 12] = [
+    pub const ALL: [AssetKind; 13] = [
         AssetKind::Sound,
         AssetKind::Texture,
         AssetKind::Video,
@@ -127,6 +130,7 @@ impl AssetKind {
         AssetKind::Level,
         AssetKind::ParticleSystem,
         AssetKind::DataTable,
+        AssetKind::Curve,
     ];
 
     pub(crate) fn from_c(number: u32) -> Option<AssetKind> {

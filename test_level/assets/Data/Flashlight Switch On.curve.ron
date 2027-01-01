@@ -1,0 +1,16 @@
+(
+    kind: Number,
+    channels: [
+        (
+            keys: [
+                (time: 0.0, value: 0.0, interpolation: Constant),
+                (time: 0.05, value: 0.8, interpolation: Constant),
+                (time: 0.1, value: 0.1, interpolation: Constant),
+                (time: 0.18, value: 1.0, interpolation: Constant),
+                (time: 0.24, value: 0.3, interpolation: Linear),
+                (time: 0.4, value: 0.7),
+                (time: 0.7, value: 1.0),
+            ],
+        ),
+    ],
+)

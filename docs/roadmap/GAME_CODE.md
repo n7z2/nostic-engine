@@ -546,10 +546,26 @@ Unity: ScriptableObject lists and `AnimationCurve.Evaluate`; Godot: `Resource` a
     `tables.row(field)`; Properties' table picker offers only tables of its kind, a Row
     dropdown with radio buttons under it; moves fix the table, not the row. The Apartment:
     the Notice's `table` and `row` are one `words` field, the level moved over
-- [ ] 3. Curve assets: `Name.curve.ron`, keys with their interpolation (constant, linear,
-  smooth with tangents), before and after the ends (hold, repeat); a number curve and a
-  colour curve; `curves.value(curve, time)` / `colour(curve, time)` in Rust and C++
-  (Unreal: `UCurveFloat::GetFloatValue`, `UCurveLinearColor::GetLinearColorValue`); a
-  Curve tab to draw them by hand (keys added, dragged, their tangents, zoom and pan, a
-  grid), `AssetKind::Curve` fields. The Apartment: a curve used by a class (a flicker, or
-  the night's light over the hours)
+- [ ] 3. Curve assets, in two parts:
+  - [x] 3a. The curves in the engine (Unreal: `UCurveFloat` / `UCurveVector` /
+    `UCurveLinearColor` of `FRichCurve`s, `GetFloatValue`, `GetTimeRange`; Unity
+    `AnimationCurve.Evaluate`, `WrapMode`; Godot `Curve.sample`): `Name.curve.ron`
+    (`crate::curve::Curve`), a number, vector or colour curve, a channel of keys a part;
+    keys Constant, Linear or Smooth (tangents Auto, never overshooting, or Manual / Split
+    as set); before and after the keys Hold, Extend, Repeat, RepeatOffset, PingPong;
+    `curves.value` / `colour` / `vector` / `time_range` in Rust and C++ (C API 90), read
+    as play starts and again when changed (`read_curve_again`, files watched);
+    `AssetKind::Curve` fields, Assets' Curve kind, Export Game takes every curve. The
+    particle systems' over-life keys stay straight lines (as the graphics card takes
+    them) but share how keys are found (`curve::straight_line_at`). The Apartment: the
+    Flashlight flickers on by `Data/Flashlight Switch On.curve.ron`
+  - [ ] 3b. The Curve tab (Unreal: the Curve Editor of a curve asset): Assets' double
+    click opens a curve, New Curve in Assets' menu (its kind chosen); its channels drawn
+    on a grid with time and value rulers, zoom and pan, Frame All (F); keys added
+    (a double click, or Add Key at the time line), dragged, deleted (Delete), their time
+    and value typed; a chosen key's interpolation and tangents from a dropdown with radio
+    buttons, tangent handles dragged (Split breaks them); before / after each channel's
+    ends; undo, the unsaved `*`, Save (Ctrl+S), closing asks, a file changed outside read
+    again or asked about; Play reads a curve as the tab has it (`DataAssets::read_instead`)
+    and each change at once (`read_curve_again`). The Apartment: its Switch On curve
+    opened and a key moved and saved in the tab (on a copy)
