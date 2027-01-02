@@ -264,16 +264,20 @@ Unreal). Five parts, each built, tested and checked:
       (Wood, Tile, Carpet, Concrete) and a physics material of each in `assets/Physics/`
       (done 2027-01-02, Session 245: `SurfaceTypes`, `read_physics_material_again`; Project
       Settings > Physics; the Physics Material tab on `Document<T>`).
-- [ ] **Part 2b: the pickers.** Pickers in Properties > Collision (Physics Material) and the
+- [x] **Part 2b: the pickers.** Pickers in Properties > Collision (Physics Material) and the
       material tab; Made Of in Properties > Physics offering the project's physics materials
       beside its ready-made ones; the Apartment's floors set to its physics materials (part
       2a's files), navigation rebuilt if its level changes. Decided for it (2027-01-02, Unreal's
       way): an instance's own `physics_material` counts over its parent's (Unreal's Material
       Instance can override the Phys Material), where now it's left out on reading; and a
       `UCX_` part whose slot has no material file falls back to the model's first material's,
-      as Unreal's simple collision uses the mesh's first material's physical material.
-- [ ] **Part 3: the Apartment's footsteps by surface.** Physics materials for its floors (wood,
-      tile, carpet, concrete) set on them; its footsteps in C++ (a component class on the player
+      as Unreal's simple collision uses the mesh's first material's physical material (done
+      2027-01-02, Session 246: the floors are plain shapes, so their own Collision > Physics
+      Material; also from 2a's review, a renamed surface type followed into its physics
+      materials (`rename_surface_in_files`), names told apart without capitals, tabs with no
+      room shown by their icon).
+- [ ] **Part 3: the Apartment's footsteps by surface.** Its floors made of their physics
+      materials (set in part 2b); its footsteps in C++ (a component class on the player
       and the Stalker: a step every so many metres walked, the floor's surface from
       `movement.floor_of`, a sound folder for each surface from a data table), in place of the
       floors' `footsteps` sound the engine plays by itself today, which goes on the roadmap's

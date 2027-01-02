@@ -5,7 +5,9 @@
 //! combine modes, its Surface Type), Unity's and Godot's `PhysicsMaterial`.
 //!
 //! - Chosen on a material file ([`MaterialAsset::physics_material`]: every part showing
-//!   it) and per object in its collision settings
+//!   it; an instance's own over its parent's; a model's part made to be collision, `UCX_`,
+//!   whose slot shows no file, as the model's first material, as Unreal's simple
+//!   collision) and per object in its collision settings
 //!   ([`crate::collision::ObjectCollision::physics_material`]), which counts over its
 //!   parts'. A part of neither collides as before: a level mesh with avian's friction and
 //!   no bounce, a physics object with its own Friction and Bounciness. A physics object
@@ -27,8 +29,10 @@
 //!   its new friction and bounciness.
 //! - The game's surface types are a list of names kept beside `project.ron`, in
 //!   [`SURFACE_TYPES_FILE`] ([`SurfaceTypes`], read with the project; Unreal: Project
-//!   Settings > Physics > Physical Surface). A physics material naming one that isn't in
-//!   it is reported as written, said in the log as play reads it.
+//!   Settings > Physics > Physical Surface), each once, capitals not counting. A physics
+//!   material naming one that isn't in it is reported as written, said in the log as play
+//!   reads it. One renamed is followed into the physics materials of it by the tool that
+//!   renames it ([`rename_surface_in_files`]).
 //! - A physics material has no sounds: which sound a surface makes is the game's.
 
 use std::path::{Path, PathBuf};
@@ -42,6 +46,7 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::{parts_of, shapes::CollisionPart, NotParts};
 use crate::{
     actor::{data::{ends_in, files_under, DataFile}, DataAssets},
     collision::ObjectCollision,
@@ -80,9 +85,26 @@ impl SurfaceTypes {
         crate::project::project_dir().join(SURFACE_TYPES_FILE)
     }
 
-    /// From a file's text.
+    /// From a file's text: each name once (as names are told apart, capitals not
+    /// counting), none empty, and Default left out (it's always one).
     pub fn from_text(text: &str) -> Result<Self, String> {
-        ron::from_str(text).map_err(|e| e.to_string())
+        let read: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        let mut names: Vec<String> = Vec::new();
+        for name in read.names.iter().map(|name| name.trim()) {
+            if !name.is_empty() && !name.eq_ignore_ascii_case(DEFAULT_SURFACE) && !names.iter().any(|kept| kept.eq_ignore_ascii_case(name)) {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(Self { names })
+    }
+
+    /// Whether `name` can be one of them beside `others` (the rest of the list): not empty,
+    /// nor Default, nor one of theirs, capitals not counting (the list can't have both "wood"
+    /// and Wood; [`Self::has`] still goes as written). Unreal's
+    /// surface names are told apart so too.
+    pub fn is_free_name(others: &[String], name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty() && !name.eq_ignore_ascii_case(DEFAULT_SURFACE) && !others.iter().any(|other| other.trim().eq_ignore_ascii_case(name))
     }
 
     /// As it's saved, its lines ending in `\n` on every system.
@@ -111,6 +133,46 @@ impl SurfaceTypes {
         let surface = surface.trim();
         surface.is_empty() || surface == DEFAULT_SURFACE || self.names.iter().any(|name| name.trim() == surface)
     }
+}
+
+/// Gives the surface type `old` the name `new` in every physics material of the folder
+/// `folder` (a game's `assets/`) that's of it (capitals not counting), each file written
+/// again: for a tool that renames a surface type, as Unreal's physical materials follow a
+/// renamed Physical Surface. Which were renamed, and which couldn't be read or written
+/// ([`SurfaceRenamed`]).
+pub fn rename_surface_in_files(folder: &Path, old: &str, new: &str) -> SurfaceRenamed {
+    let (old, new) = (old.trim(), new.trim());
+    let mut done = SurfaceRenamed::default();
+    if old.is_empty() || old == new {
+        return done;
+    }
+    for path in files_under(folder, PHYSICS_MATERIAL_EXTENSION) {
+        let file = folder.join(&path);
+        let Ok(mut material) = PhysicsMaterial::load(&file) else {
+            done.unread.push(path);
+            continue;
+        };
+        if !material.surface.trim().eq_ignore_ascii_case(old) {
+            continue;
+        }
+        material.surface = new.to_owned();
+        match material.to_text().and_then(|text| crate::level::write_safely(&file, &text).map(|()| text)) {
+            Ok(text) => done.renamed.push((path, text)),
+            Err(why) => done.unwritten.push(format!("{path}: {why}")),
+        }
+    }
+    done
+}
+
+/// What [`rename_surface_in_files`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfaceRenamed {
+    /// The paths of the physics materials given the new name, with their texts now.
+    pub renamed: Vec<(String, String)>,
+    /// Those that couldn't be read, so whether they were of it isn't known.
+    pub unread: Vec<String>,
+    /// Those of it that couldn't be written, with why.
+    pub unwritten: Vec<String>,
 }
 
 /// A physics material's file. Unreal: a `UPhysicalMaterial`; Unity and Godot: a
@@ -350,7 +412,13 @@ pub(crate) struct PartMaterials<'w, 's> {
     slots: Query<'w, 's, &'static MaterialSlots>,
     names: Query<'w, 's, &'static GltfMaterialName>,
     parents: Query<'w, 's, &'static ChildOf>,
-    files: Option<Res<'w, MaterialFiles>>,
+    children: Query<'w, 's, &'static Children>,
+    not_parts: Query<'w, 's, (), NotParts>,
+    collision_parts: Query<'w, 's, (), With<CollisionPart>>,
+    // Drawn: with a mesh, not made collision. Not by its material, which a model's part
+    // gets as ours a frame after it appears, or never with that switched off.
+    drawn: Query<'w, 's, (), (With<Mesh3d>, Without<CollisionPart>)>,
+    files: Option<ResMut<'w, MaterialFiles>>,
     files_read: Option<Res<'w, Assets<MaterialAsset>>>,
     server: Option<Res<'w, AssetServer>>,
 }
@@ -358,31 +426,26 @@ pub(crate) struct PartMaterials<'w, 's> {
 impl PartMaterials<'_, '_> {
     /// The number of the physics material `part` (a mesh of `object`, or `object` itself)
     /// is made of: its object's own, else (also when there's no file of that) that of the
-    /// material file its slot shows (on its model component, or its object); none for
-    /// neither; not known while that file is being read.
+    /// material file its slot shows (on its model component, or its object); for a part
+    /// made to be collision (`UCX_`) whose slot shows none, that of the model's first
+    /// material, as Unreal's simple collision; none for neither; not known while that file
+    /// is being read.
     fn of_part(&mut self, part: Entity, object: Entity) -> Result<Option<u32>, StillReading> {
         if let Some(chosen) = self.chosen.get(object).ok().map(|c| c.physics_material.trim().to_owned()).filter(|p| !p.is_empty()) {
             if let Some(number) = self.number(&chosen) {
                 return Ok(Some(number));
             }
         }
-        let slot = slot_name(self.names.get(part).ok()).to_owned();
-        let up = std::iter::once(part).chain(self.parents.iter_ancestors(part));
-        let mut shown = None;
-        for at in up {
-            if let Some(file) = self.slots.get(at).ok().and_then(|slots| slots.0.get(&slot)) {
-                shown = Some(file.clone());
-                break;
-            }
-            if at == object {
-                break;
-            }
+        let mut shown = self.slot_file(part, object).filter(|file| is_material_file(file));
+        if shown.is_none() && self.collision_parts.contains(part) {
+            shown = self.first_drawn_part(part, object).and_then(|first| self.slot_file(first, object)).filter(|file| is_material_file(file));
         }
-        let Some(shown) = shown.filter(|file| is_material_file(file)) else { return Ok(None) };
-        let (Some(files), Some(files_read), Some(server)) = (self.files.as_deref(), self.files_read.as_deref(), self.server.as_deref()) else {
+        let Some(shown) = shown else { return Ok(None) };
+        let (Some(files), Some(files_read), Some(server)) = (self.files.as_deref_mut(), self.files_read.as_deref(), self.server.as_deref()) else {
             return Ok(None);
         };
-        let material = files.resolved_or_reading(&shown, files_read, server).map_err(|()| StillReading)?;
+        // Asked for here too: its parts may not be drawn with it (yet).
+        let material = files.resolved_asking(&shown, files_read, server).map_err(|()| StillReading)?;
         match material.and_then(|material| material.physics_material).as_deref().map(str::trim) {
             None | Some("") => Ok(None),
             Some(path) => {
@@ -390,6 +453,29 @@ impl PartMaterials<'_, '_> {
                 Ok(self.number(&path))
             }
         }
+    }
+
+    /// The file the slot of `part` (of `object`) shows: on its model component, or its
+    /// object.
+    fn slot_file(&self, part: Entity, object: Entity) -> Option<String> {
+        let slot = slot_name(self.names.get(part).ok());
+        for at in std::iter::once(part).chain(self.parents.iter_ancestors(part)) {
+            if let Some(file) = self.slots.get(at).ok().and_then(|slots| slots.0.get(slot)) {
+                return Some(file.clone());
+            }
+            if at == object {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The first drawn part of the model `part` is in (its model component's, or its
+    /// object's), in the order of its parts: whose material is the model's first.
+    fn first_drawn_part(&self, part: Entity, object: Entity) -> Option<Entity> {
+        let model = self.parents.iter_ancestors(part).find(|at| *at == object || self.not_parts.contains(*at)).unwrap_or(object);
+        let children = |at: Entity| self.children.get(at).map(|c| c.to_vec()).unwrap_or_default();
+        parts_of(model, children, |at| self.not_parts.contains(at)).into_iter().find(|at| self.drawn.contains(*at))
     }
 
     /// What a body of `parts` of `object` is made of: the first of them made of one, as
@@ -499,6 +585,12 @@ mod tests {
         assert!(SurfaceTypes::from_text("(sounds: [])").is_err(), "what it doesn't know is refused, not lost");
         assert!(listed.has("Wood") && listed.has(" Carpet ") && listed.has(DEFAULT_SURFACE) && listed.has(""));
         assert!(!listed.has("wood") && !listed.has("Metal"), "as written, capitals counting");
+        // Each once, capitals not counting, and Default (written by hand) not twice.
+        let by_hand = SurfaceTypes::from_text("(names: [\"Wood\", \" default \", \"wood\", \"\", \"Carpet \", \"Default\"])").unwrap();
+        assert_eq!(by_hand, listed);
+        let others = ["Wood".to_owned()];
+        assert!(!SurfaceTypes::is_free_name(&others, " wood ") && !SurfaceTypes::is_free_name(&others, "DEFAULT") && !SurfaceTypes::is_free_name(&others, " "));
+        assert!(SurfaceTypes::is_free_name(&others, "Woodland"));
         let wod = PhysicsMaterial { surface: "Wod".into(), ..default() };
         assert_eq!(unlisted(Some(&listed), &wod), Some("Wod"));
         assert_eq!(unlisted(Some(&listed), &PhysicsMaterial { surface: "Wood".into(), ..default() }), None);
@@ -511,6 +603,35 @@ mod tests {
         assert_eq!(SurfaceTypes::load(&file), listed);
         std::fs::write(&file, "(names: [").unwrap();
         assert_eq!(SurfaceTypes::load(&file), SurfaceTypes::default(), "one that can't be read: none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A surface type renamed: the physics materials of it (capitals not counting) are
+    /// written again with the new name, the others left as they were; one that can't be
+    /// read is said.
+    #[test]
+    fn a_renamed_surface_type_is_followed_into_the_physics_materials_of_it() {
+        let dir = std::env::temp_dir().join(format!("nos_surface_rename_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Physics/Floors")).unwrap();
+        let oak = PhysicsMaterial { friction: 0.7, surface: "Wood".into(), ..default() };
+        std::fs::write(dir.join("Physics/Oak.physmat.ron"), oak.to_text().unwrap()).unwrap();
+        std::fs::write(dir.join("Physics/Floors/Pine.physmat.ron"), "(surface: \"wood\")").unwrap();
+        let rug = "(surface: \"Carpet\")";
+        std::fs::write(dir.join("Physics/Rug.physmat.ron"), rug).unwrap();
+        std::fs::write(dir.join("Physics/Broken.physmat.ron"), "(friction: ").unwrap();
+        let done = rename_surface_in_files(&dir, "Wood", "Timber");
+        let mut renamed = done.renamed.clone();
+        renamed.sort();
+        let paths: Vec<&str> = renamed.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, ["Physics/Floors/Pine.physmat.ron", "Physics/Oak.physmat.ron"]);
+        assert_eq!(PhysicsMaterial::load(&dir.join("Physics/Oak.physmat.ron")).unwrap(), PhysicsMaterial { surface: "Timber".into(), ..oak });
+        assert_eq!(std::fs::read_to_string(dir.join("Physics/Oak.physmat.ron")).unwrap(), renamed[1].1, "the text written");
+        assert_eq!(PhysicsMaterial::load(&dir.join("Physics/Floors/Pine.physmat.ron")).unwrap().surface, "Timber");
+        assert_eq!(std::fs::read_to_string(dir.join("Physics/Rug.physmat.ron")).unwrap(), rug, "not of it: left as it was");
+        assert_eq!(done.unread, ["Physics/Broken.physmat.ron"], "not known whether it was of it");
+        assert!(done.unwritten.is_empty());
+        assert_eq!(rename_surface_in_files(&dir, "Timber", "Timber"), SurfaceRenamed::default(), "the same name: nothing");
         let _ = std::fs::remove_dir_all(dir);
     }
 

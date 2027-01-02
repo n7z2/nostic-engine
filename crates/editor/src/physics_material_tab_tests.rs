@@ -167,6 +167,10 @@ fn a_surface_type_not_of_the_games_is_shown_as_written_with_a_warning() {
     assert!(e.says("Wod"));
     assert!(e.says("\"Wod\" isn't one of the game's surface types (Project Settings > Physics)"));
     assert_eq!(e.now().surface, "Wod", "drawing changes nothing");
+    let mut near = Editor::new("capitals");
+    near.write("(surface: \"wood\")");
+    near.open();
+    assert!(near.says("\"wood\" differs from Wood only in capitals"), "game code is told it as written");
     e.app.world_mut().insert_resource(SurfaceTypes::default());
     e.click("Wod");
     assert!(e.says("The game's own are made in\nProject Settings > Physics"), "none of the game's yet");
@@ -252,4 +256,44 @@ fn an_undo_step_is_named_for_the_setting_changed() {
     assert_eq!(change_label(&oak, &PhysicsMaterial { bounciness: 0.5, ..oak.clone() }), "Change Bounciness");
     assert_eq!(change_label(&oak, &PhysicsMaterial { friction_combine: Combine::Min, ..oak.clone() }), "Change Friction Combine");
     assert_eq!(change_label(&oak, &PhysicsMaterial::default()), "Change Physics Material", "several at once (Paste All)");
+}
+
+/// A surface type renamed in Project Settings > Physics: the physics materials of it are
+/// renamed with it, their files and the open ones (as saved and as shown, unsaved changes
+/// kept, undo steps too), and it's said; another's left as it was.
+#[test]
+fn a_surface_type_renamed_is_renamed_in_its_physics_materials_open_or_not() {
+    let mut e = Editor::new("rename");
+    write_safely(&e.root.join("Physics/Pine.physmat.ron"), "(surface: \"wood\")").unwrap();
+    write_safely(&e.root.join("Physics/Rug.physmat.ron"), "(surface: \"Carpet\")").unwrap();
+    e.open();
+    // An unsaved change of its own, which stays.
+    e.click("Average");
+    e.click("Max");
+    e.app.world_mut().resource_mut::<SurfaceTypes>().names[0] = "Timber".into();
+    follow_surface_rename(e.app.world_mut(), "Wood", "Timber");
+    let one = &e.open_ones().open[0];
+    assert_eq!((one.now.surface.as_str(), one.saved.surface.as_str(), one.now.bounciness_combine), ("Timber", "Timber", Combine::Max));
+    assert!(one.undo.iter().all(|step| step.was.surface == "Timber"), "undo doesn't bring the old name back");
+    assert_eq!(e.file().surface, "Timber");
+    assert_eq!(PhysicsMaterial::load(&e.root.join("Physics/Pine.physmat.ron")).unwrap().surface, "Timber", "capitals not counting");
+    assert_eq!(std::fs::read_to_string(e.root.join("Physics/Rug.physmat.ron")).unwrap(), "(surface: \"Carpet\")", "another's");
+    assert!(e.toasts().iter().any(|toast| toast.contains("Surface type Wood renamed Timber in 2 physics materials")), "{:?}", e.toasts());
+    assert!(!e.says("isn't one of the game's surface types"), "one of them still");
+    let root = e.root.clone();
+    assert!(!e.open_ones().open[0].look_now(&root) && e.open_ones().open[0].outside.is_none(), "not a change from outside");
+    e.command(MenuCommand::SaveData);
+    assert_eq!(e.file(), PhysicsMaterial { friction: 0.8, bounciness: 0.1, bounciness_combine: Combine::Max, surface: "Timber".into(), ..default() });
+}
+
+/// Default written in the game's list by hand isn't offered twice.
+#[test]
+fn default_in_the_list_by_hand_is_offered_once() {
+    let mut e = Editor::new("default_twice");
+    e.app.world_mut().insert_resource(SurfaceTypes { names: vec!["Wood".into(), "default".into()] });
+    e.open();
+    e.click("Wood");
+    let drawn = e.draw(vec![]);
+    let defaults = drawn.iter().filter(|(text, _)| text.eq_ignore_ascii_case("default")).count();
+    assert_eq!(defaults, 1, "{drawn:?}");
 }

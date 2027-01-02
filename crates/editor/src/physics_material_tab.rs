@@ -7,6 +7,8 @@
 //!   / Max, a dropdown with radio buttons); **Surface**, its Surface Type, a dropdown of
 //!   Default and the game's surface types (Project Settings > Physics, `project_physics`).
 //!   One that isn't of them is shown as written, with a warning, as the game reports it.
+//!   A surface type renamed in Project Settings is renamed in the open ones and their files
+//!   too ([`follow_surface_rename`]).
 //! - As the Curve tab (`curve_tab`, both a [`Document`]): an unsaved change marks it `*`,
 //!   Save (Save Level's keys while it has the keys, File > Save Data File) writes it, Undo
 //!   and Redo are its own then, closing it or the editor asks, a file changed outside is
@@ -21,7 +23,7 @@ use bevy::prelude::*;
 use bevy_egui::egui;
 use nos_engine::{
     level::write_safely,
-    physics::material::{read_physics_material_again, Combine, PhysicsMaterial, SurfaceTypes, DEFAULT_SURFACE, PHYSICS_MATERIAL_EXTENSION},
+    physics::material::{read_physics_material_again, rename_surface_in_files, Combine, SurfaceRenamed, PhysicsMaterial, SurfaceTypes, DEFAULT_SURFACE, PHYSICS_MATERIAL_EXTENSION},
 };
 
 use crate::{
@@ -265,6 +267,50 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
     }
 }
 
+/// A surface type renamed in Project Settings > Physics (`old` to `new`): the physics
+/// materials of it (capitals not counting) are given the new name, their files written
+/// again, and the open ones here too (as saved, as shown and in their undo steps), as
+/// Unreal's physical materials follow a renamed Physical Surface. While playing, the game
+/// reads them again at once. What couldn't be read or written is said.
+pub fn follow_surface_rename(world: &mut World, old: &str, new: &str) {
+    let root = root(world);
+    let SurfaceRenamed { renamed, unread, unwritten } = rename_surface_in_files(&root, old, new);
+    let is_old = |material: &PhysicsMaterial| material.surface.trim().eq_ignore_ascii_case(old.trim());
+    let mut open = Vec::new();
+    for one in &mut materials(world).open {
+        if renamed.iter().any(|(path, _)| *path == one.path) {
+            one.saved.surface = new.to_owned();
+            one.stamp = stamp_of(&root, &one.path);
+        }
+        let steps = one.undo.iter_mut().chain(one.redo.iter_mut()).map(|step| &mut step.was);
+        for material in std::iter::once(&mut one.now).chain(one.held.as_mut().map(|(was, _)| was)).chain(steps) {
+            if is_old(material) {
+                material.surface = new.to_owned();
+            }
+        }
+        open.push(one.path.clone());
+    }
+    // (The open ones go to the game as they're shown, by themselves: `show_to_game`.)
+    if is_playing(world) {
+        for (path, text) in renamed.iter().filter(|(path, _)| !open.contains(path)) {
+            read_physics_material_again(world, path, text);
+        }
+    }
+    let toasts = &mut world.resource_mut::<EditorState>().toasts;
+    if !renamed.is_empty() {
+        let count = if renamed.len() == 1 { "1 physics material".to_owned() } else { format!("{} physics materials", renamed.len()) };
+        toasts.info(format!("Surface type {} renamed {} in {count}", old.trim(), new.trim()));
+    }
+    for why in unwritten {
+        toasts.fail(format!("A physics material of surface type {} couldn't be written with its new name: {why}", old.trim()));
+    }
+    // Those that couldn't be read may or may not be of it: said once, all together.
+    if !unread.is_empty() {
+        let count = if unread.len() == 1 { "1 physics material".to_owned() } else { format!("{} physics materials", unread.len()) };
+        toasts.fail(format!("Couldn't read {count}, so it may still name surface type {}: {}", old.trim(), unread.join(", ")));
+    }
+}
+
 /// Closes those that were deleted: `path`, or in the folder `path`.
 pub fn close_deleted(world: &mut World, path: &str) {
     let open = materials(world);
@@ -448,7 +494,8 @@ fn surface_dropdown(ui: &mut egui::Ui, value: &mut String, listed: &SurfaceTypes
         if ui.radio(value.trim().is_empty() || value.trim() == DEFAULT_SURFACE, DEFAULT_SURFACE).on_hover_text(default).clicked() {
             value.clear();
         }
-        for each in listed.names.iter().filter(|name| !name.trim().is_empty()) {
+        // (Default written in the file by hand isn't shown twice.)
+        for each in listed.names.iter().filter(|name| !name.trim().is_empty() && !name.trim().eq_ignore_ascii_case(DEFAULT_SURFACE)) {
             if ui.radio(value.trim() == each.trim(), each.as_str()).clicked() {
                 *value = each.trim().to_owned();
             }
@@ -487,10 +534,16 @@ fn settings(panel: &mut Panel, material: &mut PhysicsMaterial, listed: &SurfaceT
             details::field(ui, "Surface Type", hint, &mut material.surface, &String::new(), |ui, v| surface_dropdown(ui, v, listed));
         });
         if !listed.has(&material.surface) {
-            let warning = format!(
-                "\"{}\" isn't one of the game's surface types (Project Settings > Physics). Game code is told it as it's written.",
-                material.surface.trim()
-            );
+            let written = material.surface.trim();
+            let near = listed.names.iter().find(|name| name.trim().eq_ignore_ascii_case(written));
+            let warning = match near {
+                // As written, capitals counting: game code comparing names would miss it.
+                Some(near) => format!(
+                    "\"{written}\" differs from {} only in capitals, so it isn't one of the game's surface types (Project Settings > Physics). Game code is told it as it's written.",
+                    near.trim()
+                ),
+                None => format!("\"{written}\" isn't one of the game's surface types (Project Settings > Physics). Game code is told it as it's written."),
+            };
             document::warn(ui, &warning);
         }
     });

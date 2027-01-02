@@ -5,6 +5,86 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-02: Session 246, physics material pickers, Made Of and the Apartment's floors (item 52 part 2b)
+
+**Done**
+- Engine: an instance's own `physics_material` counts over its parent's (`MaterialAsset::resolve`, kept by
+  `from_text` / `to_text`; Unreal's Material Instance Phys Material override); a `UCX_` part whose slot shows no
+  material file is made of the model's first drawn part's material (`PartMaterials::of_part`, Unreal's simple
+  collision). `SurfaceTypes` read each name once, capitals not counting, Default never twice;
+  `SurfaceTypes::is_free_name`; `rename_surface_in_files(folder, old, new)` for tools. The plugin reads the
+  project's files through `read_project_files` (tested: the surface types are there as the project opens).
+- Editor: Properties > Collision > Physics Material (an asset picker of the game's physics materials); Made of
+  (Properties > Physics) lists the ready-made ones, then "The game's physics materials" (choosing one sets the
+  object's Collision > Physics Material, Friction and Bounciness greyed as its file's count); the material tab's
+  Physics section (a plain one's picker; an instance's tick box over its parent's, greyed until ticked), undo step
+  "Change Physics Material". From 2a's review: a surface type renamed in Project Settings is renamed in the
+  physics materials of it, their files and the open tabs (saved, shown, undo steps), read again while playing
+  (`follow_surface_rename`); deleting keeps the old name with the warning, as before. Tabs with no room in their
+  row show their icon alone, the title on hover (`layout.rs`, `short_titled`). `--material-search` for screenshots.
+- The Apartment: Floor: Living of Wood, Kitchen of Tile, Bedroom of Carpet, Storage of Concrete (their own
+  Collision > Physics Material: they're plain shapes with no material file). `Apartment.navmesh` rebuilt on a copy:
+  only bytes 13 to 20 (the fingerprint) differ. Test `the_apartments_floors_tell_their_surfaces` (a C++ character,
+  `tests/cpp/SurfaceProbe.cpp`, on each floor tags what `movement.floor()` says).
+- Tests: engine `an_instances_own_physics_material_counts_over_its_parents`,
+  `a_collision_part_whose_slot_shows_no_file_is_made_of_the_models_first_material`,
+  `a_renamed_surface_type_is_followed_into_the_physics_materials_of_it`,
+  `the_surface_types_are_read_as_the_project_opens`, the surface types test extended; editor
+  `a_physics_material_is_chosen_in_collision_and_in_made_of`,
+  `an_instance_has_its_parents_physics_material_until_it_ticks_its_own`,
+  `a_surface_type_renamed_is_renamed_in_its_physics_materials_open_or_not`, `default_in_the_list_by_hand_is_offered_once`,
+  `tabs_without_room_show_their_icon_alone`, the material tab's search in `a_material_opens...`.
+- DOCS_TODO: five lines (one the Blender guide's). EDITOR.md: the rename Later line taken out; Later lines for a
+  shared `OpenDocuments<T>` (before a fourth such tab) and Unreal's shrinking tabs / tab list.
+
+**Review fix**
+- Blocking: the `UCX_` fallback counted a part as drawn only with our material, which a model's parts get a frame
+  after they appear (never with glTF conversion off), so a model spawned while playing got no physics material on
+  its `UCX_` colliders. Drawn is now a mesh not made collision (`With<Mesh3d>, Without<CollisionPart>`), and
+  physics asks for the material file (and its parents) itself, as no part may be drawn with it yet
+  (`MaterialFiles::resolved_asking`); still being read, the collider waits (`MadeOfWhenRead`) as before. Test
+  `a_collision_part_falls_back_to_the_first_material_before_and_without_ours` (glTF's own material as colliders
+  are built, made ours later; and conversion off). Also: Made of marks the game's physics materials with their icon,
+  the closed box too (the Apartment's Wood was there twice); the Physics Material tab says a surface that differs
+  from one of the list only in capitals; a rename says the physics materials that couldn't be read in one toast,
+  apart from those of it that couldn't be written (`SurfaceRenamed`); DOCS_TODO narrowed (the list's names ignore
+  capitals, `SurfaceTypes::has` doesn't); a Later line in EDITOR.md for greying Friction and Bounciness when the
+  model's material file has a physics material.
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code after the review fix; logs `target/s128/i52d/final_*`)
+  `cargo.exe build`: exit 0, no warnings; `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4
+  --workspace --lib --bins --tests --no-fail-fast`: exit 101, 38 test results, 1954 passed, 1 failed, 2 ignored
+  (nos_engine lib 994, editor lib 626, classes 178). The 1: `editor_speed.rs`
+  `playing_the_apartment_has_steady_frames_in_both_lighting_methods` ("per-vertex playing in the editor: the middle
+  frame took 18.16 ms while playing, over 16.7"), nothing else failing. Part of the run in standby (run 17:19 to
+  17:55 UTC; Kernel-Power 506 at 17:04:07, 507 at 17:41:46). Alone 3 times afterwards, awake (no 506 after
+  17:41:46, checked 18:07 UTC; `fspeed_1..3.log`): round 1, 2 passed, 2 failed ("per-vertex playing in the editor:
+  the middle frame took 27.1 ms while playing, over 16.7"; "per-pixel playing in the game: frame 558 took 101.67 ms
+  while playing"); round 2, 3 passed, 1 failed ("per-vertex playing in the editor: frame 155 took 108.68 ms while
+  playing"); round 3, 3 passed, 1 failed ("per-vertex playing in the editor: the middle frame took 31.03 ms while
+  playing, over 16.7"). Before the review fix (first full run, awake the whole time): 1953 passed, 1 failed, the
+  same test ("per-pixel playing in the editor: the middle frame took 41.19 ms while playing, over 33.3"); alone 3
+  times then, only the per-vertex check (23.13, 25.05, 26.12 ms).
+
+**Checked by eye** (`target/s128/i52d/`, on the copy `proj`; display scale 1.5)
+- `1_collision_picker.png`: Floor: Living, Collision > Physics Material "Wood.physmat..." open: Copy / Paste /
+  Clear, the four physics materials, Wood chosen.
+- `2_material_picker.png`: Concrete's material tab searched "physics": PHYSICS > Physics Material None, the picker
+  open with the four.
+- `3_made_of_row.png`, `3_made_of_open.png` (`_crop`, retaken after the review): Crate 1's Made of open: Wood to
+  Ice, a line, "The game's physics materials", Carpet, Concrete, Tile, Wood, each with the physics material icon. First try cut the list off under its scroll bar: made taller.
+  "made of" found nothing in Properties' search before: added to Physics' search words.
+- `4_tab_row.png`: Tile's Physics Material tab beside Properties and Level Settings: those two as icons, the open
+  tab's title whole (was "rties" in 2a).
+
+**Unverified**
+- By hand: the pickers clicked, Made of chosen with the mouse, a surface type renamed by typing in Project
+  Settings with the Physics Material tab open (checked through egui input in the tests), the icon tabs' hover
+  text. Walking the Apartment's floors in play was checked by the test, not by hand. No sound in this part.
+
+**Next**
+- Item 52 part 3: the Apartment's footsteps by surface in C++ (the floors are now made of their materials).
+
 ## 2027-01-02: Session 245, Surface Types and the Physics Material tab (item 52 part 2a)
 
 **Done**

@@ -362,7 +362,7 @@ fn page(
         }
         Section::Input => project_input::input_page(ui, &mut project.input, capture),
         Section::Collision => project_collision::collision_page(ui, &mut project.collision),
-        Section::Physics => project_physics::physics_page(ui, surfaces),
+        Section::Physics => project_physics::physics_page(ui, surfaces, commands),
         Section::Rendering => project_rendering::rendering_page(ui, &mut project.rendering, &mut project.screen),
         Section::Sound => project_sound::sound_page(ui, &mut project.sound),
         Section::Navigation => project_navigation::navigation_page(ui, &mut project.navigation),

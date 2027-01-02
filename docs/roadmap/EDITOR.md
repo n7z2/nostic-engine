@@ -2546,10 +2546,23 @@ a game needs them:
       Extend, the Data File tab on the shared `Document<T>` too (it edits a file's text in place,
       so it keeps its own; it shares the questions), comments written by hand in a `.curve.ron`
       kept on save (it writes the file again from the curve, so they're lost)
-- [ ] Project Settings > Physics (item 52 part 2a): a surface type renamed there renamed in
-      the physics materials that name it too (Unreal keeps a surface's place, so its
-      materials follow; ours name it by its name, and keep the old one, warned at Play), and
-      a list of the game's surface types reordered by dragging
+- [ ] Project Settings > Physics (item 52 part 2a): a list of the game's surface types
+      reordered by dragging (a renamed one is followed into its physics materials since
+      part 2b)
 - [ ] Physics Material tab (item 52 part 2a): Unreal's Static Friction and Density rows (the
       engine has neither yet: OBJECTS.md's Later line), and the combine rows' "Override" ticks
       (ours always count: of two that differ, the later of Max, Multiply, Min and Average)
+- [ ] Open files' lists (item 52 part 2b, from 2a's review): one shared `OpenDocuments<T>` for
+      the list of open files the Curve and Physics Material tabs (and the Data Table tab) each
+      keep almost line for line (`has_keys`, `now`, `unsaved_texts`, `save_all`, `close`,
+      `open`, `save`, `show_to_game`, `follow_move`, `close_deleted`); the Curve tab's files
+      are `OpenCurve`s round a `Document`, so it takes a trait for them: to be done before a
+      fourth such tab is added
+- [ ] Tab rows with no room (item 52 part 2b): the tabs behind the one in front show their
+      icon alone (named when hovered) where a stack's titles don't fit; Unreal shrinks each
+      tab and cuts its name short with a dropdown of the rest, which egui_dock doesn't do (a
+      tab is never narrower than its title)
+- [ ] Properties > Physics (item 52 part 2b, from its review): Friction and Bounciness (and
+      Made of) greyed with "its physics material's counts" for a physics object whose model's
+      material file has a physics material too, not only when its Collision > Physics
+      Material is set (today they're greyed only then)

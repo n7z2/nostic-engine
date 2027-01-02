@@ -327,9 +327,9 @@ struct AutoScreenshot {
     sound: [Option<String>; 2],
     /// `--states-values` and `--states-choose`.
     states: [Option<String>; 2],
-    /// `--material-preview`, `--material-lighting` and `--material-block` (the block chosen
-    /// in a material of blocks, by its id).
-    material: [Option<String>; 3],
+    /// `--material-preview`, `--material-lighting`, `--material-block` (the block chosen
+    /// in a material of blocks, by its id) and `--material-search`.
+    material: [Option<String>; 4],
     /// `--timeline-time` and `--timeline-choose`.
     timeline: [Option<String>; 2],
     /// `--particles-choose` and `--particles-search`.
@@ -413,7 +413,7 @@ impl AutoScreenshot {
             texture: ["--texture-mipmap", "--texture-zoom", "--texture-channels"].map(value_after),
             sound: ["--sound-view", "--sound-play"].map(value_after),
             states: ["--states-values", "--states-choose"].map(value_after),
-            material: ["--material-preview", "--material-lighting", "--material-block"].map(value_after),
+            material: ["--material-preview", "--material-lighting", "--material-block", "--material-search"].map(value_after),
             timeline: ["--timeline-time", "--timeline-choose"].map(value_after),
             particles: ["--particles-choose", "--particles-search"].map(value_after),
             table: ["--table-choose", "--table-search"].map(value_after),
@@ -786,8 +786,8 @@ fn auto_screenshot(
         commands.queue(move |world: &mut World| crate::curve_tab::set_up(world, choose.as_deref(), key.as_deref(), view.as_deref()));
     }
     if auto.elapsed == 150 && auto.material.iter().any(Option::is_some) {
-        let [preview, lighting, block] = auto.material.clone();
-        commands.queue(move |world: &mut World| crate::material_tab::set_up(world, preview.as_deref(), lighting.as_deref(), block.as_deref()));
+        let [preview, lighting, block, search] = auto.material.clone();
+        commands.queue(move |world: &mut World| crate::material_tab::set_up(world, preview.as_deref(), lighting.as_deref(), block.as_deref(), search.as_deref()));
     }
     if auto.elapsed == 150 && auto.timeline.iter().any(Option::is_some) {
         let [time, choose] = auto.timeline.clone();

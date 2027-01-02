@@ -755,7 +755,8 @@ fn draw_layout(ctx: &egui::Context, world: &mut World, layout: &mut Mut<EditorLa
             .show(ctx, |_| {});
     }
     let revealing = layout.bypass_change_detection().revealing.take();
-    let mut tabs = Tabs { world, shown: Vec::new(), revealing, revealed_at: None };
+    let short = short_titled(ctx, &layout.dock);
+    let mut tabs = Tabs { world, shown: Vec::new(), revealing, revealed_at: None, short };
     DockArea::new(&mut layout.bypass_change_detection().dock)
         .id(egui::Id::new("editor_dock"))
         .style(dock_style(&ctx.style()))
@@ -778,6 +779,35 @@ fn draw_layout(ctx: &egui::Context, world: &mut World, layout: &mut Mut<EditorLa
         crate::timeline::closed(world);
     }
     after_tabs(world, &shown);
+}
+
+/// Room a tab takes beside its title: egui_dock's spacing either side and its close button.
+const TAB_ROOM: f32 = 2.0 * 8.0 + 24.0;
+
+/// The tabs shown by their icon alone, named when hovered: those behind another in a stack
+/// whose titles don't fit its width as it was last drawn (Unreal's tabs shrink when
+/// there's no room), so the one in front and its neighbours stay readable instead of the
+/// row scrolling out of sight.
+fn short_titled(ctx: &egui::Context, dock: &DockState<EditorTab>) -> Vec<EditorTab> {
+    let font = egui::TextStyle::Button.resolve(&ctx.style());
+    let width = |text: String| ctx.fonts(|fonts| fonts.layout_no_wrap(text, font.clone(), egui::Color32::WHITE).size().x) + TAB_ROOM;
+    let mut short = Vec::new();
+    for (_, node) in dock.iter_all_nodes() {
+        let Node::Leaf { rect, tabs, active, .. } = node else { continue };
+        if !rect.is_positive() || tabs.len() < 2 {
+            continue;
+        }
+        let wanted: f32 = tabs.iter().map(|tab| width(full_title(*tab, false))).sum();
+        if wanted > rect.width() {
+            short.extend(tabs.iter().enumerate().filter(|(at, _)| *at != active.0).map(|(_, tab)| *tab));
+        }
+    }
+    short
+}
+
+/// A tab's title: its icon and name, with a `*` if it has unsaved changes.
+fn full_title(tab: EditorTab, unsaved: bool) -> String {
+    format!("{}  {}{}", tab.icon(), tab.title(), if unsaved { "*" } else { "" })
 }
 
 /// A tab shows the plain pointer, as the editor's buttons do and Unreal's tabs:
@@ -879,6 +909,8 @@ struct Tabs<'w> {
     /// The tab whose title is to be in sight, and where that was drawn.
     revealing: Option<EditorTab>,
     revealed_at: Option<egui::Rect>,
+    /// Those shown by their icon alone, for want of room ([`short_titled`]).
+    short: Vec<EditorTab>,
 }
 
 /// Runs a panel's system (`fn(InMut<egui::Ui>, ...)`) with the tab's `Ui`.
@@ -902,7 +934,10 @@ impl TabViewer for Tabs<'_> {
             EditorTab::PhysicsMaterial => data.physics_materials.has_unsaved(),
             _ => false,
         };
-        format!("{}  {}{}", tab.icon(), tab.title(), if unsaved { "*" } else { "" }).into()
+        match self.short.contains(tab) {
+            true => format!("{}{}", tab.icon(), if unsaved { "*" } else { "" }).into(),
+            false => full_title(*tab, unsaved).into(),
+        }
     }
 
     fn id(&mut self, tab: &mut EditorTab) -> egui::Id {
@@ -944,6 +979,10 @@ impl TabViewer for Tabs<'_> {
     fn on_tab_button(&mut self, tab: &mut EditorTab, response: &egui::Response) {
         if self.revealing == Some(*tab) {
             self.revealed_at = Some(response.rect);
+        }
+        // Shown by its icon alone: its name by the mouse.
+        if self.short.contains(tab) {
+            response.clone().on_hover_text(tab.title());
         }
     }
 
@@ -1341,6 +1380,32 @@ mod tests {
             cursor = cursor_over_tabs(&ctx, over_tab + egui::vec2(0.0, 20.0 * step as f32), false, &mut dock);
         }
         assert_eq!(cursor, egui::CursorIcon::Grabbing, "dragged");
+    }
+
+    /// Tabs whose titles don't fit their stack's width: those behind the one in front show
+    /// their icon alone; where they fit, or in a stack of one, all their names.
+    #[test]
+    fn tabs_without_room_show_their_icon_alone() {
+        let ctx = egui::Context::default();
+        let mut dock = DockState::new(vec![EditorTab::Properties, EditorTab::LevelSettings, EditorTab::PhysicsMaterial]);
+        let wide = |width: f32| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
+        let leaf = |dock: &mut DockState<EditorTab>, width: f32| match &mut dock.main_surface_mut()[egui_dock::NodeIndex::root()] {
+            Node::Leaf { rect, active, .. } => (*rect, *active) = (wide(width), egui_dock::TabIndex(2)),
+            _ => unreachable!(),
+        };
+        let mut short = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            leaf(&mut dock, 1200.0);
+            assert!(short_titled(ctx, &dock).is_empty(), "room for all");
+            leaf(&mut dock, 340.0);
+            short = short_titled(ctx, &dock);
+            let mut alone = DockState::new(vec![EditorTab::PhysicsMaterial]);
+            if let Node::Leaf { rect, .. } = &mut alone.main_surface_mut()[egui_dock::NodeIndex::root()] {
+                *rect = wide(20.0);
+            }
+            assert!(short_titled(ctx, &alone).is_empty(), "one alone keeps its name");
+        });
+        assert_eq!(short, [EditorTab::Properties, EditorTab::LevelSettings], "the one in front keeps its name");
     }
 
     #[test]

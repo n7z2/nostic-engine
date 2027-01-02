@@ -34,6 +34,9 @@
             physics: None,
             footsteps: "Sounds/Footsteps/Wood",
             actor: None,
+            collision: (
+                physics_material: "Physics/Wood.physmat.ron",
+            ),
         ),
         (
             name: "Floor: Kitchen",
@@ -59,6 +62,9 @@
             physics: None,
             footsteps: "Sounds/Footsteps/Tile",
             actor: None,
+            collision: (
+                physics_material: "Physics/Tile.physmat.ron",
+            ),
         ),
         (
             name: "Floor: Bedroom",
@@ -84,6 +90,9 @@
             physics: None,
             footsteps: "Sounds/Footsteps/Carpet",
             actor: None,
+            collision: (
+                physics_material: "Physics/Carpet.physmat.ron",
+            ),
         ),
         (
             name: "Floor: Storage",
@@ -109,6 +118,9 @@
             physics: None,
             footsteps: "Sounds/Footsteps/Tile",
             actor: None,
+            collision: (
+                physics_material: "Physics/Concrete.physmat.ron",
+            ),
         ),
         (
             name: "Ceiling Left",

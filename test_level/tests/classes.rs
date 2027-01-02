@@ -2050,6 +2050,8 @@ extern "C" {
     fn hit_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/FloorProbe.cpp.
     fn floor_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/SurfaceProbe.cpp.
+    fn surface_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ModelProbe.cpp.
     fn model_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/PauseProbe.cpp.
@@ -2769,6 +2771,32 @@ fn cpp_characters_tell_the_floor_they_stand_on() {
     let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
     tags.sort();
     assert_eq!(tags, ["BackOnCarpet", "InAir", "OnCarpet", "OtherOnDefault", "RugNoCharacter"]);
+}
+
+/// The Apartment's floors are made of its physics materials (Collision > Physics Material),
+/// so a character standing in each room is told its surface: the living room's wood, the
+/// kitchen's tile, the bedroom's carpet, the storage room's concrete (what part 3's
+/// footsteps follow).
+#[test]
+fn the_apartments_floors_tell_their_surfaces() {
+    let level = Level::load(&level_path("Apartment")).unwrap();
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(surface_probe_test_classes);
+    let rooms = [("Floor: Living", "Wood"), ("Floor: Kitchen", "Tile"), ("Floor: Bedroom", "Carpet"), ("Floor: Storage", "Concrete")];
+    let mut probes = Vec::new();
+    for (name, surface) in rooms {
+        let floor = level.objects.iter().find(|o| o.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(floor.collision.physics_material, format!("Physics/{surface}.physmat.ron"), "{name}");
+        spawn_object(app.world_mut(), floor);
+        let at = Vec3::from(floor.transform.translation) + Vec3::Y * 0.15;
+        let probe = LevelObjectData::new(format!("Probe {surface}"), Transform::from_translation(at), ObjectKind::Mannequin).with_actor(actor("SurfaceProbe", &[]));
+        probes.push((spawn_object(app.world_mut(), &probe), surface));
+    }
+    run(&mut app, 1.0);
+    for (probe, surface) in probes {
+        let tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+        assert_eq!(tags, [format!("On{surface}")], "on the {surface} floor");
+    }
 }
 
 #[test]

@@ -137,8 +137,9 @@ pub struct MaterialAsset {
     pub graph: Option<graph::MaterialGraph>,
     /// The physics material (a `.physmat.ron` of `assets/`) the parts showing it collide
     /// as: their friction, bounciness and surface type, unless their object chooses its
-    /// own ([`crate::physics::material`]). An instance has its parent's. Unreal: a
-    /// Material's Phys Material.
+    /// own ([`crate::physics::material`]). An instance has its parent's, unless it has one
+    /// of its own (`Some("")` its own none). Unreal: a Material's Phys Material, which a
+    /// Material Instance can override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub physics_material: Option<String>,
 }
@@ -302,17 +303,18 @@ impl Default for MaterialAsset {
 }
 
 impl MaterialAsset {
-    /// Reads a material's file's text. An instance's settings other than its parent and
-    /// values are its parent's: any written in it are left out.
+    /// Reads a material's file's text. An instance's settings other than its parent, values
+    /// and physics material are its parent's: any written in it are left out.
     pub fn from_text(text: &str) -> Result<Self, String> {
         let read: Self = ron::from_str(text).map_err(|e| e.to_string())?;
         Ok(match read.parent {
-            Some(_) => Self::instance_of_with(read.parent, read.values),
+            Some(_) => Self { physics_material: read.physics_material, ..Self::instance_of_with(read.parent, read.values) },
             None => read,
         })
     }
 
-    /// As its file has it: an instance only its parent and the values it changes.
+    /// As its file has it: an instance only its parent, the values it changes and a
+    /// physics material of its own.
     pub fn to_text(&self) -> String {
         /// What an instance's file has.
         #[derive(Serialize)]
@@ -320,6 +322,8 @@ impl MaterialAsset {
             parent: Option<&'a str>,
             #[serde(skip_serializing_if = "BTreeMap::is_empty")]
             values: &'a BTreeMap<String, MaterialValue>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            physics_material: &'a Option<String>,
         }
         let pretty = ron::ser::PrettyConfig::new().struct_names(false).indentor("    ".to_owned()).new_line("\n".to_owned());
         /// What a block group's, a screen effect's or a widget's file has: its blocks make
@@ -330,7 +334,7 @@ impl MaterialAsset {
             graph: &'a Option<graph::MaterialGraph>,
         }
         let text = match &self.parent {
-            Some(parent) => ron::ser::to_string_pretty(&Instance { parent: Some(parent), values: &self.values }, pretty),
+            Some(parent) => ron::ser::to_string_pretty(&Instance { parent: Some(parent), values: &self.values, physics_material: &self.physics_material }, pretty),
             None if self.kind != MaterialKind::Surface => ron::ser::to_string_pretty(&Group { kind: self.kind, graph: &self.graph }, pretty),
             None => ron::ser::to_string_pretty(self, pretty),
         };
@@ -353,7 +357,8 @@ impl MaterialAsset {
     }
 
     /// It as it's drawn: with no parent, itself; an instance, its parent as that's drawn
-    /// (and so on up), with its values for the parameters there; its blocks with each
+    /// (and so on up), with its values for the parameters there and the physics material of
+    /// the nearest that has one of its own; its blocks with each
     /// Group block's group put in its place ([`graph::MaterialGraph::expanded`]). `own` is
     /// its own path ("" if it has none), `find` gives each parent's and group's file by its
     /// path. None while a parent or group is still being read. A parent that's missing, or
@@ -391,6 +396,10 @@ impl MaterialAsset {
             for (name, value) in &instance.values {
                 material.set_value(name, value);
             }
+        }
+        // The nearest instance's own physics material counts over its parents'.
+        if let Some(own) = chain.iter().find_map(|instance| instance.physics_material.clone()) {
+            material.physics_material = Some(own);
         }
         (material.parent, material.values) = (None, BTreeMap::new());
         if let Some(blocks) = material.graph.as_ref().filter(|blocks| blocks.groups().next().is_some()) {
@@ -888,8 +897,8 @@ impl MaterialFiles {
 
     /// The material file at `path` as it's drawn, once it and its parents have been read
     /// or can't be (`None` for one that can't); `Err` while one is still being read or
-    /// the file hasn't been asked for yet. Nothing is asked for: for what waits on what
-    /// shows a file, as physics does for its physics material.
+    /// the file hasn't been asked for yet. Nothing is asked for ([`Self::resolved_asking`]
+    /// asks).
     pub(crate) fn resolved_or_reading(&self, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer) -> Result<Option<MaterialAsset>, ()> {
         let failed = |held: &Handle<MaterialAsset>| matches!(server.get_load_state(held), Some(LoadState::Failed(_)));
         let held = self.held.get(path).ok_or(())?;
@@ -905,6 +914,24 @@ impl MaterialFiles {
             None => Found::Reading,
         });
         resolved.map(|resolved| Some(resolved.material)).ok_or(())
+    }
+
+    /// As [`Self::resolved_or_reading`], asking for the file and its parents' as it goes:
+    /// for what needs a file no part is drawn with yet (physics, for a model whose parts
+    /// aren't drawn with ours yet, or never with `convert_gltf_materials` off).
+    pub(crate) fn resolved_asking(&mut self, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer) -> Result<Option<MaterialAsset>, ()> {
+        let mut at = self.handle(path, server);
+        // Up its parents, each asked for once the one before is read (a loop ends as the
+        // walk finds one held before).
+        let mut seen = vec![path.to_owned()];
+        while let Some(parent) = files_read.get(&at).and_then(|file| file.parent.clone()) {
+            if seen.contains(&parent) {
+                break;
+            }
+            at = self.handle(&parent, server);
+            seen.push(parent);
+        }
+        self.resolved_or_reading(path, files_read, server)
     }
 
     /// The material a tool draws `file` with apart from the level's (a preview): an
@@ -1618,6 +1645,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A model's part made to be collision (`UCX_`) is made of the physics material of its
+    /// slot's material file, and where its slot shows none, of the model's first material's,
+    /// as Unreal's simple collision is.
+    #[test]
+    fn a_collision_part_whose_slot_shows_no_file_is_made_of_the_models_first_material() {
+        collision_parts_made_of(Drawn::Ours);
+    }
+
+    /// So too for a model whose parts still have glTF's own material as its colliders are
+    /// built, in the frame it appears (as a model spawned while playing, before they're made
+    /// ours a frame later), and with that switched off (they never are).
+    #[test]
+    fn a_collision_part_falls_back_to_the_first_material_before_and_without_ours() {
+        collision_parts_made_of(Drawn::GltfMadeOursLater);
+        collision_parts_made_of(Drawn::GltfKept);
+    }
+
+    /// What a model's parts are drawn with as their colliders are built.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Drawn {
+        Ours,
+        GltfMadeOursLater,
+        GltfKept,
+    }
+
+    fn collision_parts_made_of(drawn_with: Drawn) {
+        use crate::physics::{material::hit_surface, take_collision_parts, ColliderOwner};
+        use crate::render::{convert_gltf_materials, NosRenderSettings};
+        let dir = folder(match drawn_with {
+            Drawn::Ours => "collision_parts",
+            Drawn::GltfMadeOursLater => "collision_parts_gltf",
+            Drawn::GltfKept => "collision_parts_kept",
+        });
+        std::fs::create_dir_all(dir.join("Physics")).unwrap();
+        for surface in ["Wood", "Metal"] {
+            std::fs::write(dir.join(format!("Physics/{surface}.physmat.ron")), format!("(surface: \"{surface}\")")).unwrap();
+            let material = MaterialAsset { physics_material: Some(format!("Physics/{surface}.physmat.ron")), ..default() };
+            std::fs::write(dir.join(format!("{surface}.material.ron")), material.to_text()).unwrap();
+        }
+        let mut app = app_in(&dir);
+        if drawn_with != Drawn::Ours {
+            if !app.world().contains_resource::<Assets<StandardMaterial>>() {
+                app.init_asset::<StandardMaterial>();
+            }
+            let convert_gltf_materials_on = drawn_with == Drawn::GltfMadeOursLater;
+            app.insert_resource(NosRenderSettings { convert_gltf_materials: convert_gltf_materials_on, ..default() });
+            app.add_systems(Update, convert_gltf_materials);
+        }
+        app.world_mut().resource_mut::<crate::actor::DataAssets>().read_from(&dir);
+        let mut data = LevelObjectData::new("Shelf", Transform::from_xyz(0.0, 0.0, -4.0), ObjectKind::Model { path: "Shelf.glb".into(), animated: false, autoplay: None });
+        data.materials = BTreeMap::from([("Oak".to_owned(), "Wood.material.ron".to_owned()), ("Steel".to_owned(), "Metal.material.ron".to_owned())]);
+        let shelf = spawn_object(app.world_mut(), &data);
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::new(1.0, 1.0, 1.0));
+        let mut part = |name: &str, slot: Option<&str>| {
+            let world = app.world_mut();
+            let mut part = world.spawn((Name::new(name.to_owned()), Mesh3d(mesh.clone()), Transform::default(), ChildOf(shelf)));
+            match drawn_with {
+                Drawn::Ours => {
+                    let own = part.world_scope(|world| world.resource_mut::<Assets<NosMaterial>>().add(NosMaterial::default()));
+                    part.insert(MeshMaterial3d(own));
+                }
+                _ => {
+                    let gltf = part.world_scope(|world| world.resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default()));
+                    part.insert(MeshMaterial3d(gltf));
+                }
+            }
+            if let Some(slot) = slot {
+                part.insert(GltfMaterialName(slot.to_owned()));
+            }
+            part.id()
+        };
+        // Its first material is the top's, oak; the legs are of the steel slot, the box
+        // round it of none.
+        let top = part("Top", Some("Oak"));
+        part("Frame", Some("Steel"));
+        let around = part("UCX_Shelf", None);
+        let legs = part("UCX_Legs", Some("Steel"));
+        take_collision_parts(app.world_mut(), shelf);
+        let surface_of = |app: &App, part: Entity| {
+            let world = app.world();
+            let collider = world.iter_entities().find(|e| e.get::<ColliderOwner>().is_some_and(|owner| owner.0 == part))?;
+            Some(hit_surface(world, collider.id()).2)
+        };
+        let made = |app: &App| surface_of(app, around).is_some_and(|s| s != "Default") && surface_of(app, legs).is_some_and(|s| s != "Default");
+        let debug = |app: &App| {
+            let w = app.world();
+            let held: Vec<String> = w.get_resource::<MaterialFiles>().map(|f| f.held.keys().cloned().collect()).unwrap_or_default();
+            let waits = w.iter_entities().filter(|e| e.get::<crate::physics::material::MadeOfWhenRead>().is_some()).count();
+            format!("ours {} std {} held {held:?} waiting {waits}", w.get::<MeshMaterial3d<NosMaterial>>(top).is_some(), w.get::<MeshMaterial3d<StandardMaterial>>(top).is_some())
+        };
+        assert!(until(&mut app, made), "{:?} {:?} {}", surface_of(&app, around), surface_of(&app, legs), debug(&app));
+        assert_eq!(surface_of(&app, around).as_deref(), Some("Wood"), "the model's first material's");
+        assert_eq!(surface_of(&app, legs).as_deref(), Some("Metal"), "its own slot's");
+        let ours = app.world().get::<MeshMaterial3d<NosMaterial>>(top).is_some();
+        assert_eq!(ours, drawn_with != Drawn::GltfKept, "made ours later, or never: {}", debug(&app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A model's slots are its parts' materials from Blender, each once: a file in one shows
     /// on every part of that name and no other.
     #[test]
@@ -1819,6 +1944,31 @@ mod tests {
         let mut oak = MaterialAsset { physics_material: Some("Physics/Wood.physmat.ron".into()), ..default() };
         oak.files_mut().for_each(|file| *file = format!("Moved/{file}"));
         assert_eq!(oak.physics_material.as_deref(), Some("Moved/Physics/Wood.physmat.ron"), "its physics material too");
+    }
+
+    /// An instance's own physics material counts over its parent's, as a Material Instance's
+    /// Phys Material override in Unreal: written and read in its file, the nearest one's in a
+    /// chain, `Some("")` its own none; one with none of its own has its parent's.
+    #[test]
+    fn an_instances_own_physics_material_counts_over_its_parents() {
+        let oak = MaterialAsset { physics_material: Some("Physics/Wood.physmat.ron".into()), ..neon() };
+        let mut tiled = MaterialAsset::instance_of("Oak.material.ron");
+        tiled.physics_material = Some("Physics/Tile.physmat.ron".into());
+        let text = tiled.to_text();
+        assert!(text.contains("physics_material: Some(\"Physics/Tile.physmat.ron\")"), "{text}");
+        assert_eq!(MaterialAsset::from_text(&text).unwrap(), tiled);
+        assert!(!MaterialAsset::instance_of("Oak.material.ron").to_text().contains("physics_material"), "none of its own isn't written");
+        let mut bare = MaterialAsset::instance_of("Tiled.material.ron");
+        bare.physics_material = Some(String::new());
+        let plain = MaterialAsset::instance_of("Tiled.material.ron");
+        let files = BTreeMap::from([("Oak.material.ron", oak.clone()), ("Tiled.material.ron", tiled.clone())]);
+        let find = |path: &str| files.get(path).cloned().map_or(Found::Missing, Found::Read);
+        let of = |material: &MaterialAsset| material.resolve("", find).unwrap().material.physics_material;
+        assert_eq!(of(&MaterialAsset::instance_of("Oak.material.ron")).as_deref(), Some("Physics/Wood.physmat.ron"), "its parent's");
+        assert_eq!(of(&tiled).as_deref(), Some("Physics/Tile.physmat.ron"), "its own");
+        assert_eq!(of(&plain).as_deref(), Some("Physics/Tile.physmat.ron"), "its parent's own, over the top's");
+        assert_eq!(of(&bare).as_deref(), Some(""), "its own none");
+        assert_eq!(of(&oak).as_deref(), Some("Physics/Wood.physmat.ron"));
     }
 
     /// A neon built from blocks: a red Colour times a Number named Brightness into its glow.

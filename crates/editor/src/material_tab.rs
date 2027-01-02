@@ -6,7 +6,8 @@
 //!   in its slots), turned, moved and zoomed with the mouse as in the Model tab, lit per
 //!   vertex or per pixel whatever the level is (the bar's two dropdowns).
 //! - On the right every setting in groups (`details::material_file_rows`), the parameters
-//!   it names for its instances (`details::material_parameter_rows`), its texture's memory,
+//!   it names for its instances (`details::material_parameter_rows`), its physics material
+//!   (`details::material_physics_rows`; an instance's own with a tick box), its texture's memory,
 //!   and what uses it. An instance (Unreal: a Material Instance's editor) has its parent
 //!   instead, with a link to open it, and its parent's parameters each with a tick box,
 //!   unticked ones showing the parent's value greyed (`details::material_instance_rows`).
@@ -381,11 +382,15 @@ pub(crate) fn undo_or_redo_in(world: &mut World, root: &Path, redo: bool) {
 }
 
 /// For screenshots: what the preview shows (`--material-preview cube`: sphere, cube,
-/// plane or model), how it's lit (`--material-lighting pixel`: vertex or pixel) and the
-/// block chosen in a material of blocks (`--material-block 3`, by its id).
-pub fn set_up(world: &mut World, preview: Option<&str>, lighting: Option<&str>, block: Option<&str>) {
+/// plane or model), how it's lit (`--material-lighting pixel`: vertex or pixel), the
+/// block chosen in a material of blocks (`--material-block 3`, by its id) and what its
+/// settings' search box has (`--material-search physics`).
+pub fn set_up(world: &mut World, preview: Option<&str>, lighting: Option<&str>, block: Option<&str>, search: Option<&str>) {
     let models = models_using(world, &world.resource::<EditorState>().materials.shown().map(|one| one.path.clone()).unwrap_or_default());
     let open = &mut world.resource_mut::<EditorState>().into_inner().materials;
+    if let Some(search) = search {
+        open.search = search.to_owned();
+    }
     let Some(one) = open.open.get_mut(open.shown) else { return };
     match preview.map(str::to_lowercase).as_deref() {
         Some("sphere") => one.preview = Preview::Sphere,
@@ -462,6 +467,7 @@ fn what_changed(before: &MaterialAsset, after: &MaterialAsset) -> &'static str {
         (before.both_sides != after.both_sides, "Change Both Sides"),
         (before.roughness != after.roughness, "Edit Roughness"),
         (before.metallic != after.metallic, "Edit Metal"),
+        (before.physics_material != after.physics_material, "Change Physics Material"),
     ];
     let mut changed = changes.into_iter().filter(|(changed, _)| *changed);
     match (changed.next(), changed.next()) {
@@ -845,6 +851,7 @@ fn rows(ui: &mut egui::Ui, one: &mut OpenMaterial, search: &mut String, world: &
                         if one.now.kind != MaterialKind::BlockGroup {
                             details::material_parameter_rows(panel, &mut one.now);
                         }
+                        details::material_physics_rows(panel, &mut one.now, &mut commands);
                     }
                 }
                 about(panel, &textures, &drawn);

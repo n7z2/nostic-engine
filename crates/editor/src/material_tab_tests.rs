@@ -43,8 +43,8 @@ fn click_beside(desk: &mut Desk, name: &str) {
 fn a_material_opens_with_its_settings_in_groups_and_a_preview() {
     let mut desk = desk("material_shown");
     // (All of them on the screen.)
-    desk.screen = egui::vec2(700.0, 1000.0);
-    for what in ["MATERIAL", "Kind", "Surface", "COLOUR AND TEXTURE", "TILING AND MOVEMENT", "GLOW", "SEE-THROUGH AND CUT-OUT", "PS2 LOOK", "LIT PER PIXEL", "TEXTURE MEMORY", "USED BY"] {
+    desk.screen = egui::vec2(700.0, 1100.0);
+    for what in ["MATERIAL", "Kind", "Surface", "COLOUR AND TEXTURE", "TILING AND MOVEMENT", "GLOW", "SEE-THROUGH AND CUT-OUT", "PS2 LOOK", "LIT PER PIXEL", "PHYSICS", "TEXTURE MEMORY", "USED BY"] {
         assert!(says(&mut desk, what), "{what}");
     }
     for what in ["Blend", "Up Close", "Vertex Colours", "Both sides", "Roughness", "Sphere", "Per-vertex", "Brick", "Nothing uses it"] {
@@ -59,11 +59,13 @@ fn a_material_opens_with_its_settings_in_groups_and_a_preview() {
     assert_eq!(shown.materials, BTreeMap::from([(SHAPE_SLOT.to_owned(), FILE.to_owned())]));
     assert_eq!(shown.lighting, Some(LightingMethod::PerVertex));
     // A screenshot's choices reach it.
-    set_up(desk.app.world_mut(), Some("cube"), Some("pixel"), None);
+    set_up(desk.app.world_mut(), Some("cube"), Some("pixel"), None, Some("physics"));
     desk.draw(vec![], draw);
     let shown = desk.app.world().get::<ModelLook>(look).unwrap().clone();
     assert_eq!((shown.shape, shown.lighting), (Some(Shape::Cuboid { size: [0.8; 3] }), Some(LightingMethod::PerPixel)));
     assert!(says(&mut desk, "Per-pixel") && says(&mut desk, "Cube"));
+    assert!(says(&mut desk, "Physics Material") && !says(&mut desk, "GLOW"), "only what its search finds");
+    set_up(desk.app.world_mut(), None, None, None, Some(""));
     // Its texture isn't in assets/: said, so the plain colour it shows is understood.
     assert!(says(&mut desk, "brick.png (missing)"));
     std::fs::create_dir_all(desk.root.join("Textures")).unwrap();
@@ -211,7 +213,7 @@ fn new_instances_sit_beside_their_parents_and_loops_are_found() {
 /// The brick open on a screen wide enough for its preview, blocks and settings side by side.
 fn wide(test: &str) -> Desk {
     let mut desk = desk(test);
-    desk.screen = egui::vec2(1600.0, 900.0);
+    desk.screen = egui::vec2(1600.0, 1000.0);
     desk.draw(vec![], draw);
     desk
 }
@@ -538,4 +540,37 @@ fn its_colour_picker_stays_open_and_what_is_picked_is_written() {
     frame(&mut desk, &|_, pick| pick.as_mut().unwrap().set_colour([0.0, 1.0, 0.0, 1.0]));
     frame(&mut desk, &|_, _| {});
     assert_eq!(file(&desk).colour[..3], [0.0, 1.0, 0.0]);
+}
+
+/// A material's Physics Material is chosen in its Physics section; an instance has its
+/// parent's, greyed, until its tick box makes it its own (Unreal: a Material Instance's
+/// Phys Material override), written in its file, undone as a step of its own.
+#[test]
+fn an_instance_has_its_parents_physics_material_until_it_ticks_its_own() {
+    let mut desk = instance_desk("material_instance_physics");
+    desk.screen = egui::vec2(700.0, 1100.0);
+    let mut brick = MaterialAsset::load(&desk.root.join(FILE)).unwrap();
+    brick.physics_material = Some("Physics/Wood.physmat.ron".into());
+    write_safely(&desk.root.join(FILE), brick.to_text()).unwrap();
+    let root = desk.root.clone();
+    open_in(desk.app.world_mut(), &root, FILE);
+    for what in ["PHYSICS", "Physics Material", "Wood.physmat.ron"] {
+        assert!(says(&mut desk, what), "a plain one: {what}");
+    }
+    open_in(desk.app.world_mut(), &root, INSTANCE);
+    // Its parent's file is read by the time it's drawn again.
+    let instance = |desk: &Desk| MaterialAsset::load(&desk.root.join(INSTANCE)).unwrap();
+    for _ in 0..50 {
+        if says(&mut desk, "Wood.physmat.ron") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(says(&mut desk, "PHYSICS") && says(&mut desk, "Wood.physmat.ron"), "its parent's, shown");
+    assert_eq!(instance(&desk).physics_material, None);
+    tick(&mut desk, "Physics Material");
+    assert_eq!(instance(&desk).physics_material.as_deref(), Some("Physics/Wood.physmat.ron"), "ticked: its own now, starting as its parent's");
+    assert_eq!(desk.state().tab_steps().0.as_deref(), Some("Change Physics Material"));
+    tick(&mut desk, "Physics Material");
+    assert_eq!(instance(&desk).physics_material, None, "unticked: its parent's again");
 }

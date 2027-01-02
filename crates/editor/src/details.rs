@@ -44,6 +44,7 @@ use nos_engine::{
 };
 use nos_engine::actor::game_classes::{GameClass, GameClasses};
 use nos_engine::collision::{CollisionFilter, CollisionResponse, ProjectCollision};
+use nos_engine::physics::material::PHYSICS_MATERIAL_EXTENSION;
 use nos_engine::particles::{ParameterValue, UserParameter};
 use ron::{Number, Value};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -97,6 +98,9 @@ pub(crate) struct Files<'w> {
     data_tables: Vec<String>,
     /// Curves (`.curve.ron`), for class fields that name one.
     curves: Vec<String>,
+    /// Physics materials (`.physmat.ron`), for Collision > Physics Material, Made of and a
+    /// material's Physics Material.
+    physics_materials: Vec<String>,
     /// The same with the kind and names of their rows, for fields choosing a row.
     tables: Vec<TableInfo>,
     /// The user parameters of the particle systems the object shown and its components
@@ -184,6 +188,7 @@ impl Files<'_> {
             particle_systems: content.files_of(ContentKind::ParticleSystem),
             data_tables: content.files_of(ContentKind::DataTable),
             curves: content.files_of(ContentKind::Curve),
+            physics_materials: content.files_of(ContentKind::PhysicsMaterial),
             tables: content.data_tables(),
             data: content.data_assets(),
             ..default()
@@ -206,6 +211,7 @@ impl Files<'_> {
             ContentKind::ParticleSystem => &self.particle_systems,
             ContentKind::DataTable => &self.data_tables,
             ContentKind::Curve => &self.curves,
+            ContentKind::PhysicsMaterial => &self.physics_materials,
             _ => &self.sounds,
         }
     }
@@ -236,6 +242,13 @@ impl Files<'_> {
     /// Model). Gives true if it changed.
     pub(crate) fn model_text_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, commands: &mut Commands) -> bool {
         let choice = Choice { kind: ContentKind::Model, none: "None", files: &self.models, required: false, data_kind: "" };
+        asset_picker_text(ui, id, path, choice, &self.library, commands)
+    }
+
+    /// A picker of a physics material named by a text, "" for none. Gives true if it
+    /// changed.
+    pub(crate) fn physics_material_picker(&self, ui: &mut egui::Ui, id: &str, path: &mut String, commands: &mut Commands) -> bool {
+        let choice = Choice { kind: ContentKind::PhysicsMaterial, none: "None", files: &self.physics_materials, required: false, data_kind: "" };
         asset_picker_text(ui, id, path, choice, &self.library, commands)
     }
 
@@ -1497,7 +1510,7 @@ fn all_sections(panel: &mut Panel, object: &mut LevelObjectData, entity: Entity,
     panel.clouds(object);
     panel.particles(object, commands);
     panel.physics(object, commands);
-    panel.collision(object);
+    panel.collision(object, commands);
     panel.collision_volume(object);
     panel.rendering(object);
     // Low, as Unreal's Sockets (Parent Socket): the object's own settings first.
@@ -2674,7 +2687,7 @@ impl Panel<'_, '_> {
             ObjectKind::Primitive { shape, .. } => Some(volume(shape) * object.transform.scale.iter().product::<f32>().abs()),
             _ => None,
         };
-        let words = "simulate mass gravity friction bounce drag lock collision footsteps hit sound falls push";
+        let words = "simulate mass gravity friction bounce drag lock collision footsteps hit sound falls push made of physics material";
         self.section("Physics", words, |ui, files| {
             if files.playing {
                 note(ui, "All but Footsteps count from the next Play. What physics moves can't be moved here.");
@@ -2694,40 +2707,69 @@ impl Panel<'_, '_> {
                 return;
             };
             let normal = PhysicsProp::default();
+            let own_material = &mut object.collision.physics_material;
             grid(ui, "made of", |ui| {
-                // What it's made of, if its friction and bounciness are one's, by
-                // name: choosing or pasting one fills them in, and the weight.
-                let made_of = |prop: &PhysicsProp| {
+                // What it's made of: one of the game's physics materials (its Collision >
+                // Physics Material), or a ready-made one if its friction and bounciness
+                // are one's, by name: choosing or pasting one of those fills them in, and
+                // the weight.
+                let ready_made = |prop: &PhysicsProp| {
                     STUFF.iter().find(|(_, f, b, _)| (*f, *b) == (prop.friction, prop.bounciness)).map_or("", |s| s.0)
                 };
-                let mut stuff = made_of(prop).to_owned();
-                let hint = "Fills in friction, bounciness and weight";
+                let made_of = |prop: &PhysicsProp, own: &str| if own.trim().is_empty() { ready_made(prop).to_owned() } else { own.to_owned() };
+                let now = made_of(prop, own_material);
+                let mut stuff = now.clone();
+                let hint = "One of the game's physics materials (as Collision > Physics Material), or a ready-made one that fills \
+                            in friction, bounciness and weight";
                 // Chosen again, it fills in the weight again.
                 let mut picked = false;
+                let materials = &files.physics_materials;
                 field_row(ui, "Made of", hint, |ui| drop(ui.label("Made of").on_hover_text(hint)), &mut stuff, None, |ui, stuff| {
-                    let shown = if stuff.is_empty() { "Choose…" } else { stuff.as_str() };
-                    egui::ComboBox::from_id_salt("stuff").selected_text(shown.to_owned()).show_ui(ui, |ui| {
+                    let shown = match stuff.as_str() {
+                        "" => "Choose…".to_owned(),
+                        // The game's with their icon, told apart from a ready-made one of the same name.
+                        path if path.ends_with(&format!(".{PHYSICS_MATERIAL_EXTENSION}")) => {
+                            format!("{}  {}", ContentKind::PhysicsMaterial.icon(), shown_name(path, Some(ContentKind::PhysicsMaterial)))
+                        }
+                        name => name.to_owned(),
+                    };
+                    // Tall enough for the ready-made ones and the game's few.
+                    egui::ComboBox::from_id_salt("stuff").selected_text(shown).height(420.0).show_ui(ui, |ui| {
                         for (name, ..) in STUFF {
-                            if ui.selectable_label(*stuff == name, name).clicked() {
+                            if ui.selectable_label(*stuff == name, name).on_hover_text("Fills in friction, bounciness and weight").clicked() {
                                 (*stuff, picked) = (name.to_owned(), true);
+                            }
+                        }
+                        if !materials.is_empty() {
+                            ui.separator();
+                            ui.label(egui::RichText::new("The game's physics materials").small().color(theme::TEXT_DIM));
+                        }
+                        for path in materials {
+                            let name = format!("{}  {}", ContentKind::PhysicsMaterial.icon(), shown_name(path, Some(ContentKind::PhysicsMaterial)));
+                            if ui.selectable_label(*stuff == *path, name).on_hover_text(path.as_str()).clicked() {
+                                (*stuff, picked) = (path.clone(), true);
                             }
                         }
                     });
                 });
-                if picked || stuff != made_of(prop) {
+                if picked || stuff != now {
                     match STUFF.iter().find(|(name, ..)| *name == stuff) {
                         Some((_, friction, bounciness, weight)) => {
+                            own_material.clear();
                             (prop.friction, prop.bounciness) = (*friction, *bounciness);
                             if let Some(size) = size {
                                 prop.mass = (size * weight).clamp(0.1, 10_000.0);
                             }
                         }
+                        // One of the game's: it's made of that.
+                        None if materials.contains(&stuff) => *own_material = stuff,
                         // Copied from one made of none of them: left as it is.
                         None if stuff.is_empty() => {}
                         None => property_menu::cannot_paste(ui.ctx(), "Made of", &stuff),
                     }
                 }
             });
+            let from_file = !object.collision.physics_material.trim().is_empty();
             grid(ui, "physics", |ui| {
                 field(ui, "Mass", "", &mut prop.mass, &normal.mass, |ui, v| {
                     ui.add(number(ui, v, 0.5, 0.1..=10_000.0, " kg").max_decimals(1));
@@ -2735,11 +2777,16 @@ impl Panel<'_, '_> {
                 field(ui, "Gravity", "1 is normal, 0 floats, below 0 rises", &mut prop.gravity, &normal.gravity, |ui, v| {
                     ui.add(number(ui, v, 0.02, -10.0..=10.0, ""));
                 });
-                field(ui, "Friction", "0 slides like ice, 1 grips like rubber", &mut prop.friction, &normal.friction, |ui, v| {
-                    ui.add(slider(ui, v, 0.0..=1.5).max_decimals(2));
+                // Its physics material's count over these.
+                let (friction, bounciness) = match from_file {
+                    false => ("0 slides like ice, 1 grips like rubber", "1 bounces back as high as it fell"),
+                    true => ("Its physics material's counts (Made of)", "Its physics material's counts (Made of)"),
+                };
+                field(ui, "Friction", friction, &mut prop.friction, &normal.friction, |ui, v| {
+                    ui.add_enabled(!from_file, slider(ui, v, 0.0..=1.5).max_decimals(2));
                 });
-                field(ui, "Bounciness", "1 bounces back as high as it fell", &mut prop.bounciness, &normal.bounciness, |ui, v| {
-                    ui.add(slider(ui, v, 0.0..=1.0).max_decimals(2));
+                field(ui, "Bounciness", bounciness, &mut prop.bounciness, &normal.bounciness, |ui, v| {
+                    ui.add_enabled(!from_file, slider(ui, v, 0.0..=1.0).max_decimals(2));
                 });
                 field(ui, "Drag", "Slows down by itself, as in water", &mut prop.drag, &normal.drag, |ui, v| {
                     ui.add(number(ui, v, 0.02, 0.0..=50.0, ""));
@@ -2775,14 +2822,15 @@ impl Panel<'_, '_> {
     /// (here Collision Filter: Default, one by name, or Custom with its own Kind
     /// and a Block, Overlap or Ignore per kind of object and ray), Generate
     /// Overlap Events and Simulation Generates Hit Events (here Overlap Events and
-    /// Hit Events). A filter's responses show as one line unless it's Custom.
-    fn collision(&mut self, object: &mut LevelObjectData) {
+    /// Hit Events), and Phys Material Override (here Physics Material). A filter's
+    /// responses show as one line unless it's Custom.
+    fn collision(&mut self, object: &mut LevelObjectData, commands: &mut Commands) {
         if !has_surface(&object.kind) {
             return;
         }
         let words = "collision filter preset profile block overlap ignore kind object type channel response ray sight camera \
                      hit events overlap events no collision solid custom walk through affects navigation nav mesh \
-                     navigation link door open on the way";
+                     navigation link door open on the way physics material phys material override surface type friction";
         let role = object.collision_role();
         self.section("Collision", words, |ui, files| {
             let project = &files.collision;
@@ -2822,6 +2870,11 @@ impl Panel<'_, '_> {
                 collision.overlap_events = (on != normal).then_some(on);
                 let hint = "Its class hears what it hits and what hits it (on_hit)";
                 field(ui, "Hit Events", hint, &mut collision.hit_events, &true, |ui, v| drop(ui.checkbox(v, "")));
+                let hint = "What all its parts are made of to physics, over the physics materials of their materials: how they \
+                            grip and bounce, and the surface type rays, hits and floors tell game code";
+                field(ui, "Physics Material", hint, &mut collision.physics_material, &String::new(), |ui, v| {
+                    files.physics_material_picker(ui, "collision physics material", v, commands);
+                });
                 affects_navigation_row(ui, &mut object.affects_navigation);
                 let hint = "Characters moving through it tell their class as they come to it (on_move_reached_link), \
                             which may stop there while it opens it: a door";
@@ -3223,6 +3276,29 @@ pub(crate) fn material_file_rows(panel: &mut Panel, material: &mut MaterialAsset
     material_look_rows(panel, material);
 }
 
+/// A surface material's Physics section: its Physics Material (Unreal: a Material's Phys
+/// Material). None for a screen effect's, a widget's or a block group.
+pub(crate) fn material_physics_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
+    if material.kind != MaterialKind::Surface {
+        return;
+    }
+    panel.section("Physics", PHYSICS_WORDS, |ui, files| {
+        grid(ui, "material physics", |ui| {
+            let hint = format!("{PHYSICS_HINT}. An object's own (Collision > Physics Material) counts over it");
+            field(ui, "Physics Material", &hint, &mut material.physics_material, &None, |ui, v| {
+                files.picker(ui, "material physics material", v, ContentKind::PhysicsMaterial, "None", commands);
+            });
+        });
+    });
+}
+
+/// What a material's Physics section is found by.
+const PHYSICS_WORDS: &str = "physics material phys material friction bounciness surface type footsteps";
+
+/// What a material's Physics Material is.
+const PHYSICS_HINT: &str = "What the parts showing it are made of to physics: how they grip and bounce, and the surface \
+                            type rays, hits and floors tell game code";
+
 /// A plain material's colour, texture, tiling, movement and glow, which blocks make for one
 /// built from them.
 fn material_plain_rows(panel: &mut Panel, material: &mut MaterialAsset, commands: &mut Commands) {
@@ -3516,6 +3592,23 @@ pub(crate) fn material_instance_rows(panel: &mut Panel, material: &mut MaterialA
                     (false, None) => {}
                 }
             }
+        });
+    });
+    panel.section("Physics", PHYSICS_WORDS, |ui, files| {
+        // Ticked, its own (Unreal: a Material Instance's Phys Material override); unticked,
+        // its parent's, greyed.
+        let parents = parent.and_then(|parent| parent.material.physics_material.clone()).unwrap_or_default();
+        grid(ui, "material instance physics", |ui| {
+            let mut ticked = material.physics_material.is_some();
+            let hint = format!("{PHYSICS_HINT}. Ticked, this instance's own; unticked, its parent's");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut ticked, "").on_hover_text("Changed in this instance");
+                ui.label("Physics Material").on_hover_text(&hint);
+            });
+            let mut value = material.physics_material.clone().unwrap_or(parents);
+            ui.add_enabled_ui(ticked, |ui| files.physics_material_picker(ui, "material instance physics material", &mut value, commands));
+            ui.end_row();
+            material.physics_material = ticked.then_some(value);
         });
     });
     open
@@ -5789,7 +5882,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let object = RefCell::new(cube().with_static());
-        let collision = |panel: &mut Panel, _: &mut Commands| panel.collision(&mut object.borrow_mut());
+        let collision = |panel: &mut Panel, commands: &mut Commands| panel.collision(&mut object.borrow_mut(), commands);
         let files = Files::default();
         let texts = |ctx: &egui::Context| {
             panel_frame_input(ctx, "", default(), &files, collision);
@@ -7287,6 +7380,58 @@ mod tests {
         // A vector's name: each box is dragged on its own.
         drag(find("Starts with"), 40.0);
         assert_eq!(object.borrow().physics.as_ref().map(|p| p.start_speed), Some([0.0; 3]));
+    }
+
+    /// Collision > Physics Material takes one of the game's physics materials (Unreal's
+    /// Phys Material Override), pasted too, and nothing else; Made of offers them beside
+    /// the ready-made ones: choosing one makes the object of it, a ready-made one clears it
+    /// and fills in friction and bounciness.
+    #[test]
+    fn a_physics_material_is_chosen_in_collision_and_in_made_of() {
+        use property_menu::Action::PasteAll;
+        use std::cell::RefCell;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let files = Files { physics_materials: vec!["Physics/Oak.physmat.ron".into(), "Physics/Tile.physmat.ron".into(), "Physics/Wood.physmat.ron".into()], ..default() };
+        let mut barrel = cube();
+        barrel.physics = Some(PhysicsProp { friction: 0.5, bounciness: 0.15, ..default() });
+        let object = RefCell::new(barrel);
+        let collision = |panel: &mut Panel, commands: &mut Commands| panel.collision(&mut object.borrow_mut(), commands);
+        let frame = |clipboard: &str, draw: &dyn Fn(&mut Panel, &mut Commands)| panel_frame_input(&ctx, clipboard, egui::RawInput::default(), &files, draw);
+        let texts = frame("", &collision).2;
+        assert!(texts.iter().any(|(t, _)| t == "Physics Material") && texts.iter().any(|(t, _)| t == "None"), "{texts:?}");
+        let paste = |text: &str| {
+            property_menu::open_section_menu_of(&ctx, "Collision");
+            frame("", &collision);
+            property_menu::choose_in_open_menu(&ctx, PasteAll);
+            frame(text, &collision).1
+        };
+        assert_eq!(paste("Physics Material=\"Physics/Tile.physmat.ron\""), None);
+        assert_eq!(object.borrow().collision.physics_material, "Physics/Tile.physmat.ron");
+        assert!(paste("Physics Material=\"Textures/wood.png\"").is_some(), "not a physics material: can't paste");
+        assert_eq!(object.borrow().collision.physics_material, "Physics/Tile.physmat.ron");
+        object.borrow_mut().collision.physics_material.clear();
+
+        // Made of: Wood (ready-made, by its friction and bounciness), then the game's Oak. The
+        // game's are marked with their icon, so its Wood isn't taken for the ready-made one.
+        let game = |name: &str| format!("{}  {name}", ContentKind::PhysicsMaterial.icon());
+        let physics = |panel: &mut Panel, commands: &mut Commands| panel.physics(&mut object.borrow_mut(), commands);
+        let find = |texts: &[(String, egui::Rect)], text: &str| texts.iter().rev().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} in {texts:?}")).1.center();
+        let texts = frame("", &physics).2;
+        click_in_panel(&ctx, &files, "", find(&texts, "Wood"), physics);
+        let texts = frame("", &physics).2;
+        assert!(texts.iter().any(|(t, _)| t == "The game's physics materials") && texts.iter().any(|(t, _)| t == "Metal"), "{texts:?}");
+        let said = |text: &str| texts.iter().filter(|(t, _)| *t == text).count();
+        assert!(said("Wood") == 2 && said(&game("Wood")) == 1, "the ready-made Wood (closed box and list) and the game's: {texts:?}");
+        click_in_panel(&ctx, &files, "", find(&texts, &game("Oak")), physics);
+        assert_eq!(object.borrow().collision.physics_material, "Physics/Oak.physmat.ron", "made of it");
+        let texts = frame("", &physics).2;
+        assert!(texts.iter().any(|(t, _)| *t == game("Oak")), "shown by its name and icon: {texts:?}");
+        click_in_panel(&ctx, &files, "", find(&texts, &game("Oak")), physics);
+        let texts = frame("", &physics).2;
+        click_in_panel(&ctx, &files, "", find(&texts, "Metal"), physics);
+        let object = object.borrow();
+        assert_eq!((object.collision.physics_material.as_str(), object.physics.as_ref().map(|p| p.friction)), ("", Some(0.35)), "a ready-made one");
     }
 
     #[test]

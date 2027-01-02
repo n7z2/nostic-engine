@@ -97,6 +97,19 @@ pub enum EngineMode {
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct PlayingOnItsOwn;
 
+/// The settings of the project in the folder `dir` (its `project.ron`) and its surface types
+/// (the file beside it), as the game opens, unless something put them in before.
+fn read_project_files(app: &mut App, dir: &std::path::Path) {
+    if !app.world().contains_resource::<project::ProjectSettings>() {
+        app.insert_resource(project::ProjectSettings::load(&dir.join(project::PROJECT_FILE)));
+    }
+    // The game's surface types, from their own file beside `project.ron`.
+    if !app.world().contains_resource::<physics::material::SurfaceTypes>() {
+        use physics::material::{SurfaceTypes, SURFACE_TYPES_FILE};
+        app.insert_resource(SurfaceTypes::load(&dir.join(SURFACE_TYPES_FILE)));
+    }
+}
+
 /// Adds every runtime system of the engine.
 #[derive(Default)]
 pub struct NosEnginePlugin {
@@ -105,14 +118,7 @@ pub struct NosEnginePlugin {
 
 impl Plugin for NosEnginePlugin {
     fn build(&self, app: &mut App) {
-        if !app.world().contains_resource::<project::ProjectSettings>() {
-            app.insert_resource(project::ProjectSettings::load(&project::ProjectSettings::file()));
-        }
-        // The game's surface types, from their own file beside `project.ron`.
-        if !app.world().contains_resource::<physics::material::SurfaceTypes>() {
-            use physics::material::SurfaceTypes;
-            app.insert_resource(SurfaceTypes::load(&SurfaceTypes::file()));
-        }
+        read_project_files(app, &project::project_dir());
         if settings::is_unattended() {
             // At full speed though its window never has the focus.
             use bevy::winit::{UpdateMode, WinitSettings};
@@ -308,4 +314,36 @@ pub mod prelude {
     pub use crate::collision::{CollisionFilter, CollisionResponse, ObjectCollision};
     pub use crate::volume::{CollisionVolume, VolumeShape};
     pub use crate::{asset_root, default_plugins, EngineMode, NosEnginePlugin, ASSET_DIR};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use physics::material::{SurfaceTypes, SURFACE_TYPES_FILE};
+
+    /// As the game opens, its surface types are read from the file beside its `project.ron`
+    /// (none without one); what was put in before is kept.
+    #[test]
+    fn the_surface_types_are_read_as_the_project_opens() {
+        let dir = std::env::temp_dir().join(format!("nos_project_files_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::new();
+        read_project_files(&mut app, &dir);
+        assert_eq!(app.world().get_resource::<SurfaceTypes>(), Some(&SurfaceTypes::default()), "no file: none but Default");
+        assert!(app.world().contains_resource::<project::ProjectSettings>());
+
+        let listed = SurfaceTypes { names: vec!["Wood".into(), "Tile".into()] };
+        listed.save(&dir.join(SURFACE_TYPES_FILE)).unwrap();
+        let mut app = App::new();
+        read_project_files(&mut app, &dir);
+        assert_eq!(app.world().get_resource::<SurfaceTypes>(), Some(&listed));
+
+        let mut app = App::new();
+        let before = SurfaceTypes { names: vec!["Metal".into()] };
+        app.insert_resource(before.clone());
+        read_project_files(&mut app, &dir);
+        assert_eq!(app.world().get_resource::<SurfaceTypes>(), Some(&before), "kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
