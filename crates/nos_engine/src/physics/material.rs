@@ -22,9 +22,16 @@
 //!   [`crate::actor::Hit::surface`]): Unreal's `FHitResult::PhysMaterial` and
 //!   `UGameplayStatics::GetSurfaceType`; so do hits (`on_hit`, of the other) and a
 //!   character's floor (`movement.floor`, Unreal's `CurrentFloor`).
+//! - One changed while playing is read again at once ([`read_physics_material_again`]:
+//!   by the editor, or its file where files are watched), the colliders made of it given
+//!   its new friction and bounciness.
+//! - The game's surface types are a list of names kept beside `project.ron`, in
+//!   [`SURFACE_TYPES_FILE`] ([`SurfaceTypes`], read with the project; Unreal: Project
+//!   Settings > Physics > Physical Surface). A physics material naming one that isn't in
+//!   it is reported as written, said in the log as play reads it.
 //! - A physics material has no sounds: which sound a surface makes is the game's.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use avian3d::prelude::{CoefficientCombine, Friction, Restitution};
 use bevy::{
@@ -36,7 +43,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    actor::{data::{ends_in, files_under}, DataAssets},
+    actor::{data::{ends_in, files_under, DataFile}, DataAssets},
     collision::ObjectCollision,
     material::{is_material_file, slot_name, MaterialAsset, MaterialFiles, MaterialSlots},
 };
@@ -47,6 +54,64 @@ pub const PHYSICS_MATERIAL_EXTENSION: &str = "physmat.ron";
 /// The surface type of what has no physics material, or one that names none. Unreal:
 /// `SurfaceType_Default`.
 pub const DEFAULT_SURFACE: &str = "Default";
+
+/// The file of the game's surface types, beside its `project.ron`.
+pub const SURFACE_TYPES_FILE: &str = "surface_types.ron";
+
+/// The game's surface types: the names a physics material's Surface Type is chosen from
+/// (Wood, Tile, Carpet), besides [`DEFAULT_SURFACE`], which is always one. Kept in
+/// [`SURFACE_TYPES_FILE`] beside `project.ron`, which the editor's Project Settings >
+/// Physics saves at each change; read with the project. Unreal: Project Settings >
+/// Physics > Physical Surface (`UPhysicsSettings::PhysicalSurfaces`).
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceTypes {
+    /// Their names, in the order they're listed.
+    pub names: Vec<String>,
+}
+
+/// The comment at the top of a saved [`SURFACE_TYPES_FILE`].
+const SURFACE_TYPES_HEADER: &str = "// The game's surface types, which its physics materials name (Default is always one).\n\
+// The editor's Project Settings > Physics saves this file.\n";
+
+impl SurfaceTypes {
+    /// The running game's, beside its `project.ron`.
+    pub fn file() -> PathBuf {
+        crate::project::project_dir().join(SURFACE_TYPES_FILE)
+    }
+
+    /// From a file's text.
+    pub fn from_text(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// As it's saved, its lines ending in `\n` on every system.
+    pub fn to_text(&self) -> Result<String, String> {
+        let config = ron::ser::PrettyConfig::default().struct_names(false).indentor("    ".into()).new_line("\n".into());
+        ron::ser::to_string_pretty(self, config).map(|text| format!("{SURFACE_TYPES_HEADER}{text}\n")).map_err(|e| e.to_string())
+    }
+
+    /// The file's list; none if there's no file, or it can't be read (said in the log).
+    pub fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
+        Self::from_text(&text).unwrap_or_else(|why| {
+            warn!("{}: {why}; the game has no surface types but Default", path.display());
+            Self::default()
+        })
+    }
+
+    /// Writes it to the file at `path`, never leaving it half written.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        crate::level::write_safely(path, &self.to_text()?)
+    }
+
+    /// Whether `surface` is one of them, or [`DEFAULT_SURFACE`] (empty too): as written,
+    /// spaces round it left out, capitals counting.
+    pub fn has(&self, surface: &str) -> bool {
+        let surface = surface.trim();
+        surface.is_empty() || surface == DEFAULT_SURFACE || self.names.iter().any(|name| name.trim() == surface)
+    }
+}
 
 /// A physics material's file. Unreal: a `UPhysicalMaterial`; Unity and Godot: a
 /// `PhysicsMaterial`.
@@ -157,6 +222,10 @@ pub struct PhysicsMaterials {
     loaded: Vec<(String, PhysicsMaterial)>,
     /// The paths named this play that no file has, said once.
     missing: HashSet<String>,
+    /// Keeps Bevy telling when one of the files changes, where files are watched: held,
+    /// not read.
+    #[allow(dead_code)]
+    watched: Vec<Handle<DataFile>>,
 }
 
 impl PhysicsMaterials {
@@ -198,15 +267,67 @@ pub(crate) fn read_all(world: &mut World) {
             None => PhysicsMaterial::load(&folder.join(&path)),
         };
         match read {
-            Ok(material) => loaded.push((path, material)),
+            Ok(material) => {
+                warn_if_unlisted(world.get_resource(), &path, &material);
+                loaded.push((path, material));
+            }
             Err(why) => error!("Physics material left out, it can't be read: {why}"),
         }
     }
-    world.insert_resource(PhysicsMaterials { loaded, missing: HashSet::default() });
+    let watching = world.contains_resource::<Assets<DataFile>>();
+    let server = world.get_resource::<AssetServer>().filter(|server| watching && server.watching_for_changes());
+    let watched = server.map_or_else(Vec::new, |server| {
+        loaded.iter().filter(|(path, _)| folder.join(path).is_file()).map(|(path, _)| server.load(PathBuf::from(path))).collect()
+    });
+    world.insert_resource(PhysicsMaterials { loaded, missing: HashSet::default(), watched });
+}
+
+/// The surface type `material` names, if the game's list (`listed`) hasn't it: none if it
+/// has, or there's no list.
+pub(crate) fn unlisted<'a>(listed: Option<&SurfaceTypes>, material: &'a PhysicsMaterial) -> Option<&'a str> {
+    let surface = material.surface_type();
+    listed.filter(|listed| !listed.has(surface)).map(|_| surface)
+}
+
+fn warn_if_unlisted(listed: Option<&SurfaceTypes>, path: &str, material: &PhysicsMaterial) {
+    if let Some(surface) = unlisted(listed, material) {
+        warn!("Physics material {path}: its surface type \"{surface}\" isn't one of the game's (Project Settings > Physics > Surface Types), and is reported as written");
+    }
+}
+
+/// Gives the physics material at `path` (in `assets/`), changed while playing, what its
+/// file's `text` says now, and the colliders made of it its new friction and bounciness;
+/// nothing while editing, or for one play didn't start with (it's read at the next Play).
+/// Text that can't be read leaves it as it was, said in the log. For tools that change
+/// physics materials while playing, as [`crate::actor::read_curve_again`] is for curves;
+/// files changed outside are read again by themselves where files are watched (the
+/// editor). Unreal: a Physical Material changed in its editor during Play.
+pub fn read_physics_material_again(world: &mut World, path: &str, text: &str) {
+    let Some(number) = world.get_resource::<PhysicsMaterials>().and_then(|materials| materials.number_of(path)) else { return };
+    let now = match PhysicsMaterial::from_text(text) {
+        Ok(now) => now,
+        Err(why) => return error!("Physics material {path} can't be read as it is now, and stays as it was: {why}"),
+    };
+    {
+        let mut materials = world.resource_mut::<PhysicsMaterials>();
+        let Some((_, material)) = materials.loaded.get_mut(number as usize - 1) else { return };
+        if *material == now {
+            return;
+        }
+        *material = now.clone();
+    }
+    info!("Physics material {path} read again");
+    warn_if_unlisted(world.get_resource(), path, &now);
+    let made_of: Vec<Entity> = world.query::<(Entity, &MadeOf)>().iter(world).filter(|(_, made)| made.0 == number).map(|(collider, _)| collider).collect();
+    let (friction, bounciness) = now.coefficients();
+    for collider in made_of {
+        world.entity_mut(collider).insert((friction, bounciness));
+    }
 }
 
 /// After play.
 pub(crate) fn let_go(mut materials: ResMut<PhysicsMaterials>) {
+    // The files stop being watched too.
     *materials = PhysicsMaterials::default();
 }
 
@@ -365,6 +486,62 @@ mod tests {
         assert!(!PhysicsMaterial::default().to_text().unwrap().contains("surface"), "none isn't written");
         // Avian's order of priority is Unreal's and Unity's.
         assert!(Combine::Max.rule() > Combine::Multiply.rule() && Combine::Multiply.rule() > Combine::Min.rule() && Combine::Min.rule() > Combine::Average.rule());
+    }
+
+    /// The game's list reads as it was written; Default (or none) is always one of it, and
+    /// a physics material naming another is told.
+    #[test]
+    fn the_surface_types_read_as_written_and_one_not_in_them_is_told() {
+        let listed = SurfaceTypes { names: vec!["Wood".into(), "Carpet".into()] };
+        let text = listed.to_text().unwrap();
+        assert!(text.starts_with("// ") && !text.contains('\r'), "{text}");
+        assert_eq!(SurfaceTypes::from_text(&text).unwrap(), listed);
+        assert!(SurfaceTypes::from_text("(sounds: [])").is_err(), "what it doesn't know is refused, not lost");
+        assert!(listed.has("Wood") && listed.has(" Carpet ") && listed.has(DEFAULT_SURFACE) && listed.has(""));
+        assert!(!listed.has("wood") && !listed.has("Metal"), "as written, capitals counting");
+        let wod = PhysicsMaterial { surface: "Wod".into(), ..default() };
+        assert_eq!(unlisted(Some(&listed), &wod), Some("Wod"));
+        assert_eq!(unlisted(Some(&listed), &PhysicsMaterial { surface: "Wood".into(), ..default() }), None);
+        assert_eq!(unlisted(Some(&listed), &PhysicsMaterial::default()), None, "Default is always one");
+        assert_eq!(unlisted(None, &wod), None, "no list, nothing to tell");
+        let dir = std::env::temp_dir().join(format!("nos_surface_types_{}", std::process::id()));
+        let file = dir.join(SURFACE_TYPES_FILE);
+        assert_eq!(SurfaceTypes::load(&file), SurfaceTypes::default(), "no file: none");
+        listed.save(&file).unwrap();
+        assert_eq!(SurfaceTypes::load(&file), listed);
+        std::fs::write(&file, "(names: [").unwrap();
+        assert_eq!(SurfaceTypes::load(&file), SurfaceTypes::default(), "one that can't be read: none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A physics material changed while playing: the colliders made of it get its new
+    /// friction and bounciness, and hits its new surface; text that can't be read, and one
+    /// play didn't start with, change nothing.
+    #[test]
+    fn a_physics_material_changed_while_playing_is_read_again_and_its_colliders_follow() {
+        let mut app = test_app(60.0);
+        let ice = "(friction: 0.0, friction_combine: Min, surface: \"Ice\")";
+        app.world_mut().resource_mut::<DataAssets>().read_instead(given(&[("Physics/Ice.physmat.ron", ice)]));
+        let mut ground = floor();
+        ground.collision.physics_material = "Physics/Ice.physmat.ron".into();
+        spawn_object(app.world_mut(), &ground);
+        run(&mut app, 0.2);
+        let collider = |app: &mut App| app.world_mut().query_filtered::<Entity, With<MadeOf>>().iter(app.world()).next().expect("the floor's collider");
+        let of = |app: &mut App| {
+            let collider = collider(app);
+            let world = app.world();
+            (world.get::<Friction>(collider).unwrap().dynamic_coefficient, world.get::<Restitution>(collider).unwrap().coefficient, hit_surface(world, collider).2)
+        };
+        assert_eq!(of(&mut app), (0.0, 0.0, "Ice".to_owned()));
+        let rubber = "(friction: 0.9, bounciness: 0.4, bounciness_combine: Max, surface: \"Rubber\")";
+        read_physics_material_again(app.world_mut(), "Physics/Ice.physmat.ron", rubber);
+        assert_eq!(of(&mut app), (0.9, 0.4, "Rubber".to_owned()));
+        let made = collider(&mut app);
+        assert_eq!(app.world().get::<Restitution>(made).unwrap().combine_rule, CoefficientCombine::Max);
+        read_physics_material_again(app.world_mut(), "Physics/Ice.physmat.ron", "(friction: ");
+        read_physics_material_again(app.world_mut(), "Physics/Glue.physmat.ron", "(friction: 0.1)");
+        assert_eq!(of(&mut app), (0.9, 0.4, "Rubber".to_owned()), "as it was");
+        assert!(app.world().resource::<PhysicsMaterials>().number_of("Physics/Glue.physmat.ron").is_none(), "read at the next Play");
     }
 
     /// A box sliding at 4 m/s along a floor, its friction as the floor's physics material.

@@ -45,7 +45,7 @@ const LOOK_EVERY: f32 = 1.0;
 
 pub fn build(app: &mut App) {
     app.add_systems(OnExit(EngineMode::Editing), hand_over)
-        .add_systems(Update, (follow_files, (show_to_game, crate::table_tab::show_to_game, crate::curve_tab::show_to_game).run_if(in_state(EngineMode::Playing)), crate::table_tab::take_chosen_export).chain());
+        .add_systems(Update, (follow_files, (show_to_game, crate::table_tab::show_to_game, crate::curve_tab::show_to_game, crate::physics_material_tab::show_to_game).run_if(in_state(EngineMode::Playing)), crate::table_tab::take_chosen_export).chain());
 }
 
 /// A text to go back (or on) to, and what that undoes.
@@ -242,7 +242,8 @@ fn name_of(path: &str) -> String {
 }
 
 /// The data files open in the editor: the data assets of the Data File tab, the data
-/// tables of the Data Table tab (`tables`) and the curves of the Curve tab (`curves`).
+/// tables of the Data Table tab (`tables`), the curves of the Curve tab (`curves`) and the
+/// physics materials of the Physics Material tab (`physics_materials`).
 /// What's asked of them all (what's unsaved, Save All, the keys for Save, Undo and Redo)
 /// is asked here.
 #[derive(Default)]
@@ -251,6 +252,8 @@ pub struct OpenDataAssets {
     pub tables: crate::table_tab::OpenTables,
     /// The curves open in the Curve tab.
     pub curves: crate::curve_tab::OpenCurves,
+    /// The physics materials open in the Physics Material tab.
+    pub physics_materials: crate::physics_material_tab::OpenPhysicsMaterials,
     open: Vec<Document>,
     /// The one shown, of `open`.
     shown: usize,
@@ -284,12 +287,12 @@ impl OpenDataAssets {
         self.open.get(self.shown)
     }
 
-    /// Of the shown data asset, or of the shown data table or curve while its tab has the
+    /// Of the shown data asset, or of the shown data table, curve or physics material while its tab has the
     /// keys; the unsaved ones of all.
     pub fn now(&self) -> DataNow {
-        let (own, tables, curves) = (self.own_now(), self.tables.now(), self.curves.now());
-        let mut now = if tables.keys { tables.clone() } else if curves.keys { curves.clone() } else { own.clone() };
-        now.unsaved = own.unsaved.into_iter().chain(tables.unsaved).chain(curves.unsaved).collect();
+        let (own, tables, curves, physics) = (self.own_now(), self.tables.now(), self.curves.now(), self.physics_materials.now());
+        let mut now = [&tables, &curves, &physics].into_iter().find(|tab| tab.keys).unwrap_or(&own).clone();
+        now.unsaved = own.unsaved.into_iter().chain(tables.unsaved).chain(curves.unsaved).chain(physics.unsaved).collect();
         now
     }
 
@@ -317,18 +320,19 @@ impl OpenDataAssets {
         let mut texts: BTreeMap<String, String> = unsaved.map(|one| (one.path.clone(), one.now.text().to_owned())).collect();
         texts.extend(self.tables.unsaved_texts());
         texts.extend(self.curves.unsaved_texts());
+        texts.extend(self.physics_materials.unsaved_texts());
         texts
     }
 
     /// The paths of those with unsaved changes, data assets, tables and curves.
     pub fn unsaved_paths(&self) -> Vec<String> {
         let own = self.open.iter().filter(|one| one.unsaved()).map(|one| one.path.clone());
-        own.chain(self.tables.unsaved_paths()).chain(self.curves.unsaved_paths()).collect()
+        own.chain(self.tables.unsaved_paths()).chain(self.curves.unsaved_paths()).chain(self.physics_materials.unsaved_paths()).collect()
     }
 
     /// Whether the keys are the shown data asset's, or the shown data table's or curve's.
     pub fn has_keys(&self) -> bool {
-        self.focused && self.shown().is_some() || self.tables.has_keys() || self.curves.has_keys()
+        self.focused && self.shown().is_some() || self.tables.has_keys() || self.curves.has_keys() || self.physics_materials.has_keys()
     }
 
     /// Something else was clicked: none of the three tabs has the keys.
@@ -336,6 +340,7 @@ impl OpenDataAssets {
         self.focused = false;
         self.tables.lose_keys();
         self.curves.lose_keys();
+        self.physics_materials.lose_keys();
     }
 
     /// The tab isn't drawn: its question goes too.
@@ -349,6 +354,7 @@ impl OpenDataAssets {
         self.open.iter_mut().for_each(Document::go_back_to_saved);
         self.tables.forget_changes();
         self.curves.forget_changes();
+        self.physics_materials.forget_changes();
     }
 
     fn close(&mut self, path: &str) {
@@ -369,7 +375,7 @@ impl OpenDataAssets {
                 Err(why) => failed.push(why),
             }
         }
-        for (names, why_not) in [self.tables.save_all(root), self.curves.save_all(root)] {
+        for (names, why_not) in [self.tables.save_all(root), self.curves.save_all(root), self.physics_materials.save_all(root)] {
             saved.extend(names);
             failed.extend(why_not);
         }
@@ -404,7 +410,7 @@ pub fn open(world: &mut World, path: &str) {
     state.open_tab = Some(EditorTab::DataAsset);
 }
 
-/// Save Data File: the one shown (the data table or curve shown while its tab has the keys). With
+/// Save Data File: the one shown (the data table, curve or physics material shown while its tab has the keys). With
 /// nothing to save (its tab has Save Level's keys), says so where the level has unsaved
 /// changes, which the person may have meant.
 pub fn save_shown(world: &mut World) {
@@ -413,6 +419,9 @@ pub fn save_shown(world: &mut World) {
     }
     if world.resource::<EditorState>().data.curves.has_keys() {
         return crate::curve_tab::save_shown(world);
+    }
+    if world.resource::<EditorState>().data.physics_materials.has_keys() {
+        return crate::physics_material_tab::save_shown(world);
     }
     let data = &world.resource::<EditorState>().data;
     let Some((path, name, can_save)) = data.shown().map(|one| (one.path.clone(), one.name(), one.can_save())) else { return };
@@ -455,15 +464,19 @@ pub fn save_all(world: &mut World) {
     }
     crate::table_tab::save_all(world);
     crate::curve_tab::save_all(world);
+    crate::physics_material_tab::save_all(world);
 }
 
-/// Undo or Redo while the tab has the keys (or the Data Table or Curve tab).
+/// Undo or Redo while the tab has the keys (or the Data Table, Curve or Physics Material tab).
 pub fn undo_or_redo(world: &mut World, redo: bool) {
     if world.resource::<EditorState>().data.tables.has_keys() {
         return crate::table_tab::undo_or_redo(world, redo);
     }
     if world.resource::<EditorState>().data.curves.has_keys() {
         return crate::curve_tab::undo_or_redo(world, redo);
+    }
+    if world.resource::<EditorState>().data.physics_materials.has_keys() {
+        return crate::physics_material_tab::undo_or_redo(world, redo);
     }
     let data = &mut world.resource_mut::<EditorState>().into_inner().data;
     if let Some(one) = data.open.get_mut(data.shown) {
@@ -481,6 +494,7 @@ fn hand_over(world: &mut World) {
     state.data.lose_keys();
     state.data.tables.hand_over();
     state.data.curves.hand_over();
+    state.data.physics_materials.hand_over();
     let unsaved = state.data.unsaved_texts();
     for one in &mut state.data.open {
         one.end_edit();
@@ -645,6 +659,9 @@ pub fn lose_keys_to(ui: &egui::Ui, state: &mut EditorState, keeps: EditorTab) {
         }
         if keeps != EditorTab::Curve {
             state.data.curves.lose_keys();
+        }
+        if keeps != EditorTab::PhysicsMaterial {
+            state.data.physics_materials.lose_keys();
         }
         if keeps != EditorTab::ImportSettings {
             state.import_settings.lose_keys();

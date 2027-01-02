@@ -67,6 +67,7 @@ use crate::{
     actor::{cpp_game::BINARIES_DIR, ActorRegistry, DataRegistry},
     level::LEVEL_EXTENSION,
     nav::build_levels::{levels_with_bounds, LevelsNavigationBuild},
+    physics::material::SURFACE_TYPES_FILE,
     project::{ProjectSettings, PROJECT_FILE},
     standalone::{check_program, NotStarted},
     ASSET_DIR,
@@ -410,7 +411,7 @@ pub struct ExportFiles {
 }
 
 /// What an export of the project in `project`, with these settings, copies (its
-/// program aside): `project.ron`, the assets the game uses ([`assets_used`]; what
+/// program aside): `project.ron` (and its `surface_types.ron`), the assets the game uses ([`assets_used`]; what
 /// `class_defaults` names among them, [`ExportGame::class_defaults`]) and its
 /// `Binaries/`; why it can't be made, in words: no start level, a level it names
 /// missing.
@@ -435,6 +436,11 @@ pub fn files_to_export(project: &Path, settings: &ProjectSettings, class_default
     let roots = assets_used::Roots { is_exported_level: &kept, project_text: &project_text, class_defaults, always: &settings.export.always_export };
     let used = assets_used::assets_used(&found, &roots);
     let mut files = vec![(project_file, PROJECT_FILE.to_string())];
+    // The game's surface types, beside its settings, where it has them.
+    let surfaces = project.join(SURFACE_TYPES_FILE);
+    if surfaces.is_file() {
+        files.push((surfaces, SURFACE_TYPES_FILE.to_string()));
+    }
     let mut levels = Vec::new();
     for (file, place) in used.taken.into_iter().map(|i| found[i].clone()) {
         if place.to_lowercase().ends_with(&format!(".{LEVEL_EXTENSION}")) {
@@ -859,6 +865,18 @@ mod tests {
             "no .gitkeep, .pdb, sources, build files or .editor"
         );
         assert_eq!(files.levels, ["levels/Hall.level.ron", "levels/Menu.level.ron"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The game's surface types go in beside its settings, where it has them.
+    #[test]
+    fn the_surface_types_go_in_beside_the_settings() {
+        let dir = project("surfaces", MENU_FIRST);
+        let settings = ProjectSettings::load(&dir.join("Game/project.ron"));
+        let places_of = || places(&files_to_export(&dir.join("Game"), &settings, &[]).unwrap()).iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(!places_of().iter().any(|p| p == SURFACE_TYPES_FILE), "none without the file");
+        std::fs::write(dir.join("Game").join(SURFACE_TYPES_FILE), "(names: [\"Wood\"])").unwrap();
+        assert_eq!(places_of()[..2], ["project.ron", SURFACE_TYPES_FILE]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

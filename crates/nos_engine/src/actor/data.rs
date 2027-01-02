@@ -583,7 +583,8 @@ pub fn read_data_again(world: &mut World, path: &str, text: &str) {
     });
 }
 
-/// A data asset's or a [table](super::DataTable)'s file as Bevy watches it.
+/// A data asset's, a [table](super::DataTable)'s, a curve's or a physics material's file as
+/// Bevy watches it.
 #[derive(Asset, TypePath)]
 pub(crate) struct DataFile(String);
 
@@ -602,7 +603,7 @@ impl AssetLoader for DataFileLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &[DATA_EXTENSION, super::TABLE_EXTENSION, crate::curve::CURVE_EXTENSION]
+        &[DATA_EXTENSION, super::TABLE_EXTENSION, crate::curve::CURVE_EXTENSION, crate::physics::material::PHYSICS_MATERIAL_EXTENSION]
     }
 }
 
@@ -625,6 +626,8 @@ fn read_changed(world: &mut World, mut read: Local<bevy::ecs::event::EventCursor
             super::tables::read_table_again(world, &path, &text);
         } else if ends_in(&path, crate::curve::CURVE_EXTENSION) {
             super::curves::read_curve_again(world, &path, &text);
+        } else if ends_in(&path, crate::physics::material::PHYSICS_MATERIAL_EXTENSION) {
+            crate::physics::material::read_physics_material_again(world, &path, &text);
         } else {
             read_data_again(world, &path, &text);
         }

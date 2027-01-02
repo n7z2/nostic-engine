@@ -9,7 +9,8 @@
 //! copyright), Levels (the level the game
 //! opens first, and the editor; the classes a level's game runs with when its
 //! Level Settings > Game chooses none), Input (its keys: `project_input`), Collision
-//! (object kinds, ray kinds and collision filters: `project_collision`), Rendering
+//! (object kinds, ray kinds and collision filters: `project_collision`), Physics (its
+//! surface types, kept in their own `surface_types.ron`: `project_physics`), Rendering
 //! (the screen's defaults, the PS2 switches: `project_rendering`), Sound (its
 //! sound groups: `project_sound`) and Navigation (the walker navigation meshes are
 //! made for: `project_navigation`) and Export (the kind of game Export > Export Game
@@ -25,6 +26,7 @@ use nos_engine::{
     actor::{game_classes::GameClass, ActorRegistry},
     export::{BuildKind, ProjectExport},
     game_icon::is_icon_picture,
+    physics::material::SurfaceTypes,
     project::{ProjectDescription, ProjectLevels, ProjectSettings, DEFAULT_VERSION},
 };
 
@@ -33,7 +35,7 @@ use crate::{
     content::ContentKind,
     project_collision,
     project_input::{self, KeyCapture},
-    project_navigation, project_rendering, project_sound,
+    project_navigation, project_physics, project_rendering, project_sound,
     theme::{self, icons},
     thumbs::Thumbnails,
     ui::EditorState,
@@ -48,6 +50,9 @@ pub enum Section {
     Levels,
     Input,
     Collision,
+    /// The game's surface types, saved in their own file (Unreal: Physics > Physical
+    /// Surface).
+    Physics,
     Rendering,
     Sound,
     Navigation,
@@ -56,11 +61,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Description,
         Self::Levels,
         Self::Input,
         Self::Collision,
+        Self::Physics,
         Self::Rendering,
         Self::Sound,
         Self::Navigation,
@@ -73,6 +79,7 @@ impl Section {
             Self::Levels => "Levels",
             Self::Input => "Input",
             Self::Collision => "Collision",
+            Self::Physics => "Physics",
             Self::Rendering => "Rendering",
             Self::Sound => "Sound",
             Self::Navigation => "Navigation",
@@ -86,6 +93,7 @@ impl Section {
             Self::Levels => icons::MAP_TRIFOLD,
             Self::Input => icons::KEYBOARD,
             Self::Collision => icons::INTERSECT,
+            Self::Physics => icons::ATOM,
             Self::Rendering => icons::MONITOR,
             Self::Sound => icons::SPEAKER_HIGH,
             Self::Navigation => icons::FOOTPRINTS,
@@ -106,6 +114,7 @@ impl Section {
                 "The game's kinds of object and ray, and its collision filters: what an object or volume is and what it \
                  blocks, overlaps or ignores."
             }
+            Self::Physics => "The game's surface types: the kinds of surface its physics materials are, for footsteps and effects.",
             Self::Rendering => {
                 "How levels are lit, the screen a player starts with, how textures and models are drawn, and a new \
                  level's colours."
@@ -129,6 +138,7 @@ impl Section {
                 "Object Kinds", "Add Kind", "Ray Kinds", "Add Ray Kind", "Collision Filters", "Add Filter", "Kind",
                 "Static", "Movable", "Character", "Physics Object", "Sight", "Camera", "Ignore", "Overlap", "Block",
             ],
+            Self::Physics => &["Surface Types", "Add Surface Type", "Default", "Surface"],
             Self::Rendering => &[
                 "Lighting", "Lighting Method", "Shadow Quality", "Tone Mapping", "Bloom Quality", "Ambient Occlusion Quality", "Volumetric Fog Quality", "Lightmap Resolution", "Screen", "Resolution", "Window Mode", "Frame Rate Limit", "VSync", "Render Scale", "Textures and Models",
                 "Sharp Textures", "Mipmaps", "PS2 Materials", "New Levels", "Colour Levels", "Dither",
@@ -214,6 +224,7 @@ pub fn ui_project_settings(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     mut window_focus: EventReader<bevy::window::WindowFocused>,
     registry: Option<Res<ActorRegistry>>,
+    surface_types: Option<ResMut<SurfaceTypes>>,
 ) {
     let levels = state.content.files_of(ContentKind::Level);
     let icon_pictures: Vec<String> = state.content.files_of(ContentKind::Image).into_iter().filter(|p| is_icon_picture(p)).collect();
@@ -222,6 +233,8 @@ pub fn ui_project_settings(
     let pictures = thumbs.as_deref_mut().zip(images.as_deref());
     let library = Library::new(in_browser, pictures);
     let mut edited = project.clone();
+    let listed = surface_types.as_deref().cloned().unwrap_or_default();
+    let mut surfaces = listed.clone();
     let ctx = ui.ctx().clone();
     let mut section = state.project_settings_section.take().unwrap_or_else(|| chosen(&ctx));
     let mut capture = KeyCapture::load(&ctx);
@@ -240,7 +253,7 @@ pub fn ui_project_settings(
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match shown {
             Some(section) => {
                 let choices = Choices { levels: &levels, classes: &classes, pictures: &icon_pictures, library: &library };
-                page(ui, section, &mut edited, choices, &mut commands, &mut capture)
+                page(ui, section, &mut edited, &mut surfaces, choices, &mut commands, &mut capture)
             }
             None => {
                 ui.add_space(8.0);
@@ -260,6 +273,16 @@ pub fn ui_project_settings(
     if save {
         if let Err(e) = project.save(&ProjectSettings::file()) {
             state.toasts.fail(format!("Project Settings not saved: {e}"));
+        }
+    }
+    // The surface types in their own file, at each change (no row of them is dragged).
+    if surfaces != listed {
+        if let Err(e) = surfaces.save(&SurfaceTypes::file()) {
+            state.toasts.fail(format!("Surface Types not saved: {e}"));
+        }
+        match surface_types {
+            Some(mut listed) => *listed = surfaces,
+            None => commands.insert_resource(surfaces),
         }
     }
 }
@@ -316,6 +339,7 @@ fn page(
     ui: &mut egui::Ui,
     section: Section,
     project: &mut ProjectSettings,
+    surfaces: &mut SurfaceTypes,
     choices: Choices,
     commands: &mut Commands,
     capture: &mut KeyCapture,
@@ -324,7 +348,8 @@ fn page(
     ui.label(egui::RichText::new(section.title()).font(theme::bold(16.0)));
     ui.label(egui::RichText::new(section.about()).color(theme::TEXT_DIM));
     ui.add_space(2.0);
-    let file = ProjectSettings::file();
+    // Surface types have a file of their own beside the project's.
+    let file = if section == Section::Physics { SurfaceTypes::file() } else { ProjectSettings::file() };
     let shown = file.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     ui.label(egui::RichText::new(format!("{}  Saved with the game in {shown}", icons::FILE_TEXT)).small().color(theme::TEXT_DIM))
         .on_hover_text(file.display().to_string());
@@ -337,6 +362,7 @@ fn page(
         }
         Section::Input => project_input::input_page(ui, &mut project.input, capture),
         Section::Collision => project_collision::collision_page(ui, &mut project.collision),
+        Section::Physics => project_physics::physics_page(ui, surfaces),
         Section::Rendering => project_rendering::rendering_page(ui, &mut project.rendering, &mut project.screen),
         Section::Sound => project_sound::sound_page(ui, &mut project.sound),
         Section::Navigation => project_navigation::navigation_page(ui, &mut project.navigation),
@@ -649,6 +675,7 @@ mod tests {
         assert_eq!(Section::named("collision"), Some(Section::Collision));
         assert_eq!(Section::named("sound"), Some(Section::Sound));
         assert_eq!(Section::named("export"), Some(Section::Export));
+        assert_eq!(Section::named("physics"), Some(Section::Physics));
         assert_eq!(Section::named("Maps"), None);
         assert_eq!(Section::default(), Section::Description, "the first one shows first");
     }
@@ -667,6 +694,11 @@ mod tests {
 
     /// Draws the window's page once in a headless egui, with `project`.
     fn draw(section: Section, project: &mut ProjectSettings, files: &[String]) -> Vec<String> {
+        draw_with(section, project, &mut SurfaceTypes { names: vec!["Wood".into()] }, files)
+    }
+
+    /// [`draw`], with the game's surface types.
+    fn draw_with(section: Section, project: &mut ProjectSettings, surfaces: &mut SurfaceTypes, files: &[String]) -> Vec<String> {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let mut texts = Vec::new();
@@ -678,7 +710,7 @@ mod tests {
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 let pictures = ["Icons/hall.png".to_owned()];
                 let choices = Choices { levels: files, classes: &["Hero".to_owned()], pictures: &pictures, library: &library };
-                egui::CentralPanel::default().show(ctx, |ui| page(ui, section, project, choices, &mut commands, &mut KeyCapture::default()));
+                egui::CentralPanel::default().show(ctx, |ui| page(ui, section, project, surfaces, choices, &mut commands, &mut KeyCapture::default()));
             });
             texts = output
                 .shapes
@@ -735,6 +767,14 @@ mod tests {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
         }
 
+        let mut surfaces = SurfaceTypes { names: vec!["Wood".into(), "Carpet".into()] };
+        let texts = draw_with(Section::Physics, &mut project, &mut surfaces, &files);
+        for row in ["Physics", "SURFACE TYPES", "Add Surface Type", "Default", "built in", "Surface 1", "Wood", "Surface 2", "Carpet"] {
+            assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.contains("Saved with the game in surface_types.ron")), "its own file: {texts:?}");
+        assert_eq!(surfaces.names, ["Wood", "Carpet"], "drawing changes nothing");
+
         let texts = draw(Section::Navigation, &mut project, &files);
         for row in ["Navigation", "WALKER", "Walker Radius", "Step Height", "Max Slope"] {
             assert!(texts.iter().any(|t| t.contains(row)), "{row} in {texts:?}");
@@ -761,6 +801,7 @@ mod tests {
         assert_eq!(found("vsync"), [Section::Rendering]);
         assert_eq!(found("REVERB"), [Section::Sound], "any case");
         assert_eq!(found("slope"), [Section::Navigation]);
+        assert_eq!(found("surface types"), [Section::Physics]);
         assert_eq!(found("rebuild at play"), [Section::Navigation]);
         assert_eq!(found("game build"), [Section::Export]);
         assert_eq!(found("always export"), [Section::Export]);

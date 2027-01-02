@@ -1,7 +1,8 @@
 //! What the tabs that edit a file of `assets/` as a whole share: the file as it is here
 //! and as it's saved, the undo steps, its file looked at now and then, Save, and the
 //! questions they ask (closing one with changes, a file changed outside). The Data Table
-//! tab (`table_tab`) and the Curve tab (`curve_tab`) keep a [`Document`] each; the Data
+//! tab (`table_tab`), the Curve tab (`curve_tab`) and the Physics Material tab
+//! (`physics_material_tab`) keep a [`Document`] each; the Data
 //! File tab (`data_assets`) keeps its own, which edits a file's text in place, and shares
 //! the questions. (Unreal: an asset editor's transactions, its dirty mark, Save, and
 //! "Save Content" on closing.)
@@ -12,7 +13,7 @@ use std::{
 };
 
 use bevy_egui::egui;
-use nos_engine::{actor::DataTable, curve::Curve};
+use nos_engine::{actor::DataTable, curve::Curve, physics::material::PhysicsMaterial};
 
 use crate::theme::{self, icons};
 
@@ -57,6 +58,21 @@ impl DocumentFile for Curve {
     }
     fn from_text(text: &str) -> Result<Self, String> {
         Curve::from_text(text)
+    }
+}
+
+impl DocumentFile for PhysicsMaterial {
+    fn load(path: &Path) -> Result<Self, String> {
+        PhysicsMaterial::load(path)
+    }
+    fn save(&self, path: &Path) -> Result<(), String> {
+        PhysicsMaterial::save(self, path)
+    }
+    fn to_text(&self) -> Result<String, String> {
+        PhysicsMaterial::to_text(self)
+    }
+    fn from_text(text: &str) -> Result<Self, String> {
+        PhysicsMaterial::from_text(text)
     }
 }
 

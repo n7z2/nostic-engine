@@ -5,6 +5,71 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-02: Session 245, Surface Types and the Physics Material tab (item 52 part 2a)
+
+**Done**
+- Plan: part 2 split in OBJECTS.md and the roadmap line: 2a (this) Surface Types, the tab, New, reading again; 2b
+  the pickers (Properties > Collision, the material tab), Made Of, the Apartment's floors set. Decided for 2b, as
+  Unreal does: an instance's own `physics_material` counts over its parent's (Material Instance override), and a
+  `UCX_` part whose slot has no material file falls back to the model's first material's.
+- Engine (`physics/material.rs`): `SurfaceTypes` (Unreal `UPhysicsSettings::PhysicalSurfaces`) in
+  `surface_types.ron` beside `project.ron` (the user's decision: not inside it), read with the project
+  (`NosEnginePlugin`), exported beside `project.ron` (`files_to_export`). A physics material naming a surface not in
+  it is reported as written and warned as play reads it. `read_physics_material_again(world, path, text)` (as
+  `read_curve_again`): the colliders made of it get its new friction and bounciness, hits its new surface; files
+  watched in the editor go there too (`DataFileLoader`, `read_changed`). Rust only, like `read_curve_again`: game
+  code is told a surface's name and needs no list.
+- Editor: Project Settings > Physics (`project_physics.rs`): Surface Types, Default built in, each with a name box
+  and a bin, Add Surface Type, refused names said; saved to `surface_types.ron` at each change. The Physics
+  Material tab (`physics_material_tab.rs`, on `Document<T>`, beside Properties): Properties-style rows with
+  search, Friction / Bounciness sliders, their Combine dropdowns with radio buttons, the Surface Type dropdown
+  (Default and the game's; one not in them shown as written with a warning); undo steps named for the setting,
+  Save, back to saved, a file changed outside, closing asks, Play reads it unsaved and each change while playing.
+  Assets: its kind and icon, Open / double click, New > Physics Material (New button and a folder's menu), copies
+  and renames keep `.physmat.ron` (`split_ending`).
+- The Apartment: `test_level/surface_types.ron` (Wood, Tile, Carpet, Concrete) and `assets/Physics/Wood`, `Tile`,
+  `Carpet`, `Concrete.physmat.ron`; not yet on its floors (2b), so no level or navigation change. Test
+  `the_apartments_physics_materials_are_of_its_surface_types` (each file as the editor writes it, of the list).
+- Tests: engine `the_surface_types_read_as_written_and_one_not_in_them_is_told`,
+  `a_physics_material_changed_while_playing_is_read_again_and_its_colliders_follow`,
+  `the_surface_types_go_in_beside_the_settings`; editor six in `physics_material_tab_tests.rs` (dropdowns, undo, save,
+  unlisted surface, outside change and closing, play, New), `project_physics`, Project Settings' page and search.
+- DOCS_TODO: three lines. EDITOR.md: two Later lines (a renamed surface type followed into physics materials,
+  reordering; Static Friction, Density, the combine Override ticks).
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code; logs `target/s128/i52c/final_*`) `cargo.exe build`:
+  exit 0, no warnings; `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib
+  --bins --tests --no-fail-fast`: exit 101, 38 test results, 1940 passed, 4 failed, 2 ignored (nos_engine lib 989,
+  editor lib 621, classes 177). The 4: `editor_speed.rs` 4 of 4 ("per-vertex playing in the editor: frame 400 took
+  414.08 ms", "frame 14 took 433.61 ms", "frame 303 took 427.58 ms", "frame 135 took 408.89 ms"), nothing else
+  failing. Windows went into standby during the run (Kernel-Power 506 at 14:06:45 UTC, no 507 after it, checked
+  14:35 UTC). Alone 3 times, still in standby (`speed_1..3.log`): 4 of 4 failed each round, every test at about 400
+  to 520 ms a hitch (round 1: 435.46, game play 512.43, 468.77, editor play 384.96 ms; round 2: 419.01, 444.47,
+  game play 514.09, editor play 396.69 ms; round 3: editor play 403.45, 414.77, 438.07, game play 516.14 ms), the
+  standby pattern of Session 244, not the awake 25 ms check; not judged awake this session.
+
+**Checked by eye** (`target/s128/i52c/`, on the copy `proj`; display scale 1.5)
+- `1_tab.png`: the Physics Material tab beside Properties with Wood open: PHYSICS Friction 0.6, Friction Combine
+  Average, Bounciness 0.0, Bounciness Combine Average; SURFACE Surface Type Wood; Assets' Physics folder with the
+  four files and their ball icon.
+- `2_surface_types.png`: Project Settings > Physics: Default built in, Surface 1 to 4 Wood, Tile, Carpet,
+  Concrete, Add Surface Type, "Saved with the game in surface_types.ron" (the copy's file unchanged after).
+- `3_surface_dropdown.png`: the Surface Type dropdown open: radio buttons Default, Wood (chosen), Tile, Carpet,
+  Concrete.
+- `4_new_menu.png`: Assets' New menu ending with Physics Material.
+- `5_unlisted.png` (`5_unlisted_crop.png`): a second one open (Grate, on the copy, surface "Metal"): two chips,
+  Min / Max combines, and the warning that Metal isn't one of the game's surface types.
+
+**Unverified**
+- By hand: the sliders dragged, typing a surface name and the bin in Project Settings, the ask-to-save window;
+  the dropdowns, undo, save and outside changes were checked through egui input in the tests. A physics material
+  changed while playing was checked by the tests (colliders' friction and bounciness, the game's copy), not felt
+  by hand in play. Sound: nothing in this part.
+
+**Next**
+- Item 52 part 2b: the pickers (Properties > Collision, the material tab), Made Of, an instance's own and the
+  `UCX_` fallback, the Apartment's floors set to its physics materials (navigation rebuilt if its level changes).
+
 ## 2027-01-02: Session 244, hits and a character's floor tell what they're made of (item 52 part 1b)
 
 **Done**

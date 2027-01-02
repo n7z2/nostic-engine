@@ -2546,3 +2546,10 @@ a game needs them:
       Extend, the Data File tab on the shared `Document<T>` too (it edits a file's text in place,
       so it keeps its own; it shares the questions), comments written by hand in a `.curve.ron`
       kept on save (it writes the file again from the curve, so they're lost)
+- [ ] Project Settings > Physics (item 52 part 2a): a surface type renamed there renamed in
+      the physics materials that name it too (Unreal keeps a surface's place, so its
+      materials follow; ours name it by its name, and keep the old one, warned at Play), and
+      a list of the game's surface types reordered by dragging
+- [ ] Physics Material tab (item 52 part 2a): Unreal's Static Friction and Density rows (the
+      engine has neither yet: OBJECTS.md's Later line), and the combine rows' "Override" ticks
+      (ours always count: of two that differ, the later of Max, Multiply, Min and Average)

@@ -34,6 +34,7 @@ use nos_engine::{
     material::{graph::MaterialGraph, Found, MaterialAsset, MaterialKind, BLOCK_GROUP_EXTENSION, MATERIAL_EXTENSION},
     nav::{level_of_navigation_file, navigation_file},
     particles::PARTICLE_SYSTEM_EXTENSION,
+    physics::material::PHYSICS_MATERIAL_EXTENSION,
     prelude::*,
     sound::is_sound_file,
 };
@@ -88,6 +89,9 @@ pub enum ContentKind {
     /// Keys of a number, vector or colour over time (`.curve.ron`), read by game code.
     /// Unreal: a Curve (Float, Vector, Linear Color).
     Curve,
+    /// What a surface is to physics (`.physmat.ron`): its friction, bounciness and surface
+    /// type, chosen on a material or an object's collision. Unreal: a Physical Material.
+    PhysicsMaterial,
     /// One of the game's C++ classes, in C++ Classes (not a file of `assets/`).
     CppClass,
     Other,
@@ -111,6 +115,7 @@ impl ContentKind {
             Self::ParticleSystem => icons::SPARKLE,
             Self::DataTable => icons::TABLE,
             Self::Curve => icons::BEZIER_CURVE,
+            Self::PhysicsMaterial => icons::BASKETBALL,
             Self::CppClass => icons::CODE,
             Self::Other => icons::FILE,
         }
@@ -126,6 +131,7 @@ impl ContentKind {
             Self::ParticleSystem => theme::kind::EFFECT,
             Self::Shader => theme::kind::SHADER,
             Self::Data | Self::DataTable | Self::Curve => theme::kind::DATA,
+            Self::PhysicsMaterial => theme::kind::SHAPE,
             Self::CppClass => theme::kind::EVENT,
             Self::Other => theme::TEXT_DIM,
         }
@@ -148,6 +154,7 @@ impl ContentKind {
             Self::ParticleSystem => "Particle System",
             Self::DataTable => "Data Table",
             Self::Curve => "Curve",
+            Self::PhysicsMaterial => "Physics Material",
             Self::CppClass => "C++ Class",
             Self::Other => "File",
         }
@@ -303,6 +310,8 @@ enum Action {
     NewParticleSystem(String),
     /// Make a curve of this kind in this folder, its name typed next.
     NewCurve { folder: String, kind: CurveKind },
+    /// Make a physics material in this folder, its name typed next.
+    NewPhysicsMaterial(String),
     /// Make an instance of this material beside it, its name typed next.
     NewInstance(String),
     /// Open a data file, a model, a texture or a sound in its tab ([`open_asset`]).
@@ -390,6 +399,9 @@ pub fn kind_of(name: &str) -> ContentKind {
     }
     if name.ends_with(&format!(".{CURVE_EXTENSION}")) {
         return ContentKind::Curve;
+    }
+    if name.ends_with(&format!(".{PHYSICS_MATERIAL_EXTENSION}")) {
+        return ContentKind::PhysicsMaterial;
     }
     if asset_of_settings(&name).is_some() {
         return ContentKind::Other; // import settings whose asset is gone
@@ -773,7 +785,7 @@ fn move_asset(root: &Path, from: &str, to: &str, not: &NotPaths) -> Result<Corre
 /// `("sofa", ".glb")`, `("Hall", ".prefab.ron")`, `("Tape", ".data.ron")`.
 pub(crate) fn split_ending(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
-    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION, TABLE_EXTENSION, CURVE_EXTENSION] {
+    for ending in [LEVEL_EXTENSION, PREFAB_EXTENSION, DATA_EXTENSION, STATES_EXTENSION, SEQUENCE_EXTENSION, MATERIAL_EXTENSION, BLOCK_GROUP_EXTENSION, PARTICLE_SYSTEM_EXTENSION, TABLE_EXTENSION, CURVE_EXTENSION, PHYSICS_MATERIAL_EXTENSION] {
         let ending = format!(".{ending}");
         if lower.ends_with(&ending) && lower.len() > ending.len() {
             return name.split_at(name.len() - ending.len());
@@ -953,6 +965,7 @@ pub fn open_asset(world: &mut World, path: &str) {
         ContentKind::ParticleSystem => crate::particle_tab::open(world, path),
         ContentKind::DataTable => crate::table_tab::open(world, path),
         ContentKind::Curve => crate::curve_tab::open(world, path),
+        ContentKind::PhysicsMaterial => crate::physics_material_tab::open(world, path),
         _ => crate::data_assets::open(world, path),
     }
 }
@@ -1011,6 +1024,7 @@ pub fn follow_move(world: &mut World, from: &str, to: &str) {
         crate::data_assets::follow_move(world, from, to);
         crate::table_tab::follow_move(world, from, to);
         crate::curve_tab::follow_move(world, from, to);
+        crate::physics_material_tab::follow_move(world, from, to);
     }
     let correct = |path: &mut String| {
         if let Some(new) = after_move(path, from, to) {
@@ -1100,6 +1114,7 @@ pub fn delete_asset(world: &mut World, path: &str, replace_with: Option<&str>) {
         crate::data_assets::close_deleted(world, path);
         crate::table_tab::close_deleted(world, path);
         crate::curve_tab::close_deleted(world, path);
+        crate::physics_material_tab::close_deleted(world, path);
         crate::model_tab::close_deleted(world, path);
         crate::texture_tab::close_deleted(world, path);
         crate::sound_tab::close_deleted(world, path);
@@ -1157,6 +1172,7 @@ pub(crate) fn shown_name(path: &str, kind: Option<ContentKind>) -> String {
         Some(ContentKind::ParticleSystem) => name.strip_suffix(&format!(".{PARTICLE_SYSTEM_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::DataTable) => name.strip_suffix(&format!(".{TABLE_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Curve) => name.strip_suffix(&format!(".{CURVE_EXTENSION}")).unwrap_or(name),
+        Some(ContentKind::PhysicsMaterial) => name.strip_suffix(&format!(".{PHYSICS_MATERIAL_EXTENSION}")).unwrap_or(name),
         Some(ContentKind::Level) => name.strip_suffix(&format!(".{LEVEL_EXTENSION}")).unwrap_or(name),
         Some(_) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         None => name,
@@ -1277,7 +1293,7 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
         let edit = match kind {
             ContentKind::Level => Some((icons::FOLDER_OPEN, "Open Level", Action::OpenLevel(own()))),
             ContentKind::Sequence => Some((icons::FILM_STRIP, "Open in Timeline", Action::OpenSequence(own()))),
-            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem | ContentKind::DataTable | ContentKind::Curve => Some((kind.icon(), "Open", Action::Open(own()))),
+            ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem | ContentKind::DataTable | ContentKind::Curve | ContentKind::PhysicsMaterial => Some((kind.icon(), "Open", Action::Open(own()))),
             ContentKind::Model | ContentKind::Image | ContentKind::Sound if ImportSettings::usual(path).is_some() => Some((kind.icon(), "Open", Action::Open(own()))),
             _ => None,
         };
@@ -1336,6 +1352,9 @@ fn menu(ui: &mut egui::Ui, content: &mut Content, path: &str, kind: Option<Conte
                 action = Some(Action::NewParticleSystem(own()));
             }
             action = new_curve_menu(ui, path, "New Curve").or(action);
+            if entry(ui, ContentKind::PhysicsMaterial.icon(), "New Physics Material", "", true) {
+                action = Some(Action::NewPhysicsMaterial(own()));
+            }
         }
         if entry(ui, icons::DOWNLOAD_SIMPLE, "Import Here...", "", !fixed) {
             action = Some(Action::Import(own()));
@@ -1850,6 +1869,10 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                     action = Some(Action::NewParticleSystem(folder.clone()));
                 }
                 action = new_curve_menu(ui, &folder, ContentKind::Curve.label()).or(action.take());
+                let physics = ContentKind::PhysicsMaterial;
+                if theme::menu_row(ui, physics.icon(), physics.label(), "", true).on_hover_text("What a surface is to physics: how it grips and bounces, and its surface type for footsteps and effects. Chosen on a material or an object's Collision").clicked() {
+                    action = Some(Action::NewPhysicsMaterial(folder.clone()));
+                }
             });
             new.response.on_hover_text("Make something in the folder that's open").on_disabled_hover_text(why_not);
             let import = ui.button(format!("{}  Import", icons::DOWNLOAD_SIMPLE));
@@ -1965,7 +1988,7 @@ fn panel(ui: &mut egui::Ui, content: &mut Content, editing: bool, pictures: Pict
                             None => Some(Action::Show(path.clone())),
                             Some(ContentKind::Level) => Some(Action::OpenLevel(path.clone())),
                             Some(ContentKind::Sequence) => Some(Action::OpenSequence(path.clone())),
-                            Some(ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem | ContentKind::DataTable | ContentKind::Curve) => Some(Action::Open(path.clone())),
+                            Some(ContentKind::Data | ContentKind::AnimationStates | ContentKind::Material | ContentKind::BlockGroup | ContentKind::ParticleSystem | ContentKind::DataTable | ContentKind::Curve | ContentKind::PhysicsMaterial) => Some(Action::Open(path.clone())),
                             Some(ContentKind::Model | ContentKind::Image | ContentKind::Sound) if ImportSettings::usual(path).is_some() => Some(Action::Open(path.clone())),
                             Some(kind) if kind.can_place() => Some(Action::Place(path.clone())),
                             _ => None,
@@ -2056,6 +2079,7 @@ pub fn content_browser(
         | Action::NewBlockGroup(_)
         | Action::NewParticleSystem(_)
         | Action::NewCurve { .. }
+        | Action::NewPhysicsMaterial(_)
         | Action::NewInstance(_)
         | Action::Import(_)
             if !editing =>
@@ -2114,6 +2138,11 @@ pub fn content_browser(
             format!("Created {path}")
         }),
         Action::NewCurve { folder, kind } => crate::curve_tab::new_asset(&root, &folder, kind).map(|path| {
+            state.content.reveal(&path);
+            state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
+            format!("Created {path}")
+        }),
+        Action::NewPhysicsMaterial(folder) => crate::physics_material_tab::new_asset(&root, &folder).map(|path| {
             state.content.reveal(&path);
             state.content.naming = Some((Some(path.clone()), file_name(&path).to_owned()));
             format!("Created {path}")

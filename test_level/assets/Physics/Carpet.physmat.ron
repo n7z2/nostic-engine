@@ -1,0 +1,7 @@
+(
+    friction: 0.9,
+    friction_combine: Average,
+    bounciness: 0.0,
+    bounciness_combine: Average,
+    surface: "Carpet",
+)

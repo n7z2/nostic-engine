@@ -108,6 +108,11 @@ impl Plugin for NosEnginePlugin {
         if !app.world().contains_resource::<project::ProjectSettings>() {
             app.insert_resource(project::ProjectSettings::load(&project::ProjectSettings::file()));
         }
+        // The game's surface types, from their own file beside `project.ron`.
+        if !app.world().contains_resource::<physics::material::SurfaceTypes>() {
+            use physics::material::SurfaceTypes;
+            app.insert_resource(SurfaceTypes::load(&SurfaceTypes::file()));
+        }
         if settings::is_unattended() {
             // At full speed though its window never has the focus.
             use bevy::winit::{UpdateMode, WinitSettings};

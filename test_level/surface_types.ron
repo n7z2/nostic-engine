@@ -1,0 +1,10 @@
+// The game's surface types, which its physics materials name (Default is always one).
+// The editor's Project Settings > Physics saves this file.
+(
+    names: [
+        "Wood",
+        "Tile",
+        "Carpet",
+        "Concrete",
+    ],
+)

@@ -233,7 +233,7 @@ list; `FHitResult::PhysMaterial`, `UGameplayStatics::GetSurfaceType`), Unity's a
 `PhysicsMaterial`. Named **physics materials** here (Unity's and Godot's word), files
 `Name.physmat.ron`. The engine gives what a surface is and reports it; what sounds or effects
 follow a surface is game code (rule 13), so a physics material has no sounds of its own (as in
-Unreal). Four parts, each built, tested and checked:
+Unreal). Five parts, each built, tested and checked:
 - [x] **Part 1a: physics materials in the engine, reported by rays.** A file's Friction and
       Bounciness, each with its combine mode (Average, Min, Multiply, Max: which of two touching
       things' wins as Unreal's and Unity's), and its Surface Type, a name ("Default" for none).
@@ -253,18 +253,25 @@ Unreal). Four parts, each built, tested and checked:
       (C API 92) (done 2027-01-02, Session 244: `on_hit(other, hit, impulse)` with a `Hit` on the
       other; `movement.floor()` / `floor_of`; a level opened while playing has its colliders made
       of their physics materials before its classes begin).
-- [ ] **Part 2: the editor.** Surface Types, the project's list of names, in Project Settings >
-      Physics (Unreal's Physical Surface list), kept in a file of its own beside `project.ron`
-      (`surface_types.ron` at the project's root, read with the project; decided 2027-01-02), not
-      inside `project.ron`; a surface type not in the list reported as written, with a warning; a physics material's own tab opened from Assets
-      (New > Physics Material, its kind and icon there), with a Surface Type dropdown of the list;
-      pickers in Properties > Collision (Physics Material) and the material tab; Made Of in
-      Properties > Physics offering the project's physics materials beside its ready-made ones; a
-      file changed while playing read again, its colliders given the new friction and bounciness.
-      To decide there: whether an instance's own `physics_material` counts (now it's left out on
-      reading, as an instance's other settings are: its parent's counts) or is warned about; and
-      whether a `UCX_` part whose slot has no file falls back to the model's first material's (as
-      Unreal's simple collision does; now it's none unless its object chooses one).
+- [x] **Part 2a: Surface Types and the physics material's tab.** Surface Types, the project's
+      list of names, in Project Settings > Physics (Unreal's Physical Surface list), kept in a
+      file of its own beside `project.ron` (`surface_types.ron` at the project's root, read with
+      the project and exported with it; decided 2027-01-02), not inside `project.ron`; a surface
+      type not in the list reported as written, with a warning as play reads it; a physics
+      material's own tab opened from Assets (New > Physics Material, its kind and icon there),
+      with a Surface Type dropdown of the list; a file changed while playing read again, its
+      colliders given the new friction and bounciness. The Apartment: its `surface_types.ron`
+      (Wood, Tile, Carpet, Concrete) and a physics material of each in `assets/Physics/`
+      (done 2027-01-02, Session 245: `SurfaceTypes`, `read_physics_material_again`; Project
+      Settings > Physics; the Physics Material tab on `Document<T>`).
+- [ ] **Part 2b: the pickers.** Pickers in Properties > Collision (Physics Material) and the
+      material tab; Made Of in Properties > Physics offering the project's physics materials
+      beside its ready-made ones; the Apartment's floors set to its physics materials (part
+      2a's files), navigation rebuilt if its level changes. Decided for it (2027-01-02, Unreal's
+      way): an instance's own `physics_material` counts over its parent's (Unreal's Material
+      Instance can override the Phys Material), where now it's left out on reading; and a
+      `UCX_` part whose slot has no material file falls back to the model's first material's,
+      as Unreal's simple collision uses the mesh's first material's physical material.
 - [ ] **Part 3: the Apartment's footsteps by surface.** Physics materials for its floors (wood,
       tile, carpet, concrete) set on them; its footsteps in C++ (a component class on the player
       and the Stalker: a step every so many metres walked, the floor's surface from

@@ -109,6 +109,27 @@ fn a_broken_apartment_says_what_is_broken() {
     assert_eq!(sofa.as_deref(), Some("Sofa"));
 }
 
+/// The Apartment's surface types (Wood, Tile, Carpet, Concrete, in `surface_types.ron`
+/// beside its `project.ron`) and a physics material of each for its floors: each written as
+/// the editor writes it, and naming one of them.
+#[test]
+fn the_apartments_physics_materials_are_of_its_surface_types() {
+    use nos_engine::physics::material::{PhysicsMaterial, SurfaceTypes, SURFACE_TYPES_FILE};
+    let file = asset_root().parent().unwrap().join(SURFACE_TYPES_FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let listed = SurfaceTypes::from_text(&text).unwrap();
+    assert_eq!(listed.to_text().unwrap(), text, "as Project Settings > Physics writes it");
+    assert_eq!(listed.names, ["Wood", "Tile", "Carpet", "Concrete"]);
+    for surface in &listed.names {
+        let path = asset_root().join(format!("Physics/{surface}.physmat.ron"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let material = PhysicsMaterial::from_text(&text).unwrap();
+        assert_eq!(material.to_text().unwrap(), text, "{surface}: as the Physics Material tab writes it");
+        assert_eq!(material.surface_type(), surface);
+        assert!(listed.has(material.surface_type()));
+    }
+}
+
 /// The Apartment's shared looks are material files: each reads as the Material tab writes
 /// it, names a texture that's there, and is shown by more than one of its objects, which
 /// keep the same texture of their own (so they look the same where it's left out). Its

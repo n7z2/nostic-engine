@@ -63,6 +63,9 @@ pub enum EditorTab {
     /// The open curves: their channels drawn on a graph, the chosen key's settings beside
     /// it (Unreal: the Curve Editor of a curve asset).
     Curve,
+    /// The open physics materials: their friction, bounciness and surface type (Unreal: a
+    /// Physical Material's editor).
+    PhysicsMaterial,
     /// How the file of the asset chosen in Assets is read (Unreal: the import settings in
     /// an asset's editor).
     ImportSettings,
@@ -94,7 +97,7 @@ pub enum EditorTab {
 
 impl EditorTab {
     /// Every tab, in the order of the Window menu.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -103,6 +106,7 @@ impl EditorTab {
         Self::DataAsset,
         Self::DataTable,
         Self::Curve,
+        Self::PhysicsMaterial,
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
@@ -117,7 +121,7 @@ impl EditorTab {
     ];
 
     /// Every tab: [`Self::ALL`] and the windows opened from a menu.
-    pub const EVERY: [Self; 21] = [
+    pub const EVERY: [Self; 22] = [
         Self::Viewport,
         Self::Assets,
         Self::Properties,
@@ -126,6 +130,7 @@ impl EditorTab {
         Self::DataAsset,
         Self::DataTable,
         Self::Curve,
+        Self::PhysicsMaterial,
         Self::ImportSettings,
         Self::Model,
         Self::Texture,
@@ -155,6 +160,7 @@ impl EditorTab {
             Self::DataAsset => "Data File",
             Self::DataTable => "Data Table",
             Self::Curve => "Curve",
+            Self::PhysicsMaterial => "Physics Material",
             Self::ImportSettings => "Import Settings",
             Self::Model => "Model",
             Self::Texture => "Texture",
@@ -181,6 +187,7 @@ impl EditorTab {
             Self::DataAsset => icons::IDENTIFICATION_CARD,
             Self::DataTable => icons::TABLE,
             Self::Curve => icons::BEZIER_CURVE,
+            Self::PhysicsMaterial => icons::BASKETBALL,
             Self::ImportSettings => icons::SLIDERS,
             Self::Model => icons::CUBE,
             Self::Texture => icons::IMAGE,
@@ -346,7 +353,7 @@ fn first_homes(tab: EditorTab) -> Vec<Home> {
         EditorTab::Assets => vec![Home::With(vec![EditorTab::Timeline, EditorTab::Messages, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         EditorTab::Timeline => vec![Home::With(vec![EditorTab::Assets, EditorTab::Messages, EditorTab::Console, EditorTab::Profiler]), under_viewport],
         // Settings, as Properties': beside it.
-        EditorTab::DataAsset | EditorTab::ImportSettings => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
+        EditorTab::DataAsset | EditorTab::ImportSettings | EditorTab::PhysicsMaterial => vec![Home::With(vec![EditorTab::Properties, EditorTab::LevelSettings])],
         // A picture with its settings beside it needs the room, as does a grid of rows.
         EditorTab::Model | EditorTab::Texture | EditorTab::Sound | EditorTab::AnimationStates | EditorTab::Material | EditorTab::ParticleSystem | EditorTab::DataTable | EditorTab::Curve => {
             vec![Home::With(vec![EditorTab::Viewport])]
@@ -829,6 +836,9 @@ fn after_tabs(world: &mut World, shown: &[EditorTab]) {
     if !shown.contains(&EditorTab::Curve) && state.open_tab != Some(EditorTab::Curve) {
         state.data.curves.not_drawn();
     }
+    if !shown.contains(&EditorTab::PhysicsMaterial) && state.open_tab != Some(EditorTab::PhysicsMaterial) {
+        state.data.physics_materials.not_drawn();
+    }
     let opened = state.open_tab;
     if !shown.contains(&EditorTab::ImportSettings) && opened != Some(EditorTab::ImportSettings) {
         crate::import_settings::not_drawn(world);
@@ -889,6 +899,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::DataAsset => data.has_unsaved(),
             EditorTab::DataTable => data.tables.has_unsaved(),
             EditorTab::Curve => data.curves.has_unsaved(),
+            EditorTab::PhysicsMaterial => data.physics_materials.has_unsaved(),
             _ => false,
         };
         format!("{}  {}{}", tab.icon(), tab.title(), if unsaved { "*" } else { "" }).into()
@@ -911,6 +922,7 @@ impl TabViewer for Tabs<'_> {
             EditorTab::DataAsset => crate::data_assets::data_tab(ui, self.world),
             EditorTab::DataTable => crate::table_tab::table_tab(ui, self.world),
             EditorTab::Curve => crate::curve_tab::curve_tab(ui, self.world),
+            EditorTab::PhysicsMaterial => crate::physics_material_tab::physics_material_tab(ui, self.world),
             EditorTab::ImportSettings => crate::import_settings::import_settings_tab(ui, self.world),
             EditorTab::Model => crate::model_tab::model_tab(ui, self.world),
             EditorTab::Texture => crate::texture_tab::texture_tab(ui, self.world),
@@ -1871,10 +1883,10 @@ mod tests {
     #[test]
     fn the_tabs_have_our_own_names() {
         let titles = EditorTab::ALL.map(EditorTab::title);
-        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Data Table", "Curve", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Particle System", "Timeline", "Messages", "Console", "Profiler"]);
-        assert_eq!(EditorTab::EVERY[..19], EditorTab::ALL, "every tab: the panels, then the windows");
-        assert_eq!(EditorTab::EVERY[19].title(), "Project Settings");
-        assert_eq!(EditorTab::EVERY[20].title(), "Preferences");
+        assert_eq!(titles, ["Viewport", "Assets", "Properties", "Scene", "Level Settings", "Data File", "Data Table", "Curve", "Physics Material", "Import Settings", "Model", "Texture", "Sound", "Animation States", "Material", "Particle System", "Timeline", "Messages", "Console", "Profiler"]);
+        assert_eq!(EditorTab::EVERY[..20], EditorTab::ALL, "every tab: the panels, then the windows");
+        assert_eq!(EditorTab::EVERY[20].title(), "Project Settings");
+        assert_eq!(EditorTab::EVERY[21].title(), "Preferences");
     }
 
     /// The Model tab opens beside the Viewport, which Play brings to the front again.
