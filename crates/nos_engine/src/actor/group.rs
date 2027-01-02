@@ -14,7 +14,7 @@ use bevy::{
     prelude::*,
 };
 
-use super::{Actor, ActorContext, ActorRegistry, AttachRules, SpawnedInPlay};
+use super::{Actor, ActorContext, ActorRegistry, AttachRules, Hit, SpawnedInPlay};
 use crate::{
     anim::states,
     character::{Character, CharacterMotion, Pawn},
@@ -2141,6 +2141,34 @@ impl MovementGroup<'_, '_> {
     /// `Other->GetVelocity()`.
     pub fn velocity_of(self, of: Entity) -> Vec3 {
         self.ctx.get::<CharacterMotion>(of).map_or(Vec3::ZERO, |motion| motion.moved)
+    }
+
+    /// The floor this character stands on, as its last movement found it: the object
+    /// ([`Hit::object`], the root, as in the Outliner), where its capsule touches it, the
+    /// way the floor faces there, its tags and what that part of it is made of
+    /// ([`Hit::physics_material`], [`Hit::surface`]: which footstep sound to play; a
+    /// character stood on is made of none); `distance` 0. `None` in the air (jumping,
+    /// falling), before its first movement (collision isn't ready yet), once what it
+    /// stood on is gone, and if it isn't a character. As its velocity, it keeps the last
+    /// while time is stopped. Unreal: `UCharacterMovementComponent::CurrentFloor`
+    /// (`FFindFloorResult`: `bWalkableFloor` and its `HitResult`, with `PhysMaterial`).
+    pub fn floor(self) -> Option<Hit> {
+        let me = self.ctx.entity;
+        self.floor_of(me)
+    }
+
+    /// Another character's floor; `None` if it isn't one or is gone. Unreal:
+    /// `Other->GetCharacterMovement()->CurrentFloor`.
+    pub fn floor_of(self, of: Entity) -> Option<Hit> {
+        let floor = self.ctx.get::<CharacterMotion>(of)?.floor?;
+        let world: &World = self.ctx.ecs;
+        // What it stood on was removed (or taken out of play) since.
+        if world.get_entity(floor.collider).map_or(true, |collider| collider.contains::<Disabled>()) {
+            return None;
+        }
+        let hit = super::looking::hit_on(world, floor.collider, floor.point, floor.normal, 0.0);
+        let object_gone = world.get_entity(hit.object).map_or(true, |object| object.contains::<Disabled>());
+        (!object_gone).then_some(hit)
     }
 
     /// Jumps in this frame's movement, as high as its `jump_height`, if it's

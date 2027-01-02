@@ -5,6 +5,58 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-02: Session 244, hits and a character's floor tell what they're made of (item 52 part 1b)
+
+**Done**
+- `on_hit` (Unreal `UPrimitiveComponent::OnComponentHit`: `OtherActor`, `NormalImpulse`, `FHitResult`) is now
+  `on_hit(other, hit, impulse)`: Rust `Actor::on_hit(ctx, other, &Hit, impulse)`, C++ `nos::Actor::on_hit(Entity,
+  const Hit&, float)`, C the class table's `on_hit(..., NosEntity other, const NosHit* hit, float impulse)`. The `Hit`
+  is on the other: its point and normal (as before), distance 0, the other's tags and what the part of it that was
+  touched is made of (`physics_material`, `surface`; a character's capsule is of none). `actor/hits.rs` keeps the
+  colliders of the hardest contact with each object pair; `looking::hit_on` builds a `Hit` for rays, hits and floors.
+- `movement.floor()` / `movement.floor_of(of)` (Unreal `UCharacterMovementComponent::CurrentFloor`, `FFindFloorResult`'s
+  `HitResult` with `PhysMaterial`): `Option<Hit>` in Rust, `std::optional<nos::Hit>` in C++, C API 92
+  `movement_floor_of(ctx, of, NosHit*) -> bool` (pinned in `cpp_parity.rs`). A character's movement keeps the floor
+  its last step stood on (`CharacterMotion::floor`: collider, point, normal); none in the air, before its first
+  movement, once what it stood on is removed, and for what isn't a character.
+- From 1a's review: a level opened while playing began its classes a frame before its colliders were made of their
+  material files' physics materials (a ray in `on_begin` said Default). `made_of_when_read` now also runs in
+  `PlaySet::Begin`, after the level's files are read and before classes begin; a test opens a level whose material
+  file is still being read and a ray in `on_begin` says Wood (it said Default without the fix, checked).
+- Tests: `a_hit_tells_what_the_other_is_made_of` (a rubber ball on a wood floor, each told the other's; a player
+  walking into a wall of none, the wall told the capsule's none), `a_character_tells_the_floor_it_stands_on_and_what_its_made_of`
+  (floor, rug of carpet, in the air, landed, rug removed), `a_levels_colliders_are_made_of_their_physics_materials_as_its_play_begins`,
+  the C API's `movement_floor_of` (no character, no room for it); from C++: `HitProbe` told the other's surface and
+  physics material, `FloorProbe` (new, a `nos::Character`) its floor of carpet, none in the air, another's of none.
+- The Apartment: unchanged (its footsteps are part 3). DOCS_TODO: `on_hit`'s line changed, two new lines.
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code; logs `target/s128/i52b/final_*`) `cargo.exe build`:
+  exit 0, no warnings; `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib
+  --bins --tests --no-fail-fast`: exit 101, 38 test results, 1928 passed, 5 failed, 2 ignored (nos_engine lib 986 with
+  the new tests, classes 177 with `FloorProbe`, editor lib 613 of 614). The 5: `editor_speed.rs` 4 of 4 ("frame 213
+  took 420.1 ms", "frame 223 took 490.33 ms", "frame 273 took 523.31 ms", "frame 207 took 445.73 ms") and the editor's
+  `particle_tab::tests::its_file_changed_outside_is_read_again_unless_it_cant_be_or_a_change_is_held` ("Its file
+  can't be read now" not said): Windows was in standby through them (Kernel-Power 506 at 11:27:56 UTC, 507 at
+  11:50:14; the build itself slept from 03:51:58 to 08:34:24 and again to 11:11:00). Awake after: the particle test
+  alone passed (`particle.log`); `editor_speed.rs` alone 3 times (`speed_1..3.log`) failed 1 of 4 each round, always
+  the editor's per-vertex play by its middle frame ("26.24 ms", "29.45 ms", "32.06 ms", over 16.7; no hitch), the
+  game's own program (the same engine and play) and both drag tests passing; a browser used about 3 to 8% of the
+  graphics card's 3D engine, on mains power. Earlier sessions' logs have the same check failing at 17 to 19 ms.
+
+**Checked by eye**
+- Nothing on screen changes in this part (events and what game code is told), so no pictures.
+
+**Unverified**
+- Nothing by hand while playing: hits and floors reporting surfaces were checked only by the tests.
+- `editor_speed.rs`'s editor play budget didn't pass awake (above), and it isn't this part's: back to back with the
+  same `project.ron` (the user's, lit per pixel at High) and assets, 1a's commit (fbd6419, a worktree with its own
+  target) took 23.61, 25.75 and 30.49 ms for its middle frame and this part 26.97, 26.9 and 25 ms, each round 3 of
+  4 passing, Windows awake (no Kernel-Power 506 or 507 after 11:50:14 UTC), a browser at 9 to 14% of the graphics
+  card's 3D engine on average (up to 25%; logs `target/s128/i52b/ab/`). Worth a run on an idle machine.
+
+**Next**
+- Item 52 part 2: the editor (Surface Types in Project Settings, a physics material's tab, pickers).
+
 ## 2027-01-02: Session 243, physics materials in the engine, reported by rays (item 52 part 1a)
 
 **Done**

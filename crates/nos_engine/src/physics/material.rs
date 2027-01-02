@@ -14,12 +14,14 @@
 //!   or Max), and bounce by the larger, which counts over every other way: against such
 //!   an object a physics material's bounciness combine is left aside.
 //! - A part whose material file is still being read when its collider is made (a level
-//!   opened while playing) is made of its physics material once the file is read.
+//!   opened while playing) is made of its physics material once the file is read: before
+//!   its level's classes begin, which waits for those files.
 //! - Every one of the data assets' folder is read as play starts, as curves are, and let
 //!   go at Stop; one no file has is said in the log once a play and counts as none.
 //! - Rays report what they hit ([`crate::actor::Hit::physics_material`] and
 //!   [`crate::actor::Hit::surface`]): Unreal's `FHitResult::PhysMaterial` and
-//!   `UGameplayStatics::GetSurfaceType`.
+//!   `UGameplayStatics::GetSurfaceType`; so do hits (`on_hit`, of the other) and a
+//!   character's floor (`movement.floor`, Unreal's `CurrentFloor`).
 //! - A physics material has no sounds: which sound a surface makes is the game's.
 
 use std::path::Path;
@@ -315,7 +317,8 @@ impl PartMaterials<'_, '_> {
 
 /// Colliders waiting for a material file to be read are made of their physics material
 /// once it is: a level opened while playing (`world.load_level`), or the game's first,
-/// whose files are read as its colliders are made.
+/// whose files are read as its colliders are made. Also run before classes begin, so
+/// those of a level whose files were just read begin with them made of it.
 pub(crate) fn made_of_when_read(mut commands: Commands, waiting: Query<(Entity, &MadeOfWhenRead)>, mut made_of: PartMaterials) {
     for (collider, waits) in &waiting {
         let Ok(number) = made_of.of_parts(&waits.parts, waits.object) else { continue };

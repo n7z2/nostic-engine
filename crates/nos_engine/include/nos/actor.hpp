@@ -358,15 +358,17 @@ private:
     std::vector<NosEvent> list_;
 };
 
-/// What physics.cast_ray hit. Unreal: FHitResult.
+/// What physics.cast_ray hit, what on_hit's other object was hit on, and the floor a
+/// character stands on (movement.floor). Unreal: FHitResult.
 struct Hit {
     /// The level object hit, its root as in the Outliner. Its tags: tags.has.
     Entity object;
-    /// Where the ray hit it.
+    /// Where it was hit.
     Vec3 point;
-    /// The way the surface it hit faces, length 1.
+    /// The way the surface it hit faces, length 1: for on_hit, the way the other
+    /// pushed this one.
     Vec3 normal;
-    /// How far from the start of the ray.
+    /// How far from the start of the ray; 0 for on_hit and a floor.
     float distance = 0;
     /// The physics material of the part it hit (its path in assets/), "" for none.
     /// Unreal: FHitResult::PhysMaterial.
@@ -2999,6 +3001,19 @@ public:
     Vec3 velocity() const { return velocity_of(self()); }
     /// Another character's; zero if it isn't one. Unreal: Other->GetVelocity().
     Vec3 velocity_of(Entity of) const { return detail::cpp(api().movement_velocity_of(ctx(), of.bits())); }
+    /// The floor it stands on, as its last movement found it: the object, where it
+    /// touches it, the way the floor faces there, and what it's made of
+    /// (Hit::physics_material, Hit::surface: which footstep sound to play);
+    /// distance 0. Nothing in the air (jumping, falling) or before it first moved.
+    /// Unreal: UCharacterMovementComponent::CurrentFloor (its HitResult).
+    std::optional<Hit> floor() const { return floor_of(self()); }
+    /// Another character's floor; nothing if it isn't one. Unreal:
+    /// Other->GetCharacterMovement()->CurrentFloor.
+    std::optional<Hit> floor_of(Entity of) const {
+        NosHit out{};
+        if (!api().movement_floor_of(ctx(), of.bits(), &out)) return std::nullopt;
+        return detail::hit(api(), ctx(), out);
+    }
     /// Jumps in this frame's movement, as high as its jump height, if it stands
     /// on something; in the air, nothing. Unreal: ACharacter::Jump.
     void jump() { api().movement_jump(ctx()); }
@@ -3871,12 +3886,15 @@ public:
     virtual void on_component_overlap_end(Entity /*component*/, Entity /*other*/) {}
     /// This actor's object and a solid thing hit each other (both are told),
     /// once as they start touching, not every frame they touch: `other` is that
-    /// object (a wall or floor of the level too), `point` where they touched,
-    /// `normal` the way `other` pushed this one (away from its surface, length
-    /// 1), and `impulse` how hard, in newton-seconds (0 when a character's own
-    /// walking is stopped: it's moved, not pushed). For objects that simulate
-    /// physics and characters, and what they hit. Unreal: NotifyHit.
-    virtual void on_hit(Entity /*other*/, Vec3 /*point*/, Vec3 /*normal*/, float /*impulse*/) {}
+    /// object (a wall or floor of the level too); `hit` is on it (hit.object is
+    /// `other`): its point where they touched, its normal the way `other` pushed
+    /// this one (away from its surface, length 1), distance 0, and what the part
+    /// of `other` that was touched is made of (hit.physics_material, hit.surface;
+    /// a character's capsule is made of none); `impulse` is how hard, in
+    /// newton-seconds (0 when a character's own walking is stopped: it's moved,
+    /// not pushed). For objects that simulate physics and characters, and what
+    /// they hit. Unreal: NotifyHit, OnComponentHit (OtherActor, NormalImpulse, Hit).
+    virtual void on_hit(Entity /*other*/, const Hit& /*hit*/, float /*impulse*/) {}
     /// This actor's object fell below the level's kill height (Level Settings >
     /// World > Kill height): once as it falls below, again only after it was
     /// above it. For characters and objects that simulate physics. Unless a
@@ -4565,8 +4583,9 @@ struct Class : Values<T> {
         if (!ran) c->api->routines_cancel(c->inner, routine);
         return done;
     }
-    static void on_hit(void* o, NosContext* c, NosEntity other, NosVec3 point, NosVec3 normal, float impulse) {
-        event(o, c, [&](Actor& a) { a.on_hit(Entity(other), cpp(point), cpp(normal), impulse); });
+    static void on_hit(void* o, NosContext* c, NosEntity other, const NosHit* hit, float impulse) {
+        if (!hit) return;
+        event(o, c, [&](Actor& a) { a.on_hit(Entity(other), detail::hit(*c->api, c->inner, *hit), impulse); });
     }
     static void on_fell_out_of_level(void* o, NosContext* c) {
         event(o, c, [](Actor& a) { a.on_fell_out_of_level(); });
@@ -4655,7 +4674,7 @@ struct Data : Values<T> {
             with_entity, with_entity, with_two, with_two, with_entity,
             [](void*, NosContext*, NosEntity, uint32_t, float, const char*, uint32_t) {},
             [](void*, NosContext*, uint64_t, uint32_t) { return false; },
-            [](void*, NosContext*, NosEntity, NosVec3, NosVec3, float) {},
+            [](void*, NosContext*, NosEntity, const NosHit*, float) {},
             nothing,
             [](void*, NosContext*, const NosNoise*) {},
             [](void*, NosContext*, const NosStimulus*) {},

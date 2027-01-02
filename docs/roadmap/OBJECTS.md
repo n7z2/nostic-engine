@@ -247,10 +247,12 @@ Unreal). Four parts, each built, tested and checked:
       The Apartment: planned for part 3 (nothing of it is a ray on a floor yet) (done
       2027-01-01, Session 243: `physics/material.rs`; a model's `UCX_` parts go by their own
       Blender material's slot, as drawn parts).
-- [ ] **Part 1b: hits and floors report it.** `on_hit` given the other's physics material and
+- [x] **Part 1b: hits and floors report it.** `on_hit` given the other's physics material and
       surface (Unreal's `NotifyHit` gets an `FHitResult`), and a character's floor with its hit
       (`movement.floor_of`, Unreal's `UCharacterMovementComponent::CurrentFloor`), Rust and C++
-      (C API 92).
+      (C API 92) (done 2027-01-02, Session 244: `on_hit(other, hit, impulse)` with a `Hit` on the
+      other; `movement.floor()` / `floor_of`; a level opened while playing has its colliders made
+      of their physics materials before its classes begin).
 - [ ] **Part 2: the editor.** Surface Types, the project's list of names, in Project Settings >
       Physics (Unreal's Physical Surface list), kept in a file of its own beside `project.ron`
       (`surface_types.ron` at the project's root, read with the project; decided 2027-01-02), not

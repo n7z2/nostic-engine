@@ -2048,6 +2048,8 @@ extern "C" {
     fn attach_reader_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/HitProbe.cpp.
     fn hit_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
+    /// And in tests/cpp/FloorProbe.cpp.
+    fn floor_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/ModelProbe.cpp.
     fn model_probe_test_classes(count: *mut u32) -> *const *const nos_engine::actor::cpp::NosClass;
     /// And in tests/cpp/PauseProbe.cpp.
@@ -2716,22 +2718,57 @@ fn cpp_forces_push_what_simulates_physics() {
 fn cpp_hits_tell_both_sides_once() {
     let mut app = test_app_with(60.0, GamePlugin);
     app.add_cpp_game(hit_probe_test_classes);
+    // Each told what the other is made of: a floor of wood, a ball of rubber.
+    let (wood, rubber) = ("Physics/Wood.physmat.ron", "Physics/Rubber.physmat.ron");
+    let made_of = [(wood, "(surface: \"Wood\")"), (rubber, "(friction: 1.0, surface: \"Rubber\")")];
+    let made_of = made_of.iter().map(|(path, text)| ((*path).to_owned(), (*text).to_owned())).collect();
+    app.world_mut().resource_mut::<nos_engine::actor::DataAssets>().read_instead(made_of);
     // A 10 kg ball dropped from 1 m (its bottom) lands at 4.43 m/s: about 44 N s.
-    let probe = |expected: &str| actor("HitProbe", &[("expected", expected), ("min_impulse", "38.0"), ("max_impulse", "51.0")]);
-    let floor = LevelObjectData { name: "Floor".into(), ..floor() }.with_actor(probe("\"Ball\""));
+    let probe = |expected: &str, surface: &str, material: &str| {
+        let (surface, material) = (format!("{surface:?}"), format!("{material:?}"));
+        actor("HitProbe", &[("expected", expected), ("min_impulse", "38.0"), ("max_impulse", "51.0"), ("surface", &surface), ("material", &material)])
+    };
+    let mut floor = LevelObjectData { name: "Floor".into(), ..floor() }.with_actor(probe("\"Ball\"", "Rubber", rubber));
+    floor.collision.physics_material = wood.into();
     let floor = spawn_object(app.world_mut(), &floor);
     let mut ball = solid(Shape::Sphere { radius: 0.25 }, Transform::from_xyz(0.0, 1.25, 0.0));
     ball.name = "Ball".into();
     ball.physics = Some(nos_engine::physics::PhysicsProp { mass: 10.0, ..default() });
-    let ball = spawn_object(app.world_mut(), &ball.with_actor(probe("\"Floor\"")));
+    ball.collision.physics_material = rubber.into();
+    let ball = spawn_object(app.world_mut(), &ball.with_actor(probe("\"Floor\"", "Wood", wood)));
     run(&mut app, 2.0);
     let tags = |app: &App, e: Entity| {
         let mut tags = app.world().get::<nos_engine::level::Tags>(e).map(|t| t.0.clone()).unwrap_or_default();
         tags.sort();
         tags
     };
-    assert_eq!(tags(&app, ball), ["AtGround", "Expected", "Hard", "Hit", "Up"]);
-    assert_eq!(tags(&app, floor), ["AtGround", "Down", "Expected", "Hard", "Hit"]);
+    let told = ["AtGround", "Expected", "Hard", "Hit", "OnOther", "OtherMaterial", "OtherSurface"];
+    assert_eq!(tags(&app, ball), [&told[..], &["Up"]].concat());
+    assert_eq!(tags(&app, floor), [&told[..1], &["Down"], &told[1..]].concat());
+}
+
+/// A character's floor from C++: the Rug it stands on, of carpet, none in the air and
+/// the Rug again once it lands; another character's floor, of none; none for what
+/// isn't a character.
+#[test]
+fn cpp_characters_tell_the_floor_they_stand_on() {
+    let mut app = test_app_with(60.0, GamePlugin);
+    app.add_cpp_game(floor_probe_test_classes);
+    let carpet = [("Physics/Carpet.physmat.ron".to_owned(), "(friction: 0.9, surface: \"Carpet\")".to_owned())];
+    app.world_mut().resource_mut::<nos_engine::actor::DataAssets>().read_instead(carpet.into_iter().collect());
+    spawn_object(app.world_mut(), &LevelObjectData { name: "Floor".into(), ..floor() });
+    let mut rug = solid(Shape::Cuboid { size: [3.0, 0.1, 3.0] }, Transform::from_xyz(0.0, 0.05, 0.0));
+    rug.name = "Rug".into();
+    rug.collision.physics_material = "Physics/Carpet.physmat.ron".into();
+    spawn_object(app.world_mut(), &rug);
+    let probe = LevelObjectData::new("Probe", Transform::from_xyz(0.0, 0.1, 0.0), ObjectKind::Mannequin).with_actor(actor("FloorProbe", &[]));
+    let probe = spawn_object(app.world_mut(), &probe);
+    // The player: a character with no class of its own.
+    spawn_object(app.world_mut(), &LevelObjectData::new("Other", Transform::from_xyz(4.0, 0.0, 0.0), ObjectKind::Player));
+    run(&mut app, 2.0);
+    let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
+    tags.sort();
+    assert_eq!(tags, ["BackOnCarpet", "InAir", "OnCarpet", "OtherOnDefault", "RugNoCharacter"]);
 }
 
 #[test]

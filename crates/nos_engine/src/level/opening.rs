@@ -452,15 +452,53 @@ mod tests {
         shape
     }
 
+    /// Says, as it begins, the surface type of what a ray straight down from 3 m finds.
+    #[derive(Component, Default, Serialize, Deserialize, ClassFields)]
+    struct Feeler;
+
+    impl Actor for Feeler {
+        const TICKS: bool = false;
+        fn on_begin(&mut self, ctx: &mut ActorContext) {
+            let hit = ctx.physics().cast_ray(Vec3::Y * 3.0, Vec3::NEG_Y * 3.0, &[]);
+            say(ctx, format!("feels {}", hit.map_or("nothing".into(), |hit| hit.surface)));
+        }
+    }
+
     fn app_in(folder: &Path) -> App {
         let assets = AssetPlugin { file_path: folder.to_string_lossy().into_owned(), watch_for_changes_override: Some(false), ..default() };
         let mut app = test_app_of(App::new(), assets, 60.0, LookPlugin);
-        app.init_resource::<BakeCountdown>().init_resource::<CurrentLevel>().add_actor::<Reader>();
+        app.init_resource::<BakeCountdown>().init_resource::<CurrentLevel>().add_actor::<Reader>().add_actor::<Feeler>();
         app
     }
 
     fn said(app: &App) -> Vec<String> {
         app.world().get_resource::<Said>().map(|s| s.0.clone()).unwrap_or_default()
+    }
+
+    /// A level opened while playing begins with its colliders made of the physics materials
+    /// of their material files, though those were still to be read as it opened: a ray in
+    /// `on_begin` tells the surface.
+    #[test]
+    fn a_levels_colliders_are_made_of_their_physics_materials_as_its_play_begins() {
+        let dir = folder("made_of");
+        let oak = MaterialAsset { physics_material: Some("Physics/Wood.physmat.ron".into()), ..default() };
+        std::fs::write(dir.join("Oak.material.ron"), oak.to_text()).unwrap();
+        std::fs::create_dir_all(dir.join("Physics")).unwrap();
+        std::fs::write(dir.join("Physics/Wood.physmat.ron"), "(surface: \"Wood\")").unwrap();
+        let mut app = app_in(&dir);
+        app.world_mut().resource_mut::<crate::actor::DataAssets>().read_from(&dir);
+        run(&mut app, 0.05);
+        let feeler = LevelObjectData::new("Feeler", Transform::IDENTITY, ObjectKind::Empty).with_actor(ActorData::new("Feeler"));
+        let level = Level { objects: vec![shape("Oak.material.ron"), feeler], ..Level::empty("Here") };
+        replace_level(app.world_mut(), &level);
+        for _ in 0..120 {
+            if !said(&app).is_empty() {
+                break;
+            }
+            app.update();
+        }
+        assert_eq!(said(&app), ["feels Wood"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A level's play begins once its files are read: `on_begin` reads the value an

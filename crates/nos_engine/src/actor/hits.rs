@@ -6,9 +6,13 @@
 //!
 //! - Once per contact, as two things start touching, not every frame they
 //!   touch; both objects' classes are told, each with the other.
-//! - `normal` is the way the other pushed this one, so the two are told
-//!   opposite normals; `impulse` (newton-seconds) is the same for both, 0 when a
-//!   character's own walking was stopped (it's moved, not pushed).
+//! - Each is told with a [`super::Hit`] on the other (Unreal's `FHitResult`): the other
+//!   object, where they touched, the way the other pushed this one (so the two
+//!   are told opposite normals), the other's tags and what the other's part that
+//!   was touched is made of (its physics material and surface type; a
+//!   character's capsule is made of none). `impulse` (newton-seconds) is the same
+//!   for both, 0 when a character's own walking was stopped (it's moved, not
+//!   pushed).
 //! - The level's walls and floors are hit too (`other` is their object), but
 //!   two of them never hit each other: they don't move.
 //! - Each part (mesh) of a model is hit on its own, as Unity's colliders: a
@@ -28,7 +32,11 @@ use bevy::{
     prelude::*,
 };
 
-use super::{call_actor, looking::root_of, Call, PlaySet};
+use super::{
+    call_actor,
+    looking::{hit_on, root_of},
+    Call, PlaySet,
+};
 use crate::{collision::resolved_of, physics::SolidHit};
 
 pub(super) fn build(app: &mut App) {
@@ -38,6 +46,8 @@ pub(super) fn build(app: &mut App) {
 /// One hit between two objects this frame, to be told to both.
 struct ObjectHit {
     objects: (Entity, Entity),
+    /// The colliders of the two that touched (those of the hardest contact).
+    colliders: (Entity, Entity),
     point: Vec3,
     /// The way the second pushed the first.
     normal: Vec3,
@@ -64,13 +74,15 @@ fn tell_hits(world: &mut World, mut cursor: Local<EventCursor<SolidHit>>) {
         }
         match hits.iter_mut().find(|h| h.objects == (a, b) || h.objects == (b, a)) {
             Some(same) => {
-                let normal = if same.objects == (a, b) { hit.normal } else { -hit.normal };
+                let (normal, colliders) =
+                    if same.objects == (a, b) { (hit.normal, (hit.first, hit.second)) } else { (-hit.normal, (hit.second, hit.first)) };
                 if hit.impulse > same.impulse {
-                    (same.point, same.normal, same.impulse) = (hit.point, normal, hit.impulse);
+                    (same.colliders, same.point, same.normal, same.impulse) = (colliders, hit.point, normal, hit.impulse);
                 }
             }
             None => hits.push(ObjectHit {
                 objects: (a, b),
+                colliders: (hit.first, hit.second),
                 point: hit.point,
                 normal: hit.normal,
                 impulse: hit.impulse,
@@ -78,11 +90,12 @@ fn tell_hits(world: &mut World, mut cursor: Local<EventCursor<SolidHit>>) {
         }
     }
     for hit in hits {
-        let ObjectHit { objects: (a, b), point, normal, impulse } = hit;
+        let ObjectHit { objects: (a, b), colliders: (on_a, on_b), point, normal, impulse } = hit;
         // Each told only while both are still there: an `on_hit` may remove one.
-        for (me, other, normal) in [(a, b, normal), (b, a, -normal)] {
+        for (me, other, others_collider, normal) in [(a, b, on_b, normal), (b, a, on_a, -normal)] {
             if !gone(world, me) && !gone(world, other) && resolved_of(world, me).hit_events {
-                call_actor(world, me, Call::Hit { other, point, normal, impulse });
+                let hit = hit_on(world, others_collider, point, normal, 0.0);
+                call_actor(world, me, Call::Hit { other, hit: &hit, impulse });
             }
         }
     }
@@ -94,7 +107,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        actor::{Actor, ActorAppExt, ActorContext, ActorData, ClassFields},
+        actor::{Actor, ActorAppExt, ActorContext, ActorData, ClassFields, Hit},
         character::Pawn,
         level::{spawn_object, LevelObjectData, ObjectKind, Shape},
         physics::PhysicsProp,
@@ -108,6 +121,8 @@ mod tests {
         point: Vec3,
         normal: Vec3,
         impulse: f32,
+        /// The hit's own object and distance.
+        on: (Entity, f32),
     }
 
     /// Writes down its hits; with `remove_other`, removes what hit it.
@@ -117,12 +132,16 @@ mod tests {
         remove_other: bool,
         #[serde(skip)]
         told: Vec<Told>,
+        /// Each hit's tags, physics material and surface type.
+        #[serde(skip)]
+        made_of: Vec<(Vec<String>, String, String)>,
     }
 
     impl Actor for Recorder {
         const TICKS: bool = false;
-        fn on_hit(&mut self, ctx: &mut ActorContext, other: Entity, point: Vec3, normal: Vec3, impulse: f32) {
-            self.told.push(Told { other, point, normal, impulse });
+        fn on_hit(&mut self, ctx: &mut ActorContext, other: Entity, hit: &Hit, impulse: f32) {
+            self.told.push(Told { other, point: hit.point, normal: hit.normal, impulse, on: (hit.object, hit.distance) });
+            self.made_of.push((hit.tags.clone(), hit.physics_material.clone(), hit.surface.clone()));
             if self.remove_other {
                 ctx.world().despawn(other);
             }
@@ -321,5 +340,52 @@ mod tests {
         let ball = spawn_object(app.world_mut(), &removing(ball(Vec3::new(0.0, 1.0, 0.0), Vec3::ZERO, 1.0)));
         run(&mut app, 1.5);
         assert_eq!(told(&app, floor).len() + told(&app, ball).len(), 1);
+    }
+
+    fn made_of(app: &App, of: Entity) -> Vec<(Vec<String>, String, String)> {
+        app.world().get::<Recorder>(of).map(|r| r.made_of.clone()).unwrap_or_default()
+    }
+
+    /// Each is told the hit on the other: that object, no distance, its tags and what the
+    /// part of it that was touched is made of. A ball of rubber landing on a floor of wood
+    /// is told Wood and the floor Rubber; a player walking into a wall of none is told
+    /// Default, and the wall the player's capsule, of none too.
+    #[test]
+    fn a_hit_tells_what_the_other_is_made_of() {
+        use crate::{actor::DataAssets, physics::material::{given, DEFAULT_SURFACE}};
+        let mut app = app();
+        let (wood, rubber) = ("Physics/Wood.physmat.ron", "Physics/Rubber.physmat.ron");
+        app.world_mut().resource_mut::<DataAssets>().read_instead(given(&[(wood, "(surface: \"Wood\")"), (rubber, "(friction: 1.0, surface: \"Rubber\")")]));
+        let mut ground = recorded(floor());
+        ground.collision.physics_material = wood.into();
+        ground.tags = vec!["Ground".into()];
+        let ground = spawn_object(app.world_mut(), &ground);
+        let mut rubber_ball = ball(Vec3::new(0.0, 1.25, 0.0), Vec3::ZERO, 1.0);
+        rubber_ball.collision.physics_material = rubber.into();
+        let rubber_ball = spawn_object(app.world_mut(), &rubber_ball);
+        run(&mut app, 2.0);
+        let [on_ball] = told(&app, rubber_ball)[..] else { panic!("{:?}", told(&app, rubber_ball)) };
+        assert_eq!(on_ball.on, (ground, 0.0), "the hit is on the other, no distance");
+        assert_eq!(made_of(&app, rubber_ball), [(vec!["Ground".to_owned()], wood.to_owned(), "Wood".to_owned())]);
+        let [on_floor] = told(&app, ground)[..] else { panic!("{:?}", told(&app, ground)) };
+        assert_eq!(on_floor.on, (rubber_ball, 0.0));
+        assert_eq!(made_of(&app, ground), [(vec![], rubber.to_owned(), "Rubber".to_owned())]);
+
+        let wall = solid(Shape::Cuboid { size: [3.0, 3.0, 0.2] }, Transform::from_xyz(5.0, 1.5, -2.0));
+        let wall = spawn_object(app.world_mut(), &recorded(wall));
+        let player = LevelObjectData::new("Player", Transform::from_xyz(5.0, 0.0, 0.0), ObjectKind::Player);
+        let player = spawn_object(app.world_mut(), &recorded(player));
+        run(&mut app, 0.5);
+        for _ in 0..120 {
+            app.world_mut().get_mut::<Pawn>(player).unwrap().movement = Vec3::NEG_Z;
+            app.update();
+        }
+        let walled = told(&app, player).iter().position(|t| t.other == wall).expect("it walked into the wall");
+        assert_eq!(made_of(&app, player)[walled], (vec![], String::new(), DEFAULT_SURFACE.to_owned()));
+        let landed = told(&app, player).iter().position(|t| t.other == ground).expect("it stood on the floor");
+        assert_eq!(made_of(&app, player)[landed].2, "Wood", "the floor it landed on");
+        let [on_wall] = told(&app, wall)[..] else { panic!("{:?}", told(&app, wall)) };
+        assert_eq!(on_wall.on.0, player);
+        assert_eq!(made_of(&app, wall), [(vec![], String::new(), DEFAULT_SURFACE.to_owned())], "a character's capsule is of none");
     }
 }

@@ -144,6 +144,8 @@ pub struct CharacterMotion {
     /// `Velocity` from where it ended up. What `movement.velocity` gives.
     pub moved: Vec3,
     pub grounded: bool,
+    /// What it stood on at the end of its last movement: none in the air.
+    pub(crate) floor: Option<Floor>,
     /// False until the starting spot was checked for overlaps.
     placed: bool,
     /// The capsule other things collide with.
@@ -163,7 +165,24 @@ impl CharacterMotion {
             self.moved = Vec3::ZERO;
         }
         (self.grounded, self.placed) = (false, false);
+        self.floor = None;
         self.touching.clear();
+    }
+}
+
+/// The floor a character stands on, as its movement found it: the collider, where the
+/// capsule touches it and the way it faces there. Unreal: `FFindFloorResult`'s
+/// `HitResult`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Floor {
+    pub(crate) collider: Entity,
+    pub(crate) point: Vec3,
+    pub(crate) normal: Vec3,
+}
+
+impl Floor {
+    fn of(hit: &Hit) -> Self {
+        Self { collider: hit.entity, point: hit.point, normal: hit.normal }
     }
 }
 
@@ -196,6 +215,7 @@ fn begin_motion(
             velocity: Vec3::ZERO,
             moved: Vec3::ZERO,
             grounded: false,
+            floor: None,
             placed: false,
             body,
             touching: Vec::new(),
@@ -550,6 +570,7 @@ impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
     }
 
     fn step(&self, feet: Vec3, motion: &mut CharacterMotion, dt: f32) -> Vec3 {
+        motion.floor = None;
         if !motion.grounded {
             motion.velocity.y -= self.gravity * dt;
             let wanted = motion.velocity * dt;
@@ -560,6 +581,7 @@ impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
                         feet.y -= hit.distance;
                         motion.velocity.y = 0.0;
                         motion.grounded = true;
+                        motion.floor = Some(Floor::of(&hit));
                         // Landed on it.
                         self.touched.borrow_mut().push(hit);
                     }
@@ -591,7 +613,10 @@ impl<'a, 'w, 's> CapsuleMover<'a, 'w, 's> {
 
         // Stay on the ground going down slopes and steps.
         match self.cast(to, Vec3::NEG_Y * self.step_height) {
-            Some(hit) if self.walkable(&hit) => to.y -= hit.distance,
+            Some(hit) if self.walkable(&hit) => {
+                to.y -= hit.distance;
+                motion.floor = Some(Floor::of(&hit));
+            }
             _ => motion.grounded = false,
         }
         to
@@ -659,6 +684,59 @@ mod tests {
 
     fn grounded(app: &App, player: Entity) -> bool {
         app.world().get::<CharacterMotion>(player).unwrap().grounded
+    }
+
+    /// `movement.floor`: what it stands on, with what that's made of; none in the air, for
+    /// what isn't a character, and once what it stood on is removed.
+    #[test]
+    fn a_character_tells_the_floor_it_stands_on_and_what_its_made_of() {
+        use crate::{
+            actor::{ActorContext, DataAssets},
+            physics::material::{given, DEFAULT_SURFACE},
+        };
+        let mut app = test_app(60.0);
+        let carpet = "Physics/Carpet.physmat.ron";
+        app.world_mut().resource_mut::<DataAssets>().read_instead(given(&[(carpet, "(friction: 0.9, surface: \"Carpet\")")]));
+        app.init_resource::<Walking>().add_systems(Update, walk_on.in_set(PlaySet::Actors));
+        let ground = spawn_object(app.world_mut(), &floor());
+        let mut rug = solid(Shape::Cuboid { size: [4.0, 0.1, 4.0] }, Transform::from_xyz(0.0, 0.05, -6.0));
+        rug.collision.physics_material = carpet.into();
+        rug.tags = vec!["Soft".into()];
+        let rug = spawn_object(app.world_mut(), &rug);
+        let player = spawn_object(app.world_mut(), &LevelObjectData::new("Player", Transform::IDENTITY, ObjectKind::Player));
+        let floor_of = |app: &mut App, of: Entity| {
+            let mut ctx = ActorContext { ecs: app.world_mut(), entity: player };
+            ctx.movement().floor_of(of)
+        };
+        assert_eq!(floor_of(&mut app, player), None, "before it first moved");
+        run(&mut app, 0.5);
+        let on = floor_of(&mut app, player).expect("it stands on the floor");
+        assert_eq!((on.object, on.physics_material.as_str(), on.surface.as_str(), on.distance), (ground, "", DEFAULT_SURFACE, 0.0));
+        assert!(on.normal.abs_diff_eq(Vec3::Y, 1e-3) && on.point.y.abs() < 0.01, "{on:?}");
+
+        // Onto the rug, a step up.
+        walk(&mut app, 1.5);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: player };
+        let on = ctx.movement().floor().expect("it stands on the rug");
+        assert_eq!((on.object, on.physics_material.as_str(), on.surface.as_str()), (rug, carpet, "Carpet"));
+        assert_eq!(on.tags, ["Soft"]);
+        assert!((on.point.y - 0.1).abs() < 0.01, "on its top: {on:?}");
+        assert_eq!(ctx.movement().floor_of(rug), None, "it isn't a character");
+
+        // In the air.
+        app.world_mut().get_mut::<Pawn>(player).unwrap().jump = true;
+        run(&mut app, 0.1);
+        assert!(!grounded(&app, player));
+        assert_eq!(floor_of(&mut app, player), None, "jumping");
+        run(&mut app, 1.0);
+        assert_eq!(floor_of(&mut app, player).map(|on| on.object), Some(rug), "landed on it again");
+
+        // What it stood on removed: none until its movement finds the floor under it.
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: player };
+        ctx.world().despawn(rug);
+        assert_eq!(ctx.movement().floor(), None, "the rug is gone");
+        run(&mut app, 0.5);
+        assert_eq!(floor_of(&mut app, player).map(|on| on.object), Some(ground));
     }
 
     #[test]

@@ -74,6 +74,10 @@ impl Plugin for PhysicsPlugin {
             .add_event::<SolidHit>()
             .add_observer(shapes::on_scene_ready)
             .add_systems(OnEnter(EngineMode::Playing), (start_physics, material::read_all))
+            // Also before classes begin: a level opened while playing begins once its
+            // material files are read, so its colliders are made of their physics
+            // materials by its first `on_begin` (a ray or a floor asked there).
+            .add_systems(Update, material::made_of_when_read.in_set(crate::actor::PlaySet::Begin))
             .add_systems(
                 FixedPostUpdate,
                 (

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 91
+#define NOS_API_VERSION 92
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -33,10 +33,12 @@ typedef struct NosTransform {
     NosVec3 scale;
 } NosTransform;
 
-/* What physics_cast_ray hit: the level object (its root), where, the way the
-   surface faces, how far from the start, and the number for this play of the
-   physics material of the part it hit (0 for none): its path and surface type
-   from physics_material_path and physics_material_surface. Its tags: tags_has. */
+/* What physics_cast_ray hit (also on_hit's other object, and a character's floor:
+   movement_floor_of): the level object (its root), where, the way the surface
+   faces, how far from the start (0 for on_hit and a floor), and the number for
+   this play of the physics material of the part it hit (0 for none): its path and
+   surface type from physics_material_path and physics_material_surface. Its tags:
+   tags_has. */
 typedef struct NosHit {
     NosEntity object;
     NosVec3 point;
@@ -1523,6 +1525,12 @@ struct NosApi {
     /* The same for its surface type (Wood, Metal...), "Default" for 0 or one that
        names none. Unreal: UGameplayStatics::GetSurfaceType. */
     uint32_t (*physics_material_surface)(void*, uint32_t number, char* out, uint32_t size);
+
+    /* The floor the character `of` stands on, with what it's made of, into `out`
+       (if not NULL): as its last movement found it. False if it's in the air (or
+       hasn't moved yet) or isn't a character. Unreal:
+       UCharacterMovementComponent::CurrentFloor (FFindFloorResult's HitResult). */
+    bool (*movement_floor_of)(void*, NosEntity of, NosHit* out);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL
@@ -1582,10 +1590,12 @@ typedef struct NosClass {
        routines_start gave and the step's number, from 0. */
     bool (*on_routine_step)(void* object, NosContext* ctx, uint64_t routine, uint32_t step);
     /* Its object and a solid thing started touching (both are told, once per
-       contact): that object, where in the world, the way it pushed this one
-       (away from its surface, length 1) and how hard, in newton-seconds (0 when
-       a character's walking was stopped: it's moved, not pushed). */
-    void (*on_hit)(void* object, NosContext* ctx, NosEntity other, NosVec3 point, NosVec3 normal, float impulse);
+       contact): that object, the hit on it (where in the world, the way it pushed
+       this one, away from its surface, length 1; distance 0; the physics material
+       of its part that was touched; alive through the call) and how hard, in
+       newton-seconds (0 when a character's walking was stopped: it's moved, not
+       pushed). Unreal: UPrimitiveComponent::OnComponentHit. */
+    void (*on_hit)(void* object, NosContext* ctx, NosEntity other, const NosHit* hit, float impulse);
     /* Its object fell below the level's kill height (Level Settings > World):
        once as it falls below, again only after it was above it. actor.hpp's
        own removes it (world_despawn). */

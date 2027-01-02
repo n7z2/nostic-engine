@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 91;
+pub const NOS_API_VERSION: u32 = 92;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -793,9 +793,11 @@ pub struct NosClass {
     /// the step's number, counted from 0.
     pub on_routine_step: extern "C" fn(*mut c_void, *mut NosContext, u64, u32) -> bool,
     /// Its object and a solid thing started touching (both are told): that
-    /// object, where in the world, the way it pushed this one (length 1) and
-    /// how hard, in newton-seconds (0 when a character's walking was stopped).
-    pub on_hit: extern "C" fn(*mut c_void, *mut NosContext, u64, NosVec3, NosVec3, f32),
+    /// object, the hit on it (where in the world, the way it pushed this one,
+    /// length 1, distance 0, the physics material of its part that was touched;
+    /// alive through the call) and how hard, in newton-seconds (0 when a
+    /// character's walking was stopped).
+    pub on_hit: extern "C" fn(*mut c_void, *mut NosContext, u64, *const NosHit, f32),
     /// Its object fell below the level's kill height; C++'s own removes it.
     pub on_fell_out_of_level: extern "C" fn(*mut c_void, *mut NosContext),
     /// It listens (`hearing_set_range`) and heard a noise.
@@ -1471,6 +1473,9 @@ pub struct NosApi {
     pub physics_material_path: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32,
     /// The same: its surface type, "Default" for 0 or one that names none.
     pub physics_material_surface: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32,
+    /// Of any character: the floor it stands on into `out` (may be null); false if
+    /// it's in the air or isn't a character.
+    pub movement_floor_of: extern "C" fn(Ctx, u64, *mut NosHit) -> bool,
 }
 
 // --- The API, on top of ActorContext ---
@@ -2763,6 +2768,15 @@ extern "C" fn api_movement_set_max_walk_speed_of(ctx: Ctx, of: u64, speed: f32) 
 extern "C" fn api_movement_velocity_of(ctx: Ctx, of: u64) -> NosVec3 {
     with(ctx, |ctx| entity(of).map_or(Vec3::ZERO, |of| ctx.movement().velocity_of(of))).into()
 }
+extern "C" fn api_movement_floor_of(ctx: Ctx, of: u64, out: *mut NosHit) -> bool {
+    let floor = with(ctx, |ctx| entity(of).and_then(|of| ctx.movement().floor_of(of)).map(|floor| NosHit::from(&floor)));
+    let Some(floor) = floor else { return false };
+    if !out.is_null() {
+        // SAFETY: C++ passes a pointer to its own NosHit.
+        unsafe { *out = floor };
+    }
+    true
+}
 extern "C" fn api_movement_jump(ctx: Ctx) {
     with(ctx, |ctx| ctx.movement().jump())
 }
@@ -3588,6 +3602,7 @@ static API: NosApi = NosApi {
     curves_time_range: api_curves_time_range,
     physics_material_path: api_physics_material_path,
     physics_material_surface: api_physics_material_surface,
+    movement_floor_of: api_movement_floor_of,
 };
 
 // --- C++ objects in the world ---
@@ -3716,9 +3731,7 @@ fn call_cpp(world: &mut World, e: Entity, call: Call) {
         Call::OverlapEnd(other) => (class.on_overlap_end)(ptr, ctx, other.to_bits()),
         Call::ComponentOverlapBegin(component, other) => (class.on_component_overlap_begin)(ptr, ctx, component.to_bits(), other.to_bits()),
         Call::ComponentOverlapEnd(component, other) => (class.on_component_overlap_end)(ptr, ctx, component.to_bits(), other.to_bits()),
-        Call::Hit { other, point, normal, impulse } => {
-            (class.on_hit)(ptr, ctx, other.to_bits(), point.into(), normal.into(), impulse)
-        }
+        Call::Hit { other, hit, impulse } => (class.on_hit)(ptr, ctx, other.to_bits(), &NosHit::from(hit), impulse),
         Call::FellOutOfLevel => (class.on_fell_out_of_level)(ptr, ctx),
         Call::NoiseHeard(noise) => {
             let tag = CString::new(noise.tag.as_str()).unwrap_or_default();
@@ -4337,7 +4350,7 @@ mod tests {
     }
     extern "C" fn on_other(_: *mut c_void, _: *mut NosContext, _: u64) {}
     extern "C" fn on_two(_: *mut c_void, _: *mut NosContext, _: u64, _: u64) {}
-    extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: NosVec3, _: NosVec3, _: f32) {}
+    extern "C" fn on_hit(_: *mut c_void, _: *mut NosContext, _: u64, _: *const NosHit, _: f32) {}
     extern "C" fn on_noise_heard(_: *mut c_void, _: *mut NosContext, _: *const NosNoise) {}
     extern "C" fn on_subtitle(_: *mut c_void, _: *mut NosContext, _: *const NosSubtitle) {}
     extern "C" fn on_console_command(_: *mut c_void, _: *mut NosContext, _: *const c_char, _: *const *const c_char, _: u32) {}
@@ -4737,6 +4750,10 @@ mod tests {
         assert_eq!((api.movement_max_walk_speed_of)(ctx, me), 2.0);
         assert!(!(api.movement_set_max_walk_speed_of)(ctx, 0, 2.0), "no such character");
         assert_eq!((api.movement_max_walk_speed_of)(ctx, 0), 0.0);
+        let mut floor = NosHit { physics_material: 7, ..Default::default() };
+        assert!(!(api.movement_floor_of)(ctx, 0, &mut floor), "no such character");
+        assert!(!(api.movement_floor_of)(ctx, me, std::ptr::null_mut()), "it hasn't moved yet; no room for it is fine");
+        assert_eq!(floor.physics_material, 7, "left as it was");
         let place = NosVec3 { x: 1.5, y: 0.0, z: 0.0 };
         assert_eq!((api.nav_move_to)(ctx, place, 0.2), MoveResult::Done as u32);
         assert_eq!((api.nav_move_to_object)(ctx, 0, 0.2), MoveResult::Failed as u32, "no such object");

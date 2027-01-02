@@ -16,17 +16,20 @@ use crate::{
     player::{eye_ray, PlayerCamera, PlayerController},
 };
 
-/// What a ray hit: [`PhysicsGroup::cast_ray`]. Unreal: `FHitResult`.
+/// What a ray hit ([`PhysicsGroup::cast_ray`]), what a class's object hit or was hit by
+/// (`on_hit`: the other object) and the floor a character stands on
+/// ([`super::group::MovementGroup::floor`]). Unreal: `FHitResult`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     /// The level object hit: its root, as in the Outliner, not one of its meshes
     /// or colliders.
     pub object: Entity,
-    /// Where the ray hit it.
+    /// Where it was hit.
     pub point: Vec3,
-    /// Which way the surface it hit faces, length 1.
+    /// Which way the surface it hit faces, length 1: for `on_hit`, the way the other
+    /// pushed this one.
     pub normal: Vec3,
-    /// How far from the start of the ray.
+    /// How far from the start of the ray; 0 for `on_hit` and a floor.
     pub distance: f32,
     /// The object's tags, as in its Details.
     pub tags: Vec<String>,
@@ -59,18 +62,24 @@ pub(crate) fn cast(world: &World, from: Vec3, direction: Vec3, max: f32, ignore:
     };
     let filter = SpatialQueryFilter::from_mask(ray);
     let hit = pipeline.cast_ray_predicate(from, direction, max, true, &filter, &wanted)?;
-    let object = root_of(world, hit.entity);
-    let (physics_material_number, physics_material, surface) = crate::physics::material::hit_surface(world, hit.entity);
-    Some(Hit {
+    Some(hit_on(world, hit.entity, from + direction * hit.distance, hit.normal, hit.distance))
+}
+
+/// A [`Hit`] on the collider `collider` at `point`: its object (the root), that one's tags
+/// and what the collider is made of.
+pub(crate) fn hit_on(world: &World, collider: Entity, point: Vec3, normal: Vec3, distance: f32) -> Hit {
+    let object = root_of(world, collider);
+    let (physics_material_number, physics_material, surface) = crate::physics::material::hit_surface(world, collider);
+    Hit {
         object,
-        point: from + direction * hit.distance,
-        normal: hit.normal.normalize_or_zero(),
-        distance: hit.distance,
+        point,
+        normal: normal.normalize_or_zero(),
+        distance,
         tags: world.get::<Tags>(object).map(|t| t.0.clone()).unwrap_or_default(),
         physics_material,
         surface,
         physics_material_number,
-    })
+    }
 }
 
 /// A box around an object, lined up with the world's axes:

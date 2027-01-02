@@ -325,13 +325,17 @@ pub trait Actor:
     fn on_component_overlap_end(&mut self, ctx: &mut ActorContext, component: Entity, other: Entity) {}
     /// This actor's object and a solid thing hit each other (both are told),
     /// once as they start touching, not every frame they touch: `other` is
-    /// that object (a wall or floor of the level too), `point` where they
-    /// touched, `normal` the way `other` pushed this one (away from its
-    /// surface, length 1), and `impulse` how hard, in newton-seconds (0 when
-    /// a character's own walking is stopped: it's moved, not pushed). For
-    /// objects that simulate physics and characters, and what they hit.
-    /// Unreal: `AActor::NotifyHit`, `UPrimitiveComponent::OnComponentHit`.
-    fn on_hit(&mut self, ctx: &mut ActorContext, other: Entity, point: Vec3, normal: Vec3, impulse: f32) {}
+    /// that object (a wall or floor of the level too); `hit` is on it
+    /// ([`Hit::object`] is `other`): its `point` where they touched, its `normal`
+    /// the way `other` pushed this one (away from its surface, length 1), its
+    /// `distance` 0, `other`'s tags and what the part of it that was touched is
+    /// made of ([`Hit::physics_material`], [`Hit::surface`]; a character's capsule
+    /// is made of none); and `impulse` how hard, in newton-seconds (0 when a
+    /// character's own walking is stopped: it's moved, not pushed). For objects
+    /// that simulate physics and characters, and what they hit. Unreal:
+    /// `AActor::NotifyHit`, `UPrimitiveComponent::OnComponentHit` (its
+    /// `OtherActor`, `NormalImpulse` and `FHitResult`).
+    fn on_hit(&mut self, ctx: &mut ActorContext, other: Entity, hit: &Hit, impulse: f32) {}
     /// This actor's object fell below the level's kill height (Level Settings >
     /// World > Kill height): once as it falls below, again only after it was
     /// above it. For characters and objects that simulate physics. Unless a
@@ -882,9 +886,9 @@ pub(crate) enum Call<'a> {
     ComponentOverlapBegin(Entity, Entity),
     /// Something left a volume of its object, or the volume was removed.
     ComponentOverlapEnd(Entity, Entity),
-    /// It and a solid thing started touching: that object, where, the way it
-    /// was pushed, how hard (newton-seconds).
-    Hit { other: Entity, point: Vec3, normal: Vec3, impulse: f32 },
+    /// It and a solid thing started touching: that object, the hit on it (where,
+    /// the way it was pushed, what it's made of), how hard (newton-seconds).
+    Hit { other: Entity, hit: &'a Hit, impulse: f32 },
     /// It fell below the level's kill height.
     FellOutOfLevel,
     /// It listens and heard a noise.
@@ -972,7 +976,7 @@ fn call_rust<T: Actor>(world: &mut World, entity: Entity, call: Call) {
         Call::OverlapEnd(other) => actor.on_overlap_end(ctx, other),
         Call::ComponentOverlapBegin(component, other) => actor.on_component_overlap_begin(ctx, component, other),
         Call::ComponentOverlapEnd(component, other) => actor.on_component_overlap_end(ctx, component, other),
-        Call::Hit { other, point, normal, impulse } => actor.on_hit(ctx, other, point, normal, impulse),
+        Call::Hit { other, hit, impulse } => actor.on_hit(ctx, other, hit, impulse),
         Call::FellOutOfLevel => actor.on_fell_out_of_level(ctx),
         Call::NoiseHeard(noise) => actor.on_noise_heard(ctx, noise),
         Call::PerceptionChanged(stimulus) => actor.on_perception_changed(ctx, stimulus),
