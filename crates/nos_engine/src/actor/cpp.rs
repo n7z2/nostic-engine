@@ -52,7 +52,7 @@ use crate::{
 /// Raised when anything the engine and a game's library share changes
 /// ([`NosApi`], [`NosClass`], every struct and enum number in `engine.h`);
 /// `engine.h` has the same number, and a library built with another is refused.
-pub const NOS_API_VERSION: u32 = 90;
+pub const NOS_API_VERSION: u32 = 91;
 
 // --- What crosses the border (mirrored in engine.h) ---
 
@@ -194,6 +194,10 @@ pub struct NosHit {
     pub point: NosVec3,
     pub normal: NosVec3,
     pub distance: f32,
+    /// The physics material of what it hit, by its number for this play
+    /// ([`crate::physics::material::PhysicsMaterials`]): its path and surface type from
+    /// `physics_material_path` and `physics_material_surface`; 0 for none.
+    pub physics_material: u32,
 }
 
 /// A noise a class heard ([`super::Noise`]), for its `on_noise_heard`; the tag lives
@@ -302,6 +306,7 @@ impl From<&super::Hit> for NosHit {
             point: hit.point.into(),
             normal: hit.normal.into(),
             distance: hit.distance,
+            physics_material: hit.physics_material_number,
         }
     }
 }
@@ -1461,6 +1466,11 @@ pub struct NosApi {
     /// Curve: its first key's time and its last's into `first` and `last`; false if
     /// there's no such curve or it has no keys.
     pub curves_time_range: extern "C" fn(Ctx, Text, *mut f32, *mut f32) -> bool,
+    /// A hit's physics material's number (`NosHit::physics_material`): its path in
+    /// `assets/` into `out`, "" for 0 or none of that number; the whole length.
+    pub physics_material_path: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32,
+    /// The same: its surface type, "Default" for 0 or one that names none.
+    pub physics_material_surface: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32,
 }
 
 // --- The API, on top of ActorContext ---
@@ -2318,10 +2328,11 @@ extern "C" fn api_physics_cast_ray(
     out: *mut NosHit,
 ) -> bool {
     let ignore = entities(ignore, ignore_count);
-    let Some(hit) = with(ctx, |ctx| ctx.physics().cast_ray(start.into(), end.into(), &ignore)) else { return false };
+    let hit = with(ctx, |ctx| ctx.physics().cast_ray(start.into(), end.into(), &ignore).map(|hit| NosHit::from(&hit)));
+    let Some(hit) = hit else { return false };
     if !out.is_null() {
         // SAFETY: C++ passes a pointer to its own NosHit.
-        unsafe { *out = (&hit).into() };
+        unsafe { *out = hit };
     }
     true
 }
@@ -2340,12 +2351,27 @@ extern "C" fn api_physics_cast_ray_of_kind(
         "" => crate::collision::SIGHT,
         kind => kind,
     };
-    let Some(hit) = with(ctx, |ctx| ctx.physics().cast_ray_of_kind(start.into(), end.into(), kind, &ignore)) else { return false };
+    let hit = with(ctx, |ctx| ctx.physics().cast_ray_of_kind(start.into(), end.into(), kind, &ignore).map(|hit| NosHit::from(&hit)));
+    let Some(hit) = hit else { return false };
     if !out.is_null() {
         // SAFETY: C++ passes a pointer to its own NosHit.
-        unsafe { *out = (&hit).into() };
+        unsafe { *out = hit };
     }
     true
+}
+/// The path and surface type of the physics material numbered `number` for this play.
+fn physics_material_named(ctx: &ActorContext, number: u32) -> (String, String) {
+    let materials = ctx.ecs.get_resource::<crate::physics::material::PhysicsMaterials>();
+    match materials.and_then(|materials| materials.get(number)) {
+        Some((path, material)) => (path.to_owned(), material.surface_type().to_owned()),
+        None => (String::new(), crate::physics::material::DEFAULT_SURFACE.to_owned()),
+    }
+}
+extern "C" fn api_physics_material_path(ctx: Ctx, number: u32, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| physics_material_named(ctx, number).0), out, size)
+}
+extern "C" fn api_physics_material_surface(ctx: Ctx, number: u32, out: *mut c_char, size: u32) -> u32 {
+    put_text(&with(ctx, |ctx| physics_material_named(ctx, number).1), out, size)
 }
 extern "C" fn api_physics_set_collision_filter(ctx: Ctx, of: u64, filter: Text) {
     with(ctx, |ctx| entity(of).map(|e| ctx.physics().set_collision_filter(e, text(filter))));
@@ -3560,6 +3586,8 @@ static API: NosApi = NosApi {
     curves_colour: api_curves_colour,
     curves_vector: api_curves_vector,
     curves_time_range: api_curves_time_range,
+    physics_material_path: api_physics_material_path,
+    physics_material_surface: api_physics_material_surface,
 };
 
 // --- C++ objects in the world ---
@@ -5727,10 +5755,11 @@ mod tests {
         );
         box_data.tags = vec!["Pickup".into()];
         let thing = spawn_object(app.world_mut(), &box_data);
-        let behind = spawn_object(app.world_mut(), &LevelObjectData {
-            transform: (&Transform::from_xyz(0.0, 1.5, -5.0)).into(),
-            ..box_data
-        });
+        let mut behind = LevelObjectData { transform: (&Transform::from_xyz(0.0, 1.5, -5.0)).into(), ..box_data };
+        behind.collision.physics_material = "Physics/Brick.physmat.ron".into();
+        let behind = spawn_object(app.world_mut(), &behind);
+        let bricks = crate::physics::material::given(&[("Physics/Brick.physmat.ron", "(surface: \"Brick\")")]);
+        app.world_mut().resource_mut::<crate::actor::DataAssets>().read_instead(bricks);
         run(&mut app, 0.3);
         // The player's look: from the view point, as the player's own class
         // (so the player is left out).
@@ -5749,8 +5778,24 @@ mod tests {
         let none = std::ptr::null_mut();
         assert!((API.physics_cast_ray)(ctx, eyes.into(), ahead(3.0), std::ptr::null(), 0, none), "no room for the hit is fine");
         let ignore = [thing.to_bits(), 0];
+        assert_eq!(hit.physics_material, 0, "made of none");
         assert!((API.physics_cast_ray)(ctx, eyes.into(), ahead(10.0), ignore.as_ptr(), 2, &mut hit));
         assert_eq!(hit.object, behind.to_bits(), "past the one left out");
+        // What it's made of, by its number.
+        let named = |f: extern "C" fn(Ctx, u32, *mut c_char, u32) -> u32, number: u32| {
+            let mut out = [0 as c_char; 64];
+            let length = f(ctx, number, out.as_mut_ptr(), 64);
+            // SAFETY: the API ends what it writes with a 0.
+            let text = unsafe { std::ffi::CStr::from_ptr(out.as_ptr()) }.to_string_lossy().into_owned();
+            (length, text)
+        };
+        assert_ne!(hit.physics_material, 0);
+        assert_eq!(named(API.physics_material_path, hit.physics_material), (25, "Physics/Brick.physmat.ron".into()));
+        assert_eq!(named(API.physics_material_surface, hit.physics_material), (5, "Brick".into()));
+        assert_eq!(named(API.physics_material_path, 0), (0, String::new()));
+        assert_eq!(named(API.physics_material_surface, 0), (7, "Default".into()));
+        assert_eq!(named(API.physics_material_surface, 99), (7, "Default".into()), "no such number");
+        assert_eq!((API.physics_material_path)(ctx, hit.physics_material, std::ptr::null_mut(), 0), 25, "only the length");
 
         // As the first box's class: it leaves itself out.
         let mut actx = ActorContext { ecs: app.world_mut(), entity: thing };

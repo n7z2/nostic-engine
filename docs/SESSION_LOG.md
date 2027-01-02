@@ -5,6 +5,73 @@ lines: what was done, what's broken or unverified, and the next step.
 
 ---
 
+## 2027-01-02: Session 243, physics materials in the engine, reported by rays (item 52 part 1a)
+
+**Done**
+- Plan: item 52 in four parts in OBJECTS.md ("Roadmap item 52 in parts"): 1a physics materials in the engine and
+  rays; 1b `on_hit` and a character's floor reporting them; 2 the editor (Surface Types in Project Settings, a
+  physics material's tab, pickers); 3 the Apartment's footsteps by surface in C++.
+- Engine (`physics/material.rs` new; Unreal `UPhysicalMaterial`, Unity / Godot `PhysicsMaterial`): `Name.physmat.ron`
+  files with Friction and Bounciness, each with its combine mode (`Combine`: Average / Min / Multiply / Max, of two
+  that differ the later counts, as Unreal's and Unity's), and a Surface Type by name ("Default" for none). Chosen on
+  a material file (`MaterialAsset::physics_material`, an instance has its parent's: Unreal's Phys Material) and per
+  object (`ObjectCollision::physics_material`, over its parts': Phys Material Override; in `asset_paths_mut`, so
+  moves and Export follow it). Level meshes' colliders and physics objects' bodies get its friction and bounciness
+  (a physics object's own where it has none, as before). Every one read as play starts from the data assets'
+  folder (or `read_instead`), numbered, let go at Stop; one there's no file of warned once and is none.
+- Rays: `Hit::physics_material` and `Hit::surface` (Unreal `FHitResult::PhysMaterial`, `GetSurfaceType`); C++
+  `nos::Hit::physics_material` / `surface`; C API 91: `NosHit::physics_material` (a number), `physics_material_path`,
+  `physics_material_surface` (pinned in `cpp_parity.rs`).
+- Tests: a file read back as written and unknown fields refused; a box sliding on ice, rubber and none (and a box of
+  ice); a ball bouncing by its material over its own; rays telling the object's own, its material's, an instance's
+  parent's, a missing one's and none (`looking.rs`); the C API's number, path, surface, no number and a cut buffer;
+  the Apartment's C++ `CollisionProbe` told a brick wall's material and surface, and Default for the bars.
+- The Apartment: planned for part 3 (its floors are primitives with no ray on them yet); nothing of it changed, so
+  no navigation rebuild. DOCS_TODO: four lines (the asset, where it's chosen, the hit fields, the Blender guide).
+
+**Tests** (Windows `cargo.exe`, `target/s128/t`, final code; logs `target/s128/i52/final2_*`) `cargo.exe build`:
+  exit 0, no warnings; `nos_build_tool -- test_level`: exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib
+  --bins --tests --no-fail-fast`: exit 0, 38 test results, 1927 passed, 0 failed, 2 ignored (nos_engine lib 981 with
+  the new physics material and ray tests, classes 176, editor lib 614, editor_speed 4 passed in 176.47 s). Windows
+  awake throughout (Kernel-Power's last 507 at 22:30:25 UTC on 2027-01-01, no 506 since, checked 01:38 UTC). An
+  earlier full run (`final_*`, before two fixes) had 5 failed: the after-Stop check of `cpp_collision_filters_and_rays_of_a_kind`
+  and `sound::tests::settings_survive_saving` (both expected the object's paths and collision without the new
+  physics material: fixed), `a_particle_system_plays_alone_in_its_picture` (passed alone after, `fix1.log`) and
+  `editor_speed.rs` 2 of 4 ("frame 580 took 117.37 ms", "frame 363 took 138.37 ms" while playing). Awake then too;
+  alone 3 times (`speed_1..3.log`) it failed each round (3, 3 and 4 of 4 failed: "frame 531 took 178.05 ms", "frame
+  194 took 593.72 ms", "frame 8 took 588.14 ms"; "frame 186 took 195.93 ms", "frame 245 took 160.03 ms", "frame 269
+  took 662.26 ms"; "frame 8 took 497.48 ms", "frame 357 took 192.69 ms", "frame 167 took 228.89 ms", "frame 274 took
+  591 ms") while another program (a browser, about 45% of the graphics card's 3D engine by Windows' GPU counters)
+  kept the graphics card busy, the editor-only drag tests (no physics) failing with them; the final run passed it.
+  After the fixes, a missing physics material is warned once a play (the set in `PhysicsMaterials`, not per system).
+- Review fix: (1) a collider made while a material file its part shows is still being read (a level opened with
+  `world.load_level`, the game's first level) lost its physics material: it now waits on it (`MadeOfWhenRead`,
+  `made_of_when_read`, `MaterialFiles::resolved_or_reading`) and gets it once the file is read; tested with files
+  read from disk through the asset server (`a_part_is_made_of_its_material_files_physics_material_once_the_file_is_read`,
+  an instance too). (2) A physics object with none combines as before (friction by geometric mean, bounce by the
+  larger, over a physics material's own ways but Max): said in the docs and DOCS_TODO, pinned by
+  `a_physics_object_of_none_combines_as_before`; a Later line for a physics object's own values as a physics
+  material. (3) `MaterialAsset::files_mut` gives the physics material too, so an open material tab keeps a moved
+  one's new path (tested). Also: an object's own physics material there's no file of falls back to its parts'; a
+  ray's number for C++ rides in `Hit` (`pub(crate)`), not looked up by path; the plan has the decisions (Surface
+  Types in `surface_types.ron` beside `project.ron`; the engine's floor footsteps taken out in part 3; part 2's open
+  points). After the fix (logs `target/s128/i52/final3_*`): `cargo.exe build` exit 0, no
+  warnings; `nos_build_tool -- test_level` exit 0, no warnings; `cargo.exe test -j 4 --workspace --lib --bins --tests
+  --no-fail-fast` exit 0, 38 test results, 1929 passed, 0 failed, 2 ignored (nos_engine lib 983, classes 176, editor
+  lib 614, editor_speed 4 passed in 194.15 s); Windows awake (last Kernel-Power 507 at 22:30:25 UTC on 2027-01-01,
+  no 506 since, checked 02:48 UTC).
+
+**Checked by eye** (`target/s128/i52/`, on the copy `proj`)
+- `1_game.png`: the game on the copy opens the main menu level as before (nothing on screen changes in this part:
+  friction, bounce and what rays report aren't seen).
+
+**Unverified**
+- Nothing on screen to look at; how things slide and bounce by their physics material was checked only in the
+  unit tests, not by hand while playing.
+
+**Next**
+- Item 52 part 1b: `on_hit` given the other's physics material and surface, and `movement.floor_of` (C API 92).
+
 ## 2027-01-01: Session 242, the Curve tab (item 51 part 3b; item 51 done)
 
 **Done**

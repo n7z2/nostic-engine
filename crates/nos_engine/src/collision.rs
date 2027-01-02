@@ -443,6 +443,11 @@ pub struct ObjectCollision {
     /// be turned off).
     #[serde(skip_serializing_if = "is_on")]
     pub hit_events: bool,
+    /// The physics material (a `.physmat.ron` of `assets/`) all its parts collide as,
+    /// over those of the materials they show; empty for theirs
+    /// ([`crate::physics::material`]). Unreal: Phys Material Override.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub physics_material: String,
 }
 
 fn is_on(on: &bool) -> bool {
@@ -451,7 +456,7 @@ fn is_on(on: &bool) -> bool {
 
 impl Default for ObjectCollision {
     fn default() -> Self {
-        Self { filter: String::new(), custom: None, overlap_events: None, hit_events: true }
+        Self { filter: String::new(), custom: None, overlap_events: None, hit_events: true, physics_material: String::new() }
     }
 }
 

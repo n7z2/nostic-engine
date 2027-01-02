@@ -368,6 +368,12 @@ struct Hit {
     Vec3 normal;
     /// How far from the start of the ray.
     float distance = 0;
+    /// The physics material of the part it hit (its path in assets/), "" for none.
+    /// Unreal: FHitResult::PhysMaterial.
+    std::string physics_material;
+    /// That physics material's surface type (Wood, Metal...), "Default" for none or
+    /// one that names none. Unreal: UGameplayStatics::GetSurfaceType.
+    std::string surface = "Default";
 };
 
 /// A noise as a listener hears it, in on_noise_heard. Unreal: OnHearNoise's
@@ -1097,7 +1103,13 @@ std::string text(F&& ask) {
     return out;
 }
 
-inline Hit hit(const NosHit& h) { return {Entity(h.object), cpp(h.point), cpp(h.normal), h.distance}; }
+/// A hit as C++ has it, with the path and surface type of its physics material.
+inline Hit hit(const NosApi& api, void* ctx, const NosHit& h) {
+    Hit out{Entity(h.object), cpp(h.point), cpp(h.normal), h.distance};
+    out.physics_material = text([&](char* o, uint32_t n) { return api.physics_material_path(ctx, h.physics_material, o, n); });
+    out.surface = text([&](char* o, uint32_t n) { return api.physics_material_surface(ctx, h.physics_material, o, n); });
+    return out;
+}
 
 }  // namespace detail
 
@@ -2063,7 +2075,8 @@ public:
     /// The first solid thing on the line from `start` to `end`: what the player
     /// looks at (from camera.view_point()), whether a shot hits. A Sight ray:
     /// what Blocks Sight in its collision filter stops it. This actor's object
-    /// and those in `ignore` are left out. Nothing if it hits nothing.
+    /// and those in `ignore` are left out. Nothing if it hits nothing. What it hit
+    /// is made of comes with it (Hit::physics_material, Hit::surface).
     /// Unreal: LineTraceSingleByChannel on Visibility with FCollisionQueryParams.
     std::optional<Hit> cast_ray(Vec3 start, Vec3 end, const std::vector<Entity>& ignore = {}) {
         std::vector<NosEntity> left_out = detail::bits_of(ignore);
@@ -2071,7 +2084,7 @@ public:
         if (!api().physics_cast_ray(ctx(), detail::c(start), detail::c(end), left_out.data(),
                                     static_cast<uint32_t>(left_out.size()), &out))
             return std::nullopt;
-        return detail::hit(out);
+        return detail::hit(api(), ctx(), out);
     }
     /// As cast_ray, a ray of the kind `kind`: "Sight", "Camera" or one of Project
     /// Settings > Collision (an unknown one is cast as Sight). Unreal:
@@ -2083,7 +2096,7 @@ public:
         if (!api().physics_cast_ray_of_kind(ctx(), detail::c(start), detail::c(end), kind.c_str(), left_out.data(),
                                             static_cast<uint32_t>(left_out.size()), &out))
             return std::nullopt;
-        return detail::hit(out);
+        return detail::hit(api(), ctx(), out);
     }
     /// Gives `of` the collision filter called `filter` until play stops: a built-in
     /// one ("Solid", "No Collision", "Overlap All"...), the game's, "Default" (the

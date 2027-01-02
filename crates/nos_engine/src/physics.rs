@@ -19,6 +19,7 @@
 //! A model may be solid as simple shapes instead of its triangles: chosen in its import
 //! settings, or made in Blender as parts of their own ([`shapes`]).
 
+pub mod material;
 mod shapes;
 
 pub(crate) use shapes::{collision_part_shape, CollisionPart, SolidAsParts};
@@ -69,9 +70,10 @@ impl Plugin for PhysicsPlugin {
             .init_resource::<ToldContacts>()
             .init_resource::<MovedColliders>()
             .init_resource::<CharacterHitsFromPhysics>()
+            .init_resource::<material::PhysicsMaterials>()
             .add_event::<SolidHit>()
             .add_observer(shapes::on_scene_ready)
-            .add_systems(OnEnter(EngineMode::Playing), start_physics)
+            .add_systems(OnEnter(EngineMode::Playing), (start_physics, material::read_all))
             .add_systems(
                 FixedPostUpdate,
                 (
@@ -83,7 +85,7 @@ impl Plugin for PhysicsPlugin {
                 )
                     .run_if(in_state(EngineMode::Playing)),
             )
-            .add_systems(OnExit(EngineMode::Playing), stop_physics.in_set(StopSet::Cleanup))
+            .add_systems(OnExit(EngineMode::Playing), (stop_physics, material::let_go).in_set(StopSet::Cleanup))
             .add_systems(FixedLast, count_physics_steps)
             .add_systems(
                 PostUpdate,
@@ -95,6 +97,7 @@ impl Plugin for PhysicsPlugin {
                         build_props,
                         build_again_when_colliding,
                         build_colliders,
+                        material::made_of_when_read,
                         apply_not_solid,
                         crate::collision::apply_collision_layers,
                     )
@@ -1118,6 +1121,7 @@ fn build_colliders(
     solid: SolidMeshes,
     props: Query<(Option<&PropState>, Has<ChildOf>), With<PhysicsProp>>,
     switched: Query<(), With<PhysicsSwitched>>,
+    mut made_of: material::PartMaterials,
 ) {
     // Copies of a mesh have one shape together.
     let mut of_copies: HashMap<AssetId<Mesh>, Option<Collider>> = HashMap::default();
@@ -1170,6 +1174,7 @@ fn build_colliders(
         if let Some(scale) = scale_in_shape {
             body.insert(scale);
         }
+        made_of.make(&mut body, vec![source], object);
         if !switched.contains(object) {
             ready.steps = 0;
         }
@@ -1376,6 +1381,7 @@ fn build_props(
     files: Option<Res<ModelImports>>,
     as_parts: Query<(), With<SolidAsParts>>,
     (parents, components): (Query<&ChildOf>, Query<&ObjectComponent>),
+    mut made_of: material::PartMaterials,
 ) {
     // The model component a part of `object` is in, if it's in one, and what its own file
     // says it's solid as: that counts for it, as its own Solid As does where it doesn't move.
@@ -1499,6 +1505,8 @@ fn build_props(
         if prop.precise {
             spawned.insert(SweptCcd::default());
         }
+        // Made of a physics material, its friction and bounciness are that one's.
+        made_of.make(&mut spawned, parts.iter().map(|(part, ..)| *part).collect(), source);
         if !prop.hit_sound.is_empty() {
             spawned.insert(HitSound { sound: prop.hit_sound.clone(), wait: 0.0 });
         }

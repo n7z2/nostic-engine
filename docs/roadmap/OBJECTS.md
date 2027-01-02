@@ -226,6 +226,59 @@ comes with part 3's components made by C++.
       on a Static object warns, as Unreal's "Mobility of X is Static" (now nothing stops
       it, and its baked light stays where it was baked)
 
+## Roadmap item 52 in parts (planned 2027-01-01)
+Section 1's "Physical materials as files", as Unreal's Physical Materials (`UPhysicalMaterial`:
+Friction, Restitution and their combine modes, Surface Type from Project Settings' `EPhysicalSurface`
+list; `FHitResult::PhysMaterial`, `UGameplayStatics::GetSurfaceType`), Unity's and Godot's
+`PhysicsMaterial`. Named **physics materials** here (Unity's and Godot's word), files
+`Name.physmat.ron`. The engine gives what a surface is and reports it; what sounds or effects
+follow a surface is game code (rule 13), so a physics material has no sounds of its own (as in
+Unreal). Four parts, each built, tested and checked:
+- [x] **Part 1a: physics materials in the engine, reported by rays.** A file's Friction and
+      Bounciness, each with its combine mode (Average, Min, Multiply, Max: which of two touching
+      things' wins as Unreal's and Unity's), and its Surface Type, a name ("Default" for none).
+      Chosen on a material file (`physics_material`: every part showing it; an instance has its
+      parent's, as Unreal's Phys Material on a material) and per object in its collision settings
+      (`collision.physics_material`, over its parts', as Unreal's Phys Material Override). Level
+      meshes and physics objects' bodies collide with its friction and bounciness (a physics
+      object's own Friction and Bounciness where it has none, as now). Read as play starts, as
+      curves are. Rays report it: `Hit::physics_material` and `Hit::surface` in Rust and C++
+      (C API 91: `NosHit::physics_material`, `physics_material_path`, `physics_material_surface`).
+      The Apartment: planned for part 3 (nothing of it is a ray on a floor yet) (done
+      2027-01-01, Session 243: `physics/material.rs`; a model's `UCX_` parts go by their own
+      Blender material's slot, as drawn parts).
+- [ ] **Part 1b: hits and floors report it.** `on_hit` given the other's physics material and
+      surface (Unreal's `NotifyHit` gets an `FHitResult`), and a character's floor with its hit
+      (`movement.floor_of`, Unreal's `UCharacterMovementComponent::CurrentFloor`), Rust and C++
+      (C API 92).
+- [ ] **Part 2: the editor.** Surface Types, the project's list of names, in Project Settings >
+      Physics (Unreal's Physical Surface list), kept in a file of its own beside `project.ron`
+      (`surface_types.ron` at the project's root, read with the project; decided 2027-01-02), not
+      inside `project.ron`; a surface type not in the list reported as written, with a warning; a physics material's own tab opened from Assets
+      (New > Physics Material, its kind and icon there), with a Surface Type dropdown of the list;
+      pickers in Properties > Collision (Physics Material) and the material tab; Made Of in
+      Properties > Physics offering the project's physics materials beside its ready-made ones; a
+      file changed while playing read again, its colliders given the new friction and bounciness.
+      To decide there: whether an instance's own `physics_material` counts (now it's left out on
+      reading, as an instance's other settings are: its parent's counts) or is warned about; and
+      whether a `UCX_` part whose slot has no file falls back to the model's first material's (as
+      Unreal's simple collision does; now it's none unless its object chooses one).
+- [ ] **Part 3: the Apartment's footsteps by surface.** Physics materials for its floors (wood,
+      tile, carpet, concrete) set on them; its footsteps in C++ (a component class on the player
+      and the Stalker: a step every so many metres walked, the floor's surface from
+      `movement.floor_of`, a sound folder for each surface from a data table), in place of the
+      floors' `footsteps` sound the engine plays by itself today, which goes on the roadmap's
+      "Mechanics out of the engine" list and is taken out of the engine in this part once the
+      Apartment's C++ footsteps replace it (rule 13; decided 2027-01-02); new sounds credited;
+      navigation rebuilt.
+- [ ] Later (from item 52 part 1a): a physics material's values read by game code (Unreal
+      `UPhysicalMaterial::Friction` read from a hit's), Density filling in Mass (Unreal's
+      `UPhysicalMaterial::Density`), a physics object's own Friction and Bounciness as a physics
+      material (Unreal: every body has one, the project's default where none is chosen; now one
+      with none combines by geometric mean and the larger, as before physics materials), and a
+      material set by game code while playing (`rendering.set_material`) changing its parts'
+      physics material (now they keep the one play started with)
+
 ## 7. The panel
 The panel's own features (copy and paste, favourites, pickers) are in
 [EDITOR.md](EDITOR.md) 4.

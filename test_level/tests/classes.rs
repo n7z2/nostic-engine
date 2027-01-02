@@ -2167,7 +2167,8 @@ fn cpp_senses_say_what_is_drawn_and_in_sight() {
 }
 
 /// Collision filters from C++: what Bars (Sight ignored, as the Apartment's
-/// window bar) and a Wall behind them collide as, rays of each kind, a response,
+/// window bar) and a Wall behind them collide as, rays of each kind and what they
+/// say the two are made of (the Wall a physics material, Bars none), a response,
 /// a filter and the events set from code; all as before after Stop.
 #[test]
 fn cpp_collision_filters_and_rays_of_a_kind() {
@@ -2185,17 +2186,21 @@ fn cpp_collision_filters_and_rays_of_a_kind() {
         ..Default::default()
     };
     spawn_object(app.world_mut(), &LevelObjectData { collision: see_through, ..block("Bars", -3.0) });
-    let wall = spawn_object(app.world_mut(), &block("Wall", -6.0));
+    let mut brick_wall = block("Wall", -6.0);
+    brick_wall.collision.physics_material = "Physics/Brick.physmat.ron".into();
+    let wall = spawn_object(app.world_mut(), &brick_wall);
+    let brick = [("Physics/Brick.physmat.ron".to_owned(), "(friction: 0.8, surface: \"Brick\")".to_owned())];
+    app.world_mut().resource_mut::<nos_engine::actor::DataAssets>().read_instead(brick.into_iter().collect());
     run(&mut app, 0.7);
     let mut tags = app.world().get::<nos_engine::level::Tags>(probe).map(|t| t.0.clone()).unwrap_or_default();
     tags.sort();
     let expected = [
-        "BarsCustom", "CameraStopped", "KeptOnUnknown", "Overlaps", "Quiet", "SawWall", "SelfCustom", "SightIgnored", "SolidWall",
-        "WallGone", "WallNoCollision",
+        "BarsCustom", "BarsDefault", "CameraStopped", "KeptOnUnknown", "Overlaps", "Quiet", "SawBrick", "SawWall", "SelfCustom",
+        "SightIgnored", "SolidWall", "WallGone", "WallNoCollision",
     ];
     assert_eq!(tags, expected);
     stop(&mut app);
-    assert!(app.world().get::<ObjectCollision>(wall).is_none(), "the Wall is Default again after Stop");
+    assert_eq!(app.world().get::<ObjectCollision>(wall), Some(&brick_wall.collision), "the Wall is Default again after Stop, of its brick");
     assert!(app.world().get::<ObjectCollision>(probe).is_none(), "and the probe");
 }
 

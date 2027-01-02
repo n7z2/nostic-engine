@@ -30,6 +30,14 @@ pub struct Hit {
     pub distance: f32,
     /// The object's tags, as in its Details.
     pub tags: Vec<String>,
+    /// The physics material of the part it hit (its path in `assets/`), empty for none
+    /// ([`crate::physics::material`]). Unreal: `FHitResult::PhysMaterial`.
+    pub physics_material: String,
+    /// That physics material's surface type (Wood, Metal...), "Default" for none or one
+    /// that names none. Unreal: `UGameplayStatics::GetSurfaceType`.
+    pub surface: String,
+    /// That physics material's number for this play, 0 for none: how C++ is told it.
+    pub(crate) physics_material_number: u32,
 }
 
 /// The level object a collider belongs to, as in the Outliner; also when it's
@@ -52,12 +60,16 @@ pub(crate) fn cast(world: &World, from: Vec3, direction: Vec3, max: f32, ignore:
     let filter = SpatialQueryFilter::from_mask(ray);
     let hit = pipeline.cast_ray_predicate(from, direction, max, true, &filter, &wanted)?;
     let object = root_of(world, hit.entity);
+    let (physics_material_number, physics_material, surface) = crate::physics::material::hit_surface(world, hit.entity);
     Some(Hit {
         object,
         point: from + direction * hit.distance,
         normal: hit.normal.normalize_or_zero(),
         distance: hit.distance,
         tags: world.get::<Tags>(object).map(|t| t.0.clone()).unwrap_or_default(),
+        physics_material,
+        surface,
+        physics_material_number,
     })
 }
 
@@ -176,9 +188,11 @@ impl PhysicsGroup<'_, '_> {
     /// below. A Sight ray: what Blocks Sight in its collision filter stops it
     /// (window bars may not). This actor's own object, those in `ignore`,
     /// removed ones and those that aren't solid are left out; characters count.
-    /// Nothing if it hits nothing, or `start` and `end` are the same. Unreal:
+    /// Nothing if it hits nothing, or `start` and `end` are the same. What it hit
+    /// is made of comes with it ([`Hit::physics_material`], [`Hit::surface`]). Unreal:
     /// `UWorld::LineTraceSingleByChannel` on Visibility with
-    /// `FCollisionQueryParams::AddIgnoredActors` (and Blueprint's "Ignore Self").
+    /// `FCollisionQueryParams::AddIgnoredActors` (and Blueprint's "Ignore Self"),
+    /// `bReturnPhysicalMaterial` always on.
     pub fn cast_ray(self, start: Vec3, end: Vec3, ignore: &[Entity]) -> Option<Hit> {
         self.cast_ray_of_kind(start, end, SIGHT, ignore)
     }
@@ -323,6 +337,58 @@ mod tests {
         assert!((back.distance - 3.5).abs() < 0.01 && back.normal.abs_diff_eq(Vec3::NEG_Z, 0.01), "{back:?}");
         ctx.world().despawn(near);
         assert_eq!(ctx.physics().cast_ray(from, ahead(10.0), &[]).map(|h| h.object), Some(far), "destroyed");
+    }
+
+    /// A ray tells the physics material of what it hit and its surface type: the object's
+    /// own, else the one of the material file its part shows (an instance's its parent's);
+    /// "Default" for none, or one there's no file of.
+    #[test]
+    fn rays_tell_the_physics_material_and_surface_they_hit() {
+        use crate::{
+            actor::DataAssets,
+            material::{MaterialAsset, MaterialFiles, SHAPE_SLOT},
+            physics::material::{given, DEFAULT_SURFACE},
+        };
+        let mut app = test_app(60.0);
+        let (wood, metal) = ("Physics/Wood.physmat.ron", "Physics/Metal.physmat.ron");
+        app.world_mut().resource_mut::<DataAssets>().read_instead(given(&[(wood, "(surface: \"Wood\")"), (metal, "(friction: 0.3, surface: \"Metal\")")]));
+        let oak = MaterialAsset { physics_material: Some(wood.into()), ..Default::default() };
+        MaterialFiles::insert_read(app.world_mut(), "Materials/Oak.material.ron", oak);
+        MaterialFiles::insert_read(app.world_mut(), "Materials/Dark Oak.material.ron", MaterialAsset::instance_of("Materials/Oak.material.ron"));
+        let showing = |name: &str, z: f32, material: &str| {
+            let mut data = boxed(name, Vec3::new(0.0, 1.0, z), &[]);
+            data.materials.insert(SHAPE_SLOT.into(), material.into());
+            data
+        };
+        let mut steel = showing("Steel", -3.0, "Materials/Oak.material.ron");
+        steel.collision.physics_material = metal.into();
+        let steel = spawn_object(app.world_mut(), &steel);
+        let oak = spawn_object(app.world_mut(), &showing("Oak", -6.0, "Materials/Oak.material.ron"));
+        let dark = spawn_object(app.world_mut(), &showing("Dark Oak", -9.0, "Materials/Dark Oak.material.ron"));
+        let mut glue = boxed("Glue", Vec3::new(0.0, 1.0, -12.0), &[]);
+        glue.collision.physics_material = "Physics/Glue.physmat.ron".into();
+        let glue = spawn_object(app.world_mut(), &glue);
+        let plain = spawn_object(app.world_mut(), &boxed("Plain", Vec3::new(0.0, 1.0, -15.0), &[]));
+        let me = spawn_object(app.world_mut(), &boxed("Me", Vec3::new(0.0, 1.0, 0.0), &[]));
+        run(&mut app, 0.2);
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: me };
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let mut ignore = Vec::new();
+        let mut told = Vec::new();
+        for _ in 0..5 {
+            let hit = ctx.physics().cast_ray(from, from + Vec3::NEG_Z * 20.0, &ignore).expect("a box");
+            ignore.push(hit.object);
+            told.push((hit.object, hit.physics_material, hit.surface));
+        }
+        let (wood, metal) = (wood.to_owned(), metal.to_owned());
+        let default = || (String::new(), DEFAULT_SURFACE.to_owned());
+        assert_eq!(told[0], (steel, metal, "Metal".into()), "its own, over its material's");
+        assert_eq!(told[1], (oak, wood.clone(), "Wood".into()), "its material's");
+        assert_eq!(told[2], (dark, wood, "Wood".into()), "an instance's parent's");
+        assert_eq!(told[3], (glue, default().0, default().1), "one there's no file of");
+        assert_eq!(told[4], (plain, default().0, default().1));
+        stop(&mut app);
+        assert_eq!(app.world().resource::<crate::physics::material::PhysicsMaterials>().paths().count(), 0, "let go at Stop");
     }
 
     #[test]

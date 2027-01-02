@@ -9,8 +9,10 @@
 //   on (it's Static: off by default), "Quiet" after it turns its hit events off;
 //   "WallNoCollision" after it gives the Wall No Collision... first it waits.
 // - After 0.2 s (the level can be collided with): "SawWall" if a Sight ray goes
-//   through Bars to the Wall, "CameraStopped" if a Camera ray stops at Bars;
-//   then the Wall gets No Collision ("WallNoCollision").
+//   through Bars to the Wall, "SawBrick" if it says the Wall is made of
+//   Physics/Brick.physmat.ron, of the surface Brick; "CameraStopped" if a Camera
+//   ray stops at Bars, "BarsDefault" if Bars are made of none (Default); then the
+//   Wall gets No Collision ("WallNoCollision").
 // - After 0.4 s: "WallGone" if a Sight ray now passes the Wall too.
 #include <nos/actor.hpp>
 
@@ -43,8 +45,11 @@ public:
             nos::Vec3 to = from + nos::Vec3(0.0f, 0.0f, -20.0f);
             auto seen = physics.cast_ray(from, to);
             if (seen && seen->object == wall) tags.add(self, "SawWall");
+            if (seen && seen->surface == "Brick" && seen->physics_material == "Physics/Brick.physmat.ron")
+                tags.add(self, "SawBrick");
             auto camera = physics.cast_ray_of_kind(from, to, "Camera");
             if (camera && camera->object == bars) tags.add(self, "CameraStopped");
+            if (camera && camera->surface == "Default" && camera->physics_material.empty()) tags.add(self, "BarsDefault");
             physics.set_collision_filter(wall, "No Collision");
             if (physics.collision_filter_of(wall) == "No Collision") tags.add(self, "WallNoCollision");
         });

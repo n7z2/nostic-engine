@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define NOS_API_VERSION 90
+#define NOS_API_VERSION 91
 
 /* An object in the level; 0 means none. */
 typedef uint64_t NosEntity;
@@ -34,12 +34,15 @@ typedef struct NosTransform {
 } NosTransform;
 
 /* What physics_cast_ray hit: the level object (its root), where, the way the
-   surface faces, how far from the start. Its tags: tags_has. */
+   surface faces, how far from the start, and the number for this play of the
+   physics material of the part it hit (0 for none): its path and surface type
+   from physics_material_path and physics_material_surface. Its tags: tags_has. */
 typedef struct NosHit {
     NosEntity object;
     NosVec3 point;
     NosVec3 normal;
     float distance;
+    uint32_t physics_material;
 } NosHit;
 
 /* A noise a class heard, for its on_noise_heard: where it was made, how loud (1
@@ -1512,6 +1515,14 @@ struct NosApi {
        `first` and `last` (each if not NULL); false if it has no keys, and with a
        warning if there's no such curve. Unreal: UCurveBase::GetTimeRange. */
     bool (*curves_time_range)(void*, const char* curve, float* first, float* last);
+
+    /* The path in assets/ of the physics material numbered `number` (a NosHit's
+       physics_material) into `out` (cut to `size`, ended with a 0), "" for 0 or
+       none of that number, giving the whole length. Unreal: FHitResult::PhysMaterial. */
+    uint32_t (*physics_material_path)(void*, uint32_t number, char* out, uint32_t size);
+    /* The same for its surface type (Wood, Metal...), "Default" for 0 or one that
+       names none. Unreal: UGameplayStatics::GetSurfaceType. */
+    uint32_t (*physics_material_surface)(void*, uint32_t number, char* out, uint32_t size);
 };
 
 /* An event a class answers: its name, as on_event gets it, and what it does (NULL

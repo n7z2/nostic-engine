@@ -135,6 +135,12 @@ pub struct MaterialAsset {
     /// sides, roughness, metal) stay. Unreal: a Material's graph.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<graph::MaterialGraph>,
+    /// The physics material (a `.physmat.ron` of `assets/`) the parts showing it collide
+    /// as: their friction, bounciness and surface type, unless their object chooses its
+    /// own ([`crate::physics::material`]). An instance has its parent's. Unreal: a
+    /// Material's Phys Material.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physics_material: Option<String>,
 }
 
 /// A parameter a material names, from a setting or a block, with its value now.
@@ -290,6 +296,7 @@ impl Default for MaterialAsset {
             parent: None,
             values: BTreeMap::new(),
             graph: None,
+            physics_material: None,
         }
     }
 }
@@ -642,14 +649,15 @@ impl MaterialAsset {
         std::fs::write(path, self.to_text()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The files it uses: its texture, its parent, the textures of its values and blocks.
+    /// The files it uses: its texture, its parent, the textures of its values and blocks,
+    /// its physics material.
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let textures = self.values.values_mut().filter_map(|value| match value {
             MaterialValue::Texture(texture) if !texture.is_empty() => Some(texture),
             _ => None,
         });
         let blocks = self.graph.iter_mut().flat_map(graph::MaterialGraph::files_mut);
-        self.texture.as_mut().into_iter().chain(self.parent.as_mut()).chain(textures).chain(blocks)
+        self.texture.as_mut().into_iter().chain(self.parent.as_mut()).chain(textures).chain(blocks).chain(self.physics_material.as_mut())
     }
 
     /// The textures it's drawn with: its blocks', or its own (none: its colour alone).
@@ -876,6 +884,27 @@ impl MaterialFiles {
             None => Found::Reading,
         })?;
         Some(resolved.material)
+    }
+
+    /// The material file at `path` as it's drawn, once it and its parents have been read
+    /// or can't be (`None` for one that can't); `Err` while one is still being read or
+    /// the file hasn't been asked for yet. Nothing is asked for: for what waits on what
+    /// shows a file, as physics does for its physics material.
+    pub(crate) fn resolved_or_reading(&self, path: &str, files_read: &Assets<MaterialAsset>, server: &AssetServer) -> Result<Option<MaterialAsset>, ()> {
+        let failed = |held: &Handle<MaterialAsset>| matches!(server.get_load_state(held), Some(LoadState::Failed(_)));
+        let held = self.held.get(path).ok_or(())?;
+        let Some(file) = files_read.get(held) else {
+            return if failed(held) { Ok(None) } else { Err(()) };
+        };
+        let resolved = file.resolve(path, |parent| match self.held.get(parent) {
+            Some(held) => match files_read.get(held) {
+                Some(read) => Found::Read(read.clone()),
+                None if failed(held) => Found::Missing,
+                None => Found::Reading,
+            },
+            None => Found::Reading,
+        });
+        resolved.map(|resolved| Some(resolved.material)).ok_or(())
     }
 
     /// The material a tool draws `file` with apart from the level's (a preview): an
@@ -1548,6 +1577,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A part showing a material file read from disk collides as its physics material, also
+    /// when its collider is made before the file is read (a level opened while playing), and
+    /// rays say so; an instance of it as its parent's; a box showing none as none.
+    #[test]
+    fn a_part_is_made_of_its_material_files_physics_material_once_the_file_is_read() {
+        use crate::physics::{material::MadeOf, ColliderOwner};
+        let dir = folder("physics");
+        let oak = MaterialAsset { colour: [0.6, 0.4, 0.2, 1.0], physics_material: Some("Physics/Wood.physmat.ron".into()), ..default() };
+        std::fs::write(dir.join("Oak.material.ron"), oak.to_text()).unwrap();
+        std::fs::write(dir.join("Dark Oak.material.ron"), MaterialAsset::instance_of("Oak.material.ron").to_text()).unwrap();
+        std::fs::create_dir_all(dir.join("Physics")).unwrap();
+        std::fs::write(dir.join("Physics/Wood.physmat.ron"), "(friction: 0.8, surface: \"Wood\")").unwrap();
+        let mut app = app_in(&dir);
+        app.world_mut().resource_mut::<crate::actor::DataAssets>().read_from(&dir);
+        let showing = |z: f32, file: &str| {
+            let mut data = solid(Shape::Cuboid { size: [1.0; 3] }, Transform::from_xyz(0.0, 1.0, z));
+            if !file.is_empty() {
+                data.materials.insert(SHAPE_SLOT.into(), file.into());
+            }
+            data
+        };
+        let oak = spawn_object(app.world_mut(), &showing(-3.0, "Oak.material.ron"));
+        let dark = spawn_object(app.world_mut(), &showing(-6.0, "Dark Oak.material.ron"));
+        let plain = spawn_object(app.world_mut(), &showing(-9.0, ""));
+        let me = spawn_object(app.world_mut(), &showing(0.0, ""));
+        let made_of = |app: &App, object: Entity| {
+            let world = app.world();
+            let collider = world.iter_entities().find(|e| e.get::<ColliderOwner>().is_some_and(|owner| owner.0 == object));
+            collider.map(|collider| collider.get::<MadeOf>().is_some())
+        };
+        assert!(until(&mut app, |app| made_of(app, oak) == Some(true) && made_of(app, dark) == Some(true)), "made of it once read");
+        assert_eq!(made_of(&app, plain), Some(false));
+        let mut ctx = ActorContext { ecs: app.world_mut(), entity: me };
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let hit = ctx.physics().cast_ray(from, from + Vec3::NEG_Z * 20.0, &[]).unwrap();
+        assert_eq!((hit.object, hit.physics_material.as_str(), hit.surface.as_str()), (oak, "Physics/Wood.physmat.ron", "Wood"));
+        let hit = ctx.physics().cast_ray(from, from + Vec3::NEG_Z * 20.0, &[oak, dark]).unwrap();
+        assert_eq!((hit.object, hit.surface.as_str()), (plain, "Default"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A model's slots are its parts' materials from Blender, each once: a file in one shows
     /// on every part of that name and no other.
     #[test]
@@ -1746,6 +1816,9 @@ mod tests {
         moved.files_mut().for_each(|file| *file = format!("Moved/{file}"));
         assert_eq!(moved.parent.as_deref(), Some("Moved/Neon.material.ron"));
         assert_eq!(moved.values["Picture"], MaterialValue::Texture("Moved/Textures/b.png".into()));
+        let mut oak = MaterialAsset { physics_material: Some("Physics/Wood.physmat.ron".into()), ..default() };
+        oak.files_mut().for_each(|file| *file = format!("Moved/{file}"));
+        assert_eq!(oak.physics_material.as_deref(), Some("Moved/Physics/Wood.physmat.ron"), "its physics material too");
     }
 
     /// A neon built from blocks: a red Colour times a Number named Brightness into its glow.

@@ -1103,6 +1103,7 @@ impl LevelObjectData {
         paths.extend(self.look.layers.files_mut());
         paths.extend(self.materials.values_mut());
         paths.extend(self.physics.as_mut().map(|prop| &mut prop.hit_sound));
+        paths.push(&mut self.collision.physics_material);
         if let Some(actor) = &mut self.actor {
             paths.extend(actor.texts_mut());
         }
@@ -2203,8 +2204,8 @@ mod tests {
         let mut camera = LevelObjectData::new("Cam", Transform::IDENTITY, camera);
         let mut volume = LevelObjectData::new("Volume", Transform::IDENTITY, volume);
         let paths = |data: &mut LevelObjectData| data.asset_paths_mut().into_iter().map(|p| p.clone()).collect::<Vec<_>>();
-        assert_eq!(paths(&mut camera), ["Shaders/Tape.wgsl", "", "", ""], "its shaders, then footsteps and Animation States");
-        assert_eq!(paths(&mut volume), ["Shaders/Grey.wgsl", "", ""]);
+        assert_eq!(paths(&mut camera), ["Shaders/Tape.wgsl", "", "", "", ""], "its shaders, then footsteps, Animation States and its physics material");
+        assert_eq!(paths(&mut volume), ["Shaders/Grey.wgsl", "", "", ""]);
 
         // Rewritten through them, as a move in the Content Browser does.
         for path in volume.asset_paths_mut() {
